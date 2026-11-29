@@ -386,8 +386,7 @@ pub async fn bootstrap_handler(
     // the twin's `bootstrap_routes.ts`.
     let ip_key = client_ip
         .as_deref()
-        .map(fuz_http::rate_limit_ip_key)
-        .unwrap_or_default();
+        .map_or_default(fuz_http::rate_limit_ip_key);
     let ip_reservation = reserve_optional(
         options
             .bootstrap_ip_rate_limiter

@@ -66,9 +66,7 @@ pub struct RawServicesSample {
 /// [`SYSTEMCTL_SHOW_TIMEOUT`] (it is killed and reaped first). An absent or
 /// failing `systemctl` is not an error — it degrades to an empty unit set.
 pub fn sample_services() -> Result<RawServicesSample, ObserverError> {
-    let units = run_systemctl_show()?
-        .map(|out| parse_show(&out))
-        .unwrap_or_default();
+    let units = run_systemctl_show()?.map_or_default(|out| parse_show(&out));
     Ok(RawServicesSample { units })
 }
 

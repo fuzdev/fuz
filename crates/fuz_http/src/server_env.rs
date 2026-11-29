@@ -410,9 +410,8 @@ mod tests {
     #[test]
     fn a_missing_or_malformed_allowlist_is_refused() {
         for value in [None, Some("  , "), Some("https://ok.example,null")] {
-            let pairs: Vec<(&str, &str)> = value
-                .map(|v| vec![("FUZ_ALLOWED_ORIGINS", v)])
-                .unwrap_or_default();
+            let pairs: Vec<(&str, &str)> =
+                value.map_or_default(|v| vec![("FUZ_ALLOWED_ORIGINS", v)]);
             let err = read(&pairs).unwrap_err();
             assert!(
                 err.0.starts_with("FUZ_ALLOWED_ORIGINS: "),

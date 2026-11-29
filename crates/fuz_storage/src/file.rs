@@ -309,8 +309,7 @@ impl Storage for FileStorage {
             let parent = search_path.parent().unwrap_or(&self.root);
             let prefix_name = search_path
                 .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string_lossy().to_string());
             (parent.to_path_buf(), prefix_name)
         };
 
@@ -380,8 +379,7 @@ impl Storage for FileStorage {
 fn temp_sibling(dest: &Path) -> PathBuf {
     let file_name = dest
         .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     dest.with_file_name(format!("{file_name}.{}.tmp", random_hex_suffix()))
 }
 

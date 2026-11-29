@@ -609,9 +609,7 @@ fn pin_cache_dir_message(
                                                restricted to 0700"
         }
     };
-    let detail = source
-        .map(|source| format!(" ({source})"))
-        .unwrap_or_default();
+    let detail = source.map_or_default(|source| format!(" ({source})"));
     format!("refused the fgro pin cache directory {path}: it {what}{detail}")
 }
 
@@ -623,9 +621,7 @@ fn fgro_spawn_message(
     dropped_to: Option<DroppedTo>,
     source: &std::io::Error,
 ) -> String {
-    let user = dropped_to
-        .map(|to| format!(" as uid {} (gid {})", to.uid, to.gid))
-        .unwrap_or_default();
+    let user = dropped_to.map_or_default(|to| format!(" as uid {} (gid {})", to.uid, to.gid));
     match source.kind() {
         std::io::ErrorKind::NotFound => format!(
             "could not run the fgro binary {path}{user} ({source}): the dynamic loader it names \
@@ -693,9 +689,7 @@ fn run_as_message(path: &str, root: &str, problem: &RunAsProblem) -> String {
             "{refused}: it runs as root, and root owns its project {root}{}; fgro runs only as \
              a user who could already edit the config, so there is none to run it as (evaluate \
              it as its owner, or give the project to a non-root user)",
-            sudo_uid
-                .map(|uid| format!(", not uid {uid}, who invoked sudo"))
-                .unwrap_or_default()
+            sudo_uid.map_or_default(|uid| format!(", not uid {uid}, who invoked sudo"))
         ),
         RunAsProblem::SudoGidUnusable { uid, sudo_gid } => format!(
             "{refused}: SUDO_UID names uid {uid}, its project's owner, but SUDO_GID {}, so the \

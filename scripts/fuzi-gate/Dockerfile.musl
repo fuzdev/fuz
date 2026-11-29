@@ -10,7 +10,7 @@
 # MOUNTED at run time, so the container runs the checkout's own inner.sh and
 # fixtures, not the copies in the build stage.
 
-FROM rust:1.99.1-alpine AS build
+FROM rust:1.100.1-alpine AS build
 RUN apk add --no-cache build-base cmake perl
 WORKDIR /src
 COPY . .

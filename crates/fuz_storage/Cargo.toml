@@ -7,7 +7,6 @@ publish.workspace = true
 description = "Storage backends for Fuz (local filesystem, fuz_forge over HTTP, SSH, read-only HTTPS)"
 
 [dependencies]
-fuz_home.workspace = true
 fuz_sys = { workspace = true, features = ["tls", "capture"] }
 tokio.workspace = true
 thiserror.workspace = true

@@ -23,7 +23,6 @@ use std::process::ExitCode;
 /// Run the workspace dep-graph audit. Wraps
 /// [`fuz_audit::run_check_release_cli_with_rules`], forbidding `fuz_sign`
 /// globally and `fuzi`/`fuzi_core` for the `fuz`/`fuzd` binaries specifically.
-#[must_use]
 pub fn check_release() -> ExitCode {
     use fuz_audit::{AuditRules, PerBinaryForbid};
     fuz_audit::run_check_release_cli_with_rules(&AuditRules {

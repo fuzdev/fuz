@@ -1308,11 +1308,8 @@ mod tests {
             json!(42),
             Value::Null,
         ] {
-            for ids in [
-                json!([element.clone(), VALID]),
-                json!([VALID, element.clone()]),
-            ] {
-                assert!(parse_list(json!({"ids": ids.clone()})).is_err(), "{ids}");
+            for ids in [json!([element.clone(), VALID]), json!([VALID, element])] {
+                assert!(parse_list(json!({"ids": ids})).is_err(), "{ids}");
             }
         }
         let error = parse_list(json!({"ids": [VALID, "not-a-uuid"]}))
@@ -1331,7 +1328,7 @@ mod tests {
         let error = parse_list(json!({})).expect_err("an absent key is refused");
         assert_eq!(error.to_string(), "missing field `ids`");
         for ids in [Value::Null, json!(VALID), json!({"0": VALID})] {
-            assert!(parse_list(json!({"ids": ids.clone()})).is_err(), "{ids}");
+            assert!(parse_list(json!({"ids": ids})).is_err(), "{ids}");
         }
     }
 

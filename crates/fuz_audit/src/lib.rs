@@ -554,7 +554,6 @@ fn audit_release(rules: &AuditRules) -> Result<AuditReport, AuditError> {
 /// Applies the built-in [`FORBIDDEN_CRATES`] and [`BUILTIN_CRATE_LAYERING`]
 /// with no workspace-specific forbids; for those, the rules-taking entry
 /// point is [`run_check_release_cli_with_rules`].
-#[must_use]
 pub fn run_check_release_cli() -> ExitCode {
     run_check_release_cli_with_rules(&AuditRules::default())
 }
@@ -572,7 +571,6 @@ pub fn run_check_release_cli() -> ExitCode {
 /// not parse or lacked an expected field, a manifest or crate root it names
 /// could not be read, or a manifest's lint tables are in a shape the
 /// lint-table reader doesn't understand).
-#[must_use]
 pub fn run_check_release_cli_with_rules(rules: &AuditRules) -> ExitCode {
     let report = match audit_release(rules) {
         Ok(r) => r,
@@ -715,7 +713,6 @@ fn print_lint_tables_checked(report: &LintTablesReport) {
 ///
 /// For multi-subcommand xtasks (e.g. `argh`-derived), call
 /// [`run_check_release_cli`] from inside the dispatch arm instead.
-#[must_use]
 pub fn xtask_main() -> ExitCode {
     xtask_main_inner(std::env::args().skip(1))
 }
@@ -727,7 +724,6 @@ pub fn xtask_main() -> ExitCode {
 /// arg: `check-release` → delegates to [`run_check_release_cli`]; `help` /
 /// `-h` / `--help` and the no-arg case → usage to stdout, `ExitCode::SUCCESS`;
 /// an unknown subcommand → error + usage to stderr, `ExitCode::FAILURE`.
-#[must_use]
 fn xtask_main_inner(mut args: impl Iterator<Item = String>) -> ExitCode {
     match args.next().as_deref() {
         Some("check-release") => run_check_release_cli(),

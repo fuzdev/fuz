@@ -146,12 +146,11 @@ fn manifest_dep_map(manifest: &Value, field: &str) -> BTreeMap<String, String> {
     manifest
         .get(field)
         .and_then(Value::as_object)
-        .map(|obj| {
+        .map_or_default(|obj| {
             obj.iter()
                 .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -55,7 +55,6 @@ impl ArgsExit {
 
     /// Print the output to its stream — help to stdout, a usage error to
     /// stderr — and return the process exit code ([`Self::exit_code`]).
-    #[must_use]
     fn report(&self, usage_exit: u8) -> std::process::ExitCode {
         match self {
             Self::Help(text) => println!("{text}"),

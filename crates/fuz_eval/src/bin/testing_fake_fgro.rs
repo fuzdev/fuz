@@ -28,9 +28,7 @@ fn main() -> ExitCode {
         sleep_forever();
     }
     let config = args.get(2).cloned().unwrap_or_default();
-    let cwd = std::env::current_dir()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_default();
+    let cwd = std::env::current_dir().map_or_default(|dir| dir.display().to_string());
 
     let mut stdin = std::io::stdin().lock();
     let mut first = String::new();
@@ -188,8 +186,7 @@ fn envelope(config: &str, driver_blake3: Option<&str>, cwd: &str) -> Value {
     let package_json_blake3 = blake3_of(&package_json).unwrap_or_default();
     let name = Path::new(config)
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let id = format!("project:{name}");
     json!({
         "eval_protocol": 2,

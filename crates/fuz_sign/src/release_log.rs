@@ -1902,8 +1902,7 @@ fn upstream_of(branch: &str) -> String {
 /// subcommand: the arguments after it can carry paths and revisions.
 fn subcommand<S: AsRef<OsStr>>(args: &[S]) -> String {
     args.first()
-        .map(|arg| arg.as_ref().to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|arg| arg.as_ref().to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

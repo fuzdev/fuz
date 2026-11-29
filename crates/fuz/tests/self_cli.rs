@@ -1437,8 +1437,7 @@ fn assert_nothing_installed(fuz_home: &Path) {
     );
     assert_eq!(count_artifact_dirs(fuz_home), 0, "no artifact dir");
     let leftovers: Vec<_> = std::fs::read_dir(fuz_home.join("artifacts"))
-        .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
-        .unwrap_or_default();
+        .map_or_default(|entries| entries.map(|entry| entry.unwrap().file_name()).collect());
     assert!(leftovers.is_empty(), "artifacts/ holds {leftovers:?}");
     assert!(!fuz_home.join("state").join("history.json").exists());
 }

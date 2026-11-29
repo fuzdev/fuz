@@ -1319,17 +1319,13 @@ mod tests {
     async fn send_allow(app: GatedRouter, req: Request<Body>) -> (StatusCode, Vec<String>, String) {
         let response = app.into_router_for_testing().oneshot(req).await.unwrap();
         let status = response.status();
-        let mut allow: Vec<String> = response
-            .headers()
-            .get(header::ALLOW)
-            .map(|v| {
-                v.to_str()
-                    .unwrap()
-                    .split(',')
-                    .map(|m| m.trim().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut allow: Vec<String> = response.headers().get(header::ALLOW).map_or_default(|v| {
+            v.to_str()
+                .unwrap()
+                .split(',')
+                .map(|m| m.trim().to_owned())
+                .collect()
+        });
         allow.sort();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, allow, String::from_utf8_lossy(&body).into_owned())

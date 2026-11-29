@@ -868,8 +868,7 @@ fn spawn_drain_stderr(mut stderr: ChildStderr) -> tokio::task::JoinHandle<Vec<u8
     tokio::spawn(async move {
         fuz_sys::capture::read_capped_draining(&mut stderr, STDERR_CAP)
             .await
-            .map(|capture| capture.bytes)
-            .unwrap_or_default()
+            .map_or_default(|capture| capture.bytes)
     })
 }
 

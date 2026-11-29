@@ -182,9 +182,8 @@ async fn get_with_headers(router: Router, uri: &str, headers: &[(HeaderName, Str
 
 /// GET `uri` through `router`, optionally with a `Cookie` header.
 async fn get(router: Router, uri: &str, cookie: Option<&str>) -> Response {
-    let headers: Vec<(HeaderName, String)> = cookie
-        .map(|c| vec![(header::COOKIE, c.to_owned())])
-        .unwrap_or_default();
+    let headers: Vec<(HeaderName, String)> =
+        cookie.map_or_default(|c| vec![(header::COOKIE, c.to_owned())]);
     get_with_headers(router, uri, &headers).await
 }
 

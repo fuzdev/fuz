@@ -203,8 +203,7 @@ pub async fn signup_handler(
     // Keyed by the address's rate-limit key (an IPv6 client's `/64`).
     let ip_key = client_ip
         .as_deref()
-        .map(fuz_http::rate_limit_ip_key)
-        .unwrap_or_default();
+        .map_or_default(fuz_http::rate_limit_ip_key);
     let mut ip_reservation = reserve_optional(
         options
             .signup_ip_rate_limiter

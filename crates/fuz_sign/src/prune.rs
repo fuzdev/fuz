@@ -186,7 +186,7 @@ pub async fn prune_stream(
         }
         releases.push(RemoteRelease {
             version,
-            target: manifest.target.clone(),
+            target: manifest.target,
             tarball_key,
             manifest_key: key,
         });

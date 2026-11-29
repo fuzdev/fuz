@@ -720,9 +720,8 @@ fn modify_path(shell: Option<Shell>, quiet: bool) -> PathSetup {
             // diagnostic (a non-UTF-8 rc, a file this user can't write, …),
             // so it is printed alongside the wrapper's message.
             if !quiet {
-                let cause = std::error::Error::source(&e)
-                    .map(|source| format!(": {source}"))
-                    .unwrap_or_default();
+                let cause =
+                    std::error::Error::source(&e).map_or_default(|source| format!(": {source}"));
                 eprintln!(
                     "note: couldn't update {} ({e}{cause})",
                     collapse_tilde(&rc_path)

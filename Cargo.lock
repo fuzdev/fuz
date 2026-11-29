@@ -1172,7 +1172,6 @@ dependencies = [
 name = "fuz_storage"
 version = "0.1.0"
 dependencies = [
- "fuz_home",
  "fuz_sys",
  "nix",
  "reqwest",

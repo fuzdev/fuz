@@ -286,8 +286,7 @@ async fn handle_health(
     let name: String = client
         .query_one("SELECT current_database()", &[])
         .await
-        .map(|row| row.get(0))
-        .unwrap_or_default();
+        .map_or_default(|row| row.get(0));
 
     Ok(Json(json!({
         "connected": true,

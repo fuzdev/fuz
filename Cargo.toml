@@ -6,8 +6,6 @@ members = ["crates/fuz", "crates/fuz_actions", "crates/fuz_archive", "crates/fuz
 version = "0.1.0"
 edition = "2024"
 license = "0BSD"
-repository = "https://github.com/fuzdev/fuz"
-homepage = "https://www.fuz.dev/"
 publish = false
 
 [workspace.dependencies]
@@ -21,11 +19,9 @@ fuz_cell_actions = { path = "crates/fuz_cell_actions" }
 fuz_client = { path = "crates/fuz_client" }
 fuz_crypto = { path = "crates/fuz_crypto" }
 fuz_daemon = { path = "crates/fuz_daemon" }
-fuz_eval = { path = "crates/fuz_eval" }
 fuz_fact = { path = "crates/fuz_fact" }
 fuz_fact_serving = { path = "crates/fuz_fact_serving" }
 fuz_db = { path = "crates/fuz_db" }
-fuz_db_admin = { path = "crates/fuz_db_admin" }
 fuz_home = { path = "crates/fuz_home" }
 fuz_http = { path = "crates/fuz_http" }
 fuz_realtime = { path = "crates/fuz_realtime" }
