@@ -98,7 +98,7 @@ async fn an_ok_envelope_is_the_value_with_sorted_keys_and_the_typed_graph() {
             blake3: blake3::hash(&std::fs::read(&package_json).unwrap())
                 .to_hex()
                 .to_string(),
-            fields: vec![DumpField::Keys],
+            fields: vec![DumpField::Keys, DumpField::Name],
         }]
     );
     assert_eq!(

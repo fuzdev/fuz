@@ -175,8 +175,8 @@ fn main() -> ExitCode {
 }
 
 /// An `ok` envelope for `config`, its graph's project `cwd`, which consulted
-/// the project's `package.json` for its keys, as fgro's walk for the project
-/// root does.
+/// the project's `package.json` for its keys and its name, as fgro's entry
+/// resolution does.
 fn envelope(config: &str, driver_blake3: Option<&str>, cwd: &str) -> Value {
     let blake3_of = |path: &str| {
         std::fs::read(path)
@@ -218,7 +218,7 @@ fn envelope(config: &str, driver_blake3: Option<&str>, cwd: &str) -> Value {
             "consulted": [{
                 "id": "project:package.json",
                 "blake3": package_json_blake3,
-                "fields": ["keys"]
+                "fields": ["keys", "name"]
             }],
             "absent": [],
             "local": {

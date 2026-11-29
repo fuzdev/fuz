@@ -107,7 +107,8 @@ async fn a_config_and_its_local_import_evaluate() {
     let ids: Vec<&str> = graph.modules.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["project:config.ts", "project:dep.ts"]);
     assert!(graph.modules.iter().all(|m| m.blake3.is_some()));
-    // the project's package.json, read for its keys on the walk for the root
+    // the project's package.json, read for its keys on the walk for the root and
+    // for its name at the entry
     assert_eq!(
         graph.consulted,
         [DumpConsulted {
@@ -115,7 +116,7 @@ async fn a_config_and_its_local_import_evaluate() {
             blake3: blake3::hash(br#"{"name":"p","private":true}"#)
                 .to_hex()
                 .to_string(),
-            fields: vec![DumpField::Keys],
+            fields: vec![DumpField::Keys, DumpField::Name],
         }]
     );
 }
@@ -135,7 +136,8 @@ async fn a_type_marker_between_the_config_and_its_project_is_walked_past() {
     let output = eval(&config).await.unwrap();
     assert_eq!(output.value_json, r#""deployed""#);
     assert_eq!(output.graph.local.project, scratch.path().to_str().unwrap());
-    // both read for their keys: the marker, walked past, and the root
+    // both read for their keys: the marker, walked past, and the root, whose
+    // name the entry reads too
     let consulted: Vec<(&str, &[DumpField])> = output
         .graph
         .consulted
@@ -146,7 +148,10 @@ async fn a_type_marker_between_the_config_and_its_project_is_walked_past() {
         consulted,
         [
             ("project:deploy/package.json", &[DumpField::Keys][..]),
-            ("project:package.json", &[DumpField::Keys][..]),
+            (
+                "project:package.json",
+                &[DumpField::Keys, DumpField::Name][..]
+            ),
         ]
     );
 }
