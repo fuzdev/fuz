@@ -47,14 +47,14 @@ against a `postgres:18` service (§ Cross-backend suite). A red run means fuz
 or fuz_app `main` drifted from the other; a change spanning both repos lands
 in fuz_app first.
 
-`fuz_eval`'s `#[ignore]` real-fgro suites run in no CI job: they need an
-`fgro` snapshot build, which CI has no way to get yet. Locally:
-`FUZ_EVAL_TEST_FGRO=/abs/path/to/fgro cargo test -p fuz_eval --test real_fgro -- --ignored`
+`fuz_eval`'s `#[ignore]` real-gro suites run in no CI job: they need a
+`gro` snapshot build, which CI has no way to get yet. Locally:
+`FUZ_EVAL_TEST_GRO=/abs/path/to/gro cargo test -p fuz_eval --test real_gro -- --ignored`
 (with `--ignored` and no variable they fail). Its `uid_drop` suite, also
 `#[ignore]`, checks the drop from root and runs as root, from a binary built as
 yourself (the commands are in `crates/fuz_eval/tests/uid_drop.rs`); run
 unprivileged, it fails. Its other suites run in `check` against
-`testing_fake_fgro`.
+`testing_fake_gro`.
 
 A suite that needs an external program or an SSH host doesn't pass by
 skipping. A test that runs a program checks nothing without it, so its

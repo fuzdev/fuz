@@ -303,7 +303,7 @@ not here.
 `fuz_daemon`) · `xtask` (dev + publisher automation, the bootstrap signer) ·
 `fuzi` (the npm installer over `fuzi_core`) · `testing_spine_stub` (test-only
 spine server for fuz_app's cross-backend suites; never shipped) ·
-`testing_fake_fgro` (`fuz_eval`'s stand-in for `fgro eval` in its suites; never
+`testing_fake_gro` (`fuz_eval`'s stand-in for `gro eval` in its suites; never
 shipped).
 
 **Foundation and distribution**
@@ -331,7 +331,7 @@ shipped).
 
 **Libraries for other workspaces**
 
-- `fuz_eval` — one-shot config eval through a pinned `fgro eval`; sole consumer
+- `fuz_eval` — one-shot config eval through a pinned `gro eval`; sole consumer
   zap.
 - `fuz_pty` — Linux-only PTY library; sole consumer `zzz_server`.
 

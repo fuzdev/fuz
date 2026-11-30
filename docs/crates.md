@@ -75,10 +75,10 @@ fuz_app's cross-backend suites (./testing.md § Cross-backend suite); like its
 TS twin it schedules no auth cleanup (`AuthCleanupSchedule::Off`) and starts
 with its limiters off.
 
-### `testing_fake_fgro`
+### `testing_fake_gro`
 
 **Test-only, never shipped**; a binary target of `fuz_eval`. Its stand-in for
-`fgro eval` in the integration suites (§ `fuz_eval`).
+`gro eval` in the integration suites (§ `fuz_eval`).
 
 ## Foundation
 
@@ -347,22 +347,22 @@ runtime consumer; outside, one app server's isolated-fuzd test takes
 
 ### `fuz_eval`
 
-**One-shot** config eval through `fgro eval`, Gro's runtime, which owns the
+**One-shot** config eval through `gro eval`, Gro's runtime, which owns the
 walls (its kernel box, determinism, timeout). `eval_module`:
 
 - settles the config's trust root and the run-as user — never root: under
   euid 0 it drops to the project's owner (with `SUDO_GID` when that owner ran
   `sudo`) and refuses a root-owned project; a project that is or holds the
   run-as user's home is refused either way;
-- verifies `fgro` against a blake3 pin (`fgro_verify`, optional stat-keyed hash
+- verifies `gro` against a blake3 pin (`gro_verify`, optional stat-keyed hash
   cache) and execs it through the held descriptor in the trust root, with only
   `TZ=UTC` in its environment and its own process group;
-- returns the value and module graph (`GraphDump`) from fgro's envelope, read
-  fail-closed (`ProtocolViolation`), or fgro's failure kind (`EvalErrorKind`).
+- returns the value and module graph (`GraphDump`) from gro's envelope, read
+  fail-closed (`ProtocolViolation`), or gro's failure kind (`EvalErrorKind`).
 
-Rules and residuals are its rustdoc. `testing_fake_fgro` stands in for fgro in
-the integration suites; the real-fgro suites are `#[ignore]` and take
-`FUZ_EVAL_TEST_FGRO`, and `uid_drop` is `#[ignore]` and runs as root
+Rules and residuals are its rustdoc. `testing_fake_gro` stands in for gro in
+the integration suites; the real-gro suites are `#[ignore]` and take
+`FUZ_EVAL_TEST_GRO`, and `uid_drop` is `#[ignore]` and runs as root
 (./testing.md). Sole consumer: Zap.
 
 ### `fuz_pty`

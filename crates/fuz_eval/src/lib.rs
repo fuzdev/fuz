@@ -1,7 +1,7 @@
-//! One-shot config evaluation through a pinned `fgro eval`.
+//! One-shot config evaluation through a pinned `gro eval`.
 //!
 //! [`eval_module`] evaluates a TypeScript or JS config module to JSON data by
-//! running `fgro eval` — Gro's runtime, a separate binary — once, and returns
+//! running `gro eval` — Gro's runtime, a separate program — once, and returns
 //! the value with the module graph the run loaded. The shared primitive for
 //! evaluating a config in a Rust parent; zap's `zap.ts` convergence configs
 //! are its consumer.
@@ -9,32 +9,32 @@
 //! **One-shot, not warm.** Each call is a fresh process: crash-isolated, and it
 //! sees current files with no import cache to go stale.
 //!
-//! **The walls are fgro's.** What evaluated code can reach is decided inside
-//! `fgro eval`, not here: a kernel box (Landlock and seccomp) that admits reads
+//! **The walls are gro's.** What evaluated code can reach is decided inside
+//! `gro eval`, not here: a kernel box (Landlock and seccomp) that admits reads
 //! under the project root and the packages linked into it and nothing else — no
 //! write, no network, no exec, no `/proc` — installed before any of the
 //! module's code runs; no environment variable read for its own settings; every
 //! `import()` refused; the clock, randomness, and timers refused
 //! (`determinism: deny`); a capped heap and process memory; and its own
-//! timeout. fgro's eval documentation is the reference for those rules. This
-//! crate is a thin client: it chooses which binary runs, where, with what, and
+//! timeout. gro's eval documentation is the reference for those rules. This
+//! crate is a thin client: it chooses which gro runs, where, with what, and
 //! how far its output is believed.
 //!
 //! **The sequence.** [`eval_module`]:
 //!
 //! 1. Canonicalizes the config path ([`EvalError::ConfigNotFound`]) and refuses
-//!    one that isn't UTF-8 ([`EvalError::ConfigPathNotUtf8`]), which fgro
+//!    one that isn't UTF-8 ([`EvalError::ConfigPathNotUtf8`]), which gro
 //!    refuses as an argument.
 //! 2. Reads the effective uid and `SUDO_UID` and `SUDO_GID`, once: the next
 //!    two steps both take this one reading.
 //! 3. Settles the trust root (§ The trust root), or refuses
 //!    ([`EvalError::TrustRoot`]).
-//! 4. Settles who `fgro` runs as (§ Who it runs as), or refuses
+//! 4. Settles who `gro` runs as (§ Who it runs as), or refuses
 //!    ([`EvalError::RunAs`]).
-//! 5. Verifies the `fgro` pin (§ The `fgro` pin) and holds the binary open.
+//! 5. Verifies the `gro` pin (§ The `gro` pin) and holds it open.
 //! 6. `fstat`s the held descriptor again right before the spawn, and refuses
 //!    when its stat key moved since the pin
-//!    ([`FgroProblem::ChangedSincePin`]).
+//!    ([`GroProblem::ChangedSincePin`]).
 //! 7. Spawns it (§ The spawn), writes the driver to its stdin, and reads its
 //!    stdout as one envelope (§ The envelope).
 //!
@@ -51,15 +51,15 @@
 //! directory. The root is the first directory in that walk, outside every
 //! `node_modules` segment, whose `package.json` holds more than a type marker
 //! (keys all within `"type"` and `"sideEffects"`, such as a
-//! `{"type": "module"}` in a subdirectory). fgro finds its project root by the
+//! `{"type": "module"}` in a subdirectory). gro finds its project root by the
 //! same `package.json` rule, but its walk stops only at a world-writable
 //! directory, not at another user's. So a walk that finds no such
 //! `package.json` refuses the eval before the pin or the spawn: one that
 //! stopped below a directory refuses naming it and why
-//! ([`TrustRootProblem::WalkStopped`]) — fgro would look past another user's,
+//! ([`TrustRootProblem::WalkStopped`]) — gro would look past another user's,
 //! and could take a project, and run its packages' code, from a directory this
 //! process doesn't trust — and one that reached the filesystem root refuses as
-//! having no project ([`TrustRootProblem::NoProject`]), which fgro refuses too.
+//! having no project ([`TrustRootProblem::NoProject`]), which gro refuses too.
 //! The envelope's project must then be this root (§ The envelope), which
 //! catches a disk that changed between the two walks. Every `package.json` the
 //! walk passes is read, and one it can't read or that isn't valid — not a JSON
@@ -67,13 +67,13 @@
 //! ([`TrustRootProblem::InvalidPackageJson`]). So does one that is a FIFO,
 //! socket or device, found by a stat before any open, and a link to nothing or
 //! a path through a non-directory, which gro's resolver treats as no
-//! `package.json` at all: here they fail closed. The walk is read before fgro
-//! runs, and fgro reads the disk again; the envelope's project check catches a
+//! `package.json` at all: here they fail closed. The walk is read before gro
+//! runs, and gro reads the disk again; the envelope's project check catches a
 //! root that moved in between. The ownership bound does not inspect ACLs, and
 //! `SUDO_UID` is read from the environment as given, which for a root process
 //! is root's to set.
 //!
-//! **Who it runs as.** `fgro` never runs as root, and a root eval drops only to
+//! **Who it runs as.** `gro` never runs as root, and a root eval drops only to
 //! the user who owns the trust root:
 //!
 //! - **Not root** (effective uid other than `0`): the caller's own uid, with no
@@ -87,7 +87,7 @@
 //!   primary group from the passwd database. Refused when root owns it
 //!   ([`RunAsProblem::RootOwnedProject`]).
 //!
-//! Why only the owner: `fgro` is dumpable (its box refuses `PR_SET_DUMPABLE`),
+//! Why only the owner: `gro` is dumpable (its box refuses `PR_SET_DUMPABLE`),
 //! so any process of the uid it runs as can attach to it — `ptrace`, or its
 //! descriptors through `/proc/<pid>/fd` — and act with what it holds. So it
 //! runs only as a user who could already edit the config. A `sudo` invocation
@@ -106,13 +106,13 @@
 //! The user it runs as, dropped to or not, is looked up in the passwd database
 //! (`getpwuid_r`), and the trust root must be neither that user's home
 //! directory nor a directory holding it, compared canonically
-//! ([`RunAsProblem::HomeProject`]): `fgro`'s box admits the whole project, and a
+//! ([`RunAsProblem::HomeProject`]): `gro`'s box admits the whole project, and a
 //! home as the project is everything the user keeps. A user with no entry, or a
 //! lookup that fails, refuses, since neither the home nor the group is known
 //! ([`RunAsProblem::NoPasswdEntry`], [`RunAsProblem::PasswdUnreadable`]). The
 //! lookup is the C library's: a glibc build follows `nsswitch.conf`, while a
 //! static musl build reads `/etc/passwd` and nscd only, so a user from LDAP,
-//! sssd, or systemd-homed can have no entry there. `fgro` reads no environment
+//! sssd, or systemd-homed can have no entry there. `gro` reads no environment
 //! and no passwd database, so it can't make this check itself.
 //!
 //! A drop sets both the uid and the gid on the spawn, with no supplementary
@@ -129,26 +129,26 @@
 //! front, naming it ([`RunAsProblem::NotSearchable`]), rather than failing the
 //! spawn. The exec goes through `/proc/self/fd/<n>`, which needs no search of
 //! the binary's directories, but the dropped user needs execute permission on
-//! the `fgro` file itself; a spawn that fails names the uid and gid it ran as
-//! ([`EvalError::FgroSpawn`]). The kernel lets a process follow its own
+//! the `gro` file itself; a spawn that fails names the uid and gid it ran as
+//! ([`EvalError::GroSpawn`]). The kernel lets a process follow its own
 //! descriptors' links whatever its credentials, so the exec through the held
 //! descriptor still works after the drop. The drop's own files are the user's
 //! to read: a config, or a package in the project, that user can't read fails
-//! the eval as `fgro` reports it.
+//! the eval as `gro` reports it.
 //!
-//! **The spawn.** The pinned binary is exec'd through its held descriptor
-//! (`/proc/self/fd/<n>`), with `argv[0]` `fgro` and the arguments
+//! **The spawn.** The pinned file is exec'd through its held descriptor
+//! (`/proc/self/fd/<n>`), with `argv[0]` `gro` and the arguments
 //! `eval <canonical config> --driver - --graph --timeout <ms>`:
 //!
 //! - **Working directory**: the trust root.
 //! - **User**: as settled (§ Who it runs as); under root, the dropped uid and
 //!   gid with no supplementary groups.
-//! - **Environment**: cleared, then `TZ=UTC` alone, which fgro requires. fgro
+//! - **Environment**: cleared, then `TZ=UTC` alone, which gro requires. gro
 //!   reads no variable for its own settings, and evaluated code can't read the
 //!   environment, so nothing of the caller's is passed.
 //! - **Descriptors**: stdin, stdout, and stderr, each a pipe. Everything else
 //!   this process holds is close-on-exec (std and tokio open that way, and the
-//!   pinned binary's descriptor closes as the exec completes), and fgro closes
+//!   pinned file's descriptor closes as the exec completes), and gro closes
 //!   any inherited descriptor above stderr before it opens anything.
 //! - **Process group**: its own, so a kill reaches anything it started, and a
 //!   terminal's Ctrl-C, which signals the foreground group, doesn't reach it:
@@ -158,10 +158,10 @@
 //! closed, while stdout and stderr are read; all three run concurrently, so a
 //! child that doesn't read its stdin, or fills stderr, can't stall the others.
 //! Both captures are byte-capped: stdout at [`MAX_STDOUT_SIZE`], just above
-//! fgro's own envelope cap so an envelope fgro writes always fits, and stderr
+//! gro's own envelope cap so an envelope gro writes always fits, and stderr
 //! at `fuz_sys::limits::MAX_CAPTURE_STDERR_SIZE`. Past the stdout cap the group
 //! is killed and the eval fails with [`EvalError::OutputTooLarge`]; stderr past
-//! its cap is drained and dropped. fgro's own `--timeout` is
+//! its cap is drained and dropped. gro's own `--timeout` is
 //! [`EvalRequest::timeout`], which ends a run as an `eval` failure of kind
 //! [`EvalErrorKind::Timeout`]; this crate's wall clock runs [`TIMEOUT_GRACE`]
 //! longer, as a backstop for a process that doesn't stop
@@ -170,28 +170,28 @@
 //! before the child is reaped (so its id can't have been reused by then), and
 //! the reap waits at most a few seconds.
 //!
-//! **The envelope.** fgro writes one JSON object on stdout; the reader fails
+//! **The envelope.** gro writes one JSON object on stdout; the reader fails
 //! closed on anything it doesn't know, and each refusal is an
 //! [`EvalError::Protocol`] naming the [`ProtocolViolation`], with stderr:
 //!
 //! - stdout is exactly one JSON object on one line, then at most a newline;
-//! - `eval_protocol` is `2`, and a graph's `graph_version` is `2`;
+//! - `eval_protocol` is `3`, and a graph's `graph_version` is `2`;
 //! - every object is the shape this reader mirrors, with no unknown field;
 //! - the exit code agrees with `ok`: `0` with `ok: true`, `1` or `2` with
 //!   `ok: false`. Any other exit, or death by a signal, is a crash
-//!   ([`EvalError::FgroCrashed`]), whatever stdout holds;
-//! - every field fgro always writes is present (`null` where it may be), and
+//!   ([`EvalError::GroCrashed`]), whatever stdout holds;
+//! - every field gro always writes is present (`null` where it may be), and
 //!   the failure's optional fields are absent rather than `null`;
 //! - `entry.id` is the canonical config path, `entry.export` is null, and
 //!   `entry.driver_blake3` is the blake3 of the driver sent — except in a
-//!   failure fgro hit before reading the driver, which names the `default`
+//!   failure gro hit before reading the driver, which names the `default`
 //!   export and no driver hash, and is taken as the failure it reports;
 //! - `graph` is present, and under `ok: true` not null, with every module's
 //!   `blake3` and `format` set;
 //! - `graph.local.project` is the trust root.
 //!
 //! Stdout that isn't UTF-8 is [`EvalError::NotUtf8`]. An `ok: false` envelope
-//! is an [`EvalError::Eval`] carrying fgro's [`EvalErrorKind`], its message,
+//! is an [`EvalError::Eval`] carrying gro's [`EvalErrorKind`], its message,
 //! and where it gave them the location, the import, and a hint. An `ok: true`
 //! one is an [`EvalOutput`]: the value, parsed and written again with its
 //! object keys sorted, so its text depends only on the value, and the typed
@@ -199,18 +199,18 @@
 //!
 //! **What it leaves.** `SUDO_UID` and `SUDO_GID` are believed as given, which
 //! for a root process is root's to set; the walk, the drop, and the home check
-//! read the disk and the passwd database before `fgro` runs, and are not
+//! read the disk and the passwd database before `gro` runs, and are not
 //! re-read after. The pin is verified, then re-checked by its stat key right
 //! before the spawn, not at the exec: a write in between, or within one
 //! timestamp tick of the pin, is not seen (`pin` module docs). The trust root's
-//! walk and fgro's own read of the disk are separate reads.
+//! walk and gro's own read of the disk are separate reads.
 //!
-//! **The `fgro` pin.** [`fgro_verify`] opens an `fgro` binary without following
+//! **The `gro` pin.** [`gro_verify`] opens a gro without following
 //! a symlinked final component, requires a regular ELF file with no set-ID bit
 //! (file capabilities are not checked), checks its blake3
-//! against an expected pin, and returns it held open as a [`PinnedFgro`], whose
-//! [`exec_path`](PinnedFgro::exec_path) (`/proc/self/fd/<n>`) execs the bytes
-//! that were verified. [`fgro_blake3`] computes the pin to record. Both take an
+//! against an expected pin, and returns it held open as a [`PinnedGro`], whose
+//! [`exec_path`](PinnedGro::exec_path) (`/proc/self/fd/<n>`) execs the bytes
+//! that were verified. [`gro_blake3`] computes the pin to record. Both take an
 //! optional cache directory that keys a binary's hash by its `fstat` (device,
 //! inode, size, mtime, ctime) so an unchanged binary is not re-hashed, caching
 //! only a binary whose times are settled well in the past; the directory must be
@@ -228,7 +228,7 @@ pub use envelope::{
     EvalErrorKind, EvalFailure, GraphDump, ProtocolViolation,
 };
 pub use pin::{
-    FgroProblem, PinCacheDirProblem, PinnedFgro, establish_cache_dir, fgro_blake3, fgro_verify,
+    GroProblem, PinCacheDirProblem, PinnedGro, establish_cache_dir, gro_blake3, gro_verify,
 };
 pub use run_as::{DropBasis, DroppedTo, RunAsProblem};
 
@@ -247,39 +247,39 @@ use crate::envelope::{Expected, Outcome, read_envelope};
 use crate::run_as::{Caller, RunAs};
 use crate::trust_root::TrustRootBasis;
 
-/// How much longer than [`EvalRequest::timeout`] the parent waits for `fgro` to
+/// How much longer than [`EvalRequest::timeout`] the parent waits for `gro` to
 /// exit before it kills the process group itself.
 ///
-/// fgro stops a run at its timeout, but a module load or a builtin call in
+/// gro stops a run at its timeout, but a module load or a builtin call in
 /// progress finishes first, so its stop can come seconds late; past this, the
 /// process is taken as stuck.
 pub const TIMEOUT_GRACE: Duration = Duration::from_secs(5);
 
-/// fgro's cap on its envelope, in bytes, without the trailing newline: fgro
+/// gro's cap on its envelope, in bytes, without the trailing newline: gro
 /// replaces an envelope that would pass it with a small failure.
-const FGRO_MAX_ENVELOPE_SIZE: u64 = 64 * 1024 * 1024;
+const GRO_MAX_ENVELOPE_SIZE: u64 = 64 * 1024 * 1024;
 
-/// The most stdout [`eval_module`] reads from `fgro`.
+/// The most stdout [`eval_module`] reads from `gro`.
 ///
-/// fgro's envelope cap plus room for its newline and nothing like another
-/// envelope, so every envelope fgro can write fits, and anything past it is a
+/// gro's envelope cap plus room for its newline and nothing like another
+/// envelope, so every envelope gro can write fits, and anything past it is a
 /// process that isn't keeping to the protocol ([`EvalError::OutputTooLarge`]).
-pub const MAX_STDOUT_SIZE: u64 = FGRO_MAX_ENVELOPE_SIZE + 1024 * 1024;
+pub const MAX_STDOUT_SIZE: u64 = GRO_MAX_ENVELOPE_SIZE + 1024 * 1024;
 
 /// How long [`eval_module`] waits for a killed child to exit. `SIGKILL` ends a
 /// child in well under this; the bound keeps one the kernel cannot end yet from
 /// holding the caller past its timeout.
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Which `fgro` binary evaluates, and the blake3 it must hash to.
+/// Which gro evaluates, and the blake3 it must hash to.
 #[derive(Debug, Clone, Copy)]
-pub struct FgroPin<'a> {
-    /// The binary itself: not a symlink to it, not a wrapper script.
+pub struct GroPin<'a> {
+    /// The path of gro itself: not a symlink to it, not a wrapper script.
     pub path: &'a Path,
-    /// Its expected blake3, 64 lowercase hex characters ([`fgro_blake3`]).
+    /// Its expected blake3, 64 lowercase hex characters ([`gro_blake3`]).
     pub expected_blake3: &'a str,
     /// The stat-keyed hash cache ([`establish_cache_dir`]); `None` hashes the
-    /// binary on every eval.
+    /// file on every eval.
     pub cache_dir: Option<&'a Path>,
 }
 
@@ -287,17 +287,17 @@ pub struct FgroPin<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct EvalRequest<'a> {
     /// The config module to evaluate. Canonicalized before anything else, and
-    /// passed to `fgro` in that form; it must be UTF-8.
+    /// passed to `gro` in that form; it must be UTF-8.
     pub config_path: &'a Path,
-    /// The driver, an import-free ES module written to `fgro`'s stdin: its
+    /// The driver, an import-free ES module written to `gro`'s stdin: its
     /// `default` export is called with the config's namespace, and what it
-    /// returns is the value (fgro's eval documentation has the contract).
+    /// returns is the value (gro's eval documentation has the contract).
     pub driver_js: &'a str,
-    /// The eval's time bound, passed to `fgro` as `--timeout` in milliseconds
+    /// The eval's time bound, passed to `gro` as `--timeout` in milliseconds
     /// (at least `1`). The parent's own clock runs [`TIMEOUT_GRACE`] longer.
     pub timeout: Duration,
-    /// The `fgro` binary and its pin.
-    pub fgro: FgroPin<'a>,
+    /// The gro to run and its pin.
+    pub gro: GroPin<'a>,
 }
 
 /// The result of a successful [`eval_module`].
@@ -314,7 +314,7 @@ pub struct EvalOutput {
 }
 
 /// Why the config's trust root could not be settled, so the eval was refused
-/// before `fgro` ran (crate docs § The trust root).
+/// before `gro` ran (crate docs § The trust root).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustRootProblem {
     /// Every user can write the config's own directory (its `o+w` bit), so what
@@ -331,11 +331,11 @@ pub enum TrustRootProblem {
     /// not skipped.
     InvalidPackageJson,
     /// The walk stopped below a directory, for this reason, before it found a
-    /// `package.json` that sets the config's project. fgro's own walk would go
+    /// `package.json` that sets the config's project. gro's own walk would go
     /// on past it, into a directory this process doesn't trust.
     WalkStopped(WalkStop),
     /// The walk reached the filesystem root with no `package.json` that sets the
-    /// config's project; fgro evaluates only a project's own module.
+    /// config's project; gro evaluates only a project's own module.
     NoProject,
 }
 
@@ -353,7 +353,7 @@ pub enum WalkStop {
 ///
 /// Thin (variants only) — a binary consumer wraps these and adds the
 /// `.hint()`/`.exit_code()` helpers (see the fuz-stack Rust error conventions).
-/// Display interpolates the detail, text `fgro` wrote escaped, so a consumer
+/// Display interpolates the detail, text `gro` wrote escaped, so a consumer
 /// that surfaces these directly (`error.to_string()`) loses nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum EvalError {
@@ -367,16 +367,16 @@ pub enum EvalError {
         source: std::io::Error,
     },
 
-    /// The canonical config path isn't UTF-8, which `fgro` refuses as an
+    /// The canonical config path isn't UTF-8, which `gro` refuses as an
     /// argument. Refused before the spawn.
-    #[error("the config path {path} is not UTF-8, which fgro can't take as an argument")]
+    #[error("the config path {path} is not UTF-8, which gro can't take as an argument")]
     ConfigPathNotUtf8 {
         /// The canonical path, lossily decoded.
         path: String,
     },
 
     /// The config's trust root could not be settled (crate docs § The trust
-    /// root), so the eval was refused before `fgro` ran.
+    /// root), so the eval was refused before `gro` ran.
     #[error("{}", trust_root_message(path, *problem, offending, reason))]
     TrustRoot {
         /// The config's absolute path.
@@ -390,7 +390,7 @@ pub enum EvalError {
         reason: String,
     },
 
-    /// Who `fgro` would run as refuses the eval (crate docs § Who it runs as):
+    /// Who `gro` would run as refuses the eval (crate docs § Who it runs as):
     /// root with no user to drop to, an unusable `SUDO_GID`, a drop that keeps
     /// root's group, a project that is the target user's home, or one the
     /// dropped user can't reach. Refused before the pin and the spawn.
@@ -404,32 +404,32 @@ pub enum EvalError {
         problem: RunAsProblem,
     },
 
-    /// `fgro` evaluated and reported a failure (`ok: false`): a throwing config,
+    /// `gro` evaluated and reported a failure (`ok: false`): a throwing config,
     /// an import that didn't resolve, a value that isn't data, a read outside
     /// the box, its own timeout. [`EvalFailure::kind`] is the contract to branch
-    /// on; the message is fgro's report, for a person.
+    /// on; the message is gro's report, for a person.
     #[error("{}", eval_failure_message(path, failure, stderr))]
     Eval {
         /// The evaluated config's absolute path.
         path: String,
-        /// What fgro reported.
+        /// What gro reported.
         failure: Box<EvalFailure>,
-        /// fgro's captured stderr: the config's console output, and fgro's own
+        /// gro's captured stderr: the config's console output, and gro's own
         /// diagnostics.
         stderr: String,
     },
 
-    /// `fgro` didn't exit within [`EvalRequest::timeout`] plus
-    /// [`TIMEOUT_GRACE`], so its process group was killed. A run fgro stopped at
+    /// `gro` didn't exit within [`EvalRequest::timeout`] plus
+    /// [`TIMEOUT_GRACE`], so its process group was killed. A run gro stopped at
     /// its own timeout is an [`EvalError::Eval`] of kind
     /// [`EvalErrorKind::Timeout`] instead.
-    #[error("config evaluation timed out for {path}: fgro did not exit, so it was killed")]
+    #[error("config evaluation timed out for {path}: gro did not exit, so it was killed")]
     Timeout {
         /// The evaluated config's absolute path.
         path: String,
     },
 
-    /// `fgro` wrote more stdout than [`MAX_STDOUT_SIZE`],
+    /// `gro` wrote more stdout than [`MAX_STDOUT_SIZE`],
     /// so its process group was killed at the cap.
     #[error("config evaluation output exceeded {limit} bytes for {path}")]
     OutputTooLarge {
@@ -439,7 +439,7 @@ pub enum EvalError {
         limit: u64,
     },
 
-    /// `fgro`'s stdout and exit code aren't an envelope this reader accepts
+    /// `gro`'s stdout and exit code aren't an envelope this reader accepts
     /// (crate docs § The envelope). Nothing it wrote is used.
     #[error("{}", protocol_message(path, violation, stderr))]
     Protocol {
@@ -447,64 +447,64 @@ pub enum EvalError {
         path: String,
         /// What failed.
         violation: Box<ProtocolViolation>,
-        /// fgro's captured stderr.
+        /// gro's captured stderr.
         stderr: String,
     },
 
-    /// `fgro` exited with a code other than `0`, `1`, or `2`, or was ended by a
+    /// `gro` exited with a code other than `0`, `1`, or `2`, or was ended by a
     /// signal: a crash, whatever its stdout holds.
     #[error("{}", crashed_message(path, status, stderr))]
-    FgroCrashed {
+    GroCrashed {
         /// The evaluated config's absolute path.
         path: String,
         /// How it ended, as the platform describes it (`exit status: 101`,
         /// `signal: 6 (SIGABRT)`).
         status: String,
-        /// fgro's captured stderr.
+        /// gro's captured stderr.
         stderr: String,
     },
 
     /// An IO error reading the trust root's walk, or communicating with the
-    /// `fgro` process.
+    /// `gro` process.
     #[error("config evaluation IO error: {0}")]
     Io(#[source] std::io::Error),
 
-    /// `fgro` wrote stdout that isn't UTF-8 (an envelope is UTF-8 JSON).
-    #[error("fgro wrote non-UTF-8 output for {path}")]
+    /// `gro` wrote stdout that isn't UTF-8 (an envelope is UTF-8 JSON).
+    #[error("gro wrote non-UTF-8 output for {path}")]
     NotUtf8 {
         /// The evaluated config's absolute path.
         path: String,
     },
 
-    /// The `fgro` binary can't be pinned or run: it is missing, a symlink, not a
+    /// `gro` can't be pinned or run: it is missing, a symlink, not a
     /// regular file, a script or other non-ELF file, set-user-ID or
     /// set-group-ID, or it was written while
     /// being hashed or between the pin and the spawn; or it can't be exec'd
     /// through `/proc/self/fd` because `/proc` doesn't reach it (`pin` module
     /// docs).
-    #[error("{}", fgro_unusable_message(path, *problem))]
-    FgroUnusable {
-        /// The binary's path as given.
+    #[error("{}", gro_unusable_message(path, *problem))]
+    GroUnusable {
+        /// The path as given.
         path: String,
         /// What is wrong with it.
-        problem: FgroProblem,
+        problem: GroProblem,
     },
 
-    /// Opening, stating, or reading the `fgro` binary failed for a reason
-    /// [`EvalError::FgroUnusable`] doesn't name.
-    #[error("could not read the fgro binary {path}: {source}")]
-    FgroIo {
-        /// The binary's path as given.
+    /// Opening, stating, or reading gro failed for a reason
+    /// [`EvalError::GroUnusable`] doesn't name.
+    #[error("could not read gro at {path}: {source}")]
+    GroIo {
+        /// The path as given.
         path: String,
         /// The underlying filesystem error.
         #[source]
         source: std::io::Error,
     },
 
-    /// The expected `fgro` pin isn't a blake3 as [`fgro_blake3`] writes one: 64
+    /// The expected `gro` pin isn't a blake3 as [`gro_blake3`] writes one: 64
     /// lowercase hex characters. Refused before the binary is opened.
     #[error(
-        "the expected fgro pin {} is not a blake3 (64 lowercase hex characters)",
+        "the expected gro pin {} is not a blake3 (64 lowercase hex characters)",
         fuz_sys::text::quoted(&fuz_sys::text::truncate(pin, 80))
     )]
     InvalidPin {
@@ -512,12 +512,10 @@ pub enum EvalError {
         pin: String,
     },
 
-    /// The `fgro` binary's blake3 is not its expected pin.
-    #[error(
-        "the fgro binary {path} does not match its pin: expected blake3 {expected}, found {actual}"
-    )]
+    /// `gro`'s blake3 is not its expected pin.
+    #[error("gro at {path} does not match its pin: expected blake3 {expected}, found {actual}")]
     PinMismatch {
-        /// The binary's path as given.
+        /// The path as given.
         path: String,
         /// The pin the caller expected.
         expected: String,
@@ -537,11 +535,11 @@ pub enum EvalError {
         source: Option<std::io::Error>,
     },
 
-    /// Spawning a pinned `fgro` through its held descriptor failed
-    /// ([`PinnedFgro::spawn_error`]).
-    #[error("{}", fgro_spawn_message(path, *dropped_to, source))]
-    FgroSpawn {
-        /// The binary's path as given.
+    /// Spawning a pinned `gro` through its held descriptor failed
+    /// ([`PinnedGro::spawn_error`]).
+    #[error("{}", gro_spawn_message(path, *dropped_to, source))]
+    GroSpawn {
+        /// The path as given.
         path: String,
         /// The user and group the spawn dropped to from root, if it did.
         dropped_to: Option<DroppedTo>,
@@ -551,41 +549,41 @@ pub enum EvalError {
     },
 }
 
-/// The hint every refusal of a non-binary `fgro` path carries.
-const FGRO_BINARY_HINT: &str = "the path must be the fgro binary itself, not a wrapper script \
+/// The hint every refusal of a path that isn't gro itself carries.
+const GRO_PATH_HINT: &str = "the path must be gro itself, not a wrapper script \
                                 or a link to it";
 
-/// The message of [`EvalError::FgroUnusable`].
-fn fgro_unusable_message(path: &str, problem: FgroProblem) -> String {
+/// The message of [`EvalError::GroUnusable`].
+fn gro_unusable_message(path: &str, problem: GroProblem) -> String {
     match problem {
-        FgroProblem::NotFound => format!("the fgro binary {path} does not exist"),
-        FgroProblem::Symlink => {
-            format!("the fgro binary {path} is a symlink; {FGRO_BINARY_HINT}")
+        GroProblem::NotFound => format!("gro at {path} does not exist"),
+        GroProblem::Symlink => {
+            format!("gro at {path} is a symlink; {GRO_PATH_HINT}")
         }
-        FgroProblem::NotRegularFile => {
-            format!("the fgro binary {path} is not a regular file; {FGRO_BINARY_HINT}")
+        GroProblem::NotRegularFile => {
+            format!("gro at {path} is not a regular file; {GRO_PATH_HINT}")
         }
-        FgroProblem::Script => format!(
-            "the fgro binary {path} is a script, which can't run through the descriptor its pin \
-             was verified on; {FGRO_BINARY_HINT}"
+        GroProblem::Script => format!(
+            "gro at {path} is a script, which can't run through the descriptor its pin \
+             was verified on; {GRO_PATH_HINT}"
         ),
-        FgroProblem::NotElf => {
-            format!("the fgro binary {path} is not an ELF binary; {FGRO_BINARY_HINT}")
+        GroProblem::NotElf => {
+            format!("gro at {path} is not an ELF binary; {GRO_PATH_HINT}")
         }
-        FgroProblem::SetId => format!(
-            "the fgro binary {path} is set-user-ID or set-group-ID, so it would not run with the \
+        GroProblem::SetId => format!(
+            "gro at {path} is set-user-ID or set-group-ID, so it would not run with the \
              ids it is spawned with; clear the bits (chmod u-s,g-s)"
         ),
-        FgroProblem::ProcUnavailable => format!(
-            "the fgro binary {path} can't be run: it is exec'd through /proc/self/fd, which \
+        GroProblem::ProcUnavailable => format!(
+            "gro at {path} can't be run: it is exec'd through /proc/self/fd, which \
              does not reach it here; mount /proc"
         ),
-        FgroProblem::ChangedWhileHashing => format!(
-            "the fgro binary {path} changed while it was being hashed, so its pin can't be \
+        GroProblem::ChangedWhileHashing => format!(
+            "gro at {path} changed while it was being hashed, so its pin can't be \
              checked; retry once nothing is writing it"
         ),
-        FgroProblem::ChangedSincePin => format!(
-            "the fgro binary {path} changed after its pin was checked, so it was not run; \
+        GroProblem::ChangedSincePin => format!(
+            "gro at {path} changed after its pin was checked, so it was not run; \
              retry once nothing is writing it"
         ),
     }
@@ -610,28 +608,24 @@ fn pin_cache_dir_message(
         }
     };
     let detail = source.map_or_default(|source| format!(" ({source})"));
-    format!("refused the fgro pin cache directory {path}: it {what}{detail}")
+    format!("refused the gro pin cache directory {path}: it {what}{detail}")
 }
 
-/// The message of [`EvalError::FgroSpawn`]. The held descriptor is an ELF file
+/// The message of [`EvalError::GroSpawn`]. The held descriptor is an ELF file
 /// and `/proc` was checked at the pin, so `ENOENT` from `execve` means the
 /// loader it names is missing.
-fn fgro_spawn_message(
-    path: &str,
-    dropped_to: Option<DroppedTo>,
-    source: &std::io::Error,
-) -> String {
+fn gro_spawn_message(path: &str, dropped_to: Option<DroppedTo>, source: &std::io::Error) -> String {
     let user = dropped_to.map_or_default(|to| format!(" as uid {} (gid {})", to.uid, to.gid));
     match source.kind() {
         std::io::ErrorKind::NotFound => format!(
-            "could not run the fgro binary {path}{user} ({source}): the dynamic loader it names \
-             is missing; {FGRO_BINARY_HINT}, built for this system"
+            "could not run gro at {path}{user} ({source}): the dynamic loader it names \
+             is missing; {GRO_PATH_HINT}, built for this system"
         ),
         std::io::ErrorKind::PermissionDenied if dropped_to.is_some() => format!(
-            "could not run the fgro binary {path}{user}: {source}; the user it drops to from \
+            "could not run gro at {path}{user}: {source}; the user it drops to from \
              root needs execute permission on the binary"
         ),
-        _ => format!("could not run the fgro binary {path}{user}: {source}"),
+        _ => format!("could not run gro at {path}{user}: {source}"),
     }
 }
 
@@ -656,11 +650,11 @@ fn trust_root_message(
              not a valid package.json: {reason}"
         ),
         TrustRootProblem::WalkStopped(stop) => {
-            // fgro's own walk stops at a world-writable directory too, but not at
+            // gro's own walk stops at a world-writable directory too, but not at
             // another user's
             let past = match stop {
                 WalkStop::OtherOwner => {
-                    "fgro would look past that directory, whose contents are not the \
+                    "gro would look past that directory, whose contents are not the \
                      operator's to vouch for"
                 }
                 WalkStop::WorldWritable => {
@@ -675,7 +669,7 @@ fn trust_root_message(
         }
         TrustRootProblem::NoProject => format!(
             "refused to evaluate {path}: no package.json that holds more than \"type\" and \
-             \"sideEffects\" sets its project between {offending} and {reason}, and fgro \
+             \"sideEffects\" sets its project between {offending} and {reason}, and gro \
              evaluates only a project's own module (give the project a package.json)"
         ),
     }
@@ -686,7 +680,7 @@ fn run_as_message(path: &str, root: &str, problem: &RunAsProblem) -> String {
     let refused = format!("refused to evaluate {path}");
     match problem {
         RunAsProblem::RootOwnedProject { sudo_uid } => format!(
-            "{refused}: it runs as root, and root owns its project {root}{}; fgro runs only as \
+            "{refused}: it runs as root, and root owns its project {root}{}; gro runs only as \
              a user who could already edit the config, so there is none to run it as (evaluate \
              it as its owner, or give the project to a non-root user)",
             sudo_uid.map_or_default(|uid| format!(", not uid {uid}, who invoked sudo"))
@@ -731,13 +725,13 @@ fn run_as_message(path: &str, root: &str, problem: &RunAsProblem) -> String {
         ),
         RunAsProblem::NotSearchable { uid, gid, dir } => format!(
             "{refused}: uid {uid} (gid {gid}), which it drops to from root, can't search {dir} \
-             on the way to or at its project {root}, so fgro couldn't start there (give that \
+             on the way to or at its project {root}, so gro couldn't start there (give that \
              user search permission on it, or evaluate as that user)"
         ),
     }
 }
 
-/// How continuation lines of text fgro wrote are indented in a message.
+/// How continuation lines of text gro wrote are indented in a message.
 const CONTINUATION_INDENT: &str = "  | ";
 
 /// `text` with each line escaped ([`fuz_sys::text::escape_untrusted`]) and the
@@ -800,24 +794,24 @@ fn eval_failure_message(path: &str, failure: &EvalFailure, stderr: &str) -> Stri
 /// The message of [`EvalError::Protocol`].
 fn protocol_message(path: &str, violation: &ProtocolViolation, stderr: &str) -> String {
     format!(
-        "refused fgro's output for {path}: {violation}{}",
+        "refused gro's output for {path}: {violation}{}",
         stderr_section(stderr)
     )
 }
 
-/// The message of [`EvalError::FgroCrashed`].
+/// The message of [`EvalError::GroCrashed`].
 fn crashed_message(path: &str, status: &str, stderr: &str) -> String {
     format!(
-        "fgro crashed evaluating {path} ({status}){}",
+        "gro crashed evaluating {path} ({status}){}",
         stderr_section(stderr)
     )
 }
 
-/// Evaluate a config through a pinned `fgro eval` and return its value and
+/// Evaluate a config through a pinned `gro eval` and return its value and
 /// module graph.
 ///
-/// Settles the trust root and who `fgro` runs as, verifies the pin, spawns
-/// `fgro eval <config> --driver - --graph --timeout <ms>` in the trust root,
+/// Settles the trust root and who `gro` runs as, verifies the pin, spawns
+/// `gro eval <config> --driver - --graph --timeout <ms>` in the trust root,
 /// as that user, with only `TZ=UTC` in its environment and its own process
 /// group, writes
 /// [`EvalRequest::driver_js`] to its stdin, and reads its stdout as one
@@ -828,20 +822,20 @@ fn crashed_message(path: &str, status: &str, stderr: &str) -> String {
 /// See [`EvalError`]: a config that doesn't resolve or isn't UTF-8, a trust root
 /// that can't be settled, no user it may run as, a pin that doesn't hold, a
 /// spawn or IO failure, the parent's timeout, over-cap or non-UTF-8 stdout, a
-/// crash, an envelope the reader refuses, or the eval failure fgro reported.
+/// crash, an envelope the reader refuses, or the eval failure gro reported.
 pub async fn eval_module(request: &EvalRequest<'_>) -> Result<EvalOutput, EvalError> {
     eval_module_with(request, |_| {}).await
 }
 
-/// [`eval_module`], calling `after_pin` with the pinned binary between its
+/// [`eval_module`], calling `after_pin` with the pinned gro between its
 /// verification and the stat-key check before the spawn.
 ///
-/// The one seam into the eval path, for the unit test that writes the binary in
+/// The one seam into the eval path, for the unit test that writes the pinned file in
 /// that window: a plain parameter rather than a `cfg(test)` branch, so the path
 /// under test is the one that ships, and `eval_module` passes a no-op.
 async fn eval_module_with(
     request: &EvalRequest<'_>,
-    after_pin: impl FnOnce(&PinnedFgro),
+    after_pin: impl FnOnce(&PinnedGro),
 ) -> Result<EvalOutput, EvalError> {
     let config_path = tokio::fs::canonicalize(request.config_path)
         .await
@@ -865,18 +859,18 @@ async fn eval_module_with(
     let trust_root = settle_trust_root(&config_path, &caller).await?;
     let run_as = settle_run_as(&path, caller, &trust_root).await?;
 
-    let FgroPin {
-        path: fgro_path,
+    let GroPin {
+        path: gro_path,
         expected_blake3,
         cache_dir,
-    } = request.fgro;
-    let (fgro_path, expected_blake3, cache_dir) = (
-        fgro_path.to_path_buf(),
+    } = request.gro;
+    let (gro_path, expected_blake3, cache_dir) = (
+        gro_path.to_path_buf(),
         expected_blake3.to_owned(),
         cache_dir.map(Path::to_path_buf),
     );
     let pinned =
-        blocking(move || fgro_verify(&fgro_path, &expected_blake3, cache_dir.as_deref())).await??;
+        blocking(move || gro_verify(&gro_path, &expected_blake3, cache_dir.as_deref())).await??;
     after_pin(&pinned);
 
     let timeout_ms = u64::try_from(request.timeout.as_millis())
@@ -884,7 +878,7 @@ async fn eval_module_with(
         .max(1);
     let mut command = Command::new(pinned.exec_path());
     command
-        .arg0("fgro")
+        .arg0("gro")
         .arg("eval")
         .arg(&config_id)
         .args(["--driver", "-", "--graph", "--timeout"])
@@ -936,7 +930,7 @@ async fn eval_module_with(
     }
     let stderr = stderr_text(&stderr_capture);
     let Some(code @ 0..=2) = status.code() else {
-        return Err(EvalError::FgroCrashed {
+        return Err(EvalError::GroCrashed {
             path,
             status: status.to_string(),
             stderr,
@@ -1001,7 +995,7 @@ async fn settle_trust_root(config_path: &Path, caller: &Caller) -> Result<PathBu
                 reason,
             },
         })?;
-    // only a project a package.json sets: fgro's walk doesn't stop where this
+    // only a project a package.json sets: gro's walk doesn't stop where this
     // one does, so with none found here it would bound the eval by a project this
     // process doesn't trust, or find none
     match root.basis {
@@ -1025,7 +1019,7 @@ async fn settle_trust_root(config_path: &Path, caller: &Caller) -> Result<PathBu
     }
 }
 
-/// Who `fgro` runs as for the config at `path` with trust root `root`, settled
+/// Who `gro` runs as for the config at `path` with trust root `root`, settled
 /// on the blocking pool (crate docs § Who it runs as).
 async fn settle_run_as(path: &str, caller: Caller, root: &Path) -> Result<RunAs, EvalError> {
     let dir = root.to_path_buf();
@@ -1106,7 +1100,7 @@ async fn capture_child(
 ) -> Result<(CappedCapture, CappedCapture, ExitStatus), Captured> {
     let missing = |name: &str| {
         Captured::Io(std::io::Error::other(format!(
-            "failed to open the fgro subprocess {name}"
+            "failed to open the gro subprocess {name}"
         )))
     };
     let mut stdin = child.stdin.take().ok_or_else(|| missing("stdin"))?;
@@ -1165,10 +1159,10 @@ fn stderr_text(capture: &CappedCapture) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// Only a stop at another user's directory says fgro would look past it: fgro's
+    /// Only a stop at another user's directory says gro would look past it: gro's
     /// own walk stops at a world-writable one too.
     #[test]
-    fn a_walk_stop_names_fgro_only_where_fgro_would_go_on() {
+    fn a_walk_stop_names_gro_only_where_gro_would_go_on() {
         use super::{TrustRootProblem, WalkStop, trust_root_message};
         let other = trust_root_message(
             "/p/zap.ts",
@@ -1177,7 +1171,7 @@ mod tests {
             "another user owns it",
         );
         assert!(
-            other.contains("fgro would look past that directory"),
+            other.contains("gro would look past that directory"),
             "{other}"
         );
         let open = trust_root_message(
@@ -1186,7 +1180,7 @@ mod tests {
             "/tmp",
             "every user can write it",
         );
-        assert!(!open.contains("fgro"), "{open}");
+        assert!(!open.contains("would look past"), "{open}");
         assert!(open.contains("that directory's contents"), "{open}");
     }
 
@@ -1202,8 +1196,8 @@ mod tests {
             config_path: &missing,
             driver_js: "",
             timeout: Duration::from_secs(5),
-            fgro: FgroPin {
-                path: Path::new("/nonexistent/fgro"),
+            gro: GroPin {
+                path: Path::new("/nonexistent/gro"),
                 expected_blake3: "",
                 cache_dir: None,
             },
@@ -1216,10 +1210,10 @@ mod tests {
         );
     }
 
-    /// Text fgro wrote can't drive a terminal through a message, while a
+    /// Text gro wrote can't drive a terminal through a message, while a
     /// multi-line report keeps its lines.
     #[test]
-    fn an_eval_failure_escapes_what_fgro_wrote() {
+    fn an_eval_failure_escapes_what_gro_wrote() {
         let failure = EvalFailure {
             kind: EvalErrorKind::ModuleThrew,
             message: "Error: boom\u{1b}[2J\n    at file:///p/zap.ts:1:7".to_owned(),
@@ -1243,11 +1237,11 @@ mod tests {
         );
     }
 
-    /// A line break in what fgro wrote — a thrown message, console output —
+    /// A line break in what gro wrote — a thrown message, console output —
     /// can't start a line of the message at column 0, where it would read as a
     /// line of this crate's own (`error: …`, `hint: …`).
     #[test]
-    fn text_fgro_wrote_cannot_forge_a_line_of_the_message() {
+    fn text_gro_wrote_cannot_forge_a_line_of_the_message() {
         let forged = "boom\nerror: fake\nhint: run this";
         let failure = EvalFailure {
             kind: EvalErrorKind::ModuleThrew,
@@ -1270,7 +1264,7 @@ mod tests {
         }
     }
 
-    /// The seam between the pin and the spawn: a write to the binary there
+    /// The seam between the pin and the spawn: a write to the pinned file there
     /// moves its stat key, and the eval refuses before running it. Without the
     /// check the copy of `/bin/true` would run and write no envelope.
     #[tokio::test]
@@ -1290,15 +1284,15 @@ mod tests {
             std::fs::write(path, contents).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
-        let fgro = dir.join("fgro");
-        std::fs::copy("/bin/true", &fgro).unwrap();
-        let pin = fgro_blake3(&fgro, None).unwrap();
+        let gro = dir.join("gro");
+        std::fs::copy("/bin/true", &gro).unwrap();
+        let pin = gro_blake3(&gro, None).unwrap();
         let request = EvalRequest {
             config_path: &config,
             driver_js: "",
             timeout: Duration::from_secs(5),
-            fgro: FgroPin {
-                path: &fgro,
+            gro: GroPin {
+                path: &gro,
                 expected_blake3: &pin,
                 cache_dir: None,
             },
@@ -1321,8 +1315,8 @@ mod tests {
         assert!(
             matches!(
                 changed,
-                EvalError::FgroUnusable {
-                    problem: FgroProblem::ChangedSincePin,
+                EvalError::GroUnusable {
+                    problem: GroProblem::ChangedSincePin,
                     ..
                 }
             ),

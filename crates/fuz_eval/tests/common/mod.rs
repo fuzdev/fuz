@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// It lives under Cargo's per-package test scratch space (`CARGO_TARGET_TMPDIR`,
 /// inside the target directory) rather than the system temp directory, so a tree
 /// a killed run leaves behind goes with the next `cargo clean`. The path is
-/// canonical, so it compares equal to the paths `fgro` reports.
+/// canonical, so it compares equal to the paths `gro` reports.
 #[derive(Debug)]
 pub struct Scratch(PathBuf);
 

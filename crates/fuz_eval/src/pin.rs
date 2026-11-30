@@ -1,4 +1,4 @@
-//! Pinning the `fgro` binary: open it once, verify its blake3 against an
+//! Pinning gro: open it once, verify its blake3 against an
 //! expected pin, and hold the descriptor that was verified so the spawn execs
 //! those bytes rather than whatever the path names by then.
 //!
@@ -17,9 +17,9 @@
 //! `2`) rather than the spawn failing. A wrapper script is refused here instead,
 //! named as one, before anything runs. So is a file with its set-user-ID or
 //! set-group-ID bit, read from the descriptor's `fstat`
-//! ([`FgroProblem::SetId`]): its exec would take ids other than the ones the
+//! ([`GroProblem::SetId`]): its exec would take ids other than the ones the
 //! spawn sets. File capabilities (`security.capability`) are not read: a binary
-//! given them by root runs with them. [`fgro_verify`] then checks that
+//! given them by root runs with them. [`gro_verify`] then checks that
 //! `/proc/self/fd/<n>` names the held file, since the exec goes through it.
 //!
 //! **The stat key.** `fstat` of the held descriptor gives `(dev, ino, size,
@@ -38,7 +38,7 @@
 //! or is group- or other-writable, or contents of the wrong length, for another
 //! key, uppercase, or with a trailing newline. On a miss the binary is
 //! hashed through the held descriptor and its key read again; a key that moved
-//! refuses the pin ([`FgroProblem::ChangedWhileHashing`] — best effort, since a
+//! refuses the pin ([`GroProblem::ChangedWhileHashing`] — best effort, since a
 //! write within one tick may not move it). The entry is written only when the
 //! file's mtime and ctime are both at least two seconds before the current time,
 //! so any later write lands in a later tick and moves the key; a binary written
@@ -92,9 +92,9 @@ const ENTRY_LEN: usize = KEY_HEX_LEN + BLAKE3_HEX_LEN;
 /// not past a network filesystem server's clock skew (module docs § The cache).
 const SETTLE_MARGIN_NS: i128 = 2_000_000_000;
 
-/// Why the `fgro` binary can't be pinned ([`EvalError::FgroUnusable`]).
+/// Why gro can't be pinned ([`EvalError::GroUnusable`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FgroProblem {
+pub enum GroProblem {
     /// Nothing is at the path.
     NotFound,
     /// The path's final component is a symlink; the pin opens only the real
@@ -120,8 +120,8 @@ pub enum FgroProblem {
     /// so the binary can't be exec'd through its descriptor.
     ProcUnavailable,
     /// The held file's stat key moved between the pin and the spawn: something
-    /// wrote it in between ([`PinnedFgro::check_unchanged`]). Best effort, as
-    /// [`FgroProblem::ChangedWhileHashing`] is.
+    /// wrote it in between ([`PinnedGro::check_unchanged`]). Best effort, as
+    /// [`GroProblem::ChangedWhileHashing`] is.
     ChangedSincePin,
 }
 
@@ -144,20 +144,20 @@ pub enum PinCacheDirProblem {
     Unrestrictable,
 }
 
-/// The `fgro` binary, opened, verified against its pin, and held open.
+/// `gro`, opened, verified against its pin, and held open.
 ///
 /// The descriptor is close-on-exec; [`exec_path`](Self::exec_path) names it for
 /// a spawn, which the kernel resolves before it closes the descriptor, so the
 /// verified bytes run. Drop it only after the spawn.
 #[derive(Debug)]
-pub struct PinnedFgro {
+pub struct PinnedGro {
     file: File,
     path: PathBuf,
     blake3: String,
     key: StatKey,
 }
 
-impl PinnedFgro {
+impl PinnedGro {
     /// The path the binary was opened from, as the caller gave it.
     pub fn path(&self) -> &Path {
         &self.path
@@ -181,7 +181,7 @@ impl PinnedFgro {
     /// message says so. `dropped_to` is the user the spawn dropped to from
     /// root, if it did, which the message names.
     pub fn spawn_error(&self, source: std::io::Error, dropped_to: Option<DroppedTo>) -> EvalError {
-        EvalError::FgroSpawn {
+        EvalError::GroSpawn {
             path: self.path.display().to_string(),
             dropped_to,
             source,
@@ -196,19 +196,19 @@ impl PinnedFgro {
     ///
     /// # Errors
     ///
-    /// [`EvalError::FgroUnusable`] with [`FgroProblem::ChangedSincePin`] when the
-    /// key moved, or [`EvalError::FgroIo`] when the `fstat` fails.
+    /// [`EvalError::GroUnusable`] with [`GroProblem::ChangedSincePin`] when the
+    /// key moved, or [`EvalError::GroIo`] when the `fstat` fails.
     pub fn check_unchanged(&self) -> Result<(), EvalError> {
-        let now = self.file.metadata().map_err(|source| EvalError::FgroIo {
+        let now = self.file.metadata().map_err(|source| EvalError::GroIo {
             path: self.path.display().to_string(),
             source,
         })?;
         if StatKey::of(&now) == self.key {
             Ok(())
         } else {
-            Err(EvalError::FgroUnusable {
+            Err(EvalError::GroUnusable {
                 path: self.path.display().to_string(),
-                problem: FgroProblem::ChangedSincePin,
+                problem: GroProblem::ChangedSincePin,
             })
         }
     }
@@ -224,19 +224,19 @@ impl PinnedFgro {
 /// # Errors
 ///
 /// [`EvalError::InvalidPin`] when `expected_blake3` isn't 64 lowercase hex
-/// characters, checked before anything is opened; [`EvalError::FgroUnusable`]
+/// characters, checked before anything is opened; [`EvalError::GroUnusable`]
 /// for a missing path, a symlinked final component, a non-regular file, a script
 /// or other non-ELF file, a set-ID file, a write seen during the hash, or no
 /// `/proc`;
-/// [`EvalError::FgroIo`] for another open, stat, or read failure;
+/// [`EvalError::GroIo`] for another open, stat, or read failure;
 /// [`EvalError::PinCacheDir`] or [`EvalError::Io`] for a cache directory that
 /// breaks its rule or whose owner can't be checked; [`EvalError::PinMismatch`]
 /// when the hash isn't the pin.
-pub fn fgro_verify(
+pub fn gro_verify(
     path: &Path,
     expected_blake3: &str,
     cache_dir: Option<&Path>,
-) -> Result<PinnedFgro, EvalError> {
+) -> Result<PinnedGro, EvalError> {
     if !is_blake3_hex(expected_blake3.as_bytes()) {
         return Err(EvalError::InvalidPin {
             pin: expected_blake3.to_owned(),
@@ -250,17 +250,17 @@ pub fn fgro_verify(
             actual: blake3,
         });
     }
-    let held = file.metadata().map_err(|source| EvalError::FgroIo {
+    let held = file.metadata().map_err(|source| EvalError::GroIo {
         path: path.display().to_string(),
         source,
     })?;
     if let Some(problem) = exec_path_problem(&held, std::fs::metadata(fd_path(&file)).ok()) {
-        return Err(EvalError::FgroUnusable {
+        return Err(EvalError::GroUnusable {
             path: path.display().to_string(),
             problem,
         });
     }
-    Ok(PinnedFgro {
+    Ok(PinnedGro {
         file,
         path: path.to_path_buf(),
         blake3,
@@ -268,15 +268,15 @@ pub fn fgro_verify(
     })
 }
 
-/// The blake3 of the `fgro` binary at `path`, 64 lowercase hex characters — the
-/// pin a consumer records, computed the way [`fgro_verify`] checks it, through
+/// The blake3 of gro at `path`, 64 lowercase hex characters — the
+/// pin a consumer records, computed the way [`gro_verify`] checks it, through
 /// the same cache.
 ///
 /// # Errors
 ///
-/// As [`fgro_verify`], less [`EvalError::InvalidPin`],
+/// As [`gro_verify`], less [`EvalError::InvalidPin`],
 /// [`EvalError::PinMismatch`], and the `/proc` check.
-pub fn fgro_blake3(path: &Path, cache_dir: Option<&Path>) -> Result<String, EvalError> {
+pub fn gro_blake3(path: &Path, cache_dir: Option<&Path>) -> Result<String, EvalError> {
     open_and_hash(path, cache_dir, SystemTime::now).map(|(_, blake3, _)| blake3)
 }
 
@@ -297,15 +297,15 @@ fn is_blake3_hex(bytes: &[u8]) -> bool {
 /// What is wrong with exec'ing the held file through `/proc/self/fd/<n>`, given
 /// the held descriptor's metadata and what a stat through that path found
 /// (`None` when it failed): it must be the same file.
-fn exec_path_problem(held: &Metadata, through_proc: Option<Metadata>) -> Option<FgroProblem> {
+fn exec_path_problem(held: &Metadata, through_proc: Option<Metadata>) -> Option<GroProblem> {
     match through_proc {
         Some(found) if found.dev() == held.dev() && found.ino() == held.ino() => None,
-        _ => Some(FgroProblem::ProcUnavailable),
+        _ => Some(GroProblem::ProcUnavailable),
     }
 }
 
-/// The shared open, key, cache lookup, and hash of [`fgro_verify`] and
-/// [`fgro_blake3`], returning the held file, its blake3, and the stat key the
+/// The shared open, key, cache lookup, and hash of [`gro_verify`] and
+/// [`gro_blake3`], returning the held file, its blake3, and the stat key the
 /// blake3 was taken under; `now` is the clock the settle rule reads.
 fn open_and_hash(
     path: &Path,
@@ -313,20 +313,20 @@ fn open_and_hash(
     now: fn() -> SystemTime,
 ) -> Result<(File, String, StatKey), EvalError> {
     let shown = || path.display().to_string();
-    let unusable = |problem| EvalError::FgroUnusable {
+    let unusable = |problem| EvalError::GroUnusable {
         path: shown(),
         problem,
     };
     let (file, meta) = open_nofollow_regular(path).map_err(|error| match error {
-        SecureFileError::NotFound(_) => unusable(FgroProblem::NotFound),
-        SecureFileError::Symlink(_) => unusable(FgroProblem::Symlink),
-        SecureFileError::NotRegularFile(_) => unusable(FgroProblem::NotRegularFile),
-        SecureFileError::Io(_, source) => EvalError::FgroIo {
+        SecureFileError::NotFound(_) => unusable(GroProblem::NotFound),
+        SecureFileError::Symlink(_) => unusable(GroProblem::Symlink),
+        SecureFileError::NotRegularFile(_) => unusable(GroProblem::NotRegularFile),
+        SecureFileError::Io(_, source) => EvalError::GroIo {
             path: shown(),
             source,
         },
         // `open_nofollow_regular` returns none of the others.
-        other => EvalError::FgroIo {
+        other => EvalError::GroIo {
             path: shown(),
             source: std::io::Error::other(other),
         },
@@ -336,20 +336,20 @@ fn open_and_hash(
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
         Err(source) => {
-            return Err(EvalError::FgroIo {
+            return Err(EvalError::GroIo {
                 path: shown(),
                 source,
             });
         }
     }
     if magic.starts_with(b"#!") {
-        return Err(unusable(FgroProblem::Script));
+        return Err(unusable(GroProblem::Script));
     }
     if magic != *b"\x7fELF" {
-        return Err(unusable(FgroProblem::NotElf));
+        return Err(unusable(GroProblem::NotElf));
     }
     if meta.mode() & 0o6000 != 0 {
-        return Err(unusable(FgroProblem::SetId));
+        return Err(unusable(GroProblem::SetId));
     }
 
     let key = StatKey::of(&meta);
@@ -361,17 +361,17 @@ fn open_and_hash(
     let mut hasher = blake3::Hasher::new();
     hasher
         .update_reader(&file)
-        .map_err(|source| EvalError::FgroIo {
+        .map_err(|source| EvalError::GroIo {
             path: shown(),
             source,
         })?;
     let blake3 = hasher.finalize().to_hex().to_string();
-    let after = file.metadata().map_err(|source| EvalError::FgroIo {
+    let after = file.metadata().map_err(|source| EvalError::GroIo {
         path: shown(),
         source,
     })?;
     if StatKey::of(&after) != key {
-        return Err(unusable(FgroProblem::ChangedWhileHashing));
+        return Err(unusable(GroProblem::ChangedWhileHashing));
     }
     if let Some(cache) = &cache
         && key.is_settled(now())
@@ -707,11 +707,11 @@ mod tests {
         let other = std::fs::metadata(&b).ok();
         assert_eq!(
             exec_path_problem(&held_meta, other),
-            Some(FgroProblem::ProcUnavailable)
+            Some(GroProblem::ProcUnavailable)
         );
         assert_eq!(
             exec_path_problem(&held_meta, None),
-            Some(FgroProblem::ProcUnavailable)
+            Some(GroProblem::ProcUnavailable)
         );
     }
 
@@ -780,12 +780,12 @@ mod tests {
     #[test]
     fn settled_binary_is_cached_and_a_new_key_misses() {
         let scratch = Scratch::new("settled");
-        let fgro = scratch.0.join("fgro");
-        std::fs::copy("/bin/true", &fgro).unwrap();
+        let gro = scratch.0.join("gro");
+        std::fs::copy("/bin/true", &gro).unwrap();
         let cache = scratch.0.join("cache");
-        let real = blake3_of(&fgro);
+        let real = blake3_of(&gro);
 
-        let (_, first, _) = open_and_hash(&fgro, Some(&cache), later).unwrap();
+        let (_, first, _) = open_and_hash(&gro, Some(&cache), later).unwrap();
         assert_eq!(first, real);
         let entry = only_entry(&cache);
         assert_eq!(entry_blake3(&entry), real);
@@ -793,16 +793,13 @@ mod tests {
         // A hit: a planted entry is believed while the key holds.
         let planted = "a".repeat(64);
         plant(&entry, &planted);
-        assert_eq!(
-            open_and_hash(&fgro, Some(&cache), later).unwrap().1,
-            planted
-        );
+        assert_eq!(open_and_hash(&gro, Some(&cache), later).unwrap().1, planted);
 
         // A size change moves the key, so the planted entry no longer answers.
-        let mut bytes = std::fs::read(&fgro).unwrap();
+        let mut bytes = std::fs::read(&gro).unwrap();
         bytes.push(0);
-        std::fs::write(&fgro, &bytes).unwrap();
-        let rehashed = open_and_hash(&fgro, Some(&cache), later).unwrap().1;
+        std::fs::write(&gro, &bytes).unwrap();
+        let rehashed = open_and_hash(&gro, Some(&cache), later).unwrap().1;
         assert_eq!(rehashed, blake3::hash(&bytes).to_hex().to_string());
         assert_eq!(entry_blake3(&entry), planted);
     }
@@ -840,11 +837,11 @@ mod tests {
     #[test]
     fn unsettled_binary_is_not_cached() {
         let scratch = Scratch::new("unsettled");
-        let fgro = scratch.0.join("fgro");
-        std::fs::copy("/bin/true", &fgro).unwrap();
+        let gro = scratch.0.join("gro");
+        std::fs::copy("/bin/true", &gro).unwrap();
         let cache = scratch.0.join("cache");
-        let (_, blake3, _) = open_and_hash(&fgro, Some(&cache), SystemTime::now).unwrap();
-        assert_eq!(blake3, blake3_of(&fgro));
+        let (_, blake3, _) = open_and_hash(&gro, Some(&cache), SystemTime::now).unwrap();
+        assert_eq!(blake3, blake3_of(&gro));
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
     }
 
@@ -854,20 +851,17 @@ mod tests {
     #[test]
     fn a_write_after_the_pin_is_refused_before_the_spawn() {
         let scratch = Scratch::new("changed_since");
-        let fgro = scratch.0.join("fgro");
-        std::fs::copy("/bin/true", &fgro).unwrap();
-        let pinned = fgro_verify(&fgro, &blake3_of(&fgro), None).unwrap();
+        let gro = scratch.0.join("gro");
+        std::fs::copy("/bin/true", &gro).unwrap();
+        let pinned = gro_verify(&gro, &blake3_of(&gro), None).unwrap();
         pinned.check_unchanged().unwrap();
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&fgro)
-            .unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&gro).unwrap();
         std::io::Write::write_all(&mut file, b"\0").unwrap();
         drop(file);
         assert!(matches!(
             pinned.check_unchanged(),
-            Err(EvalError::FgroUnusable {
-                problem: FgroProblem::ChangedSincePin,
+            Err(EvalError::GroUnusable {
+                problem: GroProblem::ChangedSincePin,
                 ..
             })
         ));

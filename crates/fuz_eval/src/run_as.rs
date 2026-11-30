@@ -1,4 +1,4 @@
-//! Who `fgro` runs as: the caller's own uid, or, under euid 0, a user dropped
+//! Who `gro` runs as: the caller's own uid, or, under euid 0, a user dropped
 //! to (crate docs § Who it runs as).
 //!
 //! [`decide_run_as`] is the rule, a pure function of what the process is, its
@@ -56,7 +56,7 @@ pub struct DroppedTo {
     pub gid: u32,
 }
 
-/// Who `fgro` runs as.
+/// Who `gro` runs as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunAs {
     /// The process's own uid, which isn't root: no drop.
@@ -143,7 +143,7 @@ pub enum RunAsProblem {
     },
     /// The user root drops to can't search `dir` (no `x` for it by owner, group,
     /// or other bits), on the way to the project or the project itself, so
-    /// `fgro` couldn't start there: the working directory is entered after the
+    /// `gro` couldn't start there: the working directory is entered after the
     /// drop.
     NotSearchable {
         /// The uid dropped to.
@@ -184,7 +184,7 @@ pub enum PasswdLookup {
     Failed,
 }
 
-/// Who `fgro` runs as, or why it can't run (crate docs § Who it runs as).
+/// Who `gro` runs as, or why it can't run (crate docs § Who it runs as).
 ///
 /// - euid not `0`: the caller's own uid, no drop.
 /// - euid `0`, `SUDO_UID` a decimal uid other than `0` that owns the trust
@@ -319,7 +319,7 @@ pub enum SettleError {
     Refused(RunAsProblem),
 }
 
-/// Who `fgro` runs as for a config whose trust root is `root` (canonical):
+/// Who `gro` runs as for a config whose trust root is `root` (canonical):
 /// [`decide_run_as`] over the root's owner and a passwd lookup, then, for a
 /// drop, [`first_unsearchable`] must find none, since the working directory is
 /// entered after the drop.
@@ -387,7 +387,7 @@ mod tests {
 
     const ROOT_DIR: &str = "/home/u/dev/p";
 
-    /// The uid `fgro` runs as.
+    /// The uid `gro` runs as.
     const fn uid_of(run_as: RunAs) -> u32 {
         match run_as {
             RunAs::Caller { uid }
@@ -419,9 +419,9 @@ mod tests {
     }
 
     /// The drop table: euid, `SUDO_UID`, `SUDO_GID`, and the trust root's owner
-    /// decide who `fgro` runs as. A drop is only ever to the project's owner.
+    /// decide who `gro` runs as. A drop is only ever to the project's owner.
     #[test]
-    fn who_fgro_runs_as() {
+    fn who_gro_runs_as() {
         use DropBasis::{ProjectOwner, Sudo};
         let drop = |uid, gid, basis| {
             Ok(RunAs::Drop {

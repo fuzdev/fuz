@@ -1,4 +1,4 @@
-//! The uid drop, run as root: a root eval runs `fgro` as the project's owner —
+//! The uid drop, run as root: a root eval runs `gro` as the project's owner —
 //! the user `sudo` names when that user owns it — with no supplementary groups,
 //! still exec'd through the held descriptor (`/proc/self/fd/<n>`) once the child
 //! is that user, from a directory that user can't search.
@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! cargo test -p fuz_eval --test uid_drop --no-run   # prints the binary's path
-//! sudo env FUZ_EVAL_TEST_FGRO=/abs/path/to/fgro FUZ_EVAL_TEST_WRITE_HOME=1 \
+//! sudo env FUZ_EVAL_TEST_GRO=/abs/path/to/gro FUZ_EVAL_TEST_WRITE_HOME=1 \
 //!     <binary> --ignored sudo_drop_
 //! sudo env -u SUDO_UID -u SUDO_GID <binary> --ignored owner_drop_
 //! ```
@@ -38,33 +38,31 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fuz_eval::{
-    EvalError, EvalOutput, EvalRequest, FgroPin, RunAsProblem, eval_module, fgro_blake3,
-};
+use fuz_eval::{EvalError, EvalOutput, EvalRequest, GroPin, RunAsProblem, eval_module, gro_blake3};
 
 use common::{Scratch, project};
 
-/// A copy of the fake `fgro` in a directory only root can search, so a child
+/// A copy of the fake `gro` in a directory only root can search, so a child
 /// that ran it after its drop reached it through the held descriptor alone.
 /// `tag` must be unique within the suite, since its cases run in parallel.
 fn fake_out_of_reach(tag: &str) -> (Scratch, PathBuf) {
     let scratch = Scratch::new(&format!("{tag}_fake_dir"));
-    let fake = scratch.path().join("fgro");
-    std::fs::copy(env!("CARGO_BIN_EXE_testing_fake_fgro"), &fake).unwrap();
+    let fake = scratch.path().join("gro");
+    std::fs::copy(env!("CARGO_BIN_EXE_testing_fake_gro"), &fake).unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(std::fs::metadata(scratch.path()).unwrap().uid(), 0);
     (scratch, fake)
 }
 
-async fn eval(fgro: &Path, config: &Path, driver: &str) -> Result<EvalOutput, EvalError> {
-    let pin = fgro_blake3(fgro, None).unwrap();
+async fn eval(gro: &Path, config: &Path, driver: &str) -> Result<EvalOutput, EvalError> {
+    let pin = gro_blake3(gro, None).unwrap();
     eval_module(&EvalRequest {
         config_path: config,
         driver_js: driver,
         timeout: Duration::from_secs(20),
-        fgro: FgroPin {
-            path: fgro,
+        gro: GroPin {
+            path: gro,
             expected_blake3: &pin,
             cache_dir: None,
         },
@@ -153,7 +151,7 @@ fn assert_runs_as(output: &EvalOutput, project: &Path, uid: u32, gid: u32) {
     assert_eq!(report["ids"]["groups"], serde_json::json!([]), "{report}");
     // the working directory is entered after the drop
     assert_eq!(report["cwd"], project.to_str().unwrap());
-    assert_eq!(report["argv"][0], "fgro");
+    assert_eq!(report["argv"][0], "gro");
 }
 
 /// This process's supplementary groups, which the child must not keep.
@@ -283,17 +281,17 @@ async fn sudo_drop_refuses_the_owner_s_home_as_the_project() {
 }
 
 #[tokio::test]
-#[ignore = "needs root through sudo and FUZ_EVAL_TEST_FGRO (module docs)"]
-async fn sudo_drop_runs_real_fgro_as_the_owner() {
+#[ignore = "needs root through sudo and FUZ_EVAL_TEST_GRO (module docs)"]
+async fn sudo_drop_runs_real_gro_as_the_owner() {
     let (uid, gid) = sudo_mode();
-    let fgro = std::env::var_os("FUZ_EVAL_TEST_FGRO")
+    let gro = std::env::var_os("FUZ_EVAL_TEST_GRO")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .expect("FUZ_EVAL_TEST_FGRO must name an fgro build by its absolute path");
+        .expect("FUZ_EVAL_TEST_GRO must name a gro build by its absolute path");
     let (scratch, config) = project("drop_real", "export default {answer: 42};\n");
     chown(scratch.path(), uid, gid);
     let output = eval(
-        &fgro,
+        &gro,
         &config,
         "export default function (namespace) {\n\treturn namespace.default;\n}\n",
     )

@@ -1,4 +1,4 @@
-//! A stand-in for `fgro eval`, for `fuz_eval`'s integration suites: it takes
+//! A stand-in for `gro eval`, for `fuz_eval`'s integration suites: it takes
 //! the command line `fuz_eval` passes, reads the driver from stdin, and acts
 //! out the mode the driver's first line names — a canned envelope, a broken
 //! one, a crash, a flood, a hang, or a report of what it was given (its argv,
@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         // read: the default export, no driver hash, an error with a kind and a
         // message alone, an empty access, and a null graph
         let envelope = json!({
-            "eval_protocol": 2,
+            "eval_protocol": 3,
             "ok": false,
             "runtime": envelope(&config, None, &cwd)["runtime"],
             "entry": {"id": config, "export": "default", "driver_blake3": null},
@@ -119,7 +119,7 @@ fn main() -> ExitCode {
         }
         "not-utf8" => {
             std::io::stdout()
-                .write_all(b"{\"eval_protocol\":2,\xff}\n")
+                .write_all(b"{\"eval_protocol\":3,\xff}\n")
                 .unwrap();
             ExitCode::from(0)
         }
@@ -168,12 +168,12 @@ fn main() -> ExitCode {
             });
             emit(&envelope, 0)
         }
-        other => panic!("testing_fake_fgro: unknown mode {other:?}"),
+        other => panic!("testing_fake_gro: unknown mode {other:?}"),
     }
 }
 
 /// An `ok` envelope for `config`, its graph's project `cwd`, which consulted
-/// the project's `package.json` for its keys and its name, as fgro's entry
+/// the project's `package.json` for its keys and its name, as gro's entry
 /// resolution does.
 fn envelope(config: &str, driver_blake3: Option<&str>, cwd: &str) -> Value {
     let blake3_of = |path: &str| {
@@ -189,10 +189,10 @@ fn envelope(config: &str, driver_blake3: Option<&str>, cwd: &str) -> Value {
         .map_or_default(|name| name.to_string_lossy().into_owned());
     let id = format!("project:{name}");
     json!({
-        "eval_protocol": 2,
+        "eval_protocol": 3,
         "ok": true,
         "runtime": {
-            "fgro_version": "0.0.0",
+            "version": "0.0.0",
             "commit": null,
             "dirty": null,
             "v8": "fake",

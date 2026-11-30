@@ -1,7 +1,7 @@
-//! The `fgro` pin: the no-follow open, the hash, the stat-keyed cache and its
+//! The `gro` pin: the no-follow open, the hash, the stat-keyed cache and its
 //! directory rule, and exec through the held descriptor.
 //!
-//! A copy of `/bin/true` stands in for `fgro`: any ELF binary exercises the open,
+//! A copy of `/bin/true` stands in for `gro`: any ELF binary exercises the open,
 //! the hash, and the exec alike. A copy is written just now, so the real clock
 //! never lets it be cached; the cache's hit path runs against `/bin/true` itself,
 //! whose times settled long ago. (The crate's unit tests cover the cached path
@@ -22,15 +22,15 @@ use std::process::Command;
 use std::time::Duration;
 
 use fuz_eval::{
-    DroppedTo, EvalError, FgroProblem, PinCacheDirProblem, establish_cache_dir, fgro_blake3,
-    fgro_verify,
+    DroppedTo, EvalError, GroProblem, PinCacheDirProblem, establish_cache_dir, gro_blake3,
+    gro_verify,
 };
 
 use common::Scratch;
 
-/// Copy `/bin/true` to `<dir>/fgro`, executable.
+/// Copy `/bin/true` to `<dir>/gro`, executable.
 fn elf_in(dir: &Path) -> PathBuf {
-    let path = dir.join("fgro");
+    let path = dir.join("gro");
     std::fs::copy("/bin/true", &path).expect("copy /bin/true");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
@@ -94,10 +94,10 @@ fn status_of(program: &Path) -> std::io::Result<std::process::ExitStatus> {
     }
 }
 
-fn problem_of(result: Result<String, EvalError>) -> FgroProblem {
+fn problem_of(result: Result<String, EvalError>) -> GroProblem {
     match result {
-        Err(EvalError::FgroUnusable { problem, .. }) => problem,
-        other => panic!("expected FgroUnusable, got {other:?}"),
+        Err(EvalError::GroUnusable { problem, .. }) => problem,
+        other => panic!("expected GroUnusable, got {other:?}"),
     }
 }
 
@@ -111,28 +111,28 @@ fn cache_problem_of<T: std::fmt::Debug>(result: Result<T, EvalError>) -> PinCach
 #[test]
 fn hash_is_blake3_of_the_bytes() {
     let scratch = Scratch::new("pin_hash");
-    let fgro = elf_in(scratch.path());
-    let expected = blake3_of(&fgro);
-    assert_eq!(fgro_blake3(&fgro, None).unwrap(), expected);
-    let pinned = fgro_verify(&fgro, &expected, None).unwrap();
+    let gro = elf_in(scratch.path());
+    let expected = blake3_of(&gro);
+    assert_eq!(gro_blake3(&gro, None).unwrap(), expected);
+    let pinned = gro_verify(&gro, &expected, None).unwrap();
     assert_eq!(pinned.blake3(), expected);
-    assert_eq!(pinned.path(), fgro);
+    assert_eq!(pinned.path(), gro);
 }
 
 #[test]
 fn mismatch_names_path_expected_and_actual() {
     let scratch = Scratch::new("pin_mismatch");
-    let fgro = elf_in(scratch.path());
+    let gro = elf_in(scratch.path());
     let wrong = "0".repeat(64);
-    match fgro_verify(&fgro, &wrong, None) {
+    match gro_verify(&gro, &wrong, None) {
         Err(EvalError::PinMismatch {
             path,
             expected,
             actual,
         }) => {
-            assert_eq!(path, fgro.display().to_string());
+            assert_eq!(path, gro.display().to_string());
             assert_eq!(expected, wrong);
-            assert_eq!(actual, blake3_of(&fgro));
+            assert_eq!(actual, blake3_of(&gro));
         }
         other => panic!("expected PinMismatch, got {other:?}"),
     }
@@ -141,11 +141,11 @@ fn mismatch_names_path_expected_and_actual() {
 #[test]
 fn symlinked_binary_is_refused() {
     let scratch = Scratch::new("pin_symlink");
-    let fgro = elf_in(scratch.path());
+    let gro = elf_in(scratch.path());
     let link = scratch.path().join("link");
-    std::os::unix::fs::symlink(&fgro, &link).unwrap();
-    assert_eq!(problem_of(fgro_blake3(&link, None)), FgroProblem::Symlink);
-    let error = fgro_verify(&link, &blake3_of(&fgro), None).unwrap_err();
+    std::os::unix::fs::symlink(&gro, &link).unwrap();
+    assert_eq!(problem_of(gro_blake3(&link, None)), GroProblem::Symlink);
+    let error = gro_verify(&link, &blake3_of(&gro), None).unwrap_err();
     assert!(
         error.to_string().contains("not a wrapper script or a link"),
         "{error}"
@@ -157,29 +157,29 @@ fn unusable_binaries_are_refused() {
     let scratch = Scratch::new("pin_unusable");
     let dir = scratch.path();
     assert_eq!(
-        problem_of(fgro_blake3(&dir.join("missing"), None)),
-        FgroProblem::NotFound
+        problem_of(gro_blake3(&dir.join("missing"), None)),
+        GroProblem::NotFound
     );
     assert_eq!(
-        problem_of(fgro_blake3(dir, None)),
-        FgroProblem::NotRegularFile
+        problem_of(gro_blake3(dir, None)),
+        GroProblem::NotRegularFile
     );
     let script = dir.join("script");
-    std::fs::write(&script, "#!/bin/sh\nexec fgro \"$@\"\n").unwrap();
-    assert_eq!(problem_of(fgro_blake3(&script, None)), FgroProblem::Script);
+    std::fs::write(&script, "#!/bin/sh\nexec gro \"$@\"\n").unwrap();
+    assert_eq!(problem_of(gro_blake3(&script, None)), GroProblem::Script);
     let text = dir.join("text");
     std::fs::write(&text, "not a binary").unwrap();
-    assert_eq!(problem_of(fgro_blake3(&text, None)), FgroProblem::NotElf);
+    assert_eq!(problem_of(gro_blake3(&text, None)), GroProblem::NotElf);
     let empty = dir.join("empty");
     std::fs::write(&empty, "").unwrap();
-    assert_eq!(problem_of(fgro_blake3(&empty, None)), FgroProblem::NotElf);
+    assert_eq!(problem_of(gro_blake3(&empty, None)), GroProblem::NotElf);
 }
 
 #[test]
 fn exec_through_the_held_descriptor_runs_the_binary() {
     let scratch = Scratch::new("pin_exec");
-    let fgro = elf_in(scratch.path());
-    let pinned = fgro_verify(&fgro, &blake3_of(&fgro), None).unwrap();
+    let gro = elf_in(scratch.path());
+    let pinned = gro_verify(&gro, &blake3_of(&gro), None).unwrap();
     let exec_path = pinned.exec_path();
     assert!(exec_path.starts_with("/proc/self/fd/"), "{exec_path:?}");
     assert!(status_of(&exec_path).unwrap().success());
@@ -211,12 +211,12 @@ fn script_through_a_cloexec_descriptor_cannot_read_itself() {
 #[test]
 fn spawn_error_names_the_binary_and_hints_at_enoent() {
     let scratch = Scratch::new("pin_spawn_error");
-    let fgro = elf_in(scratch.path());
-    let pinned = fgro_verify(&fgro, &blake3_of(&fgro), None).unwrap();
+    let gro = elf_in(scratch.path());
+    let pinned = gro_verify(&gro, &blake3_of(&gro), None).unwrap();
     let mapped = pinned.spawn_error(std::io::Error::from(std::io::ErrorKind::NotFound), None);
-    assert!(matches!(mapped, EvalError::FgroSpawn { .. }), "{mapped:?}");
+    assert!(matches!(mapped, EvalError::GroSpawn { .. }), "{mapped:?}");
     let message = mapped.to_string();
-    assert!(message.contains(&fgro.display().to_string()), "{message}");
+    assert!(message.contains(&gro.display().to_string()), "{message}");
     assert!(message.contains("dynamic loader"), "{message}");
     assert!(message.contains("not a wrapper script"), "{message}");
     let other = pinned.spawn_error(
@@ -255,34 +255,34 @@ fn spawn_error_names_the_binary_and_hints_at_enoent() {
 #[test]
 fn a_set_id_binary_is_refused() {
     let scratch = Scratch::new("pin_set_id");
-    let fgro = elf_in(scratch.path());
-    let pin = blake3_of(&fgro);
+    let gro = elf_in(scratch.path());
+    let pin = blake3_of(&gro);
     for mode in [0o4755, 0o2755, 0o6755] {
-        std::fs::set_permissions(&fgro, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(&gro, std::fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(
-            std::fs::metadata(&fgro).unwrap().mode() & 0o7777,
+            std::fs::metadata(&gro).unwrap().mode() & 0o7777,
             mode,
             "the bit held"
         );
         assert_eq!(
-            problem_of(fgro_blake3(&fgro, None)),
-            FgroProblem::SetId,
+            problem_of(gro_blake3(&gro, None)),
+            GroProblem::SetId,
             "{mode:o}"
         );
-        let error = fgro_verify(&fgro, &pin, None).unwrap_err();
+        let error = gro_verify(&gro, &pin, None).unwrap_err();
         assert!(
             matches!(
                 error,
-                EvalError::FgroUnusable {
-                    problem: FgroProblem::SetId,
+                EvalError::GroUnusable {
+                    problem: GroProblem::SetId,
                     ..
                 }
             ),
             "{mode:o}: {error:?}"
         );
     }
-    std::fs::set_permissions(&fgro, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(fgro_blake3(&fgro, None).unwrap(), pin);
+    std::fs::set_permissions(&gro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(gro_blake3(&gro, None).unwrap(), pin);
 }
 
 /// `/bin/true` as it is installed: an ELF binary whose mtime and ctime are well
@@ -315,16 +315,16 @@ fn invalid_pin_is_refused_before_the_open() {
         real[..63].to_owned(),
         "g".repeat(64),
     ] {
-        match fgro_verify(&missing, &pin, None) {
+        match gro_verify(&missing, &pin, None) {
             Err(EvalError::InvalidPin { pin: given }) => assert_eq!(given, pin),
             other => panic!("expected InvalidPin for {pin:?}, got {other:?}"),
         }
     }
     // A well-formed pin gets as far as the open.
     assert!(matches!(
-        fgro_verify(&missing, &real, None),
-        Err(EvalError::FgroUnusable {
-            problem: FgroProblem::NotFound,
+        gro_verify(&missing, &real, None),
+        Err(EvalError::GroUnusable {
+            problem: GroProblem::NotFound,
             ..
         })
     ));
@@ -333,8 +333,8 @@ fn invalid_pin_is_refused_before_the_open() {
 #[test]
 fn held_descriptor_is_close_on_exec() {
     let scratch = Scratch::new("pin_cloexec");
-    let fgro = elf_in(scratch.path());
-    let pinned = fgro_verify(&fgro, &blake3_of(&fgro), None).unwrap();
+    let gro = elf_in(scratch.path());
+    let pinned = gro_verify(&gro, &blake3_of(&gro), None).unwrap();
     let fd = pinned
         .exec_path()
         .file_name()
@@ -355,14 +355,14 @@ fn held_descriptor_is_close_on_exec() {
 #[test]
 fn missing_cache_dir_is_created_0700() {
     let scratch = Scratch::new("pin_cache_create");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let cache = scratch.path().join("cache");
-    assert_eq!(fgro_blake3(&fgro, Some(&cache)).unwrap(), blake3_of(&fgro));
+    assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), blake3_of(&gro));
     assert_eq!(mode_of(&cache), 0o700);
     let entry = only_entry(&cache);
     assert_eq!(
         std::fs::read_to_string(&entry).unwrap(),
-        entry_contents(&entry, &blake3_of(&fgro))
+        entry_contents(&entry, &blake3_of(&gro))
     );
     assert_eq!(mode_of(&entry), 0o600);
 }
@@ -373,20 +373,20 @@ fn missing_cache_dir_is_created_0700() {
 #[test]
 fn just_written_binary_leaves_no_entry() {
     let scratch = Scratch::new("pin_cache_fresh");
-    let fgro = elf_in(scratch.path());
+    let gro = elf_in(scratch.path());
     let cache = scratch.path().join("cache");
-    let first = fgro_blake3(&fgro, Some(&cache)).unwrap();
-    assert_eq!(first, blake3_of(&fgro));
+    let first = gro_blake3(&gro, Some(&cache)).unwrap();
+    assert_eq!(first, blake3_of(&gro));
     assert!(entries(&cache).is_empty());
     // A same-size rewrite, likely within the same tick, is seen.
-    let mut bytes = std::fs::read(&fgro).unwrap();
+    let mut bytes = std::fs::read(&gro).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 0xff;
-    std::fs::write(&fgro, &bytes).unwrap();
-    let second = fgro_verify(&fgro, blake3::hash(&bytes).to_hex().as_ref(), Some(&cache));
+    std::fs::write(&gro, &bytes).unwrap();
+    let second = gro_verify(&gro, blake3::hash(&bytes).to_hex().as_ref(), Some(&cache));
     assert!(second.is_ok(), "{second:?}");
     assert!(matches!(
-        fgro_verify(&fgro, &first, Some(&cache)),
+        gro_verify(&gro, &first, Some(&cache)),
         Err(EvalError::PinMismatch { .. })
     ));
     assert!(entries(&cache).is_empty());
@@ -395,10 +395,10 @@ fn just_written_binary_leaves_no_entry() {
 #[test]
 fn cache_dir_with_a_missing_parent_is_refused() {
     let scratch = Scratch::new("pin_cache_parent");
-    let fgro = elf_in(scratch.path());
+    let gro = elf_in(scratch.path());
     let cache = scratch.path().join("absent").join("cache");
     assert_eq!(
-        cache_problem_of(fgro_blake3(&fgro, Some(&cache))),
+        cache_problem_of(gro_blake3(&gro, Some(&cache))),
         PinCacheDirProblem::Uncreatable
     );
 }
@@ -406,14 +406,14 @@ fn cache_dir_with_a_missing_parent_is_refused() {
 #[test]
 fn symlinked_cache_dir_is_refused() {
     let scratch = Scratch::new("pin_cache_symlink");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let real = scratch.path().join("real");
     std::fs::create_dir(&real).unwrap();
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
     let link = scratch.path().join("cache");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     assert_eq!(
-        cache_problem_of(fgro_blake3(&fgro, Some(&link))),
+        cache_problem_of(gro_blake3(&gro, Some(&link))),
         PinCacheDirProblem::Symlink
     );
     // Nothing went through the link: the target is untouched.
@@ -451,42 +451,42 @@ fn root_owned_cache_dir_is_refused() {
 #[test]
 fn loose_cache_dir_is_tightened() {
     let scratch = Scratch::new("pin_cache_loose");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let cache = scratch.path().join("cache");
     std::fs::create_dir(&cache).unwrap();
     std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o777)).unwrap();
-    fgro_blake3(&fgro, Some(&cache)).unwrap();
+    gro_blake3(&gro, Some(&cache)).unwrap();
     assert_eq!(mode_of(&cache), 0o700);
 }
 
 #[test]
 fn cache_hit_skips_the_hash() {
     let scratch = Scratch::new("pin_cache_hit");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let cache = scratch.path().join("cache");
-    fgro_blake3(&fgro, Some(&cache)).unwrap();
+    gro_blake3(&gro, Some(&cache)).unwrap();
     // An entry the bytes don't match is believed while the stat key holds: the
     // directory is the euid's own record.
     let planted = "a".repeat(64);
     let entry = only_entry(&cache);
     std::fs::write(&entry, entry_contents(&entry, &planted)).unwrap();
-    assert_eq!(fgro_blake3(&fgro, Some(&cache)).unwrap(), planted);
+    assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), planted);
     assert_eq!(
-        fgro_verify(&fgro, &planted, Some(&cache)).unwrap().blake3(),
+        gro_verify(&gro, &planted, Some(&cache)).unwrap().blake3(),
         planted
     );
     // Without the cache the bytes are hashed.
-    assert_eq!(fgro_blake3(&fgro, None).unwrap(), blake3_of(&fgro));
+    assert_eq!(gro_blake3(&gro, None).unwrap(), blake3_of(&gro));
 }
 
 #[test]
 fn garbage_cache_entry_is_a_miss() {
     let scratch = Scratch::new("pin_cache_garbage");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let cache = scratch.path().join("cache");
-    fgro_blake3(&fgro, Some(&cache)).unwrap();
+    gro_blake3(&gro, Some(&cache)).unwrap();
     let entry = only_entry(&cache);
-    let real = blake3_of(&fgro);
+    let real = blake3_of(&gro);
     for garbage in [
         entry_contents(&entry, "garbage"),
         entry_contents(&entry, &real.to_uppercase()),
@@ -497,11 +497,7 @@ fn garbage_cache_entry_is_a_miss() {
         String::new(),
     ] {
         std::fs::write(&entry, &garbage).unwrap();
-        assert_eq!(
-            fgro_blake3(&fgro, Some(&cache)).unwrap(),
-            real,
-            "{garbage:?}"
-        );
+        assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), real, "{garbage:?}");
         // The miss rewrote the entry.
         assert_eq!(
             std::fs::read_to_string(&entry).unwrap(),
@@ -515,7 +511,7 @@ fn garbage_cache_entry_is_a_miss() {
     std::fs::write(&elsewhere, &planted).unwrap();
     std::fs::remove_file(&entry).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &entry).unwrap();
-    assert_eq!(fgro_blake3(&fgro, Some(&cache)).unwrap(), real);
+    assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), real);
     assert!(entry.is_symlink());
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), planted);
 }
@@ -526,24 +522,24 @@ fn garbage_cache_entry_is_a_miss() {
 #[test]
 fn shared_cache_entry_is_a_miss() {
     let scratch = Scratch::new("pin_cache_shared");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let cache = scratch.path().join("cache");
-    fgro_blake3(&fgro, Some(&cache)).unwrap();
+    gro_blake3(&gro, Some(&cache)).unwrap();
     let entry = only_entry(&cache);
-    let real = blake3_of(&fgro);
+    let real = blake3_of(&gro);
     let planted = entry_contents(&entry, &"a".repeat(64));
 
     std::fs::write(&entry, &planted).unwrap();
     let other = scratch.path().join("other");
     std::fs::hard_link(&entry, &other).unwrap();
-    assert_eq!(fgro_blake3(&fgro, Some(&cache)).unwrap(), real);
+    assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), real);
     assert_eq!(entry_blake3(&entry), real);
     assert_eq!(std::fs::read_to_string(&other).unwrap(), planted);
 
     for mode in [0o620, 0o602] {
         std::fs::write(&entry, &planted).unwrap();
         std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(fgro_blake3(&fgro, Some(&cache)).unwrap(), real, "{mode:o}");
+        assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), real, "{mode:o}");
         assert_eq!(mode_of(&entry), 0o600);
     }
 }
@@ -551,10 +547,10 @@ fn shared_cache_entry_is_a_miss() {
 #[test]
 fn concurrent_writers_leave_one_whole_entry() {
     let scratch = Scratch::new("pin_cache_concurrent");
-    let fgro = settled_elf();
+    let gro = settled_elf();
     let cache = scratch.path().join("cache");
     establish_cache_dir(&cache).unwrap();
-    let real = blake3_of(&fgro);
+    let real = blake3_of(&gro);
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
@@ -563,12 +559,12 @@ fn concurrent_writers_leave_one_whole_entry() {
                     for entry in entries(&cache) {
                         let _ = std::fs::remove_file(entry);
                     }
-                    assert_eq!(fgro_blake3(&fgro, Some(&cache)).unwrap(), real);
+                    assert_eq!(gro_blake3(&gro, Some(&cache)).unwrap(), real);
                 }
             });
         }
     });
-    fgro_blake3(&fgro, Some(&cache)).unwrap();
+    gro_blake3(&gro, Some(&cache)).unwrap();
     let entry = only_entry(&cache);
     assert_eq!(entry_blake3(&entry), real);
 }

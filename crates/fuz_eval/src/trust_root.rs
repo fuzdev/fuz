@@ -1,5 +1,5 @@
 //! The trust root: the project directory a config is evaluated in, settled
-//! from the disk before `fgro` runs (crate docs § The trust root).
+//! from the disk before `gro` runs (crate docs § The trust root).
 //!
 //! Reads the filesystem and nothing else: the config's directory and file
 //! modes, then the walk up through the directories the operator holds to the

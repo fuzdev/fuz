@@ -1,4 +1,4 @@
-//! The client against `testing_fake_fgro`, a stand-in for `fgro eval` that
+//! The client against `testing_fake_gro`, a stand-in for `gro eval` that
 //! writes canned envelopes: the reader's verdict on each kind of output, the
 //! spawn's environment, descriptors, arguments, and working directory, and the
 //! process-group kill. The driver's first line names the fake's mode (its
@@ -25,21 +25,21 @@ use std::time::{Duration, Instant};
 
 use fuz_eval::{
     DumpConsulted, DumpField, DumpFormat, DumpOrigin, EvalError, EvalErrorKind, EvalOutput,
-    EvalRequest, FgroPin, MAX_STDOUT_SIZE, ProtocolViolation, TIMEOUT_GRACE, TrustRootProblem,
-    WalkStop, eval_module, fgro_blake3,
+    EvalRequest, GroPin, MAX_STDOUT_SIZE, ProtocolViolation, TIMEOUT_GRACE, TrustRootProblem,
+    WalkStop, eval_module, gro_blake3,
 };
 
 use common::{Scratch, project, write};
 
 /// The fake binary, built by Cargo for this suite.
 fn fake() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_testing_fake_fgro"))
+    Path::new(env!("CARGO_BIN_EXE_testing_fake_gro"))
 }
 
 /// The fake's pin, hashed once.
 fn fake_pin() -> &'static str {
     static PIN: OnceLock<String> = OnceLock::new();
-    PIN.get_or_init(|| fgro_blake3(fake(), None).unwrap())
+    PIN.get_or_init(|| gro_blake3(fake(), None).unwrap())
 }
 
 async fn eval_with(
@@ -51,7 +51,7 @@ async fn eval_with(
         config_path: config,
         driver_js: driver,
         timeout,
-        fgro: FgroPin {
+        gro: GroPin {
             path: fake(),
             expected_blake3: fake_pin(),
             cache_dir: None,
@@ -108,7 +108,7 @@ async fn an_ok_envelope_is_the_value_with_sorted_keys_and_the_typed_graph() {
 }
 
 #[tokio::test]
-async fn every_failure_kind_is_an_eval_error_carrying_what_fgro_said() {
+async fn every_failure_kind_is_an_eval_error_carrying_what_gro_said() {
     let (_scratch, config) = project("fake_kinds", "export default 1;\n");
     for (kind, name) in [
         (EvalErrorKind::Resolve, "resolve"),
@@ -178,7 +178,7 @@ async fn another_exit_code_or_a_signal_is_a_crash_whatever_stdout_holds() {
     ] {
         let error = eval(&config, driver).await.unwrap_err();
         assert!(
-            matches!(&error, EvalError::FgroCrashed { status: found, .. } if found.contains(status)),
+            matches!(&error, EvalError::GroCrashed { status: found, .. } if found.contains(status)),
             "{driver}: {error:?}"
         );
     }
@@ -256,12 +256,12 @@ async fn a_project_other_than_the_trust_root_is_refused() {
     assert!(error.to_string().contains("not the trust root"), "{error}");
 }
 
-/// The child gets the arguments the protocol names, `fgro` as `argv[0]`, the
+/// The child gets the arguments the protocol names, `gro` as `argv[0]`, the
 /// trust root as its working directory, `TZ=UTC` as its whole environment, and
 /// no descriptor this process opened but stdin, stdout, and stderr — this
 /// suite's own environment (`PATH`, `HOME`, Cargo's variables) included in what
 /// is withheld. A descriptor this process inherited without close-on-exec (a CI
-/// runner can leave some) reaches any child; fgro closes those itself, so the
+/// runner can leave some) reaches any child; gro closes those itself, so the
 /// fake sees them and the assertion allows them.
 #[tokio::test]
 async fn the_child_gets_its_arguments_the_trust_root_tz_alone_and_stdio_alone() {
@@ -291,7 +291,7 @@ async fn the_child_gets_its_arguments_the_trust_root_tz_alone_and_stdio_alone() 
     assert_eq!(
         report["argv"],
         serde_json::json!([
-            "fgro",
+            "gro",
             "eval",
             config.to_str().unwrap(),
             "--driver",
@@ -314,7 +314,7 @@ async fn the_child_gets_its_arguments_the_trust_root_tz_alone_and_stdio_alone() 
         );
     }
 
-    // a zero timeout is passed as the least fgro takes
+    // a zero timeout is passed as the least gro takes
     let output = eval_with(&config, "report", Duration::ZERO).await.unwrap();
     let report: serde_json::Value = serde_json::from_str(&output.value_json).unwrap();
     assert_eq!(report["argv"][7], "1");
@@ -327,7 +327,7 @@ async fn a_flood_is_drained_or_cut_at_its_cap() {
     let (_scratch, config) = project("fake_flood", "export default 1;\n");
     let output = eval(&config, "stderr-flood 3").await.unwrap();
     assert!(output.value_json.starts_with('{'));
-    // past the cap, which sits just above fgro's 64 MiB envelope cap
+    // past the cap, which sits just above gro's 64 MiB envelope cap
     let error = eval(&config, "stdout-flood 70").await.unwrap_err();
     assert!(
         matches!(error, EvalError::OutputTooLarge { limit, .. } if limit == MAX_STDOUT_SIZE),
@@ -335,21 +335,21 @@ async fn a_flood_is_drained_or_cut_at_its_cap() {
     );
 }
 
-/// An envelope larger than the shared capture cap (10 MiB) but within fgro's
-/// own envelope cap is read whole: the stdout cap sits above fgro's.
+/// An envelope larger than the shared capture cap (10 MiB) but within gro's
+/// own envelope cap is read whole: the stdout cap sits above gro's.
 #[tokio::test]
-async fn an_envelope_within_fgro_s_cap_is_never_too_large() {
+async fn an_envelope_within_gro_s_cap_is_never_too_large() {
     let (_scratch, config) = project("fake_big", "export default 1;\n");
     let output = eval(&config, "big-value 12").await.unwrap();
     assert!(output.value_json.len() > 12 * 1024 * 1024);
 }
 
 /// A child that exits without reading a driver too large for the pipe breaks
-/// it; the write's error is not the eval's. fgro fails that way before it reads
+/// it; the write's error is not the eval's. gro fails that way before it reads
 /// the driver (an inherited descriptor it couldn't close), naming the default
 /// export and no driver hash: the eval failure it reports comes back as one.
 #[tokio::test]
-async fn a_failure_before_fgro_reads_the_driver_is_reported_as_itself() {
+async fn a_failure_before_gro_reads_the_driver_is_reported_as_itself() {
     let (_scratch, config) = project("fake_skip", "export default 1;\n");
     let driver = format!("skip-driver\n{}", "x".repeat(4 * 1024 * 1024));
     let error = eval(&config, &driver).await.unwrap_err();
@@ -393,8 +393,8 @@ async fn the_backstop_kills_the_whole_process_group() {
 #[tokio::test]
 async fn a_trust_root_refusal_comes_before_the_pin() {
     let (scratch, config) = project("fake_trust_root", "export default 1;\n");
-    let unreached = FgroPin {
-        path: Path::new("/nonexistent/fgro"),
+    let unreached = GroPin {
+        path: Path::new("/nonexistent/gro"),
         expected_blake3: "not a pin",
         cache_dir: None,
     };
@@ -403,7 +403,7 @@ async fn a_trust_root_refusal_comes_before_the_pin() {
             config_path: &config,
             driver_js: "ok",
             timeout: Duration::from_secs(5),
-            fgro: unreached,
+            gro: unreached,
         })
         .await
         .unwrap_err()
@@ -480,7 +480,7 @@ async fn a_linked_config_is_judged_by_the_file_it_names() {
 }
 
 /// A walk that finds no `package.json` setting the project refuses before the
-/// pin and the spawn, naming where it stopped: fgro's own walk wouldn't stop
+/// pin and the spawn, naming where it stopped: gro's own walk wouldn't stop
 /// there. The fake, pinned and willing, writes a file when it runs; none
 /// appears.
 #[tokio::test]
@@ -586,7 +586,7 @@ fn assert_dies(pid: &str) {
 }
 
 /// A pin that isn't the binary's blake3 refuses before the spawn, and so does a
-/// config path that isn't UTF-8, which fgro can't take as an argument.
+/// config path that isn't UTF-8, which gro can't take as an argument.
 #[tokio::test]
 async fn a_wrong_pin_or_a_non_utf8_path_refuses_before_the_spawn() {
     let (scratch, config) = project("fake_pin", "export default 1;\n");
@@ -595,7 +595,7 @@ async fn a_wrong_pin_or_a_non_utf8_path_refuses_before_the_spawn() {
         config_path: &config,
         driver_js: "ok",
         timeout: Duration::from_secs(5),
-        fgro: FgroPin {
+        gro: GroPin {
             path: fake(),
             expected_blake3: &wrong,
             cache_dir: None,
@@ -627,7 +627,7 @@ async fn the_pin_cache_is_used_on_the_eval_path() {
         config_path: &config,
         driver_js: "ok",
         timeout: Duration::from_secs(10),
-        fgro: FgroPin {
+        gro: GroPin {
             path: fake(),
             expected_blake3: fake_pin(),
             cache_dir: Some(&cache),

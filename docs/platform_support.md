@@ -68,7 +68,7 @@ and Linux `/proc` reads. Regenerate the file list with
   `kill(pid, None)` on other Unix; `send_signal` for the SIGTERM / SIGKILL
   `fuz_daemon` sends), `fuz_home::pid` (`/proc/<pid>/comm` for
   `verify_pid_is_fuzd`; fails closed, so without `/proc` every pid reads as
-  not-fuzd), and `fuz_eval` (exec of the pinned `fgro` through `/proc/self/fd`,
+  not-fuzd), and `fuz_eval` (exec of the pinned `gro` through `/proc/self/fd`,
   its own process group, `killpg`, and under root the uid drop, with its passwd
   lookup).
 - **Linux `/proc` self-uid** — `fuzd_server` (the accept gate's baseline),
@@ -107,7 +107,7 @@ binaries). Three things are Linux-bound:
 1. **Self-uid** — `fuzd_server` and `fuz_eval` read `/proc/self/status`, so
    `fuzd` refuses to start and `fuz_eval` can't settle a trust root. A portable
    `geteuid()` fixes both (nix's `user` feature is already on for `fuz_eval`).
-   `fuz_eval` also execs through `/proc/self/fd`, and `fgro eval` is
+   `fuz_eval` also execs through `/proc/self/fd`, and `gro eval` is
    Linux-only.
 2. **Observer process / network domains** read `/proc` with no fallback, so
    they error; the port is a libproc/sysctl `ObserverSource`.

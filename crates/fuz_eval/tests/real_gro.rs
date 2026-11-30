@@ -1,10 +1,10 @@
-//! The client against a real `fgro`: the walls a config meets are fgro's, and
+//! The client against a real `gro`: the walls a config meets are gro's, and
 //! these cases pin the ones this crate's consumers rely on — what a config can
 //! import, what it can reach, and how each refusal comes back.
 //!
-//! Marked `#[ignore]`: they need an `fgro` snapshot build, named by
-//! `FUZ_EVAL_TEST_FGRO` as an absolute path. Run with
-//! `FUZ_EVAL_TEST_FGRO=/abs/path/to/fgro cargo test -p fuz_eval --test real_fgro -- --ignored`.
+//! Marked `#[ignore]`: they need a `gro` snapshot build, named by
+//! `FUZ_EVAL_TEST_GRO` as an absolute path. Run with
+//! `FUZ_EVAL_TEST_GRO=/abs/path/to/gro cargo test -p fuz_eval --test real_gro -- --ignored`.
 //! Run with `--ignored` and no variable, every case fails rather than passing
 //! untested.
 #![expect(
@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use fuz_eval::{
     DumpConsulted, DumpField, DumpOrigin, EvalError, EvalErrorKind, EvalFailure, EvalOutput,
-    EvalRequest, FgroPin, TrustRootProblem, eval_module, fgro_blake3,
+    EvalRequest, GroPin, TrustRootProblem, eval_module, gro_blake3,
 };
 
 use common::{Scratch, project, write};
@@ -31,30 +31,30 @@ use common::{Scratch, project, write};
 /// The driver every case sends: the config's default export is the value.
 const DRIVER: &str = "export default function (namespace) {\n\treturn namespace.default;\n}\n";
 
-/// The `fgro` under test and its pin, read once.
-fn fgro() -> &'static (PathBuf, String) {
-    static FGRO: OnceLock<(PathBuf, String)> = OnceLock::new();
-    FGRO.get_or_init(|| {
-        let path = std::env::var_os("FUZ_EVAL_TEST_FGRO").map(PathBuf::from);
+/// The `gro` under test and its pin, read once.
+fn gro() -> &'static (PathBuf, String) {
+    static GRO: OnceLock<(PathBuf, String)> = OnceLock::new();
+    GRO.get_or_init(|| {
+        let path = std::env::var_os("FUZ_EVAL_TEST_GRO").map(PathBuf::from);
         let Some(path) = path.filter(|path| path.is_absolute()) else {
             panic!(
-                "FUZ_EVAL_TEST_FGRO must name an fgro snapshot build by its absolute path to run \
-                 the real-fgro suite"
+                "FUZ_EVAL_TEST_GRO must name a gro snapshot build by its absolute path to run \
+                 the real-gro suite"
             );
         };
         let pin =
-            fgro_blake3(&path, None).unwrap_or_else(|error| panic!("FUZ_EVAL_TEST_FGRO: {error}"));
+            gro_blake3(&path, None).unwrap_or_else(|error| panic!("FUZ_EVAL_TEST_GRO: {error}"));
         (path, pin)
     })
 }
 
 async fn eval_with(config: &Path, timeout: Duration) -> Result<EvalOutput, EvalError> {
-    let (path, pin) = fgro();
+    let (path, pin) = gro();
     eval_module(&EvalRequest {
         config_path: config,
         driver_js: DRIVER,
         timeout,
-        fgro: FgroPin {
+        gro: GroPin {
             path,
             expected_blake3: pin,
             cache_dir: None,
@@ -75,7 +75,7 @@ async fn value(config: &Path) -> serde_json::Value {
     serde_json::from_str(&output.value_json).unwrap()
 }
 
-/// The failure of an eval that must fail as fgro reports it.
+/// The failure of an eval that must fail as gro reports it.
 async fn failure(config: &Path) -> EvalFailure {
     match eval(config).await {
         Err(EvalError::Eval { failure, .. }) => *failure,
@@ -89,7 +89,7 @@ async fn failure(config: &Path) -> EvalFailure {
 /// A config and its local import evaluate; the value comes back with sorted
 /// keys, and the graph names both modules with the trust root as its project.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_config_and_its_local_import_evaluate() {
     let (scratch, config) = project(
         "real_ok",
@@ -122,9 +122,9 @@ async fn a_config_and_its_local_import_evaluate() {
 }
 
 /// A type marker between the config and its project is walked past by both
-/// walks: fgro's project and this crate's trust root agree.
+/// walks: gro's project and this crate's trust root agree.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_type_marker_between_the_config_and_its_project_is_walked_past() {
     let (scratch, _) = project("real_marker", "export default 0;\n");
     let config = scratch.path().join("deploy/zap.ts");
@@ -160,7 +160,7 @@ async fn a_type_marker_between_the_config_and_its_project_is_walked_past() {
 /// dependency — evaluates, and the graph names it as linked, with its
 /// directory among the box's roots.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_linked_path_dependency_evaluates() {
     let scratch = Scratch::new("real_linked");
     let project_dir = scratch.path().join("project");
@@ -212,7 +212,7 @@ async fn a_linked_path_dependency_evaluates() {
 /// project's root bounds the package search, so the import doesn't resolve and
 /// nothing of the planted package runs.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_package_planted_above_the_project_does_not_resolve() {
     let scratch = Scratch::new("real_planted");
     let project_dir = scratch.path().join("project");
@@ -235,7 +235,7 @@ async fn a_package_planted_above_the_project_does_not_resolve() {
 
 /// An import that doesn't resolve comes back as `resolve`, naming it.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn an_unresolved_import_is_a_resolve_failure_naming_it() {
     let (_scratch, config) = project(
         "real_unresolved",
@@ -250,7 +250,7 @@ async fn an_unresolved_import_is_a_resolve_failure_naming_it() {
 /// file outside it, are refused at resolution, naming the import, before the
 /// outside file is read.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn an_import_out_of_the_project_is_refused() {
     let scratch = Scratch::new("real_outside");
     let project_dir = scratch.path().join("project");
@@ -286,11 +286,11 @@ async fn an_import_out_of_the_project_is_refused() {
     }
 }
 
-/// A config with no project root above it is refused before fgro runs: the
+/// A config with no project root above it is refused before gro runs: the
 /// trust root's walk finds no `package.json` to set one.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
-async fn a_config_with_no_project_is_refused_before_fgro_runs() {
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
+async fn a_config_with_no_project_is_refused_before_gro_runs() {
     let scratch = Scratch::new("real_no_project");
     let config = scratch.path().join("zap.ts");
     write(&config, "export default 1;\n");
@@ -311,7 +311,7 @@ async fn a_config_with_no_project_is_refused_before_fgro_runs() {
 /// `node:`, or `data:` specifier, and an absolute path or `file:` URL outside
 /// the project, each fail to resolve, naming the import, before anything runs.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn an_import_past_the_project_s_disk_does_not_resolve() {
     for (tag, specifier) in [
         ("real_https", "https://example.com/x.js"),
@@ -339,7 +339,7 @@ async fn an_import_past_the_project_s_disk_does_not_resolve() {
 /// An installed package's own bare import is bound by the project too: a
 /// package planted in a `node_modules` above the project doesn't satisfy it.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn an_installed_package_s_bare_import_does_not_reach_above_the_project() {
     let scratch = Scratch::new("real_installed_planted");
     let project_dir = scratch.path().join("project");
@@ -375,7 +375,7 @@ async fn an_installed_package_s_bare_import_does_not_reach_above_the_project() {
 /// A type-only import is erased with the types: one from a module that doesn't
 /// exist still evaluates.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_type_only_import_of_a_missing_module_evaluates() {
     let (_scratch, config) = project(
         "real_import_type",
@@ -387,7 +387,7 @@ async fn a_type_only_import_of_a_missing_module_evaluates() {
 /// An import with attributes is refused at resolution, a JSON module's
 /// included.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn import_attributes_are_refused() {
     let (scratch, config) = project(
         "real_attributes",
@@ -400,7 +400,7 @@ async fn import_attributes_are_refused() {
 
 /// The clock and randomness throw, so a config can't read either.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn the_clock_and_randomness_throw() {
     for (tag, expression) in [
         ("real_now", "Date.now()"),
@@ -418,7 +418,7 @@ async fn the_clock_and_randomness_throw() {
 /// environment, file writes, or subprocesses), no `WebAssembly` jitless; and an
 /// `import()` — the remote-module channel — is refused whatever it names.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn no_ambient_authority_is_in_scope() {
     let (_scratch, config) = project(
         "real_authority",
@@ -451,7 +451,7 @@ async fn no_ambient_authority_is_in_scope() {
 /// A config that throws is `module_threw`, with its message; its console output
 /// is in the error's stderr.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_throwing_config_reports_its_message_and_console() {
     let (_scratch, config) = project(
         "real_throw",
@@ -469,11 +469,11 @@ async fn a_throwing_config_reports_its_message_and_console() {
     assert!(stderr.contains("said before throwing"), "{stderr}");
 }
 
-/// A config that never finishes is stopped by fgro's own timeout, reported as
+/// A config that never finishes is stopped by gro's own timeout, reported as
 /// its `timeout` kind well before the parent's backstop.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
-async fn fgro_s_timeout_stops_a_hanging_config() {
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
+async fn gro_s_timeout_stops_a_hanging_config() {
     let (_scratch, config) = project("real_hang", "while (true) {}\nexport default 1;\n");
     let error = eval_with(&config, Duration::from_millis(500))
         .await
@@ -484,10 +484,10 @@ async fn fgro_s_timeout_stops_a_hanging_config() {
     );
 }
 
-/// A config that allocates past fgro's memory cap outside the heap — an
+/// A config that allocates past gro's memory cap outside the heap — an
 /// `ArrayBuffer` of 2 GiB — is stopped and reported as `memory`, not `heap`.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn an_allocation_past_the_memory_cap_is_a_memory_failure() {
     let (_scratch, config) = project(
         "real_memory",
@@ -500,7 +500,7 @@ async fn an_allocation_past_the_memory_cap_is_a_memory_failure() {
 /// A config reached through a link is evaluated at its canonical path, which
 /// is the envelope's entry.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_symlinked_config_is_evaluated_at_its_canonical_path() {
     let (scratch, config) = project("real_symlink", "export default 'real';\n");
     let link = scratch.path().join("link.ts");
@@ -514,7 +514,7 @@ async fn a_symlinked_config_is_evaluated_at_its_canonical_path() {
 /// path holds: read as a URL, `config%41.ts` would be `configA.ts`, and a `#`
 /// or `?` would end the path, each naming the impostor beside it.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn the_config_evaluated_is_the_file_named_whatever_its_path_holds() {
     let (scratch, _) = project("real_url", "export default 0;\n");
     for (real, impostor) in [
@@ -539,7 +539,7 @@ async fn the_config_evaluated_is_the_file_named_whatever_its_path_holds() {
 /// claiming the project as a workspace, change nothing: no config file of
 /// another tool is read, and the project's own `package.json` is its root.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn another_tool_s_config_files_change_nothing() {
     let scratch = Scratch::new("real_other_configs");
     write(
@@ -574,7 +574,7 @@ async fn another_tool_s_config_files_change_nothing() {
 /// whose `node_modules` links to the workspace's gets each package in it as a
 /// linked one, and no more.
 #[tokio::test]
-#[ignore = "requires FUZ_EVAL_TEST_FGRO"]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
 async fn a_workspace_member_is_its_own_project() {
     let scratch = Scratch::new("real_workspace");
     let ws = scratch.path();

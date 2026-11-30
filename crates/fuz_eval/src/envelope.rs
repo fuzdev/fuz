@@ -1,5 +1,5 @@
-//! The reader of `fgro eval`'s stdout: typed mirrors of the envelope
-//! (`eval_protocol` 2) and its graph dump (`graph_version` 2), and the
+//! The reader of `gro eval`'s stdout: typed mirrors of the envelope
+//! (`eval_protocol` 3) and its graph dump (`graph_version` 2), and the
 //! fail-closed checks that turn one envelope and its exit code into a value, an
 //! eval failure, or a [`ProtocolViolation`] (crate docs § The envelope).
 //!
@@ -14,16 +14,16 @@ use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
 /// The envelope version this reader knows.
-const EVAL_PROTOCOL: u64 = 2;
+const EVAL_PROTOCOL: u64 = 3;
 
 /// The graph dump version this reader knows.
 const GRAPH_VERSION: u64 = 2;
 
-/// How many bytes of a value `fgro` wrote are quoted in a violation's message.
+/// How many bytes of a value `gro` wrote are quoted in a violation's message.
 const SHOWN_MAX: usize = 200;
 
-/// The kind of an eval failure, as `fgro eval`'s envelope names it: the
-/// contract a consumer branches on, derived by `fgro` from the phase that
+/// The kind of an eval failure, as `gro eval`'s envelope names it: the
+/// contract a consumer branches on, derived by `gro` from the phase that
 /// failed, never from a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,24 +42,24 @@ pub enum EvalErrorKind {
     /// The driver has no `default` function, or an `after_drain` that isn't
     /// one.
     ExportMissing,
-    /// The value isn't data by `fgro`'s serializer rules, or its envelope would
-    /// pass `fgro`'s envelope cap.
+    /// The value isn't data by `gro`'s serializer rules, or its envelope would
+    /// pass `gro`'s envelope cap.
     Serialize,
     /// After the value was taken, the remaining work threw or rejected, or the
     /// driver's `after_drain` threw.
     LateRejection,
     /// The heap reached its cap.
     Heap,
-    /// The process reached `fgro`'s memory cap (or a lower limit the process
+    /// The process reached `gro`'s memory cap (or a lower limit the process
     /// inherited) outside the heap's cap: an allocation outside the heap, such
     /// as an `ArrayBuffer`'s, failed.
     Memory,
-    /// The run passed the timeout passed to `fgro` and was stopped.
+    /// The run passed the timeout passed to `gro` and was stopped.
     Timeout,
     /// The host can't hold the eval: a time zone other than UTC, inherited
     /// descriptors it can't close, or a kernel without the box it needs.
     Environment,
-    /// `fgro` itself failed: a module changed on disk during the run, a read
+    /// `gro` itself failed: a module changed on disk during the run, a read
     /// failed or was refused outside the box's roots, the build has no startup
     /// snapshot, or a host invariant broke.
     Internal,
@@ -97,7 +97,7 @@ impl std::fmt::Display for EvalErrorKind {
 /// resolution went past finding nothing, and the absolute paths behind the ids.
 /// Ids are location-independent (`project:<path>` under the project root,
 /// `linked:<path>` outside it); absolute paths are only in
-/// [`local`](Self::local). Every array is sorted as `fgro` wrote it.
+/// [`local`](Self::local). Every array is sorted as `gro` wrote it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraphDump {
@@ -279,7 +279,7 @@ pub enum DumpField {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DumpLocal {
-    /// The project root `fgro` found, every id's base. The reader has checked
+    /// The project root `gro` found, every id's base. The reader has checked
     /// it is the trust root (crate docs § The envelope).
     pub project: String,
     /// The roots of the box the run was confined to: the project root first,
@@ -291,7 +291,7 @@ pub struct DumpLocal {
     pub paths: BTreeMap<String, String>,
 }
 
-/// Why `fgro`'s stdout and exit code were refused as an envelope: the reader
+/// Why `gro`'s stdout and exit code were refused as an envelope: the reader
 /// fails closed on anything it doesn't know ([`crate::EvalError::Protocol`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolViolation {
@@ -299,13 +299,13 @@ pub enum ProtocolViolation {
     NoEnvelope,
     /// Stdout isn't one JSON object on one line followed by at most a newline.
     NotOneObject,
-    /// The envelope isn't the shape of protocol 2: an unknown or missing field,
+    /// The envelope isn't the shape of protocol 3: an unknown or missing field,
     /// a field of the wrong type, or a duplicate. `reason` is the parser's.
     Shape {
         /// What the parser refused.
         reason: String,
     },
-    /// `eval_protocol` isn't `2` (`None` when it is missing or not a number).
+    /// `eval_protocol` isn't `3` (`None` when it is missing or not a number).
     ProtocolVersion {
         /// The version found.
         found: Option<u64>,
@@ -338,7 +338,7 @@ pub enum ProtocolViolation {
         found: String,
     },
     /// `entry.export` isn't null, though a driver was sent. (A failure before
-    /// fgro read the driver names `default` with no driver hash, and is
+    /// gro read the driver names `default` with no driver hash, and is
     /// accepted as the failure it reports.)
     EntryExport {
         /// The export found.
@@ -355,13 +355,13 @@ pub enum ProtocolViolation {
     GraphMissing,
     /// `graph` is null under `ok: true`: a value with no graph to describe it.
     GraphNullOnSuccess,
-    /// `graph.local.project` isn't the trust root this crate settled: `fgro`
+    /// `graph.local.project` isn't the trust root this crate settled: `gro`
     /// bounded the eval by another project than the one the walk found, which
     /// the disk changing between the two walks can do.
     ProjectMismatch {
         /// The trust root.
         trust_root: PathBuf,
-        /// The project `fgro` reported.
+        /// The project `gro` reported.
         project: String,
     },
     /// An `ok: true` graph lists a module with no `blake3` or no `format`, which
@@ -447,11 +447,11 @@ fn version_shown(found: Option<u64>) -> String {
 
 /// What the reader checks an envelope against.
 pub struct Expected<'a> {
-    /// The canonical config path passed to `fgro`, as UTF-8.
+    /// The canonical config path passed to `gro`, as UTF-8.
     pub config_id: &'a str,
-    /// The blake3 of the driver written to `fgro`'s stdin, in lowercase hex.
+    /// The blake3 of the driver written to `gro`'s stdin, in lowercase hex.
     pub driver_blake3: &'a str,
-    /// The trust root `fgro` must report as its project.
+    /// The trust root `gro` must report as its project.
     pub trust_root: &'a Path,
 }
 
@@ -467,17 +467,17 @@ pub enum Outcome {
     Failed(EvalFailure),
 }
 
-/// An eval failure `fgro` reported (`ok: false`): the envelope's `error`.
+/// An eval failure `gro` reported (`ok: false`): the envelope's `error`.
 ///
 /// `at`, `specifier`, `importer`, and `hint` are left out of the envelope when
-/// fgro has none, never written as `null`.
+/// gro has none, never written as `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvalFailure {
     /// The kind of failure, the contract to branch on.
     pub kind: EvalErrorKind,
     /// What failed, for a person: an uncaught error's report with its frames,
-    /// or fgro's own message.
+    /// or gro's own message.
     pub message: String,
     /// The JS path to a value that didn't serialize (`$.a[2].b`), or the
     /// `url:line:column` of a load failure.
@@ -491,19 +491,19 @@ pub struct EvalFailure {
     /// resolve, the working directory it was resolved from.
     #[serde(default, deserialize_with = "some")]
     pub importer: Option<String>,
-    /// A fix fgro could tell, apart from the message.
+    /// A fix gro could tell, apart from the message.
     #[serde(default, deserialize_with = "some")]
     pub hint: Option<String>,
 }
 
-/// The envelope, protocol 2.
+/// The envelope, protocol 3.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     #[expect(dead_code, reason = "checked by the version probe before this parse")]
     eval_protocol: u64,
     ok: bool,
-    #[expect(dead_code, reason = "for display; the pin identifies the binary")]
+    #[expect(dead_code, reason = "for display; the pin identifies gro")]
     runtime: RuntimeInfo,
     entry: Entry,
     #[serde(default, deserialize_with = "present")]
@@ -521,7 +521,7 @@ struct Envelope {
 #[serde(deny_unknown_fields)]
 #[expect(dead_code, reason = "parsed to hold the shape; not read")]
 struct RuntimeInfo {
-    fgro_version: String,
+    version: String,
     #[serde(deserialize_with = "nullable")]
     commit: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -542,7 +542,7 @@ struct Entry {
     driver_blake3: Option<String>,
 }
 
-/// The export an envelope names when fgro failed before it read the driver:
+/// The export an envelope names when gro failed before it read the driver:
 /// its default, as though there were none.
 const DEFAULT_EXPORT: &str = "default";
 
@@ -640,7 +640,7 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
-/// Read `fgro eval`'s stdout as an envelope, given the code it exited with
+/// Read `gro eval`'s stdout as an envelope, given the code it exited with
 /// (`0`, `1`, or `2`; any other is a crash, decided by the caller), and check
 /// it against `expected`.
 pub fn read_envelope(
@@ -697,7 +697,7 @@ pub fn read_envelope(
             found: envelope.entry.id,
         });
     }
-    // fgro names the default export and no driver hash when it failed before
+    // gro names the default export and no driver hash when it failed before
     // reading the driver (an inherited descriptor it couldn't close, say): a
     // failure, which carries no value, so it is taken as the one it reports
     let driver_unread = !envelope.ok
@@ -794,9 +794,9 @@ mod tests {
 
     fn envelope() -> serde_json::Value {
         serde_json::json!({
-            "eval_protocol": 2,
+            "eval_protocol": 3,
             "ok": true,
-            "runtime": {"fgro_version": "0.0.0", "commit": null, "dirty": null, "v8": "x", "deno_core": "y", "tsv_rev": "z"},
+            "runtime": {"version": "0.0.0", "commit": null, "dirty": null, "v8": "x", "deno_core": "y", "tsv_rev": "z"},
             "entry": {"id": CONFIG, "export": null, "driver_blake3": driver_blake3()},
             "value": {"b": 1, "a": [{"d": null, "c": 2.5}]},
             "access": {"dynamic": []},
@@ -902,7 +902,7 @@ mod tests {
         assert!(matches!(read(&envelope, 2), Ok(Outcome::Failed(_))));
     }
 
-    /// The envelopes fgro prepares before the run, for when the process runs
+    /// The envelopes gro prepares before the run, for when the process runs
     /// out of memory, carry no `access` and a null graph.
     #[test]
     fn an_out_of_memory_envelope_is_the_failure_it_names() {
@@ -979,13 +979,14 @@ mod tests {
         }
     }
 
-    /// Every field fgro always writes must be present, `null` or not; the
+    /// Every field gro always writes must be present, `null` or not; the
     /// failure's optional fields may be left out but are never `null`.
     #[test]
-    fn a_field_fgro_always_writes_must_be_present() {
+    fn a_field_gro_always_writes_must_be_present() {
         for pointer in [
             "/entry/export",
             "/entry/driver_blake3",
+            "/runtime/version",
             "/runtime/commit",
             "/runtime/dirty",
             "/graph/modules/0/blake3",
@@ -1046,7 +1047,7 @@ mod tests {
         }
     }
 
-    /// A failure before fgro read the driver names the default export and no
+    /// A failure before gro read the driver names the default export and no
     /// driver hash, as gro's `failed()` writes it: taken as the failure it is,
     /// never as a value.
     #[test]
@@ -1135,21 +1136,35 @@ mod tests {
         );
     }
 
+    /// Protocol 3 names gro's version `runtime.version`; the field's earlier
+    /// name, `fgro_version`, is refused rather than read as it.
+    #[test]
+    fn the_runtime_s_earlier_version_field_is_refused() {
+        let mut envelope = envelope();
+        let runtime = envelope["runtime"].as_object_mut().unwrap();
+        let version = runtime.remove("version").unwrap();
+        runtime.insert("fgro_version".into(), version);
+        let result = read(&envelope, 0);
+        assert!(
+            matches!(&result, Err(ProtocolViolation::Shape { .. })),
+            "{result:?}"
+        );
+    }
+
     #[test]
     fn versions_are_checked_before_the_shape() {
         let mut envelope = envelope();
-        envelope["eval_protocol"] = 1.into();
         envelope["new_field"] = 1.into();
-        assert_eq!(
-            read(&envelope, 0).unwrap_err(),
-            ProtocolViolation::ProtocolVersion { found: Some(1) }
-        );
-        envelope["eval_protocol"] = 3.into();
-        assert_eq!(
-            read(&envelope, 0).unwrap_err(),
-            ProtocolViolation::ProtocolVersion { found: Some(3) }
-        );
-        envelope["eval_protocol"] = "2".into();
+        for version in [2, 4] {
+            envelope["eval_protocol"] = version.into();
+            assert_eq!(
+                read(&envelope, 0).unwrap_err(),
+                ProtocolViolation::ProtocolVersion {
+                    found: Some(version)
+                }
+            );
+        }
+        envelope["eval_protocol"] = "3".into();
         assert_eq!(
             read(&envelope, 0).unwrap_err(),
             ProtocolViolation::ProtocolVersion { found: None }
@@ -1280,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn a_violation_quotes_what_fgro_wrote_escaped() {
+    fn a_violation_quotes_what_gro_wrote_escaped() {
         let message = ProtocolViolation::EntryId {
             found: "/p/\u{1b}[31mx\n".to_owned(),
         }
