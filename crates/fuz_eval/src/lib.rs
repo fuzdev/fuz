@@ -1,7 +1,7 @@
 //! One-shot config evaluation through a pinned `gro eval`.
 //!
 //! [`eval_module`] evaluates a TypeScript or JS config module to JSON data by
-//! running `gro eval` — Gro's runtime, a separate program — once, and returns
+//! running `gro eval` — a separate program — once, and returns
 //! the value with the module graph the run loaded. The shared primitive for
 //! evaluating a config in a Rust parent; zap's `zap.ts` convergence configs
 //! are its consumer.

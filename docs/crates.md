@@ -347,7 +347,7 @@ runtime consumer; outside, one app server's isolated-fuzd test takes
 
 ### `fuz_eval`
 
-**One-shot** config eval through `gro eval`, Gro's runtime, which owns the
+**One-shot** config eval through `gro eval`, which owns the
 walls (its kernel box, determinism, timeout). `eval_module`:
 
 - settles the config's trust root and the run-as user — never root: under
