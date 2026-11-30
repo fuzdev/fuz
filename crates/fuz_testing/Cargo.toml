@@ -34,3 +34,12 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# Dev-only crate; `[dev-dependencies]` and `testing_*` binaries (the
+# spine's and consumer workspaces' test-mode servers) are the only
+# legitimate consumers. The audit already rejects any production binary
+# that transitively depends on it (`FORBIDDEN_CRATES`); the mark tells
+# readers of the dependency graph that its own dependencies, pglet
+# included, are test-only edges.
+[package.metadata.fuz_audit]
+dev_only = true
