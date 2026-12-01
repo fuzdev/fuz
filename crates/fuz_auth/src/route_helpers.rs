@@ -108,7 +108,7 @@ pub fn clear_session_cookie_header(cookie_name: &str) -> Result<HeaderMap, Respo
 ///   `{error: "authentication_required"}`: the account was removed since its
 ///   credential was read, the dead credential's answer.
 ///
-/// A query failure is the same 500 as any other, with the detail left in the
+/// A query failure is the same 500 as any other (503 when it timed out), with the detail left in the
 /// `tracing::error!` breadcrumb rather than on the wire.
 ///
 /// The **returned actor is the one a role gate must read grants from** — the
@@ -142,7 +142,11 @@ pub async fn require_acting_actor(
                 context,
                 "acting-actor resolution failed"
             );
-            fuz_http::internal_error_response()
+            if fuz_http::is_unavailable_in_chain(&e) {
+                fuz_http::db_unavailable_response()
+            } else {
+                fuz_http::internal_error_response()
+            }
         })?;
     match resolved {
         ResolveActingActorResult::Resolved(actor) => Ok(actor),

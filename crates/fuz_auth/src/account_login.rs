@@ -350,8 +350,9 @@ struct MintedSession {
 ///
 /// # Errors
 ///
-/// The 503 for a pool checkout, the flat 500 for the `BEGIN`, any statement,
-/// the cookie, the audit row, or the commit.
+/// The 503 for a pool checkout or a timed-out statement, the flat 500 for any
+/// other failure of the `BEGIN`, a statement, the cookie, the audit row, or the
+/// commit.
 #[expect(
     clippy::result_large_err,
     reason = "Err is the ready-to-return axum Response — the spine's REST handler idiom"
@@ -399,7 +400,7 @@ async fn mint_login_session(
             .ip(Some(client_ip.to_owned())),
     )
     .await
-    .map_err(|_| fuz_http::internal_error_response())?;
+    .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
     commit_checked(tx)
         .await
         .map_err(|e| internal_error_response_with_source("login: commit failed", &e))?;

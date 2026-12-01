@@ -63,14 +63,14 @@ use fuz_http::is_browser_context;
 ///
 /// Every surface answers it with its
 /// [`IntoResponse`](axum::response::IntoResponse), the TS twin's answer, split
-/// by the phase that failed ([`CredentialFaultKind`]). A failed **checkout**
-/// is the database unavailable: 503 `{"error": "service_unavailable"}`
+/// by how it failed ([`CredentialFaultKind`]). A failed **checkout** or a
+/// timed-out query is the database unavailable: 503 `{"error": "service_unavailable"}`
 /// ([`fuz_http::db_unavailable_response`]) — there the checkout throws a
 /// `DbCheckoutError` out of the auth middleware into the server's `onError`.
-/// A failed **query** keeps Hono's default error handler's answer: status 500,
+/// Any other failed **query** keeps Hono's default error handler's answer: status 500,
 /// `Content-Type: text/plain; charset=UTF-8`, and the body
 /// `Internal Server Error`. The cause is logged where it happens; the fault
-/// carries only the leg and the phase, so nothing about the database reaches
+/// carries only the leg and the kind, so nothing about the database reaches
 /// the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the {} credential read failed ({})", .leg.name(), .kind.as_str())]
@@ -79,30 +79,30 @@ pub struct CredentialReadFault {
     kind: CredentialFaultKind,
 }
 
-/// Which phase of a credential leg's read failed — what decides
+/// How a credential leg's read failed — what decides
 /// [`CredentialReadFault`]'s answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialFaultKind {
-    /// The pool checkout failed (timed out, server unreachable, pool closed):
-    /// 503.
+    /// The pool checkout failed (timed out, server unreachable, pool closed),
+    /// or a query on the checked-out client timed out: 503.
     Unavailable,
-    /// A query on the checked-out client failed: the text 500.
+    /// A query on the checked-out client failed otherwise: the text 500.
     Read,
 }
 
 impl CredentialFaultKind {
-    /// The phase's name, for the error message.
+    /// The kind's name, for the error message.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Unavailable => "checkout",
+            Self::Unavailable => "unavailable",
             Self::Read => "query",
         }
     }
 }
 
 impl CredentialReadFault {
-    /// The fault of `leg`'s read failing in `kind`'s phase.
+    /// The fault of `leg`'s read failing as `kind`.
     #[must_use]
     pub const fn new(leg: CredentialType, kind: CredentialFaultKind) -> Self {
         Self { leg, kind }
@@ -114,7 +114,7 @@ impl CredentialReadFault {
         self.leg
     }
 
-    /// The phase that failed.
+    /// How it failed.
     #[must_use]
     pub const fn kind(&self) -> CredentialFaultKind {
         self.kind
@@ -148,9 +148,9 @@ impl axum::response::IntoResponse for CredentialReadFault {
 /// The variants answer as the TS twin does. There the credential walk runs
 /// in the auth middleware, so its fault answers as [`CredentialReadFault`]
 /// does; the actor and role-grant reads that follow run inside the route
-/// handler, so a failed checkout there is the route pipeline's flat 503
+/// handler, so a failed checkout or a timed-out read there is the route pipeline's flat 503
 /// `{"error": "service_unavailable"}` ([`fuz_http::db_unavailable_response`])
-/// and a failed read its flat 500 `{"error": "internal_error"}`
+/// and any other failed read its flat 500 `{"error": "internal_error"}`
 /// ([`fuz_http::internal_error_response`]). None reads as an anonymous
 /// caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -158,11 +158,12 @@ pub enum PublicContextFault {
     /// The credential walk's read failed.
     #[error(transparent)]
     Credential(#[from] CredentialReadFault),
-    /// The credential resolved, and the pool checkout after it failed.
+    /// The credential resolved, and the pool checkout after it failed or a
+    /// read timed out.
     #[error("the public caller's checkout failed")]
     CallerUnavailable,
     /// The credential resolved, and the actor or role-grant read after it
-    /// failed.
+    /// failed otherwise.
     #[error("the public caller's actor read or role-grant read failed")]
     CallerRead,
 }
@@ -174,6 +175,15 @@ impl axum::response::IntoResponse for PublicContextFault {
             Self::CallerUnavailable => fuz_http::db_unavailable_response(),
             Self::CallerRead => fuz_http::internal_error_response(),
         }
+    }
+}
+
+/// The fault of the caller's actor or role-grant read failing with `error`.
+fn caller_read_fault(error: &(dyn std::error::Error + 'static)) -> PublicContextFault {
+    if fuz_http::is_unavailable_in_chain(error) {
+        PublicContextFault::CallerUnavailable
+    } else {
+        PublicContextFault::CallerRead
     }
 }
 
@@ -347,6 +357,21 @@ pub(crate) async fn resolve_auth_from_headers(
     resolve_bearer_from_headers(headers, pool, client_ip, background_writes).await
 }
 
+/// The fault of `leg`'s query failing with `error`.
+fn query_fault(
+    leg: CredentialType,
+    error: &(dyn std::error::Error + 'static),
+) -> CredentialReadFault {
+    CredentialReadFault::new(
+        leg,
+        if fuz_http::is_unavailable_in_chain(error) {
+            CredentialFaultKind::Unavailable
+        } else {
+            CredentialFaultKind::Read
+        },
+    )
+}
+
 /// Resolve cookie session under `cookie_name` (default `fuz_session`).
 async fn resolve_cookie_from_headers(
     headers: &axum::http::HeaderMap,
@@ -354,10 +379,9 @@ async fn resolve_cookie_from_headers(
     pool: &deadpool_postgres::Pool,
     cookie_name: &str,
 ) -> Result<Option<ResolvedAuth>, CredentialReadFault> {
+    const LEG: CredentialType = CredentialType::Session;
     const UNAVAILABLE: CredentialReadFault =
-        CredentialReadFault::new(CredentialType::Session, CredentialFaultKind::Unavailable);
-    const FAULT: CredentialReadFault =
-        CredentialReadFault::new(CredentialType::Session, CredentialFaultKind::Read);
+        CredentialReadFault::new(LEG, CredentialFaultKind::Unavailable);
     // an absent cookie and an invalid one both resolve nothing here; the
     // invalid one is cleared by the stack (`AuthGate::cookie_clear_hook`)
     let SessionCookieRead::Valid(cookie) =
@@ -379,7 +403,7 @@ async fn resolve_cookie_from_headers(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "cookie auth session query failed"
             );
-            FAULT
+            query_fault(LEG, &e)
         })?
     else {
         return Ok(None);
@@ -392,7 +416,7 @@ async fn resolve_cookie_from_headers(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "cookie auth account query failed"
             );
-            FAULT
+            query_fault(LEG, &e)
         })?
     else {
         return Ok(None);
@@ -426,10 +450,9 @@ async fn resolve_bearer_from_headers(
     client_ip: &str,
     background_writes: &Arc<BackgroundWrites>,
 ) -> Result<Option<ResolvedAuth>, CredentialReadFault> {
+    const LEG: CredentialType = CredentialType::ApiToken;
     const UNAVAILABLE: CredentialReadFault =
-        CredentialReadFault::new(CredentialType::ApiToken, CredentialFaultKind::Unavailable);
-    const FAULT: CredentialReadFault =
-        CredentialReadFault::new(CredentialType::ApiToken, CredentialFaultKind::Read);
+        CredentialReadFault::new(LEG, CredentialFaultKind::Unavailable);
     let Some(raw_token) = read_bearer_token(headers) else {
         return Ok(None);
     };
@@ -453,7 +476,7 @@ async fn resolve_bearer_from_headers(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "bearer auth token query failed"
             );
-            FAULT
+            query_fault(LEG, &e)
         })?
     else {
         return Ok(None);
@@ -466,7 +489,7 @@ async fn resolve_bearer_from_headers(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "bearer auth account query failed"
             );
-            FAULT
+            query_fault(LEG, &e)
         })?
     else {
         return Ok(None);
@@ -498,12 +521,9 @@ async fn resolve_daemon_token_from_headers(
     daemon_state: &SharedDaemonTokenState,
     pool: &deadpool_postgres::Pool,
 ) -> Result<Option<ResolvedAuth>, CredentialReadFault> {
-    const UNAVAILABLE: CredentialReadFault = CredentialReadFault::new(
-        CredentialType::DaemonToken,
-        CredentialFaultKind::Unavailable,
-    );
-    const FAULT: CredentialReadFault =
-        CredentialReadFault::new(CredentialType::DaemonToken, CredentialFaultKind::Read);
+    const LEG: CredentialType = CredentialType::DaemonToken;
+    const UNAVAILABLE: CredentialReadFault =
+        CredentialReadFault::new(LEG, CredentialFaultKind::Unavailable);
     let Some(token_value) = read_daemon_token(headers) else {
         return Ok(None);
     };
@@ -541,7 +561,7 @@ async fn resolve_daemon_token_from_headers(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "daemon token account query failed"
             );
-            FAULT
+            query_fault(LEG, &e)
         })?
     else {
         tracing::warn!("daemon token keeper account not found in DB");
@@ -801,7 +821,7 @@ async fn public_actor_context(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "public request context actor query failed"
             );
-            return Err(PublicContextFault::CallerRead);
+            return Err(caller_read_fault(&e));
         }
     };
     // A public route has no `acting` slot — a multi-actor (or zero-actor)
@@ -816,7 +836,7 @@ async fn public_actor_context(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "public request context role-grant query failed"
             );
-            return Err(PublicContextFault::CallerRead);
+            return Err(caller_read_fault(&e));
         }
     };
     Ok(Some(RequestActorContext {

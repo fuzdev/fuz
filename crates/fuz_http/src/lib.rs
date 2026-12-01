@@ -126,8 +126,9 @@ pub use jsonrpc_error::{
     JsonrpcError, JsonrpcErrorCode, UnknownJsonrpcErrorCode, conflict, consumer_error,
     db_unavailable, db_unavailable_with_source, error_code_to_http_status, forbidden,
     internal_error, internal_error_with_source, invalid_input_params, invalid_params,
-    invalid_request, method_not_found, not_found, parse_error, queue_overflow, rate_limited,
-    request_cancelled, service_unavailable, timeout, unauthenticated, validation_error,
+    invalid_request, is_unavailable_in_chain, method_not_found, not_found, parse_error,
+    queue_overflow, rate_limited, request_cancelled, service_unavailable, timeout, unauthenticated,
+    validation_error,
 };
 pub use lifecycle::{
     CancellationToken, DEFAULT_DRAIN_TIMEOUT, HEADER_READ_TIMEOUT, SHUTDOWN_CLOSE_TIMEOUT,
@@ -165,8 +166,8 @@ pub use rest_error::{
     AUTHENTICATION_REQUIRED_REASON, INSUFFICIENT_PERMISSIONS_REASON, INTERNAL_ERROR_REASON,
     INVALID_JSON_BODY_REASON, INVALID_QUERY_PARAMS_REASON, INVALID_REQUEST_BODY_REASON,
     INVALID_ROUTE_PARAMS_REASON, METHOD_NOT_ALLOWED_REASON, PAYLOAD_TOO_LARGE_REASON,
-    ROUTE_NOT_FOUND_REASON, SERVICE_UNAVAILABLE_REASON, authentication_required_response,
-    db_unavailable_response, db_unavailable_response_with_source,
+    ROUTE_NOT_FOUND_REASON, SERVICE_UNAVAILABLE_REASON, audit_emit_failed_response,
+    authentication_required_response, db_unavailable_response, db_unavailable_response_with_source,
     insufficient_permissions_response, internal_error_response,
     internal_error_response_with_source, invalid_json_body_response, invalid_query_params_response,
     invalid_request_body_response, invalid_route_params_response, method_not_allowed_response,

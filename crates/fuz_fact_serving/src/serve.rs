@@ -109,12 +109,13 @@
 //! bytes are streaming has no status left to change.
 //!
 //! A failed credential read answers [`fuz_auth::CredentialReadFault`]'s
-//! response on both routes — 503 for a failed checkout, the plain-text 500
-//! for a failed query — the TS twin's answer when a read throws out of its
+//! response on both routes — 503 for a failed checkout or a timed-out query,
+//! the plain-text 500 for any other failed query — the TS twin's answer when a read throws out of its
 //! auth middleware: the request goes on neither as anonymous nor as a
 //! lower-priority credential. Past the credential read, a failure of
-//! [`fuz_auth::AuthGate::public_request_context`]'s own pool checkout answers
-//! the flat 503 ([`fuz_auth::PublicContextFault::CallerUnavailable`]) and of
+//! [`fuz_auth::AuthGate::public_request_context`]'s own pool checkout, or a
+//! timed-out read, answers the flat 503
+//! ([`fuz_auth::PublicContextFault::CallerUnavailable`]) and any other failure of
 //! its actor or role-grant read the flat 500
 //! ([`fuz_auth::PublicContextFault::CallerRead`]) on the cell-scoped route,
 //! never an anonymous caller.

@@ -120,15 +120,15 @@ pub enum MigrationError {
 
     /// Taking `namespace`'s advisory lock failed, so nothing in it ran and
     /// the run stopped there. The source is the driver error, which keeps its
-    /// SQLSTATE (`57014` for a cancel or a `statement_timeout`, `55P03` for a
-    /// `lock_timeout`).
+    /// SQLSTATE (`57014` for a cancel, `55P03` for a wait past the runner's
+    /// own `lock_timeout`).
     ///
     /// The text already includes the driver error; reach it by matching this
     /// variant, not by walking `source()` from a [`DbError`].
     #[error(
         "migration-lock-failed: namespace \"{namespace}\" could not take its advisory lock: \
-         {source}. Hint: nothing in this namespace was applied; check the connection and any \
-         `lock_timeout` or `statement_timeout` set for the role or database, then retry."
+         {source}. Hint: nothing in this namespace was applied; another boot may be migrating \
+         it, so check for one and the connection, then retry."
     )]
     LockFailed {
         namespace: String,
@@ -319,9 +319,8 @@ mod tests {
             err.to_string(),
             format!(
                 "migration-lock-failed: namespace \"app\" could not take its advisory lock: \
-                 {driver}. Hint: nothing in this namespace was applied; check the connection and \
-                 any `lock_timeout` or `statement_timeout` set for the role or database, then \
-                 retry."
+                 {driver}. Hint: nothing in this namespace was applied; another boot may be \
+                 migrating it, so check for one and the connection, then retry."
             )
         );
         let source = std::error::Error::source(&err).expect("the driver error is the source");

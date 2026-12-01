@@ -406,8 +406,8 @@ struct ChangeRequest<'a> {
 ///
 /// # Errors
 ///
-/// The 503 for a pool checkout; the flat 500 for the `BEGIN`, any of the
-/// statements, the audit row, or the commit. The transaction is rolled back,
+/// The 503 for a pool checkout or a timed-out statement; the flat 500 for any
+/// other failure of the `BEGIN`, a statement, the audit row, or the commit. The transaction is rolled back,
 /// so the hash, the sessions, and the tokens are all as they were — unless the
 /// commit's answer was lost in transit, when the change may have landed.
 #[expect(
@@ -490,7 +490,7 @@ async fn change_password(
                 })),
         )
         .await
-        .map_err(|_| internal_error_response())?;
+        .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
         Ok::<_, Response>(Some((sessions_revoked, tokens_revoked)))
     }
     .await;

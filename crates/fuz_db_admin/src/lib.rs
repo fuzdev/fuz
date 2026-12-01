@@ -932,7 +932,7 @@ async fn perform_row_delete(
                     .metadata(json!({"table": name, "pk_column": primary_key, "id": deleted_id})),
             )
             .await
-            .map_err(|_| internal_error_response())?;
+            .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
             commit_checked(tx)
                 .await
                 .map_err(|e| internal_error_response_with_source("db.delete commit", &e))?;

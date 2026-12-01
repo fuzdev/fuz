@@ -45,11 +45,15 @@ pub use commit_watch::CommitWatch;
 pub use error::{DbError, MigrationError};
 pub use migration::{assert_migration_namespaces, baseline, run_migrations};
 pub use migration_schema::{Migration, MigrationNamespace, MigrationResult, RESERVED_NAMESPACES};
-pub use pg_error::{PgErrorKind, classify_pg_error, is_pg_unique_violation, sqlstate_in_chain};
+pub use pg_error::{
+    PgErrorKind, classify_pg_error, is_db_timeout_in_chain, is_db_unavailable_in_chain,
+    is_pg_unique_violation, sqlstate_in_chain,
+};
 pub use pg_param::UntypedTextParam;
 pub use pool::{
-    DEFAULT_AUDIT_CHECKOUT_TIMEOUT, DEFAULT_CHECKOUT_TIMEOUT, DEFAULT_POOL_MAX_SIZE, Pool,
-    PoolClient, PoolOptions, checkout_timeouts, commit_checked, create_pool,
+    DEFAULT_AUDIT_CHECKOUT_TIMEOUT, DEFAULT_CHECKOUT_TIMEOUT, DEFAULT_POOL_MAX_SIZE,
+    DEFAULT_SESSION_TIMEOUTS, Pool, PoolClient, PoolOptions, SessionTimeouts, checkout_timeouts,
+    commit_checked, create_pool,
 };
 pub use schema_ready::{
     ExpectedSchema, MissingColumns, SchemaDriftResult, check_schema_drift, format_schema_drift,

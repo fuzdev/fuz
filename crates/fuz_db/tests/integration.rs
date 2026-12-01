@@ -1126,3 +1126,262 @@ async fn query_db_status_without_a_tracker_pends_every_namespace() {
 "
     );
 }
+
+/// A pool on `url` of `max_size` clients under `session_timeouts`.
+fn pool_with_timeouts(
+    url: &str,
+    max_size: usize,
+    session_timeouts: fuz_db::SessionTimeouts,
+) -> Pool {
+    fuz_db::create_pool(
+        url,
+        &fuz_db::PoolOptions {
+            max_size: std::num::NonZeroUsize::new(max_size).unwrap(),
+            session_timeouts,
+            ..fuz_db::PoolOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+const QUARTER_SECOND: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The defaults, each test overriding what it makes run out.
+const TIMEOUTS: fuz_db::SessionTimeouts = fuz_db::DEFAULT_SESSION_TIMEOUTS;
+
+#[tokio::test]
+#[ignore = "postgres-only: SHOW of the timeouts"]
+async fn a_pooled_session_holds_the_default_timeouts_through_a_reset() {
+    let db = DB.postgres_only().open().await;
+    let pool = pool_with_timeouts(db.url(), 1, TIMEOUTS);
+    let client = pool.get().await.unwrap();
+    // what `RESET` and `DISCARD ALL` return to, so no handler can shed them
+    client
+        .batch_execute("SET statement_timeout = 0; SET lock_timeout = 0; RESET ALL")
+        .await
+        .unwrap();
+    for (name, value) in [
+        ("statement_timeout", "30s"),
+        ("lock_timeout", "10s"),
+        ("idle_in_transaction_session_timeout", "30s"),
+    ] {
+        let row = client
+            .query_one(&format!("SHOW {name}"), &[])
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, &str>(0), value, "{name}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: pg_sleep and an enforced statement_timeout"]
+async fn a_statement_past_its_timeout_fails_and_leaves_the_client_usable() {
+    let db = DB.postgres_only().open().await;
+    let pool = pool_with_timeouts(
+        db.url(),
+        1,
+        fuz_db::SessionTimeouts {
+            statement: QUARTER_SECOND,
+            ..TIMEOUTS
+        },
+    );
+    let err = pool
+        .get()
+        .await
+        .unwrap()
+        .execute("SELECT pg_sleep(30)", &[])
+        .await
+        .expect_err("the statement is ended");
+    assert_eq!(sqlstate_in_chain(&err), Some("57014"));
+    assert!(fuz_db::is_db_timeout_in_chain(&err));
+    assert!(fuz_db::is_db_timeout_in_chain(&DbError::from(err)));
+    pool.get()
+        .await
+        .unwrap()
+        .query_one("SELECT 1", &[])
+        .await
+        .unwrap();
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Transparent {
+    #[error(transparent)]
+    Db(tokio_postgres::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Twice {
+    #[error(transparent)]
+    Inner(Transparent),
+}
+
+#[tokio::test]
+async fn a_lock_wait_past_its_timeout_fails() {
+    let db = DB.open().await;
+    let mut holder = db.get().await.unwrap();
+    holder
+        .batch_execute("CREATE TABLE held (id INTEGER PRIMARY KEY); INSERT INTO held VALUES (1)")
+        .await
+        .unwrap();
+    let tx = holder.transaction().await.unwrap();
+    tx.execute("UPDATE held SET id = id", &[]).await.unwrap();
+
+    let pool = pool_with_timeouts(
+        db.url(),
+        1,
+        fuz_db::SessionTimeouts {
+            lock: QUARTER_SECOND,
+            ..TIMEOUTS
+        },
+    );
+    let err = pool
+        .get()
+        .await
+        .unwrap()
+        .execute("UPDATE held SET id = id", &[])
+        .await
+        .expect_err("the wait is ended");
+    assert_eq!(sqlstate_in_chain(&err), Some("55P03"));
+    assert!(fuz_db::is_db_timeout_in_chain(&err));
+    // a transparent wrapper's `source()` skips the driver error it wraps, at
+    // every depth (`CellError`, and a consumer's wrapper of that)
+    let err = Transparent::Db(err);
+    assert_eq!(sqlstate_in_chain(&err), Some("55P03"));
+    assert!(fuz_db::is_db_timeout_in_chain(&err));
+    assert!(fuz_db::is_db_timeout_in_chain(&Twice::Inner(err)));
+    drop(tx);
+}
+
+/// No other failure reads as a timeout, or as an unavailable database.
+#[tokio::test]
+async fn a_failed_statement_is_not_a_timeout() {
+    let db = DB.open().await;
+    let client = db.get().await.unwrap();
+    let err = client
+        .execute("SELECT 1 FROM absent", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(sqlstate_in_chain(&err), Some("42P01"));
+    assert!(!fuz_db::is_db_timeout_in_chain(&err));
+    assert!(!fuz_db::is_db_unavailable_in_chain(&err));
+}
+
+#[test]
+fn a_failed_checkout_is_an_unavailable_database() {
+    let err = DbError::from(deadpool_postgres::PoolError::Closed);
+    assert!(fuz_db::is_db_unavailable_in_chain(&err));
+    assert!(!fuz_db::is_db_timeout_in_chain(&err));
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: an enforced idle_in_transaction_session_timeout"]
+async fn an_idle_transaction_is_ended_and_its_client_never_reused() {
+    let db = DB.postgres_only().open().await;
+    let pool = pool_with_timeouts(
+        db.url(),
+        1,
+        fuz_db::SessionTimeouts {
+            idle_in_transaction: QUARTER_SECOND,
+            ..TIMEOUTS
+        },
+    );
+    let pid = async |client: &fuz_db::PoolClient| -> i32 {
+        client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let mut client = pool.get().await.unwrap();
+    let ended = pid(&client).await;
+    let tx = client.transaction().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let err = commit_checked(tx).await.expect_err("the session is gone");
+    // The server's `25P03` is not what the statement after it reports, so this
+    // answers as any lost connection does.
+    assert!(!fuz_db::is_db_timeout_in_chain(&err), "{err:?}");
+    drop(client);
+
+    let client = pool.get().await.expect("a pool of one connects afresh");
+    assert_ne!(pid(&client).await, ended);
+}
+
+/// The runner outlives each of the pool's limits, and its settings stay off
+/// the pool's own clients.
+#[tokio::test]
+#[ignore = "postgres-only: pg_sleep and enforced timeouts"]
+async fn migrations_are_exempt_from_the_pool_timeouts() {
+    const MIGRATIONS: &[Migration] = &[Migration {
+        name: "slow",
+        sql: "SELECT pg_sleep(1); CREATE TABLE slow_migration (id INT)",
+    }];
+    const NAMESPACE: &str = "fuz_db_test_exempt";
+    let db = DB.postgres_only().open().await;
+    let pool = pool_with_timeouts(
+        db.url(),
+        1,
+        fuz_db::SessionTimeouts {
+            statement: QUARTER_SECOND,
+            lock: QUARTER_SECOND,
+            idle_in_transaction: QUARTER_SECOND,
+        },
+    );
+    // Two boots at once: the second waits on the first's advisory lock, past
+    // the pool's lock and statement limits.
+    let namespaces = [MigrationNamespace::new(NAMESPACE, MIGRATIONS)];
+    let other = pool_with_timeouts(db.url(), 1, TIMEOUTS);
+    let (a, b) = tokio::join!(
+        run_migrations(&pool, &namespaces),
+        run_migrations(&other, &namespaces)
+    );
+    let applied = [a.unwrap().len(), b.unwrap().len()];
+    assert_eq!(applied.iter().sum::<usize>(), 1, "{applied:?}");
+
+    let client = pool.get().await.unwrap();
+    let row = client
+        .query_one("SHOW statement_timeout", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "250ms");
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: an enforced lock_timeout on an advisory lock"]
+async fn baseline_is_exempt_from_the_pool_timeouts() {
+    const NAMESPACE: &str = "fuz_db_test_baseline_wait";
+    // djb2 of the namespace, sign-extended (`namespace_lock_key`).
+    const KEY: i64 = 393_288_948;
+    const MIGRATIONS: &[Migration] = &[Migration {
+        name: "a",
+        sql: "SELECT 1",
+    }];
+    let db = DB.postgres_only().open().await;
+    let mut holder = db.get().await.unwrap();
+    let tx = holder.transaction().await.unwrap();
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&KEY])
+        .await
+        .unwrap();
+    let pool = pool_with_timeouts(
+        db.url(),
+        1,
+        fuz_db::SessionTimeouts {
+            statement: QUARTER_SECOND,
+            lock: QUARTER_SECOND,
+            ..TIMEOUTS
+        },
+    );
+    let run = tokio::spawn(async move {
+        baseline(
+            &pool,
+            &MigrationNamespace::new(NAMESPACE, MIGRATIONS),
+            &["a"],
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!run.is_finished(), "it waits past the pool's limits");
+    tx.commit().await.unwrap();
+    run.await
+        .unwrap()
+        .expect("baseline after the holder commits");
+}

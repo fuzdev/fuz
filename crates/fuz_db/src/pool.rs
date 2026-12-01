@@ -39,14 +39,29 @@
 //! so `pool.get()` fails with a `deadpool_postgres::PoolError` instead of
 //! queuing forever when the pool is exhausted or the server is unreachable.
 //! A request surface answers that failure with a 503 (`fuz_http::db_unavailable`,
-//! `db_unavailable_response`), and a failed query on a checked-out client keeps
-//! its 500. A caller that must wait longer than the pool's default — the audit
+//! `db_unavailable_response`), and any failed query but a timed-out one on a
+//! checked-out client keeps its 500. A caller that must wait longer than the pool's default — the audit
 //! emitter's pool writes — checks out with `Pool::timeout_get` and its own
 //! `deadpool_postgres::Timeouts`. Twin of the TS `fuz_app` `create_pg_pool`
 //! (`connectionTimeoutMillis`).
 //!
 //! The steps are bounded one by one, so a checkout that waits and then
 //! connects can take about twice the bound.
+//!
+//! ## Session timeouts
+//!
+//! Every connection the pool opens sets [`PoolOptions::session_timeouts`] at
+//! startup: a statement that runs too long or waits too long for a lock fails
+//! (`57014`, `55P03`), and a transaction left idle too long is ended by the
+//! server, which closes its connection. They are set at startup rather than
+//! with a `SET`, so they are what a `RESET` returns to, and here rather than on
+//! the role, so `psql` and `pg_dump` run unbounded; a CLI over a pool
+//! (`db-status`) is bounded as a server is. A pooler that refuses unknown
+//! startup parameters (`PgBouncer`'s default) refuses the connection. A request
+//! surface answers the first two with a 503 ([`crate::is_db_timeout_in_chain`]);
+//! an idle transaction's end reaches the caller as a closed connection, a 500. The
+//! migration runner exempts itself (`crate::migration`). Twin of the TS
+//! `fuz_app` `create_pg_pool` (`session_timeouts`).
 
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -85,6 +100,46 @@ pub const DEFAULT_AUDIT_CHECKOUT_TIMEOUT: Duration = Duration::from_secs(30);
 /// sets no cap of its own, so the two pools' sizes differ.
 pub const DEFAULT_POOL_MAX_SIZE: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
+/// The bounds Postgres holds a pooled session to (module doc, "Session
+/// timeouts").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTimeouts {
+    /// `statement_timeout`: the longest one statement runs, lock waits included.
+    pub statement: Duration,
+    /// `lock_timeout`: the longest one lock wait.
+    pub lock: Duration,
+    /// `idle_in_transaction_session_timeout`: the longest a transaction waits
+    /// for its client's next statement.
+    pub idle_in_transaction: Duration,
+}
+
+/// Default [`SessionTimeouts`]. Twin of the TS `DEFAULT_DB_SESSION_TIMEOUTS`.
+pub const DEFAULT_SESSION_TIMEOUTS: SessionTimeouts = SessionTimeouts {
+    statement: Duration::from_secs(30),
+    lock: Duration::from_secs(10),
+    idle_in_transaction: Duration::from_secs(30),
+};
+
+impl SessionTimeouts {
+    /// The startup `options` that set these.
+    fn startup_options(&self) -> String {
+        format!(
+            "-c statement_timeout={} -c lock_timeout={} -c idle_in_transaction_session_timeout={}",
+            timeout_ms(self.statement),
+            timeout_ms(self.lock),
+            timeout_ms(self.idle_in_transaction),
+        )
+    }
+}
+
+/// `timeout` as the milliseconds of a Postgres timeout setting: at least 1,
+/// since 0 turns the timeout off, and at most the settings' `int4` maximum.
+fn timeout_ms(timeout: Duration) -> i32 {
+    i32::try_from(timeout.as_millis())
+        .unwrap_or(i32::MAX)
+        .max(1)
+}
+
 /// Options for [`create_pool`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolOptions {
@@ -95,6 +150,9 @@ pub struct PoolOptions {
     /// Most clients the pool opens; a checkout past it waits for one to come
     /// back, up to `checkout_timeout`.
     pub max_size: NonZeroUsize,
+    /// The bounds Postgres holds each of the pool's sessions to (module doc,
+    /// "Session timeouts").
+    pub session_timeouts: SessionTimeouts,
 }
 
 impl Default for PoolOptions {
@@ -102,6 +160,7 @@ impl Default for PoolOptions {
         Self {
             checkout_timeout: DEFAULT_CHECKOUT_TIMEOUT,
             max_size: DEFAULT_POOL_MAX_SIZE,
+            session_timeouts: DEFAULT_SESSION_TIMEOUTS,
         }
     }
 }
@@ -150,6 +209,7 @@ fn pool_config_with_options(database_url: &str, options: &PoolOptions) -> Result
         max_size: options.max_size.get(),
         ..PoolConfig::default()
     });
+    cfg.options = Some(options.session_timeouts.startup_options());
     Ok(cfg)
 }
 
@@ -329,6 +389,37 @@ mod tests {
             ..PoolOptions::default()
         };
         assert_eq!(create_pool(url, &options).unwrap().status().max_size, 3);
+    }
+
+    #[test]
+    fn pool_config_sets_the_session_timeouts_at_startup() {
+        let options = |session_timeouts| {
+            pool_config_with_options(
+                "postgres://u@localhost/db",
+                &PoolOptions {
+                    session_timeouts,
+                    ..PoolOptions::default()
+                },
+            )
+            .unwrap()
+            .options
+            .unwrap()
+        };
+        assert_eq!(
+            options(DEFAULT_SESSION_TIMEOUTS),
+            "-c statement_timeout=30000 -c lock_timeout=10000 \
+             -c idle_in_transaction_session_timeout=30000"
+        );
+        // 0 would turn each off
+        assert_eq!(
+            options(SessionTimeouts {
+                statement: Duration::ZERO,
+                lock: Duration::from_micros(1),
+                idle_in_transaction: Duration::MAX,
+            }),
+            "-c statement_timeout=1 -c lock_timeout=1 \
+             -c idle_in_transaction_session_timeout=2147483647"
+        );
     }
 
     #[test]

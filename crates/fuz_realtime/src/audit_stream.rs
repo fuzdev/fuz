@@ -421,8 +421,8 @@ fn recheck_refusal(recheck: AdmissionRecheck, required_role: &'static str) -> Op
 /// The answer to a database failure between registration and admission: the
 /// connect comment alone when the shutdown closed the registration meanwhile
 /// — the failure is the shutdown's doing, tearing the pool down beside the
-/// reads, and the client's reconnect meets the gates — otherwise a 500, a
-/// revocation's close included. Fail closed either way: nothing is admitted
+/// reads, and the client's reconnect meets the gates — otherwise a 500 (503 when
+/// the read timed out), a revocation's close included. Fail closed either way: nothing is admitted
 /// unchecked.
 fn read_failure_response(
     pending: &PendingSseStream,
@@ -430,6 +430,7 @@ fn read_failure_response(
     what: &'static str,
     error: &(dyn std::error::Error + 'static),
 ) -> Response {
+    let unavailable = fuz_http::is_unavailable_in_chain(error);
     // the chain, not `Display`: a `tokio_postgres::Error` prints only its kind
     let error = fuz_sys::cli::format_error_chain(error);
     if closed_by_shutdown(pending) {
@@ -442,7 +443,11 @@ fn read_failure_response(
         closed_stream_response()
     } else {
         tracing::error!(error = %error, "audit_stream: {what}");
-        fuz_http::internal_error_response()
+        if unavailable {
+            fuz_http::db_unavailable_response()
+        } else {
+            fuz_http::internal_error_response()
+        }
     }
 }
 

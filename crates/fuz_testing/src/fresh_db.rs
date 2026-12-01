@@ -343,15 +343,22 @@ pub async fn fresh_test_db(options: TestingDbOptions<'_>) -> TestDb {
 /// A pool on `url`, warmed with one connection under a long bound, so a
 /// loaded machine (parallel tests, each `DROP DATABASE`'s checkpoint) slows
 /// setup rather than failing it. Setup and the test's first checkout reuse
-/// that idle connection; the test keeps the default bound.
+/// that idle connection ([`run_setup`] warms another once the migration runner
+/// has taken it out of the pool); the test keeps the default bound.
 async fn setup_pool(url: &str) -> Pool {
     let pool = create_pool(url, &fuz_db::PoolOptions::default()).expect("create_pool");
+    warm(&pool).await;
+    pool
+}
+
+/// Leave one idle connection in `pool`, dialed under the long setup bound when
+/// there is none.
+async fn warm(pool: &Pool) {
     drop(
         pool.timeout_get(&fuz_db::checkout_timeouts(SETUP_CHECKOUT_TIMEOUT))
             .await
             .expect("connect for setup"),
     );
-    pool
 }
 
 /// Run `options.migrations`, then `options.setup_sql`, on `pool`'s database.
@@ -360,6 +367,7 @@ async fn run_setup(pool: &Pool, options: &TestingDbOptions<'_>) {
         run_migrations(pool, options.migrations)
             .await
             .expect("migrations");
+        warm(pool).await;
     }
     if let Some(sql) = options.setup_sql {
         let client = pool.get().await.expect("pool.get");

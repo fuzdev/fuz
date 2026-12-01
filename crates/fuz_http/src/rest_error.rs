@@ -221,8 +221,8 @@ pub const SERVICE_UNAVAILABLE_REASON: &str = "service_unavailable";
 /// Flat `{"error": "service_unavailable"}` — what every hand-mounted route,
 /// the credential walk, the SSE open, and fact serving answer when
 /// `pool.get()` fails (wait or connect timed out, server unreachable, pool
-/// closed). A failed query on a client already checked out keeps
-/// [`internal_error_response`]. The TS twin answers the same body from its
+/// closed), or a statement times out. Any other failed query on a client
+/// already checked out keeps [`internal_error_response`]. The TS twin answers the same body from its
 /// `app.onError` and its route catch, by the JSON-RPC
 /// `service_unavailable` code. No `Retry-After`: an exhausted pool has no
 /// known reset time.
@@ -238,7 +238,8 @@ pub fn db_unavailable_response() -> Response {
 /// fields and level: `error` is [`fuz_sys::cli::format_error_chain`], since a
 /// `tokio_postgres::Error`'s own text is only its kind, and `sqlstate` is the
 /// chain's SQLSTATE when it has one ([`fuz_db::sqlstate_in_chain`]).
-/// `context` names the failed step, as a log field, never on the wire; the
+/// A statement that timed out answers [`db_unavailable_response`] instead, as
+/// there. `context` names the failed step, as a log field, never on the wire; the
 /// event's target is this module, so `context` carries the location. Shaped
 /// for `map_err`:
 ///
@@ -258,7 +259,21 @@ pub fn internal_error_response_with_source(
         context,
         "REST handler internal error"
     );
+    if crate::is_unavailable_in_chain(error) {
+        return db_unavailable_response();
+    }
     internal_error_response()
+}
+
+/// A REST route's answer to a failed in-transaction audit emit, which the emit
+/// already logged: the 503 when the write timed out, else the 500.
+#[must_use]
+pub fn audit_emit_failed_response(error: &crate::JsonrpcError) -> Response {
+    if crate::is_unavailable_in_chain(error) {
+        db_unavailable_response()
+    } else {
+        internal_error_response()
+    }
 }
 
 /// Log a failed pool checkout's cause chain at `error` and answer

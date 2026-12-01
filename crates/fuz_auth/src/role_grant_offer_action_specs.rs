@@ -1502,7 +1502,8 @@ fn map_offer_transition_error(err: RoleGrantOfferError, ctx_label: &'static str)
     }
 }
 
-/// Map an unclassified [`RoleGrantOfferError`] to a JSON-RPC 500.
+/// Map an unclassified [`RoleGrantOfferError`] to a JSON-RPC 500 (503
+/// when it timed out).
 /// Classified variants are handled inline at each callsite — they
 /// must never reach this mapper.
 fn map_offer_error(err: RoleGrantOfferError, ctx_label: &'static str) -> JsonrpcError {

@@ -4,7 +4,8 @@
 //!
 //! 1. Apply the `schema_version` DDL.
 //! 2. For each namespace, hold a session `pg_advisory_lock` on one
-//!    pooled client, keyed by a djb2 hash of the namespace name's UTF-8
+//!    connection taken out of the pool for the run and exempt from its
+//!    session timeouts (a lock wait is bounded at a minute), keyed by a djb2 hash of the namespace name's UTF-8
 //!    bytes as a `bigint` — the key the TS twin's transaction-scoped
 //!    `pg_advisory_xact_lock` takes, so the two spines serialize against
 //!    each other. A lock that fails fails the run, naming the namespace
@@ -34,6 +35,10 @@
 //! that invocation. Namespaces are independent: a later namespace's
 //! failure does not roll back an earlier namespace that already
 //! committed.
+
+use std::time::Duration;
+
+use deadpool_postgres::ClientWrapper;
 
 use crate::error::{DbError, MigrationError};
 use crate::migration_schema::{
@@ -70,22 +75,44 @@ fn namespace_lock_key(namespace: &str) -> i64 {
     i64::from(hash)
 }
 
+/// How long the runner waits for a lock, its namespaces' advisory locks
+/// included: another boot's migrations can take a while. Finite, so a boot
+/// behind a stuck one fails rather than hangs. Twin of the TS
+/// `MIGRATION_LOCK_TIMEOUT_MS`.
+const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Check a client out for migrating, exempt from the pool's session timeouts.
+///
+/// A migration may run or wait longer than a request may. The client leaves
+/// the pool for good ([`deadpool_postgres::Object::take`]): its settings never
+/// reach a request, and its connection closes when the run ends, however it
+/// ends, so a lock it still holds goes with its session. A cancelled run's
+/// session outlasts it until the statement it was in ends.
+async fn migration_client(pool: &Pool) -> Result<ClientWrapper, DbError> {
+    let client = deadpool_postgres::Object::take(pool.get().await?);
+    client
+        .batch_execute(&format!(
+            "SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0; \
+             SET lock_timeout = {}",
+            MIGRATION_LOCK_TIMEOUT.as_millis()
+        ))
+        .await?;
+    Ok(client)
+}
+
 /// Run `locked` holding the namespace's session-scoped advisory lock on
 /// `client`, taking and releasing it on that one client.
 ///
 /// The lock is bound as `i64`: `pg_advisory_lock($1)` resolves to the
 /// `bigint` overload, which an `i32` parameter fails to bind. A failed lock
 /// fails the run with [`MigrationError::LockFailed`], since the lock is what
-/// serializes concurrent boots. A failed unlock detaches the client from the
-/// pool, so its connection closes and the session's lock goes with it rather
-/// than staying held on an idle pooled client; the run's own error wins over
-/// the unlock's.
-/// Cancelling the future while the lock is held returns the client to the
-/// pool still holding it; callers run it to completion.
+/// serializes concurrent boots. A failed unlock fails the run, the run's own
+/// error winning over it; the caller drops `client`, which closes its
+/// connection and the session's lock with it.
 async fn with_namespace_lock<T>(
-    mut client: deadpool_postgres::Client,
+    client: &mut ClientWrapper,
     namespace: &str,
-    locked: impl AsyncFnOnce(&mut deadpool_postgres::Client) -> Result<T, DbError>,
+    locked: impl AsyncFnOnce(&mut ClientWrapper) -> Result<T, DbError>,
 ) -> Result<T, DbError> {
     let key = namespace_lock_key(namespace);
     client
@@ -95,7 +122,7 @@ async fn with_namespace_lock<T>(
             namespace: namespace.to_owned(),
             source,
         })?;
-    let outcome = locked(&mut client).await;
+    let outcome = locked(client).await;
     match client
         .execute("SELECT pg_advisory_unlock($1)", &[&key])
         .await
@@ -107,7 +134,6 @@ async fn with_namespace_lock<T>(
                 error = %err,
                 "migration advisory unlock failed; closing its connection"
             );
-            drop(deadpool_postgres::Object::take(client));
             outcome.and(Err(err.into()))
         }
     }
@@ -167,7 +193,7 @@ pub async fn run_migrations(
 ) -> Result<Vec<MigrationResult>, DbError> {
     assert_migration_namespaces(namespaces)?;
 
-    let client = pool.get().await?;
+    let mut client = migration_client(pool).await?;
 
     // `CREATE TABLE IF NOT EXISTS` is not transactionally race-free
     // against itself in `PostgreSQL` — concurrent boots can both pass
@@ -185,12 +211,10 @@ pub async fn run_migrations(
         }
     }
 
-    drop(client);
-
     let mut results: Vec<MigrationResult> = Vec::new();
 
     for ns in namespaces {
-        let result = run_namespace(pool, ns).await?;
+        let result = run_namespace(&mut client, ns).await?;
         if let Some(r) = result {
             results.push(r);
         }
@@ -200,10 +224,9 @@ pub async fn run_migrations(
 }
 
 async fn run_namespace(
-    pool: &Pool,
+    client: &mut ClientWrapper,
     ns: &MigrationNamespace,
 ) -> Result<Option<MigrationResult>, DbError> {
-    let client = pool.get().await?;
     with_namespace_lock(client, ns.name, async |client| {
         run_namespace_locked(client, ns).await
     })
@@ -211,7 +234,7 @@ async fn run_namespace(
 }
 
 async fn run_namespace_locked(
-    client: &mut deadpool_postgres::Client,
+    client: &mut ClientWrapper,
     ns: &MigrationNamespace,
 ) -> Result<Option<MigrationResult>, DbError> {
     let applied_rows = client
@@ -327,7 +350,7 @@ pub async fn baseline(
 ) -> Result<(), DbError> {
     assert_namespace_ownership(namespace)?;
 
-    let client = pool.get().await?;
+    let mut client = migration_client(pool).await?;
 
     // Same race-tolerance as `run_migrations`.
     if let Err(err) = client.batch_execute(SCHEMA_VERSION_DDL).await {
@@ -366,14 +389,14 @@ pub async fn baseline(
         }
     }
 
-    with_namespace_lock(client, namespace.name, async |client| {
+    with_namespace_lock(&mut client, namespace.name, async |client| {
         baseline_locked(client, namespace, names).await
     })
     .await
 }
 
 async fn baseline_locked(
-    client: &mut deadpool_postgres::Client,
+    client: &mut ClientWrapper,
     namespace: &MigrationNamespace,
     names: &[&str],
 ) -> Result<(), DbError> {

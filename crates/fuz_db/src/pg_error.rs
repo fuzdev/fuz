@@ -15,6 +15,8 @@
 //! - `40P01` — deadlock detected
 //! - `22P02` — invalid text representation
 //! - `22003` — numeric value out of range
+//! - `57014` — query canceled (`statement_timeout`, or a cancel request)
+//! - `55P03` — lock not available (`lock_timeout`, or `NOWAIT`)
 //! - `22021` — character not in repertoire (e.g. a NUL byte in a text
 //!   parameter, rejected by the server encoding)
 
@@ -63,11 +65,13 @@ pub fn is_pg_unique_violation(error: &tokio_postgres::Error) -> bool {
     error.code() == Some(&SqlState::UNIQUE_VIOLATION)
 }
 
-/// The SQLSTATE code of the first `tokio_postgres::Error` in `error`'s chain.
+/// The SQLSTATE code of the first driver error in `error`'s chain that has one.
 ///
-/// The chain is `error` itself, then each `source()`. `None` when no link is
-/// a driver error, or the first one carries no code (a connection, timeout,
-/// or decode failure). A [`crate::DbError::Migration`] is not a link: its
+/// The chain is `error` itself, then each `source()`. A link is the driver's
+/// `tokio_postgres::Error` or the `tokio_postgres::error::DbError` beneath it,
+/// which is all a `#[error(transparent)]` wrapper leaves: its `source()` skips
+/// the error it wraps. `None` when no link carries a code (a connection,
+/// timeout, or decode failure, or no driver error). A [`crate::DbError::Migration`] is not a link: its
 /// driver error is reached by matching the variant.
 ///
 /// For logs: a `tokio_postgres::Error`'s `Display` and the chain's rendered
@@ -76,9 +80,37 @@ pub fn is_pg_unique_violation(error: &tokio_postgres::Error) -> bool {
 #[must_use]
 pub fn sqlstate_in_chain<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
     std::iter::successors(Some(error), |link| link.source())
-        .find_map(|link| link.downcast_ref::<tokio_postgres::Error>())
-        .and_then(tokio_postgres::Error::code)
+        .find_map(|link| {
+            link.downcast_ref::<tokio_postgres::Error>()
+                .and_then(tokio_postgres::Error::code)
+                .or_else(|| {
+                    link.downcast_ref::<tokio_postgres::error::DbError>()
+                        .map(tokio_postgres::error::DbError::code)
+                })
+        })
         .map(SqlState::code)
+}
+
+/// Whether `error`'s chain holds a statement Postgres ended for taking too long.
+///
+/// `57014` (`statement_timeout`, or a cancel) or `55P03` (`lock_timeout`, or a
+/// `NOWAIT` refusal). A request surface answers it as the database unavailable,
+/// like a failed checkout. Twin of the TS `is_pg_timeout`. The chain is
+/// [`sqlstate_in_chain`]'s.
+#[must_use]
+pub fn is_db_timeout_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(sqlstate_in_chain(error), Some("57014" | "55P03"))
+}
+
+/// Whether `error`'s chain says the database was unavailable to its caller.
+///
+/// A failed pool checkout or a timed-out statement ([`is_db_timeout_in_chain`]).
+/// Twin of the TS `is_db_unavailable_error`.
+#[must_use]
+pub fn is_db_unavailable_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+    is_db_timeout_in_chain(error)
+        || std::iter::successors(Some(error), |link| link.source())
+            .any(<dyn std::error::Error>::is::<deadpool_postgres::PoolError>)
 }
 
 /// Classify a `tokio_postgres::Error` into a coarse [`PgErrorKind`].

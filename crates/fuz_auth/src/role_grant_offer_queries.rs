@@ -255,7 +255,8 @@ pub enum RoleGrantOfferError {
         /// Which builtin-role rule refused it.
         refusal: BuiltinOfferRefusal,
     },
-    /// Tx-level driver failure. Caller propagates as JSON-RPC 500.
+    /// Tx-level driver failure. Caller propagates as JSON-RPC 500, or
+    /// 503 for a timed-out statement.
     #[error("query error: {0}")]
     Query(#[from] tokio_postgres::Error),
 }

@@ -551,3 +551,71 @@ async fn the_gate_admits_a_request_with_no_origin() {
             .is_none()
     );
 }
+
+/// A credential read the server ends for taking too long is the database
+/// unavailable, on every leg.
+#[tokio::test]
+#[ignore = "postgres-only: a table lock that blocks reads"]
+async fn a_timed_out_credential_read_answers_the_503() {
+    let db = fuz_testing::TestingDbOptions {
+        suite: "fuz_auth",
+        migrations: &[fuz_auth::AUTH_MIGRATIONS],
+        setup_sql: None,
+        engine: fuz_testing::TestEngine::Postgres,
+    }
+    .open()
+    .await;
+    let mut holder = db.get().await.unwrap();
+    let tx = holder.transaction().await.unwrap();
+    tx.batch_execute("LOCK TABLE account, auth_session, api_token IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let pool = create_pool(
+        db.url(),
+        &fuz_db::PoolOptions {
+            session_timeouts: fuz_db::SessionTimeouts {
+                lock: std::time::Duration::from_millis(250),
+                ..fuz_db::DEFAULT_SESSION_TIMEOUTS
+            },
+            ..fuz_db::PoolOptions::default()
+        },
+    )
+    .unwrap();
+
+    let state = daemon_state(fuz_testing::TESTING_DAEMON_TOKEN, Some(Uuid::new_v4()));
+    for (name, value, daemon, leg) in [
+        (
+            DAEMON_TOKEN_HEADER,
+            fuz_testing::TESTING_DAEMON_TOKEN.to_owned(),
+            Some(&state),
+            CredentialType::DaemonToken,
+        ),
+        (
+            COOKIE.as_str(),
+            signed_cookie(),
+            None,
+            CredentialType::Session,
+        ),
+        (
+            AUTHORIZATION.as_str(),
+            well_formed_bearer(),
+            None,
+            CredentialType::ApiToken,
+        ),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            value.parse().unwrap(),
+        );
+        let fault = fault_with_pool(&headers, daemon, &pool).await;
+        assert_eq!(fault.leg(), leg);
+        assert_eq!(fault.kind(), CredentialFaultKind::Unavailable, "{name}");
+        let refused = gate(&pool, daemon)
+            .preflight(&headers, fuz_http::UNRESOLVED_CLIENT_IP)
+            .await
+            .expect_err("a timed-out read is no credential");
+        assert_unavailable_response(refused).await;
+    }
+    drop(tx);
+}

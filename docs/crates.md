@@ -509,7 +509,8 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   `internal_error_response_with_source` / `db_unavailable_response_with_source`,
   log at `error` the error's `format_error_chain` (plus a `sqlstate` field,
   `fuz_db::sqlstate_in_chain`, when a driver error carries one) and answer the
-  opaque body. A `tokio_postgres::Error` or `fuz_db::DbError` prints only its
+  opaque body, or the 503's when the statement timed out
+  (`is_unavailable_in_chain`). A `tokio_postgres::Error` or `fuz_db::DbError` prints only its
   kind, so a direct log of one uses `error = ?e`.
 - **`BaseServerEnv`** — the env every spine server reads the same way, twin of
   fuz_app's `BaseServerEnv`; the vars and their rules are
@@ -567,7 +568,7 @@ rules a change must keep:
   global admin, never self-service); the dispatcher's role gate and every
   builtin-role check read the **global** grant. REST `?acting=` goes through
   `route_helpers::require_acting_actor`.
-- On the REST routes a failed pool checkout answers `fuz_http`'s flat 503
+- On the REST routes a failed pool checkout or a timed-out statement answers `fuz_http`'s flat 503
   `service_unavailable` and any other internal failure its flat 500 — a refused
   success audit row included, since it is written in the request's transaction.
   A failure row is spawned on the pool, never holding the answer, and so is the
@@ -590,8 +591,8 @@ rules a change must keep:
   `testing_spine_stub` also settles them before each HTTP answer
   (`await_background_writes_layer`), as the TS test binary does with
   `await_pending_effects`. A failed credential read ends the walk with
-  `CredentialReadFault`'s answer — the 503 for a failed checkout, the plain-text
-  500 (the TS twin's Hono default) for a failed query — never a lower credential
+  `CredentialReadFault`'s answer — the 503 for a failed checkout or a timed-out query,
+  the plain-text 500 (the TS twin's Hono default) for any other failed query — never a lower credential
   or anonymous.
 - `create_capped_session` is the only production session minter
   (`fuz_testing`'s fixtures insert uncapped rows directly).

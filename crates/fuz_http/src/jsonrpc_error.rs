@@ -445,6 +445,10 @@ pub fn internal_error(detail: &str) -> JsonrpcError {
 /// `sqlstate` field ([`fuz_db::sqlstate_in_chain`]). A caller with no error
 /// value logs on its own and uses [`internal_error`].
 ///
+/// A statement Postgres ended for taking too long is the database unavailable,
+/// not a fault: it is logged the same and answers [`db_unavailable`]
+/// ([`is_unavailable_in_chain`]).
+///
 /// Takes `&dyn Error` not generics to keep monomorphization off the
 /// many call sites — the dynamic dispatch is one indirect call vs.
 /// dozens of inlined formatter bodies.
@@ -459,11 +463,31 @@ pub fn internal_error_with_source(
         sqlstate = fuz_db::sqlstate_in_chain(error),
         "{detail}"
     );
+    if is_unavailable_in_chain(error) {
+        return db_unavailable();
+    }
     JsonrpcError {
         code: JsonrpcErrorCode::InternalError,
         message: detail.to_owned(),
         data: None,
     }
+}
+
+/// Whether a failure's chain says the database was unavailable.
+///
+/// True for a failed checkout or a timed-out statement
+/// ([`fuz_db::is_db_unavailable_in_chain`]) and for the [`db_unavailable`] a
+/// failure was already mapped to, which hides the driver error (a failed audit
+/// emit).
+#[must_use]
+pub fn is_unavailable_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+    fuz_db::is_db_unavailable_in_chain(error)
+        || std::iter::successors(Some(error), |link| link.source())
+            .filter_map(|link| link.downcast_ref::<JsonrpcError>())
+            .any(|e| {
+                e.code == JsonrpcErrorCode::ServiceUnavailable
+                    && e.message == DB_UNAVAILABLE_MESSAGE
+            })
 }
 
 /// Build an `unauthenticated` (401) JSON-RPC error.
@@ -569,15 +593,16 @@ pub fn service_unavailable(message: &str) -> JsonrpcError {
     }
 }
 
-/// The message every pool-checkout failure answers with, on both twins.
+/// The message a failed pool checkout or a timed-out statement answers with, on
+/// both twins.
 pub const DB_UNAVAILABLE_MESSAGE: &str = "database unavailable";
 
-/// The JSON-RPC answer to a failed pool checkout.
+/// The JSON-RPC answer to a failed pool checkout, and to a timed-out statement.
 ///
 /// `service_unavailable` (-32007, HTTP 503) with [`DB_UNAVAILABLE_MESSAGE`]
-/// and no `data`. A failed
+/// and no `data`. Any other failed
 /// query on a client already checked out keeps its `internal_error`. Twin of
-/// the TS `to_thrown_jsonrpc_error` arm for a `DbCheckoutError`.
+/// the TS `to_thrown_jsonrpc_error` arm for an `is_db_unavailable_error`.
 #[cold]
 #[must_use]
 pub fn db_unavailable() -> JsonrpcError {

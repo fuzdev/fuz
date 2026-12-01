@@ -7,7 +7,8 @@ use thiserror::Error;
 /// [`Classified`](Self::Classified) carries the failures the REST wrapper
 /// maps to a wire error; every other variant is an unclassified internal
 /// failure carrying its cause (a driver, pool, commit, or hasher error),
-/// answered `500 internal_error`.
+/// answered `500 internal_error`, or `503 service_unavailable` when it
+/// timed out.
 #[derive(Debug, Error)]
 pub enum SignupError {
     /// A classified signup failure.
@@ -46,7 +47,8 @@ pub enum SignupError {
 /// [`Classified`](Self::Classified) carries the failures the REST wrapper
 /// maps to a wire error; every other variant is an unclassified internal
 /// failure carrying its cause (a driver, pool, commit, or hasher error),
-/// answered `500 internal_error`.
+/// answered `500 internal_error`, or `503 service_unavailable` when it
+/// timed out.
 #[derive(Debug, Error)]
 pub enum BootstrapError {
     /// A classified bootstrap failure.
