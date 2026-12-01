@@ -32,9 +32,9 @@
 //!   [`fuz_sys::expand_tilde`], the one home lookup.
 //! - `FUZ_DB_CHECKOUT_TIMEOUT_MS` (default 5000) bounds the pool checkouts a
 //!   request makes, and `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` (default 30000)
-//!   the checkout behind each of the audit emitter's pool writes — the
-//!   failed-login row a request waits on included, so that request can wait up
-//!   to the audit bound. Each is a whole number of milliseconds in
+//!   the checkout behind each of the audit emitter's pool writes, which no
+//!   request waits on (a failure row is spawned). Each is a whole number of
+//!   milliseconds in
 //!   `1..=600000` when set; anything else, blank included, fails the read
 //!   naming the var — there is no "0 = off" (the TS twin's `env_integer` takes
 //!   decimal digits only, so `5e3` is refused there as it is here and for

@@ -70,8 +70,8 @@ pub struct ActionSpec {
     /// `true` ⇒ [`fn@crate::perform_action`] opens a DB transaction,
     /// passes `&tx` to the handler via [`crate::ActionContext::db`],
     /// commits on `Ok`, rolls back on `Err`. `false` ⇒ handler gets a
-    /// pooled client (acquired lazily) and any DB writes commit as
-    /// they go.
+    /// pooled client, checked out before the handler runs, and any DB
+    /// writes commit as they go.
     ///
     /// Mirrors `fuz_app`'s `ActionSpec.side_effects`.
     pub side_effects: bool,

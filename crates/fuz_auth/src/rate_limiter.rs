@@ -34,8 +34,8 @@
 //! attacker rotating source IPs / usernames on misses can't grow the map
 //! indefinitely (login/signup key the account axis by attacker-chosen
 //! canonical username on a miss). Every `check` / `record` marks the key
-//! most-recently-used, so a key under active attack stays resident and can't
-//! force its own eviction to reset its budget. Twin of `fuz_app`'s
+//! most-recently-used, so a key in steady use stays resident; one left idle
+//! while `max_keys` others are touched is evicted and starts over. Twin of `fuz_app`'s
 //! `LruMap`-backed limiter; `max_keys: None` falls back to an unbounded cache
 //! for closed key sets.
 

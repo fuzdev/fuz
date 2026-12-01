@@ -1,10 +1,9 @@
 //! Constant-time floor primitives for auth-denial responses.
 //!
-//! Without a wall-clock floor on denial paths, an attacker can
-//! distinguish cheap rejections (e.g. signup's `no_matching_invite` —
-//! bails before Argon2 + tx) from expensive ones (`signup_conflict` —
-//! Argon2 + tx + rollback) by response-time and use the gap as a
-//! username-enumeration oracle. The shape here lets each handler pick
+//! Denial paths do different work (signup's `no_matching_invite` rolls back
+//! after the invite lookup, `signup_conflict` after a failed insert), which
+//! response time could tell apart as a username-enumeration oracle without a
+//! wall-clock floor. The shape here lets each handler pick
 //! its own floor and jitter constants while sharing the
 //! eager-evaluation property that keeps the budget running concurrently
 //! with the work.

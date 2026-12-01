@@ -16,9 +16,7 @@
 //!
 //! A request without a `Host` header passes: browsers always send one, so
 //! its absence means a non-browser client, which the auth stack governs. An
-//! h2c prior-knowledge request carries no `Host` (only `:authority`), so it
-//! passes too — no browser speaks h2c. An empty `Host` and more than one
-//! `Host` are refused (RFC 9112 §3.2).
+//! empty `Host` and more than one `Host` are refused (RFC 9112 §3.2).
 //!
 //! The gate is on by default ([`crate::StackOptions::without_backend`]). A refusal is
 //! said in the log as well as answered: the first in each

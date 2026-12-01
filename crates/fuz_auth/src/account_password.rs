@@ -15,13 +15,12 @@
 //! The account's live connections are closed after the commit, so a change
 //! that rolled back closes nothing and a committed one closes as soon as its
 //! commit is answered; the row's listener fan-out (the revocation guard's
-//! repeat of that close) runs after. A commit whose answer never arrives is
-//! the gap: a connection lost mid-commit answers the 500 and closes nothing,
-//! and a request dropped while the commit is in flight (its client
-//! disconnected) reaches no close, though the change may have landed.
-// TODO: shield the commit-to-close edge from request cancellation (spawn the
-// commit and the close as one task) — the same edge exists in `/logout`,
-// `/login`'s eviction, and the action dispatcher's post-commit drain
+//! repeat of that close) runs after. A request dropped once its commit has
+//! started (its client disconnected) finishes on the server's write tracker,
+//! close included (`fuz_http::BackgroundWrites::finish_past_commit`). A commit
+//! whose answer never arrives is the gap: a database connection lost
+//! mid-commit answers the 500 and closes nothing, though the change may have
+//! landed.
 
 use axum::Json;
 use axum::body::Bytes;

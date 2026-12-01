@@ -147,11 +147,13 @@ hint.
   installs a binary into the home — `fuz self upgrade`, `fuz tool install` /
   `upgrade`, and the local tool install behind `cargo xtask install` — first
   thing, before any download or copy
-  (`fuz_home::check_fuz_home_not_world_writable`). A `--storage` install also
+  (`fuz_home::check_fuz_home_not_world_writable`). The release log check of an
+  installing command and of `fuz self bootstrap` runs it too, before any request
+  to a witness. A `--storage` install also
   refuses names outside `FIRST_PARTY_TOOLS` and verifies a signature; the local
   one installs what `cargo xtask` hands it.
 - **Not covered** — so the guard isn't over-trusted: `fuz artifact build` /
-  `use` / `prune`, log writing and rotation, and fuzi's npm cache. A
+  `use` / `prune`, the daemon log's writing and rotation, and fuzi's npm cache. A
   world-writable home is caught the next time fuz creates the home or installs a
   binary, not on every write. The read-only `--check` flows stay outside it.
 - **Deliberately narrow**: group-write isn't flagged (a `0775` home is routine

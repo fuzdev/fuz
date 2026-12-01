@@ -80,7 +80,7 @@ authenticity.
 
 | Item | Why not now | Revisit when |
 | --- | --- | --- |
-| Reproducible builds + rebuilder attestations | no reproducible builds yet; needs external verifiers | builds reproduce and verifiers volunteer |
+| Reproducible builds + rebuilder attestations | `fuz artifact build --verify` compares a rebuild on the same machine only; needs external verifiers | builds reproduce and verifiers volunteer |
 | SLSA provenance (hermetic builds, attestations) | priority is signed distribution working | external pressure (enterprise, audit) |
 | Vendored deps / cargo-vet | `Cargo.lock` pins; crates.io compromise is rare | high-security deployments, or a compromise touching our deps |
 | HSM signing | protects exfiltration, not an attacker who can invoke signing | multiple maintainers, high-value targets |
@@ -175,6 +175,8 @@ credential-deadline closes — are ./crates.md (§ Spine cross-crate rules and t
 - **A role that ends without a revocation row** — a grant reaching `expires_at`,
   or a `role_grant` / `actor` row deleted outside the grant verbs, writes no
   row, so a socket admitted on it keeps receiving the endpoint's broadcasts.
+- **A commit whose answer is lost** — the server can't tell it from one that
+  failed, so the post-commit closes of a revocation that did land are dropped.
 - **An exact re-check for an any-of role gate** — losing any listed role closes
   the account's sockets there, even if it holds another.
 - **Telling an evicted SSE stream why** — it ends with no frame, so a browser
@@ -196,7 +198,7 @@ credential-deadline closes — are ./crates.md (§ Spine cross-crate rules and t
   bound** on keep-alive connections.
 
 **Revisit when** a spine server is exposed without a reverse proxy; behind nginx
-the proxy's own timeouts and limits face the client.
+only the timeouts and limits its own config sets face the client.
 
 ### PostgreSQL
 
