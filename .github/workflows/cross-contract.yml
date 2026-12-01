@@ -3,8 +3,8 @@
 #
 # `cross-contract` — checks out the public fuzdev/fuz_app at `main`, builds
 # `testing_spine_stub` from this repo, and runs fuz_app's
-# `cross_backend_rust_spine_stub`, `cross_backend_parity` and
-# `cross_backend_security` projects against it. Parity also byte-compares the
+# `cross_backend_rust_spine_stub`, `cross_backend_parity`,
+# `cross_backend_security` and `cross_backend_timing` projects against it. Parity also byte-compares the
 # twin conformance tables (`conformance_table_copies`), so this workflow is that
 # check's gate too.
 #
@@ -112,6 +112,7 @@ jobs:
         run: npm ci
 
       - name: Sync SvelteKit
+        id: ready
         working-directory: fuz_app
         run: npx svelte-kit sync
 
@@ -121,16 +122,26 @@ jobs:
       # databases and temp directories of its own (`cross_backend_projects.ts`),
       # so the suites could run at once. `npm run` puts `node_modules/.bin` on
       # PATH: the TS leg spawns `gro run`.
+      # The suites after the first run whatever the ones before them reported, so
+      # one red suite doesn't hide the rest, but only once every setup step passed.
       - name: Rust spine stub suite
         working-directory: fuz_app
         run: npm run test:cross:rust-spine-stub
 
       - name: Parity suite
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: fuz_app
         env:
           FUZ_TEST_POSTGRES_URL: postgres://fuz_test:fuz_test@localhost:5432/fuz_test
         run: npm run test:cross:parity
 
       - name: Security suite
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: fuz_app
         run: npm run test:cross:security
+
+      # The SSE keep-alive, WS receive-timeout and pool-checkout bounds, shortened.
+      - name: Timing suite
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: fuz_app
+        run: npm run test:cross:timing

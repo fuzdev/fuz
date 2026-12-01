@@ -42,8 +42,9 @@ Locally, keep a `pglet` checkout beside this one.
 `.github/workflows/cross-contract.yml` runs nightly and by manual dispatch,
 never on a push: it checks out fuz_app's `main` beside this checkout, builds
 `testing_spine_stub` with `--locked`, and runs fuz_app's
-`test:cross:rust-spine-stub`, `test:cross:parity` and `test:cross:security`
-against a `postgres:18` service (§ Cross-backend suite). A red run means fuz
+`test:cross:rust-spine-stub`, `test:cross:parity`, `test:cross:security` and
+`test:cross:timing` against a `postgres:18` service (§ Cross-backend suite); one
+red suite doesn't stop the ones after it. A red run means fuz
 or fuz_app `main` drifted from the other; a change spanning both repos lands
 in fuz_app first.
 
