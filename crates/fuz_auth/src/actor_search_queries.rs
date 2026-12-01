@@ -10,14 +10,20 @@
 //! holds — an unescaped `%xyz` would widen to full-LIKE and defeat the
 //! per-call cap as a binding bound.
 //!
-//! When `scope_ids` is non-empty the result is filtered to actors holding an
-//! **active** `role_grant` on one of the supplied scopes
-//! ([`crate::role_grant_active_sql`]), so a
-//! revoked/expired membership no longer confers search visibility. `DISTINCT`
-//! collapses an actor holding multiple matching grants into one row. Empty
-//! `scope_ids` = admin-global path (no `role_grant` join; the handler gates the
-//! admin requirement). Both paths return only active actors of active
-//! accounts — a soft-deleted actor, or any actor of a soft-deleted account, is
+//! ## Reach
+//!
+//! [`ActorSearchReach`] states whose actors a search may return, so no empty
+//! slice can stand for "everyone". Active is
+//! [`crate::role_grant_active_sql`], on the searched actor's grant and, for
+//! [`ActorSearchReach::HeldScopes`], on the account's own: a revoked or expired
+//! grant makes nobody visible and lends no reach. `HeldScopes` checks the
+//! account's grants in the search's own statement, so a revoke can't land
+//! between the check and the read. A scope is matched by `scope_id` alone — any
+//! role, any `scope_kind`. `DISTINCT` collapses an actor holding multiple
+//! matching grants into one row.
+//!
+//! Every reach returns only active actors of active accounts — a soft-deleted
+//! actor, or any actor of a soft-deleted account, is
 //! never a result. The row shape omits `account_id` / timestamps — same
 //! info-leak posture as `actor_queries::query_actors_by_ids`, whose
 //! `ACTOR_LOOKUP_PROJECTION` + decoder both paths here share.
@@ -37,10 +43,26 @@ fn escape_like_pattern(s: &str) -> String {
     out
 }
 
-/// Search actors by case-insensitive prefix on `actor.name`, optionally
-/// filtered to actors holding an active `role_grant` on one of `scope_ids`.
+/// Whose actors a search may return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActorSearchReach<'a> {
+    /// Every active actor — no `role_grant` join. The handler admits only an admin.
+    All,
+    /// Actors holding an active grant on one of the scopes. The handler uses it
+    /// for an admin who names scopes.
+    Scopes(&'a [uuid::Uuid]),
+    /// [`Self::Scopes`], over only the scopes on which an active actor of
+    /// `account_id` holds an active grant itself. With none, no rows.
+    HeldScopes {
+        /// The searching account.
+        account_id: uuid::Uuid,
+        /// The scopes it names.
+        scope_ids: &'a [uuid::Uuid],
+    },
+}
+
+/// Search actors by case-insensitive prefix on `actor.name`, within `reach`.
 ///
-/// Empty `scope_ids` takes the admin-global path (the handler enforces admin).
 /// The caller bounds `limit` (the action layer caps at `ACTOR_SEARCH_LIMIT_MAX`).
 ///
 /// # Errors
@@ -49,26 +71,13 @@ fn escape_like_pattern(s: &str) -> String {
 pub async fn query_actor_search(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     query: &str,
-    scope_ids: &[uuid::Uuid],
+    reach: ActorSearchReach<'_>,
     limit: i64,
 ) -> Result<Vec<ActorLookupRow>, tokio_postgres::Error> {
     let escaped_prefix = escape_like_pattern(&query.to_lowercase());
-    let rows = if scope_ids.is_empty() {
-        // Admin-global path — no role_grant join. Handler enforces admin.
-        let sql = format!(
-            "SELECT {ACTOR_LOOKUP_PROJECTION}
-             FROM actor act
-             JOIN account a ON a.id = act.account_id
-             WHERE act.deleted_at IS NULL
-               AND a.deleted_at IS NULL
-               AND LOWER(act.name) LIKE $1 || '%' ESCAPE '\\'
-             ORDER BY display_name, id
-             LIMIT $2"
-        );
-        client.query(&sql, &[&escaped_prefix, &limit]).await?
-    } else {
-        // Scoped path — actors with an active role_grant on any of `scope_ids`.
-        let sql = format!(
+    // Actors with an active role_grant on any of `$2`, narrowed by `held`.
+    let scoped_sql = |held: &str| {
+        format!(
             "SELECT DISTINCT {ACTOR_LOOKUP_PROJECTION}
              FROM actor act
              JOIN account a ON a.id = act.account_id
@@ -78,13 +87,56 @@ pub async fn query_actor_search(
              WHERE act.deleted_at IS NULL
                AND a.deleted_at IS NULL
                AND LOWER(act.name) LIKE $1 || '%' ESCAPE '\\'
+               {held}
              ORDER BY display_name, id
              LIMIT $3",
             rg_active = crate::role_grant_active_sql("rg"),
-        );
-        client
-            .query(&sql, &[&escaped_prefix, &scope_ids, &limit])
-            .await?
+        )
+    };
+    let rows = match reach {
+        ActorSearchReach::All => {
+            let sql = format!(
+                "SELECT {ACTOR_LOOKUP_PROJECTION}
+                 FROM actor act
+                 JOIN account a ON a.id = act.account_id
+                 WHERE act.deleted_at IS NULL
+                   AND a.deleted_at IS NULL
+                   AND LOWER(act.name) LIKE $1 || '%' ESCAPE '\\'
+                 ORDER BY display_name, id
+                 LIMIT $2"
+            );
+            client.query(&sql, &[&escaped_prefix, &limit]).await?
+        }
+        ActorSearchReach::Scopes(scope_ids) => {
+            client
+                .query(&scoped_sql(""), &[&escaped_prefix, &scope_ids, &limit])
+                .await?
+        }
+        ActorSearchReach::HeldScopes {
+            account_id,
+            scope_ids,
+        } => {
+            let held = format!(
+                "AND rg.scope_id IN (
+                   SELECT own_rg.scope_id
+                   FROM role_grant own_rg
+                   JOIN actor own_act ON own_act.id = own_rg.actor_id
+                   JOIN account own_a ON own_a.id = own_act.account_id
+                   WHERE own_a.id = $4
+                     AND own_a.deleted_at IS NULL
+                     AND own_act.deleted_at IS NULL
+                     AND own_rg.scope_id = ANY($2::uuid[])
+                     AND {own_active}
+                 )",
+                own_active = crate::role_grant_active_sql("own_rg"),
+            );
+            client
+                .query(
+                    &scoped_sql(&held),
+                    &[&escaped_prefix, &scope_ids, &limit, &account_id],
+                )
+                .await?
+        }
     };
     Ok(rows.iter().map(decode_actor_lookup_row).collect())
 }

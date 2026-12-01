@@ -7,16 +7,17 @@
 //! keeping `create_actor_search_actions` out of `create_standard_rpc_actions`.
 //! Account-grain (TS `actor: 'none'`).
 //!
-//! ## Admin gate (empty `scope_ids`)
+//! ## Reach
 //!
-//! Unbounded global search is admin-only. Non-admin callers must pass at least
-//! one `scope_id` (results are then filtered to actors holding an active
-//! `role_grant` on those scopes); omitting it is rejected with `invalid_params`
-//! carrying [`ERROR_ACTOR_SEARCH_SCOPE_REQUIRED`]. The admin check is
-//! account-grain — any **active** actor on the caller's account holding a
-//! global `admin` `role_grant` — since the account-grain posture doesn't load
-//! the caller's `role_grants` for an in-memory check. See §Authorization in
-//! `fuz_app`'s `docs/security.md`.
+//! A global admin searches everyone, or the scopes it names. Anyone else must
+//! pass at least one `scope_id` — none is `invalid_params` carrying
+//! [`ERROR_ACTOR_SEARCH_SCOPE_REQUIRED`] — and reaches only the named scopes on
+//! which an active actor of its account holds an active `role_grant` (any role).
+//! A scope it doesn't hold is dropped silently, so it answers as an unknown
+//! scope does. The admin check is account-grain — any **active** actor on the
+//! caller's account holding a global `admin` `role_grant` — since the
+//! account-grain posture doesn't load the caller's `role_grants` for an
+//! in-memory check. See §Authorization in `fuz_app`'s `docs/security.md`.
 //!
 //! The shape boundary mirrors `account_action_specs.rs`.
 
@@ -25,7 +26,7 @@ use serde_json::Value;
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{actor_summary_to_value, query_account_has_active_global_role};
-use crate::actor_search_queries::query_actor_search;
+use crate::actor_search_queries::{ActorSearchReach, query_actor_search};
 use crate::auth_action_context::AccountActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
@@ -42,6 +43,8 @@ pub const ACTOR_SEARCH_LIMIT_MAX: i64 = 50;
 pub const ACTOR_SEARCH_LIMIT_DEFAULT: i64 = 20;
 /// Max query length. Matches TS `ACTOR_SEARCH_QUERY_LENGTH_MAX`.
 pub const ACTOR_SEARCH_QUERY_LENGTH_MAX: usize = 50;
+/// Hard cap on `scope_ids`. Matches TS `ACTOR_SEARCH_SCOPE_IDS_MAX`.
+pub const ACTOR_SEARCH_SCOPE_IDS_MAX: usize = 100;
 /// Reason emitted when a non-admin caller omits `scope_ids`. Matches TS
 /// `ERROR_ACTOR_SEARCH_SCOPE_REQUIRED`.
 pub const ERROR_ACTOR_SEARCH_SCOPE_REQUIRED: &str = "actor_search_scope_required";
@@ -89,25 +92,30 @@ async fn handle_actor_search(
 ) -> Result<Value, JsonrpcError> {
     let input = parse_search_input(params)?;
 
-    if input.scope_ids.is_empty() {
-        // Unbounded global search is admin-only. Account-grain admin check —
-        // any *active* actor on the caller's account holds the global `admin`
-        // grant. The tombstone-aware query is what every admission gate reads:
-        // soft-delete leaves `role_grant` rows intact (undelete restores them),
-        // so the blind sibling would admit an account whose only admin grant
-        // hangs off a tombstoned actor.
-        let is_admin = query_account_has_active_global_role(db, &ctx.auth.account.id, ROLE_ADMIN)
-            .await
-            .map_err(|e| internal_error_with_source("admin role check failed", &e))?;
-        if !is_admin {
+    // Account-grain admin check. The tombstone-aware query is what every
+    // admission gate reads: soft-delete leaves `role_grant` rows intact
+    // (undelete restores them), so the blind sibling would admit an account
+    // whose only admin grant hangs off a tombstoned actor.
+    let account_id = ctx.auth.account.id;
+    let is_admin = query_account_has_active_global_role(db, &account_id, ROLE_ADMIN)
+        .await
+        .map_err(|e| internal_error_with_source("admin role check failed", &e))?;
+    let reach = match (is_admin, input.scope_ids.is_empty()) {
+        (true, true) => ActorSearchReach::All,
+        (true, false) => ActorSearchReach::Scopes(&input.scope_ids),
+        (false, false) => ActorSearchReach::HeldScopes {
+            account_id,
+            scope_ids: &input.scope_ids,
+        },
+        (false, true) => {
             return Err(invalid_params(
                 "scope_ids required for non-admin callers",
                 Some(ERROR_ACTOR_SEARCH_SCOPE_REQUIRED),
             ));
         }
-    }
+    };
 
-    let rows = query_actor_search(db, &input.query, &input.scope_ids, input.limit)
+    let rows = query_actor_search(db, &input.query, reach, input.limit)
         .await
         .map_err(|e| internal_error_with_source("actor search query failed", &e))?;
     let actors: Vec<Value> = rows
@@ -118,7 +126,8 @@ async fn handle_actor_search(
 }
 
 /// Parsed + validated `actor_search` input. Mirrors the TS schema's bounds
-/// (`query` 1..=50, `scope_ids` optional uuid array, `limit` 1..=50).
+/// (`query` 1..=50, `scope_ids` an optional array of at most
+/// [`ACTOR_SEARCH_SCOPE_IDS_MAX`] uuids, `limit` 1..=50).
 #[derive(Debug)]
 struct SearchInput {
     query: String,
@@ -146,6 +155,12 @@ fn parse_search_input(params: &Value) -> Result<SearchInput, JsonrpcError> {
 
     let scope_ids = match params.get("scope_ids") {
         None => Vec::new(),
+        Some(Value::Array(arr)) if arr.len() > ACTOR_SEARCH_SCOPE_IDS_MAX => {
+            return Err(invalid_input_params(
+                "'scope_ids' exceeds the per-call cap",
+                None,
+            ));
+        }
         Some(Value::Array(arr)) => arr
             .iter()
             .map(|v| {
@@ -188,7 +203,7 @@ mod tests {
 
     use super::{
         ACTOR_SEARCH_ACTION_ENTRIES, ACTOR_SEARCH_LIMIT_DEFAULT, ACTOR_SEARCH_QUERY_LENGTH_MAX,
-        parse_search_input,
+        ACTOR_SEARCH_SCOPE_IDS_MAX, parse_search_input,
     };
 
     const SCOPE: &str = "3f8a1c2e-1234-4abc-9def-0123456789ab";
@@ -236,6 +251,19 @@ mod tests {
 
         let error = parse_search_input(&json!({"query": ""})).expect_err("an empty query");
         assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
+    }
+
+    /// Exactly the cap passes, one past it is refused in the spine's shared words.
+    #[test]
+    fn actor_search_caps_scope_ids() {
+        let params = |n: usize| json!({"query": "ab", "scope_ids": vec![SCOPE; n]});
+        let at_max = parse_search_input(&params(ACTOR_SEARCH_SCOPE_IDS_MAX)).expect("at the cap");
+        assert_eq!(at_max.scope_ids.len(), ACTOR_SEARCH_SCOPE_IDS_MAX);
+        let error = parse_search_input(&params(ACTOR_SEARCH_SCOPE_IDS_MAX + 1))
+            .expect_err("one past the cap is refused");
+        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
+        assert_eq!(error.data, None);
     }
 
     #[test]
