@@ -166,6 +166,44 @@ impl<'a> ResolvedAuthContext<'a> {
     }
 }
 
+/// What the authorization phase settles without a database: see
+/// [`authorization_phase_no_db`].
+#[derive(Debug)]
+pub enum NoDbAuthorization<'a> {
+    /// The phase is done; no query would run.
+    Resolved(ResolvedAuthOwned),
+    /// The spec has an actor axis and the request an account, whose acting
+    /// actor [`apply_authorization_phase`] reads.
+    NeedsActor(&'a AccountRow),
+}
+
+/// The half of [`apply_authorization_phase`] that reads nothing.
+///
+/// A dispatcher runs it before checking out a client: a public spec and a
+/// missing credential are anonymous, and a spec with no actor axis is
+/// account-grain.
+#[must_use]
+pub fn authorization_phase_no_db<'a>(
+    account: Option<&'a AccountRow>,
+    auth: &AuthSpec,
+) -> NoDbAuthorization<'a> {
+    if auth.is_public() {
+        return NoDbAuthorization::Resolved(ResolvedAuthOwned::Anonymous);
+    }
+    let Some(account) = account else {
+        // Optional axis hit without a credential. `Required` callers were
+        // already rejected at the pre-authorization 401 gate.
+        return NoDbAuthorization::Resolved(ResolvedAuthOwned::Anonymous);
+    };
+    if !auth.needs_actor() {
+        // Account-grain (`actor: None`) — no persona resolution.
+        return NoDbAuthorization::Resolved(ResolvedAuthOwned::Account(RequestContext {
+            account: account.clone(),
+        }));
+    }
+    NoDbAuthorization::NeedsActor(account)
+}
+
 /// The dispatcher's authorization phase — resolve the acting actor and build
 /// the [`ResolvedAuthOwned`] context.
 ///
@@ -204,22 +242,10 @@ pub async fn apply_authorization_phase<C: GenericClient + ?Sized>(
     auth: &AuthSpec,
     acting: Option<Uuid>,
 ) -> Result<ResolvedAuthOwned, JsonrpcError> {
-    if auth.is_public() {
-        return Ok(ResolvedAuthOwned::Anonymous);
-    }
-
-    let Some(account) = account else {
-        // Optional axis hit without a credential. `Required` callers were
-        // already rejected at the pre-authorization 401 gate.
-        return Ok(ResolvedAuthOwned::Anonymous);
+    let account = match authorization_phase_no_db(account, auth) {
+        NoDbAuthorization::Resolved(resolved) => return Ok(resolved),
+        NoDbAuthorization::NeedsActor(account) => account,
     };
-
-    if !auth.needs_actor() {
-        // Account-grain (`actor: None`) — no persona resolution.
-        return Ok(ResolvedAuthOwned::Account(RequestContext {
-            account: account.clone(),
-        }));
-    }
 
     // `actor: Required` or `actor: Optional` — resolve the acting actor.
     let resolved = resolve_acting_actor(client, &account.id, acting)

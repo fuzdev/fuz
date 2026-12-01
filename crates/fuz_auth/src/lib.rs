@@ -280,8 +280,8 @@ pub use rate_limiter::{
     try_reserve_optional,
 };
 pub use request_context::{
-    RequestActorContext, RequestContext, ResolvedAuthContext, ResolvedAuthOwned,
-    apply_authorization_phase,
+    NoDbAuthorization, RequestActorContext, RequestContext, ResolvedAuthContext, ResolvedAuthOwned,
+    apply_authorization_phase, authorization_phase_no_db,
 };
 pub use resolve::{
     AdmissionRecheck, CREDENTIAL_READ_FAULT_BODY, CredentialFaultKind, CredentialReadFault,

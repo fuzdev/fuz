@@ -59,7 +59,9 @@
 //! output is large — an [`ActionOutput`] ([`ActionOutputHandler`], registered
 //! via [`ActionSpec::new_output`]) wrapping its typed output, which the
 //! transport serializes once, straight into the response, with no
-//! intermediate `Value` tree. Both render through [`write_success_response`].
+//! intermediate `Value` tree. A handler that needs no database
+//! ([`NoDbActionHandler`], registered via [`ActionSpec::no_db`]) takes a
+//! [`NoDbActionContext`], which holds no client. All render through [`write_success_response`].
 //!
 //! ## Rooms
 //!
@@ -118,13 +120,14 @@ pub mod protocol;
 
 // -- Public API re-exports ---------------------------------------------------
 
-pub use action_context::ActionContext;
+pub use action_context::{ActionContext, NoDbActionContext};
 pub use action_output::{ActionOutput, write_success_response};
 pub use action_rate_limit::{ActionRateLimits, check_action_rate_limit};
 pub use action_registry::{
-    ActionEntry, ActionHandler, ActionOutputHandler, ActionRegistry, RegistryBuildError,
+    ActionEntry, ActionHandler, ActionOutputHandler, ActionRegistry, NoDbActionHandler,
+    RegistryBuildError,
 };
-pub use action_spec::{ActionSpec, ActionSpecHandler, public_readonly_spec};
+pub use action_spec::{ActionSpec, ActionSpecHandler, public_no_db_spec};
 pub use consumer_lifecycle::{ExtraActionSpecsFactory, ExtraActionSpecsRuntime};
 pub use heartbeat::{HEARTBEAT_METHOD, heartbeat_action_spec};
 pub use peer_ping::{

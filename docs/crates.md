@@ -788,7 +788,8 @@ callback `fuz_actions` supplies.
 The dispatch framework, top of the spine: `ActionSpec`, `ActionRegistry`,
 `ActionContext`, and `perform_action` (one enforcement order on HTTP and WS;
 a transaction iff `side_effects`, committed with `commit_checked`, post-commit
-effects drained only after it), the `/rpc` router, the WS endpoint
+effects drained only after it; no client at all for a no-database handler, the
+only kind that can send its client a request), the `/rpc` router, the WS endpoint
 (`register_action_ws`), the protocol actions, and the `run_app` seams.
 
 `fuz_actions::server` is the spine-consumer server toolkit — the twin of

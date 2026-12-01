@@ -58,7 +58,7 @@ use fuz_auth::{AuthAxis, RateLimitClass};
 use fuz_http::{InputShape, JsonrpcError};
 use serde_json::Value;
 
-use crate::action_context::ActionContext;
+use crate::action_context::{ActionContext, NoDbActionContext};
 use crate::action_output::ActionOutput;
 use crate::action_spec::ActionSpec;
 
@@ -95,6 +95,16 @@ pub type ActionHandler = Arc<
 /// [`ActionHandler`].
 pub type ActionOutputHandler = Arc<
     dyn for<'a> Fn(Value, ActionContext<'a>) -> BoxFuture<'a, Result<ActionOutput, JsonrpcError>>
+        + Send
+        + Sync,
+>;
+
+/// Handler closure for a method that uses no database.
+///
+/// Takes a [`NoDbActionContext`] and is registered via [`ActionSpec::no_db`];
+/// otherwise the same contract as [`ActionHandler`].
+pub type NoDbActionHandler = Arc<
+    dyn for<'a> Fn(Value, NoDbActionContext<'a>) -> BoxFuture<'a, Result<Value, JsonrpcError>>
         + Send
         + Sync,
 >;

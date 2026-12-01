@@ -1556,24 +1556,28 @@ async fn a_revocation_whose_in_tx_audit_write_fails_is_rolled_back() {
 }
 
 /// **A failed checkout is the database unavailable, at every phase.** The
-/// authorization phase's checkout (no budget), the side-effecting dispatch's
-/// (one checkout, spent by the authorization phase), and the read-only
-/// dispatch's each answer `service_unavailable` (-32007, 503) with the message
+/// authorization phase's checkout (an actor-axis call, no budget), the dispatch's
+/// behind it (one checkout, spent by that phase), and a public side-effecting or
+/// read-only dispatch's, its first, each answer `service_unavailable` (-32007, 503) with the message
 /// `database unavailable` and no `data` — and nothing runs past the refused
 /// checkout.
 #[tokio::test]
 async fn a_failed_checkout_answers_service_unavailable_at_every_phase() {
     let h = setup().await;
-    for (phase, method, budget) in [
-        ("the authorization phase", "probe", 0),
-        ("the side-effecting dispatch", "probe", 1),
-        ("the read-only dispatch", "probe_ro", 1),
+    let account = seed_account(&h.pool, "failed_checkout", &[]).await;
+    let auth =
+        fuz_testing::resolve_test_credential(&h.pool, account.id, CredentialType::Session).await;
+    for (phase, method, auth, budget) in [
+        ("the authorization phase", "needs_account", Some(&auth), 0),
+        ("the dispatch behind it", "needs_account", Some(&auth), 1),
+        ("the side-effecting dispatch", "probe", None, 0),
+        ("the read-only dispatch", "probe_ro", None, 0),
     ] {
         let options = PerformActionOptions {
             pool: fuz_testing::budgeted_pool(h.pool.url(), budget),
             ..h.options.clone()
         };
-        let error = run(&options, method, json!({}), None, None)
+        let error = perform_with_auth(&options, method, json!({}), auth)
             .await
             .expect_err(phase);
         assert_eq!(

@@ -284,7 +284,7 @@ impl std::fmt::Debug for WsRouteState {
 /// server-initiated-request primitives built **inside**
 /// [`register_action_ws`] — the process-shared [`PendingPeerRequests`]
 /// the read loop demuxes inbound responses into, and the registry-backed
-/// [`ActionPeer`] handlers reach via `ctx.request_client` — per router, so
+/// [`ActionPeer`] no-db handlers reach via `ctx.request_client` — per router, so
 /// they stay out of the consumer-built state.
 #[derive(Clone)]
 struct WsHandlerState {

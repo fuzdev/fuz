@@ -4,7 +4,7 @@
 //! (`initiator: both` — both directions exist, this module adds the new
 //! one). A client invokes `peer/ping`; the handler turns around and
 //! **initiates** a `peer/ping` request back to that same socket via
-//! [`ActionContext::request_client`], awaits the client's echo, **validates
+//! [`NoDbActionContext::peer`], awaits the client's echo, **validates
 //! it against [`PingResponse`]**, and returns the validated shape. That one
 //! round-trip exercises the whole mechanism with zero placeholders — the
 //! `Classified::Response` demux, the per-`(conn, id)` pending registry,
@@ -45,8 +45,8 @@ use fuz_realtime::{DEFAULT_PEER_REQUEST_TIMEOUT, PeerError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::action_context::ActionContext;
-use crate::action_spec::{ActionSpec, public_readonly_spec};
+use crate::action_context::NoDbActionContext;
+use crate::action_spec::{ActionSpec, public_no_db_spec};
 
 /// The wire method name (shared by both directions).
 pub const PEER_PING_METHOD: &str = "peer/ping";
@@ -223,7 +223,7 @@ fn peer_error_to_jsonrpc(err: PeerError) -> JsonrpcError {
 }
 
 /// Run the server→client ping round-trip for one invocation.
-async fn handle(params: Value, ctx: ActionContext<'_>) -> Result<Value, JsonrpcError> {
+async fn handle(params: Value, ctx: NoDbActionContext<'_>) -> Result<Value, JsonrpcError> {
     // `parse_strict_params` maps absent params (and a direct `Value::Null` caller)
     // to `{}`, and every field is optional, so an argument-less ping needs no
     // special case here.
@@ -232,10 +232,8 @@ async fn handle(params: Value, ctx: ActionContext<'_>) -> Result<Value, JsonrpcE
 
     let nonce = input.nonce.unwrap_or_else(next_nonce);
     // Shorten-only: clamp the client-supplied deadline to the server default so
-    // a remote client can't make the dispatcher hold its pooled connection (and
-    // the pending entry) awaiting the client's *own* reply for longer than the
-    // server's own liveness window — the resource-holding lever a long
-    // attacker-chosen `timeout_ms` would otherwise be.
+    // a remote client can't hold the pending entry awaiting its *own* reply for
+    // longer than the server's own liveness window.
     let timeout = input
         .timeout_ms
         .map_or(DEFAULT_PEER_REQUEST_TIMEOUT, Duration::from_millis)
@@ -286,13 +284,9 @@ async fn handle(params: Value, ctx: ActionContext<'_>) -> Result<Value, JsonrpcE
 
 /// Build the `peer/ping` spec — public, `side_effects: false`, IP rate-limited.
 ///
-/// The IP class is the one gate an `auth: public` method can carry. Without
-/// it an anonymous HTTP POST passes the 401 gate and spends the
-/// authorization phase's pool checkout *and* the handler's own before the
-/// refusal, so the cheapest method on the surface is also the one an
-/// unauthenticated caller can loop hardest; the class makes a throttled call
-/// cost one checkout instead of two. It gates the socket path equally, where
-/// the method does real work.
+/// The IP class is the one gate an `auth: public` method can carry. The call
+/// costs no pool checkout; the class bounds how many pending requests and
+/// outbound frames an address can make the server hold on the socket path.
 ///
 /// A consumer opts in by wiring an IP limiter into its `ActionDispatch`; an
 /// unwired axis skips the gate. Pick the limiter's bounds
@@ -300,7 +294,7 @@ async fn handle(params: Value, ctx: ActionContext<'_>) -> Result<Value, JsonrpcE
 /// options are the only place the budget is stated.
 #[must_use]
 pub fn peer_ping_action_spec() -> ActionSpec {
-    public_readonly_spec(PEER_PING_METHOD, InputShape::Object, |params, ctx| {
+    public_no_db_spec(PEER_PING_METHOD, InputShape::Object, |params, ctx| {
         Box::pin(async move { handle(params, ctx).await })
     })
     .with_rate_limit(RateLimitClass::Ip)
@@ -521,9 +515,8 @@ mod tests {
         assert_eq!(spec.method, PEER_PING_METHOD);
         assert!(!spec.side_effects);
         assert_eq!(spec.auth, AuthSpec::public());
-        // The one gate a public method can carry: an anonymous caller is
-        // bucketed by IP, so the no-transport refusal can't be looped for two
-        // pool checkouts apiece.
+        // The one gate a public method can carry: it bounds the pending
+        // requests and frames an address can make the server hold.
         assert_eq!(spec.rate_limit, Some(RateLimitClass::Ip));
         // Not `ws_only`: an HTTP invocation must reach the handler and refuse
         // with `peer_no_transport`, which is what the TS twin's HTTP-RPC mount

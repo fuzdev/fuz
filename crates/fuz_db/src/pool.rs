@@ -48,6 +48,7 @@
 //! The steps are bounded one by one, so a checkout that waits and then
 //! connects can take about twice the bound.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use deadpool_postgres::{Config, PoolConfig, Runtime, SslMode, Timeouts};
@@ -77,6 +78,13 @@ pub const DEFAULT_CHECKOUT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Twin of the TS `DEFAULT_DB_AUDIT_CHECKOUT_TIMEOUT_MS`.
 pub const DEFAULT_AUDIT_CHECKOUT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Default cap on a pool's clients.
+///
+/// Fixed, so a server's concurrency doesn't
+/// follow the host's CPU count (deadpool's default). The TS `create_pg_pool`
+/// sets no cap of its own, so the two pools' sizes differ.
+pub const DEFAULT_POOL_MAX_SIZE: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+
 /// Options for [`create_pool`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolOptions {
@@ -84,12 +92,16 @@ pub struct PoolOptions {
     /// new one, and the recycle check of an idle one (module doc, "Checkout
     /// timeout").
     pub checkout_timeout: Duration,
+    /// Most clients the pool opens; a checkout past it waits for one to come
+    /// back, up to `checkout_timeout`.
+    pub max_size: NonZeroUsize,
 }
 
 impl Default for PoolOptions {
     fn default() -> Self {
         Self {
             checkout_timeout: DEFAULT_CHECKOUT_TIMEOUT,
+            max_size: DEFAULT_POOL_MAX_SIZE,
         }
     }
 }
@@ -135,6 +147,7 @@ fn pool_config_with_options(database_url: &str, options: &PoolOptions) -> Result
     let mut cfg = pool_config(database_url)?;
     cfg.pool = Some(PoolConfig {
         timeouts: checkout_timeouts(options.checkout_timeout),
+        max_size: options.max_size.get(),
         ..PoolConfig::default()
     });
     Ok(cfg)
@@ -307,12 +320,25 @@ mod tests {
     }
 
     #[test]
+    fn the_pool_size_is_the_option() {
+        let url = "postgres://u@localhost/db";
+        let pool = create_pool(url, &PoolOptions::default()).unwrap();
+        assert_eq!(pool.status().max_size, 16);
+        let options = PoolOptions {
+            max_size: NonZeroUsize::new(3).unwrap(),
+            ..PoolOptions::default()
+        };
+        assert_eq!(create_pool(url, &options).unwrap().status().max_size, 3);
+    }
+
+    #[test]
     fn pool_config_bounds_every_checkout_step() {
         let timeout = Duration::from_millis(250);
         let cfg = pool_config_with_options(
             "postgres://u@localhost/db",
             &PoolOptions {
                 checkout_timeout: timeout,
+                ..PoolOptions::default()
             },
         )
         .unwrap();

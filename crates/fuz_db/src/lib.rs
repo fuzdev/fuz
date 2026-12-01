@@ -48,8 +48,8 @@ pub use migration_schema::{Migration, MigrationNamespace, MigrationResult, RESER
 pub use pg_error::{PgErrorKind, classify_pg_error, is_pg_unique_violation, sqlstate_in_chain};
 pub use pg_param::UntypedTextParam;
 pub use pool::{
-    DEFAULT_AUDIT_CHECKOUT_TIMEOUT, DEFAULT_CHECKOUT_TIMEOUT, Pool, PoolClient, PoolOptions,
-    checkout_timeouts, commit_checked, create_pool,
+    DEFAULT_AUDIT_CHECKOUT_TIMEOUT, DEFAULT_CHECKOUT_TIMEOUT, DEFAULT_POOL_MAX_SIZE, Pool,
+    PoolClient, PoolOptions, checkout_timeouts, commit_checked, create_pool,
 };
 pub use schema_ready::{
     ExpectedSchema, MissingColumns, SchemaDriftResult, check_schema_drift, format_schema_drift,

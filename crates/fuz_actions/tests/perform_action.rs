@@ -475,18 +475,30 @@ async fn rpc_post_body_decodes_as_the_fetch_body_does() {
 #[tokio::test]
 async fn a_spec_without_the_marker_still_dispatches_over_http() {
     // The control the case above needs: `peer/ping` carries no marker, so it
-    // is NOT refused at the transport gate. It reaches the dispatcher, whose
-    // authorization phase checks out the (dead) pool — a different answer
-    // entirely, which is what proves the 404 above is the marker's doing.
-    let registry = ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap();
-    let state = dead_pool_rpc_state(registry);
+    // is NOT refused at the transport gate. It reaches its handler, which needs
+    // no database and refuses for want of a socket; a public method that does
+    // need one answers the dead pool's 503 — different answers entirely, which
+    // is what proves the 404 above is the marker's doing.
+    let mut specs = PROTOCOL_ACTION_SPECS();
+    specs.push(ActionSpec::read_only(
+        "db_read",
+        AuthSpec::public(),
+        InputShape::Object,
+        no_op_handler(),
+    ));
+    let state = dead_pool_rpc_state(ActionRegistry::compile(specs).unwrap());
+    let headers = axum::http::HeaderMap::new();
 
-    let (status, body) =
-        dispatch_over_http(&state, &axum::http::HeaderMap::new(), "peer/ping").await;
-    assert_ne!(status, 404, "peer/ping must not be refused as unregistered");
-    assert_ne!(body["error"]["code"], -32601);
-    // the authorization phase's failed checkout is the database unavailable:
+    let (status, body) = dispatch_over_http(&state, &headers, "peer/ping").await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        body["error"]["data"]["reason"],
+        fuz_actions::REASON_PEER_NO_TRANSPORT
+    );
+
+    // the handler's failed checkout is the database unavailable:
     // `service_unavailable` (-32007) at 503, the JSON-RPC envelope, no `data`
+    let (status, body) = dispatch_over_http(&state, &headers, "db_read").await;
     assert_eq!(status, 503);
     assert_eq!(
         body["error"],

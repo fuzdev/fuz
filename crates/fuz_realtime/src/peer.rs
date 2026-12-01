@@ -44,7 +44,7 @@ use crate::connection_registry::ConnectionRegistry;
 /// Default deadline for a server-initiated request awaiting a client reply.
 ///
 /// A real retry / timeout policy needs concrete consumers to design
-/// against; this is the v1 default `ctx.request_client` uses. It is also the
+/// against; this is the v1 default `request_client` uses. It is also the
 /// deadline on each frame the WS loop writes
 /// ([`WS_WRITE_STALL_TIMEOUT`](crate::WS_WRITE_STALL_TIMEOUT)): a request
 /// that cannot be written within its own reply deadline has already failed.
@@ -255,7 +255,7 @@ impl PendingPeerRequests {
 /// Initiate a JSON-RPC request to a connected client and await its reply.
 ///
 /// **Object-safe** — returns a [`BoxFuture`] (not RPITIT) so it can be
-/// threaded as `&dyn ActionPeer` on the cold-path `ActionContext`. It is
+/// threaded as `&dyn ActionPeer` on the no-db action context. It is
 /// *not* the sync `NotificationSender` trait (which must not `.await`);
 /// this one awaits a reply.
 ///

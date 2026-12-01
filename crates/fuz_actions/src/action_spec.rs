@@ -46,8 +46,8 @@ use fuz_auth::{AuthSpec, RateLimitClass};
 use fuz_http::{InputShape, JsonrpcError};
 use serde_json::Value;
 
-use crate::action_context::ActionContext;
-use crate::action_registry::{ActionHandler, ActionOutputHandler};
+use crate::action_context::NoDbActionContext;
+use crate::action_registry::{ActionHandler, ActionOutputHandler, NoDbActionHandler};
 
 /// One registered action: auth axes + input shape + side-effects flag + handler.
 ///
@@ -71,7 +71,10 @@ pub struct ActionSpec {
     /// passes `&tx` to the handler via [`crate::ActionContext::db`],
     /// commits on `Ok`, rolls back on `Err`. `false` ⇒ handler gets a
     /// pooled client, checked out before the handler runs, and any DB
-    /// writes commit as they go.
+    /// writes commit as they go. Either way, `GET /rpc` serves only `false`.
+    ///
+    /// An [`ActionSpec::no_db`] spec gets neither handle, so there it decides
+    /// the `GET` rule alone.
     ///
     /// Mirrors `fuz_app`'s `ActionSpec.side_effects`.
     pub side_effects: bool,
@@ -112,7 +115,7 @@ pub struct ActionSpec {
     pub handler: ActionSpecHandler,
 }
 
-/// An [`ActionSpec`]'s dispatch closure, by what it returns.
+/// An [`ActionSpec`]'s dispatch closure, by what it takes and returns.
 #[derive(Clone)]
 pub enum ActionSpecHandler {
     /// Returns a `Value` — the common form ([`ActionSpec::new`] and friends).
@@ -120,6 +123,9 @@ pub enum ActionSpecHandler {
     /// Returns an [`crate::ActionOutput`], rendered once into the response
     /// ([`ActionSpec::new_output`]).
     Output(ActionOutputHandler),
+    /// Takes a [`NoDbActionContext`] and runs with no pooled client
+    /// ([`ActionSpec::no_db`]).
+    NoDb(NoDbActionHandler),
 }
 
 impl std::fmt::Debug for ActionSpecHandler {
@@ -127,6 +133,7 @@ impl std::fmt::Debug for ActionSpecHandler {
         f.write_str(match self {
             Self::Value(_) => "<value handler>",
             Self::Output(_) => "<output handler>",
+            Self::NoDb(_) => "<no-db handler>",
         })
     }
 }
@@ -213,6 +220,30 @@ impl ActionSpec {
         Self::new(method, auth, input, false, handler)
     }
 
+    /// Build a spec whose handler uses no database.
+    ///
+    /// The dispatcher checks out no client for the handler, whose
+    /// [`NoDbActionContext`] is the only one that can initiate a request to the
+    /// client. `side_effects` opens no transaction here; pass `true` for a
+    /// handler that changes anything outside the request (memory, a process),
+    /// which keeps it off `GET /rpc`.
+    #[must_use]
+    pub const fn no_db(
+        method: &'static str,
+        auth: AuthSpec,
+        input: InputShape,
+        side_effects: bool,
+        handler: NoDbActionHandler,
+    ) -> Self {
+        Self::with_handler(
+            method,
+            auth,
+            input,
+            side_effects,
+            ActionSpecHandler::NoDb(handler),
+        )
+    }
+
     /// Build a `side_effects: true` (transactional) spec.
     #[must_use]
     pub fn with_side_effects(
@@ -251,7 +282,7 @@ impl ActionSpec {
     }
 }
 
-/// Build a public (no-auth), read-only [`ActionSpec`] from a bare handler
+/// Build a public (no-auth), read-only [`ActionSpec::no_db`] spec from a bare handler
 /// closure, folding the [`AuthSpec::public`] gate and the [`Arc`] wrapping of
 /// the handler.
 ///
@@ -259,28 +290,28 @@ impl ActionSpec {
 /// it gates nothing. Pass the closure directly — no `Arc::new`:
 ///
 /// ```ignore
-/// public_readonly_spec(PEER_PING_METHOD, InputShape::Object, |params, ctx| {
+/// public_no_db_spec(PEER_PING_METHOD, InputShape::Object, |params, ctx| {
 ///     Box::pin(async move { handle(params, ctx).await })
 /// })
 /// ```
 #[must_use]
-pub fn public_readonly_spec<F>(method: &'static str, input: InputShape, handler: F) -> ActionSpec
+pub fn public_no_db_spec<F>(method: &'static str, input: InputShape, handler: F) -> ActionSpec
 where
-    F: for<'a> Fn(Value, ActionContext<'a>) -> BoxFuture<'a, Result<Value, JsonrpcError>>
+    F: for<'a> Fn(Value, NoDbActionContext<'a>) -> BoxFuture<'a, Result<Value, JsonrpcError>>
         + Send
         + Sync
         + 'static,
 {
-    ActionSpec::read_only(method, AuthSpec::public(), input, Arc::new(handler))
+    ActionSpec::no_db(method, AuthSpec::public(), input, false, Arc::new(handler))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionSpec, InputShape, RateLimitClass, public_readonly_spec};
+    use super::{ActionSpec, InputShape, RateLimitClass, public_no_db_spec};
     use serde_json::{Map, Value};
 
     fn noop_spec() -> ActionSpec {
-        public_readonly_spec("test_method", InputShape::Object, |_params, _ctx| {
+        public_no_db_spec("test_method", InputShape::Object, |_params, _ctx| {
             Box::pin(async move { Ok(Value::Object(Map::new())) })
         })
     }

@@ -1,4 +1,5 @@
-//! Per-action [`ActionContext`] handed to handler closures.
+//! Per-action [`ActionContext`] handed to handler closures, and the
+//! [`NoDbActionContext`] a no-database handler takes instead.
 //!
 //! A borrow-only field set rather than a handle to the consumer's app
 //! struct, so a handler sees only the capabilities it needs.
@@ -121,13 +122,6 @@ pub struct ActionContext<'a> {
     /// [`fuz_auth::AuthenticatedActionContext`]. `Noop` for WS-less
     /// consumers. Used via the post-commit drain, not inline.
     pub notification_sender: &'a Arc<dyn fuz_auth::NotificationSender>,
-    /// Capability to **initiate** a JSON-RPC request to a connected
-    /// client and await its typed reply (server→client request/response).
-    /// Threaded exactly as [`Self::notification_sender`]: the registry-backed
-    /// [`fuz_realtime::ConnectionPeer`] on WS, [`fuz_realtime::NoopActionPeer`]
-    /// (→ [`PeerError::NoTransport`]) on HTTP. Use [`Self::request_client`]
-    /// for the common originating-socket case.
-    pub peer: &'a dyn ActionPeer,
 }
 
 impl ActionContext<'_> {
@@ -151,7 +145,56 @@ impl ActionContext<'_> {
     {
         fuz_auth::route_audit_emit(self.audit, self.post_commit_effects, db, input).await
     }
+}
 
+impl std::fmt::Debug for ActionContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionContext")
+            .field("auth", &self.auth.account().map(|a| a.id))
+            .field("credential_type", &self.credential_type)
+            .field("request_id", &self.request_id)
+            .field("connection_id", &self.connection_id)
+            .field("client_ip", &self.client_ip)
+            .field("signal_cancelled", &self.signal.is_cancelled())
+            .field("post_commit_effects", &self.post_commit_effects)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The context of a handler that uses no database
+/// ([`crate::ActionSpec::no_db`]).
+///
+/// It carries no `db`, audit emitter or post-commit queue, and the dispatcher
+/// checks out no client for the call beyond the authorization phase's, which
+/// is released before the handler runs (and not taken at all for a public or
+/// account-grain spec). So this is the only context with [`Self::peer`]: the
+/// dispatcher holds neither a pooled connection nor a transaction for a handler
+/// that awaits an untrusted client. A handler that checks out its own client,
+/// from a pool it captured, must drop it before awaiting.
+pub struct NoDbActionContext<'a> {
+    /// As [`ActionContext::auth`].
+    pub auth: ResolvedAuthContext<'a>,
+    /// As [`ActionContext::request_id`].
+    pub request_id: &'a Value,
+    /// As [`ActionContext::connection_id`].
+    pub connection_id: Option<fuz_realtime::ConnectionId>,
+    /// As [`ActionContext::client_ip`].
+    pub client_ip: Option<String>,
+    /// As [`ActionContext::log`].
+    pub log: &'a Span,
+    /// As [`ActionContext::notify`].
+    pub notify: &'a (dyn Fn(&str, &Value) + Send + Sync),
+    /// As [`ActionContext::signal`].
+    pub signal: &'a SignalToken,
+    /// Capability to **initiate** a JSON-RPC request to a connected client and
+    /// await its reply (server→client request/response): the registry-backed
+    /// [`fuz_realtime::ConnectionPeer`] on WS, [`fuz_realtime::NoopActionPeer`]
+    /// (→ [`PeerError::NoTransport`]) on HTTP. Use [`Self::request_client`] for
+    /// the common originating-socket case.
+    pub peer: &'a dyn ActionPeer,
+}
+
+impl NoDbActionContext<'_> {
     /// Initiate a JSON-RPC request to the **originating** socket and await
     /// its reply (server→client request/response over WS).
     ///
@@ -162,20 +205,6 @@ impl ActionContext<'_> {
     /// callers that expect a typed shape (e.g. `peer/ping`) **must**
     /// validate it before use, so a malformed/wrong-shape reply becomes an
     /// error rather than untyped data handed downstream.
-    ///
-    /// **Never call this inside the `side_effects` transaction window.**
-    /// Awaiting an untrusted/slow client while holding an open DB
-    /// transaction (and its pooled connection) is a pool-exhaustion +
-    /// lock-holding `DoS` — elicit *before* the tx opens or *after* it
-    /// commits. (Not statically enforced in v1.)
-    ///
-    /// The hazard is broader than the tx: a **read-only** handler still holds
-    /// the dispatcher's pooled checkout for its whole body (`dispatch_pooled`
-    /// acquires it before the handler runs), so awaiting an untrusted client
-    /// here parks that connection even with no open tx. Until the dispatcher
-    /// acquires the pool client lazily (a codegen-era change), keep the
-    /// deadline **bounded** — `peer/ping` clamps its client-supplied
-    /// `timeout_ms` to a server default so the hold can't be stretched.
     ///
     /// # Errors
     ///
@@ -189,16 +218,14 @@ impl ActionContext<'_> {
     }
 }
 
-impl std::fmt::Debug for ActionContext<'_> {
+impl std::fmt::Debug for NoDbActionContext<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActionContext")
+        f.debug_struct("NoDbActionContext")
             .field("auth", &self.auth.account().map(|a| a.id))
-            .field("credential_type", &self.credential_type)
             .field("request_id", &self.request_id)
             .field("connection_id", &self.connection_id)
             .field("client_ip", &self.client_ip)
             .field("signal_cancelled", &self.signal.is_cancelled())
-            .field("post_commit_effects", &self.post_commit_effects)
             .finish_non_exhaustive()
     }
 }

@@ -557,6 +557,7 @@ pub fn build_app_backend(
         database_url,
         &fuz_db::PoolOptions {
             checkout_timeout: env.db_checkout_timeout,
+            ..fuz_db::PoolOptions::default()
         },
     )?;
     let keyring = Arc::new(build_keyring(env.cookie_keys.as_deref())?);

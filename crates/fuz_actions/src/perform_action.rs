@@ -13,8 +13,9 @@
 //! 3. **Authorization phase** — [`fuz_auth::apply_authorization_phase`]
 //!    resolves the acting actor from the account-grain identity + the request's
 //!    `acting` input into a [`fuz_auth::ResolvedAuthContext`]. One pool checkout
-//!    before the handler's tx. Resolution failures fold into the wire error
-//!    (`actor_required` / `actor_not_on_account` 400, `unauthenticated` 401 for
+//!    before the handler's tx, for an actor-axis spec with a credential; a
+//!    public or account-grain call takes none here. Resolution failures fold
+//!    into the wire error (`actor_required` / `actor_not_on_account` 400, `unauthenticated` 401 for
 //!    an account removed since its credential was read, `no_actors_on_account`
 //!    500).
 //!    `read_acting` supplies the selector, reading a malformed one as
@@ -44,10 +45,11 @@
 //!    matching `fuz_app`'s step 5: a 400 describing the input's shape to a
 //!    caller the gates refuse would confirm the method exists and hint at
 //!    its schema, so the coarse authority facts are answered before the fine
-//!    input ones. The pool checkout step 3 already paid is the cost the
-//!    twin's ordering accepts.
+//!    input ones. The pool checkout step 3 paid on an actor-axis call is the
+//!    cost the twin's ordering accepts.
 //! 7. **Handler** — runs inside a DB transaction iff `spec.side_effects` is
-//!    `true`. Audit rows emitted via [`ActionContext::audit_emit`] join the tx.
+//!    `true`, and with no client at all for a [`crate::ActionSpec::no_db`]
+//!    spec. Audit rows emitted via [`ActionContext::audit_emit`] join the tx.
 //! 8. **Post-commit drain** — `post_commit_effects` (audit listener fan-out,
 //!    WS broadcasts, log lines) runs **after** the tx commits. On
 //!    rollback the queue is dropped without running — and a failed commit is a
@@ -66,9 +68,9 @@ use std::sync::Arc;
 
 use deadpool_postgres::Pool;
 use fuz_auth::{
-    AuditEmitter, AuthGate, AuthSpec, ConnectionCloser, NotificationSender, ResolvedAuth,
-    ResolvedAuthContext, apply_authorization_phase, check_action_auth_post_authorization,
-    check_action_auth_pre_authorization,
+    AuditEmitter, AuthGate, AuthSpec, ConnectionCloser, NoDbAuthorization, NotificationSender,
+    ResolvedAuth, ResolvedAuthContext, apply_authorization_phase, authorization_phase_no_db,
+    check_action_auth_post_authorization, check_action_auth_pre_authorization,
 };
 use fuz_http::{
     JsonrpcError, db_unavailable_with_source, internal_error_with_source, method_not_found,
@@ -77,10 +79,12 @@ use fuz_realtime::{ActionPeer, SignalToken};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::action_context::ActionContext;
+use crate::action_context::{ActionContext, NoDbActionContext};
 use crate::action_output::ActionOutput;
 use crate::action_rate_limit::ActionRateLimits;
-use crate::action_registry::ActionRegistry;
+use crate::action_registry::{
+    ActionHandler, ActionOutputHandler, ActionRegistry, NoDbActionHandler,
+};
 use crate::action_spec::ActionSpecHandler;
 use crate::post_commit_effects::PostCommitEffects;
 use fuz_db::ActionDb;
@@ -271,24 +275,23 @@ pub(crate) async fn perform_action_with(
         return Err(error);
     }
 
-    // 3. Authorization phase — resolve the acting actor on a pooled client. The
+    // 3. Authorization phase — resolve the acting actor on a pooled client, or
+    //    nothing at all for a public or account-grain call. The
     //    `acting` selector is read from the raw params (pre typed-input
     //    codegen) only when the spec declares an actor axis.
     let acting = read_acting(&spec.auth, input.params);
-    let authz_client = match options.pool.get().await {
-        Ok(c) => c,
-        Err(e) => return Err(db_unavailable_with_source("db pool checkout failed", &e)),
-    };
-    let resolved = match apply_authorization_phase(
-        &authz_client,
-        input.auth.map(|a| &a.account),
-        &spec.auth,
-        acting,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(error) => return Err(error),
+    let account = input.auth.map(|a| &a.account);
+    let resolved = match authorization_phase_no_db(account, &spec.auth) {
+        NoDbAuthorization::Resolved(resolved) => resolved,
+        NoDbAuthorization::NeedsActor(account) => {
+            // Released at the end of this arm, before the handler's own checkout.
+            let client = options
+                .pool
+                .get()
+                .await
+                .map_err(|e| db_unavailable_with_source("db pool checkout failed", &e))?;
+            apply_authorization_phase(&client, Some(account), &spec.auth, acting).await?
+        }
     };
 
     // 4. Post-authorization 403 — credential gate, then the token-scope gate,
@@ -302,9 +305,6 @@ pub(crate) async fn perform_action_with(
     ) {
         return Err(error);
     }
-    // Release the authz checkout before the handler opens its own tx / pool
-    // client (one pool checkout for the authz phase, separate from the handler).
-    drop(authz_client);
 
     // 5. Rate-limit gate for every spec that declares a class — consumer specs
     //    via `ActionSpec::with_rate_limit`, the auth-family specs from their
@@ -325,9 +325,9 @@ pub(crate) async fn perform_action_with(
     //    the dispatcher owns. AFTER the authority gates and the rate limit,
     //    matching the twin: a caller the credential / scope / role gates refuse
     //    must not learn the input's shape, and a throttled caller pays no
-    //    validation work (see the module doc's step 6). The authorization
-    //    phase's pool checkout is already spent by then, which is the trade
-    //    the twin's ordering accepts.
+    //    validation work (see the module doc's step 6). An actor-axis call
+    //    has spent the authorization phase's pool checkout by then, which is
+    //    the trade the twin's ordering accepts.
     if let Some(error) = check_params_shape(input.params) {
         return Err(error);
     }
@@ -352,28 +352,34 @@ pub(crate) async fn perform_action_with(
     let post_commit_effects = PostCommitEffects::new(Arc::clone(options.audit.background_writes()));
     let auth = resolved.as_context();
 
-    // 7. Dispatch — transactional iff `spec.side_effects`. Drains
-    //    `post_commit_effects` post-commit; clears them on rollback.
-    let result = if spec.side_effects {
-        dispatch_in_tx(
-            &input,
-            &spec,
-            options,
-            &post_commit_effects,
-            auth,
-            on_settled,
-        )
-        .await
-    } else {
-        dispatch_pooled(
-            &input,
-            &spec,
-            options,
-            &post_commit_effects,
-            auth,
-            on_settled,
-        )
-        .await
+    // 7. Dispatch — with no database for a no-db handler, else transactional
+    //    iff `spec.side_effects`. Drains `post_commit_effects` post-commit;
+    //    clears them on rollback.
+    let result = match DbHandler::of(&spec.handler) {
+        Err(handler) => dispatch_no_db(&input, handler, options, auth).await,
+        Ok(handler) if spec.side_effects => {
+            dispatch_in_tx(
+                &input,
+                &spec,
+                handler,
+                options,
+                &post_commit_effects,
+                auth,
+                on_settled,
+            )
+            .await
+        }
+        Ok(handler) => {
+            dispatch_pooled(
+                &input,
+                handler,
+                options,
+                &post_commit_effects,
+                auth,
+                on_settled,
+            )
+            .await
+        }
     };
 
     // 8. Output validation (DEV-only). No-op today — codegen lands it.
@@ -509,6 +515,47 @@ fn read_acting(spec: &AuthSpec, params: &Value) -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(s).ok())
 }
 
+/// A handler that takes an [`ActionContext`], so one the dispatcher gives a
+/// database to.
+#[derive(Clone, Copy)]
+enum DbHandler<'a> {
+    Value(&'a ActionHandler),
+    Output(&'a ActionOutputHandler),
+}
+
+impl<'a> DbHandler<'a> {
+    /// The handler, or the no-db one it is instead.
+    const fn of(handler: &'a ActionSpecHandler) -> Result<Self, &'a NoDbActionHandler> {
+        match handler {
+            ActionSpecHandler::Value(handler) => Ok(Self::Value(handler)),
+            ActionSpecHandler::Output(handler) => Ok(Self::Output(handler)),
+            ActionSpecHandler::NoDb(handler) => Err(handler),
+        }
+    }
+}
+
+/// [`crate::ActionSpec::no_db`] path — no client and no effects to settle.
+async fn dispatch_no_db<'a>(
+    input: &PerformActionInput<'a>,
+    handler: &NoDbActionHandler,
+    options: &PerformActionOptions,
+    auth: ResolvedAuthContext<'a>,
+) -> Result<ActionOutput, JsonrpcError> {
+    let ctx = NoDbActionContext {
+        auth,
+        request_id: input.request_id,
+        connection_id: input.connection_id,
+        client_ip: input.client_ip.clone(),
+        log: input.log,
+        notify: input.notify,
+        signal: input.signal,
+        peer: options.peer.as_ref(),
+    };
+    handler(input.params.clone(), ctx)
+        .await
+        .map(ActionOutput::from)
+}
+
 /// `side_effects: true` path — open tx, run handler with `&tx`, commit
 /// on `Ok` then drain effects; on `Err` rollback + discard effects.
 ///
@@ -519,6 +566,7 @@ fn read_acting(spec: &AuthSpec, params: &Value) -> Option<Uuid> {
 async fn dispatch_in_tx<'a>(
     input: &PerformActionInput<'a>,
     spec: &Arc<crate::ActionSpec>,
+    handler: DbHandler<'_>,
     options: &PerformActionOptions,
     post_commit_effects: &PostCommitEffects,
     auth: ResolvedAuthContext<'a>,
@@ -536,12 +584,11 @@ async fn dispatch_in_tx<'a>(
 
     let outcome = run_handler(
         input,
-        spec,
+        handler,
         ActionDb::Tx(&tx),
         post_commit_effects,
         &options.audit,
         &options.notification_sender,
-        options.peer.as_ref(),
         auth,
     )
     .await;
@@ -565,6 +612,8 @@ async fn dispatch_in_tx<'a>(
             Err(e)
         }
     };
+    // Back to the pool ahead of the drain, which may wait on other work.
+    drop(client);
     settle_effects(post_commit_effects, committed, on_settled).await
 }
 
@@ -599,7 +648,7 @@ fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
 /// auto-commits each statement).
 async fn dispatch_pooled<'a>(
     input: &PerformActionInput<'a>,
-    spec: &Arc<crate::ActionSpec>,
+    handler: DbHandler<'_>,
     options: &PerformActionOptions,
     post_commit_effects: &PostCommitEffects,
     auth: ResolvedAuthContext<'a>,
@@ -613,16 +662,17 @@ async fn dispatch_pooled<'a>(
 
     let outcome = run_handler(
         input,
-        spec,
+        handler,
         ActionDb::Pool(&client),
         post_commit_effects,
         &options.audit,
         &options.notification_sender,
-        options.peer.as_ref(),
         auth,
     )
     .await;
 
+    // Back to the pool ahead of the drain, which may wait on other work.
+    drop(client);
     // No commit barrier on the pooled path (each statement auto-commits), but
     // the post-commit contract still holds: settle effects by outcome so a
     // handler that queued effects then returned `Err` discards them.
@@ -630,18 +680,13 @@ async fn dispatch_pooled<'a>(
 }
 
 /// Shared body: build the [`ActionContext`], call the handler closure.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrow-only context assembly — each is a distinct capability the ActionContext carries, not a bundle to group"
-)]
 async fn run_handler<'a>(
     input: &PerformActionInput<'a>,
-    spec: &Arc<crate::ActionSpec>,
+    handler: DbHandler<'_>,
     db: ActionDb<'a>,
     post_commit_effects: &'a PostCommitEffects,
     audit: &'a Arc<AuditEmitter>,
     notification_sender: &'a Arc<dyn NotificationSender>,
-    peer: &'a dyn ActionPeer,
     auth: ResolvedAuthContext<'a>,
 ) -> Result<ActionOutput, JsonrpcError> {
     let ctx = ActionContext {
@@ -658,22 +703,13 @@ async fn run_handler<'a>(
         post_commit_effects,
         audit,
         notification_sender,
-        peer,
     };
 
-    // The handler closure is `Arc::clone`-cheap; the future lives on
-    // the stack of `run_handler` until awaited.
-    match &spec.handler {
-        ActionSpecHandler::Value(handler) => {
-            let handler = Arc::clone(handler);
-            handler(input.params.clone(), ctx)
-                .await
-                .map(ActionOutput::from)
-        }
-        ActionSpecHandler::Output(handler) => {
-            let handler = Arc::clone(handler);
-            handler(input.params.clone(), ctx).await
-        }
+    match handler {
+        DbHandler::Value(handler) => handler(input.params.clone(), ctx)
+            .await
+            .map(ActionOutput::from),
+        DbHandler::Output(handler) => handler(input.params.clone(), ctx).await,
     }
 }
 

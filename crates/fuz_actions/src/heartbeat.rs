@@ -38,10 +38,11 @@ pub const HEARTBEAT_METHOD: &str = "heartbeat";
 /// Build the heartbeat spec.
 #[must_use]
 pub fn heartbeat_action_spec() -> ActionSpec {
-    ActionSpec::read_only(
+    ActionSpec::no_db(
         HEARTBEAT_METHOD,
         AuthSpec::account_grain(CredentialGate::Any),
         InputShape::Void,
+        false,
         Arc::new(|_params, _ctx| Box::pin(async move { Ok(heartbeat()) })),
     )
     .with_ws_only()
