@@ -800,8 +800,8 @@ keep:
 - A server keeps only its own domain state, action specs, and final `Router`;
   everything else is the toolkit's.
 - `ActionRateLimits` is one budget across RPC, WS, and the auth set.
-- `StartupError` carries the exit codes (configuration and a wrong transaction
-  isolation → 2, else 1).
+- `StartupError` carries the exit codes (configuration, a refused database URL, and a
+  wrong transaction isolation → 2, else 1).
 - A server refuses to boot unless Postgres's `default_transaction_isolation` is
   `read committed` (`REQUIRED_TRANSACTION_ISOLATION` has why).
 - Every `ActionSpec` declares its `fuz_http::InputShape` (no default): `Void`

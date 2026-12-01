@@ -10,12 +10,14 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::{
-    ActionSpec, HEARTBEAT_METHOD, PEER_PING_METHOD, heartbeat_action_spec, peer_ping_action_spec,
+    ActionRegistry, ActionSpec, HEARTBEAT_METHOD, PEER_PING_METHOD, heartbeat_action_spec,
+    peer_ping_action_spec,
 };
 use fuz_auth::{AUTH_MIGRATIONS, AuthSpec, CredentialGate, CredentialType, ResolvedAuth};
 use fuz_db::Pool;
@@ -236,4 +238,48 @@ async fn no_db_calls_answer_on_an_exhausted_pool() {
     .await
     .expect_err("the control waits for the held client");
     drop(held);
+}
+
+/// A DB handler's client is back in the pool before its post-commit effects
+/// run: each effect checks out the pool's one client itself.
+#[tokio::test]
+async fn post_commit_effects_run_with_the_client_returned() {
+    let db = DB.open().await;
+    let base = pool_of_one(db.url(), fuz_realtime::noop_action_peer());
+    let ran = Arc::new(AtomicUsize::new(0));
+    let spec = |method, side_effects| {
+        let (pool, ran) = (base.pool.clone(), Arc::clone(&ran));
+        ActionSpec::new(
+            method,
+            AuthSpec::public(),
+            InputShape::Object,
+            side_effects,
+            Arc::new(move |_params, ctx| {
+                let (pool, ran) = (pool.clone(), Arc::clone(&ran));
+                Box::pin(async move {
+                    ctx.post_commit_effects.push_fn(move || async move {
+                        if tokio::time::timeout(PROMPT, pool.get())
+                            .await
+                            .is_ok_and(|client| client.is_ok())
+                        {
+                            ran.fetch_add(1, Ordering::SeqCst);
+                        }
+                    });
+                    Ok(Value::Null)
+                })
+            }),
+        )
+    };
+    let options = PerformActionOptions {
+        registry: Arc::new(
+            ActionRegistry::compile(vec![spec("write", true), spec("read", false)]).unwrap(),
+        ),
+        ..base.clone()
+    };
+    for (count, method) in [(1, "write"), (2, "read")] {
+        perform_with_auth(&options, method, json!({}), None)
+            .await
+            .unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), count, "{method}");
+    }
 }

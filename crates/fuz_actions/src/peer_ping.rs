@@ -284,8 +284,9 @@ async fn handle(params: Value, ctx: NoDbActionContext<'_>) -> Result<Value, Json
 
 /// Build the `peer/ping` spec — public, `side_effects: false`, IP rate-limited.
 ///
-/// The IP class is the one gate an `auth: public` method can carry. The call
-/// costs no pool checkout; the class bounds how many pending requests and
+/// The IP class is the one gate an `auth: public` method can carry. The dispatch
+/// costs no pool checkout (a credentialed HTTP call still pays its credential
+/// read); the class bounds how many pending requests and
 /// outbound frames an address can make the server hold on the socket path.
 ///
 /// A consumer opts in by wiring an IP limiter into its `ActionDispatch`; an

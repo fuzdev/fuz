@@ -87,12 +87,14 @@ impl From<fuz_http::ServerEnvError> for StartupError {
 
 impl StartupError {
     /// The process exit code: `2` when the operator must change configuration
-    /// before the server can boot (an env var, the database's isolation
-    /// setting), `1` for everything else.
+    /// before the server can boot (an env var, a refused database URL, the
+    /// database's isolation setting), `1` for everything else.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
-            Self::Config(_) | Self::TransactionIsolation { .. } => 2,
+            Self::Config(_)
+            | Self::TransactionIsolation { .. }
+            | Self::Database(fuz_db::DbError::InvalidUrl(_)) => 2,
             Self::Bind { .. }
             | Self::Serve(_)
             | Self::ShutdownGivenUp(_)
@@ -213,7 +215,7 @@ mod tests {
 
     #[test]
     fn exit_codes_key_to_the_operator_remedy() {
-        let cases: [(StartupError, u8); 9] = [
+        let cases: [(StartupError, u8); 10] = [
             (StartupError::Config(String::new()), 2),
             (
                 StartupError::TransactionIsolation {
@@ -238,6 +240,10 @@ mod tests {
             ),
             (
                 StartupError::Database(fuz_db::DbError::InvalidUrl(String::new())),
+                2,
+            ),
+            (
+                StartupError::Database(fuz_db::DbError::PoolBuild(String::new())),
                 1,
             ),
             (
