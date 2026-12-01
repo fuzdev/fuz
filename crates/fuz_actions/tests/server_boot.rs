@@ -51,6 +51,7 @@ fn env_at(url: &str) -> BaseServerEnv {
             "DATABASE_URL" => Some(url.to_owned()),
             "SECRET_FUZ_COOKIE_KEYS" => Some("server-boot-cookie-key-0123456789abcdef".to_owned()),
             "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_ACTIONS_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
             _ => None,
         },
         ServerEnvOptions {

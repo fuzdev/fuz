@@ -49,11 +49,24 @@ pub const DEFAULT_ADDR: SocketAddr =
 pub const SERVER_NAME: &str = "testing_spine_stub";
 
 /// The env the stub reads: the spine's base vars, its trusted proxies under
-/// `FUZ_TRUSTED_PROXIES` — loopback when unset, as the TS spine test server
-/// wires them unconditionally.
+/// `FUZ_TRUSTED_PROXIES`.
 pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
     trusted_proxies_var: "FUZ_TRUSTED_PROXIES",
 };
+
+/// The stub's proxy list when [`ENV_OPTIONS`]' var is unset: loopback, as the TS
+/// spine test server wires it unconditionally. A production server has no
+/// default ([`BaseServerEnv::from_vars`] refuses).
+const TESTING_TRUSTED_PROXIES: &str = "127.0.0.1,::1";
+
+/// A var lookup over `get` that fills in [`TESTING_TRUSTED_PROXIES`].
+fn testing_vars(get: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> {
+    move |key| {
+        get(key).or_else(|| {
+            (key == ENV_OPTIONS.trusted_proxies_var).then(|| TESTING_TRUSTED_PROXIES.to_owned())
+        })
+    }
+}
 
 /// The migration chain, in order: `fuz_cell` and `fuz_fact` (`fact_holder`)
 /// FK into `actor`, so both follow `fuz_auth` — the TS spine binary's
@@ -565,7 +578,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     } = options;
 
     let var = |key: &str| std::env::var(key).ok();
-    let mut env = BaseServerEnv::from_vars(&var, ENV_OPTIONS)?;
+    let mut env = BaseServerEnv::from_vars(&testing_vars(var), ENV_OPTIONS)?;
     let config = StubConfig::from_vars(&var)?;
     if let Some(port) = port.or(config.port) {
         env.port = Some(port);
@@ -1070,11 +1083,11 @@ mod tests {
         let read = |pairs: &[(&str, &str)]| {
             let map: HashMap<&str, &str> = pairs.iter().copied().collect();
             BaseServerEnv::from_vars(
-                &|k| {
+                &testing_vars(|k| {
                     map.get(k)
                         .map(|v| (*v).to_owned())
                         .or_else(|| (k == "FUZ_ALLOWED_ORIGINS").then(|| "http://localhost".into()))
-                },
+                }),
                 ENV_OPTIONS,
             )
             .expect("reads")

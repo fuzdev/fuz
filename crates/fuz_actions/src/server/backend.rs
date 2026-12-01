@@ -683,6 +683,7 @@ mod tests {
                 "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some(origins.to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 "FUZ_ALLOW_ORIGIN_WILDCARDS" => flag.map(str::to_owned),
                 _ => None,
             },
@@ -955,6 +956,7 @@ mod tests {
                 "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 "FUZ_DB_CHECKOUT_TIMEOUT_MS" => Some("250".to_owned()),
                 "FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS" => Some("700".to_owned()),
                 _ => None,
@@ -1013,6 +1015,7 @@ mod tests {
                 "DATABASE_URL" => Some(url.clone()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 _ => None,
             },
             fuz_http::ServerEnvOptions {
@@ -1077,6 +1080,7 @@ mod tests {
                 "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 _ => None,
             },
             fuz_http::ServerEnvOptions {
@@ -1175,6 +1179,7 @@ mod tests {
                 "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 _ => None,
             },
             fuz_http::ServerEnvOptions {
@@ -1249,6 +1254,7 @@ mod tests {
                 "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 _ => None,
             },
             fuz_http::ServerEnvOptions {
@@ -1305,6 +1311,7 @@ mod tests {
                 "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
                 "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
                 "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 _ => None,
             },
             fuz_http::ServerEnvOptions {

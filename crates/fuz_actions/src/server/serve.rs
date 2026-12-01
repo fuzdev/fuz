@@ -399,6 +399,7 @@ mod tests {
         BaseServerEnv::from_vars(
             &|k| match k {
                 "FUZ_ALLOWED_ORIGINS" => Some(origins.to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
                 "FUZ_ALLOW_ORIGIN_WILDCARDS" => flag.map(str::to_owned),
                 _ => None,
             },
