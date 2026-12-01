@@ -246,6 +246,43 @@ async fn an_unresolved_import_is_a_resolve_failure_naming_it() {
     assert_eq!(failure.specifier.as_deref(), Some("./missing.ts"));
 }
 
+/// A config inside an installed package (its `package.json` names it) passes
+/// this crate's walk, which goes past every directory inside `node_modules` to
+/// the project above, and gro refuses it as an entry that isn't the project's
+/// own: a `resolve` failure it reports with exit `2` and no graph, naming the
+/// config, read as the failure like exit `1`'s.
+#[tokio::test]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
+async fn a_config_inside_an_installed_package_is_refused_by_gro_as_an_entry() {
+    let (scratch, _) = project("real_in_package", "export default 0;\n");
+    let package = scratch.path().join("node_modules/pkg");
+    write(&package.join("package.json"), "{\"name\": \"pkg\"}\n");
+    let config = package.join("zap.ts");
+    write(&config, "export default 1;\n");
+    let error = eval(&config).await.unwrap_err();
+    let EvalError::Eval { path, failure, .. } = &error else {
+        panic!("expected an eval failure, got {error:?}");
+    };
+    assert_eq!(path, config.to_str().unwrap());
+    assert_eq!(
+        (
+            failure.kind,
+            failure.specifier.as_deref(),
+            failure.importer.as_deref()
+        ),
+        (
+            EvalErrorKind::Resolve,
+            config.to_str(),
+            scratch.path().to_str()
+        ),
+        "{failure:?}"
+    );
+    assert!(
+        failure.message.contains("it is inside node_modules"),
+        "{failure:?}"
+    );
+}
+
 /// A relative import out of the project, and a link inside the project to a
 /// file outside it, are refused at resolution, naming the import, before the
 /// outside file is read.
@@ -495,6 +532,20 @@ async fn an_allocation_past_the_memory_cap_is_a_memory_failure() {
     );
     let failure = failure(&config).await;
     assert_eq!(failure.kind, EvalErrorKind::Memory, "{failure:?}");
+}
+
+/// A value that isn't data is `serialize`, with `at` the JS path to the part
+/// that isn't.
+#[tokio::test]
+#[ignore = "requires FUZ_EVAL_TEST_GRO"]
+async fn a_value_that_is_not_data_is_a_serialize_failure_naming_where() {
+    let (_scratch, config) = project("real_serialize", "export default {a: [1, {b: () => 1}]};\n");
+    let failure = failure(&config).await;
+    assert_eq!(
+        (failure.kind, failure.at.as_deref()),
+        (EvalErrorKind::Serialize, Some("$.a[1].b")),
+        "{failure:?}"
+    );
 }
 
 /// A config reached through a link is evaluated at its canonical path, which

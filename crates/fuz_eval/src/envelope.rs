@@ -57,11 +57,13 @@ pub enum EvalErrorKind {
     /// The run passed the timeout passed to `gro` and was stopped.
     Timeout,
     /// The host can't hold the eval: a time zone other than UTC, inherited
-    /// descriptors it can't close, or a kernel without the box it needs.
+    /// descriptors it can't close, an environment it can't clear, a memory cap
+    /// it can't set, or a kernel without the box it needs.
     Environment,
     /// `gro` itself failed: a module changed on disk during the run, a read
     /// failed or was refused outside the box's roots, the build has no startup
-    /// snapshot, or a host invariant broke.
+    /// snapshot, the graph names a `package.json` with no read of it kept, or
+    /// a host invariant broke.
     Internal,
 }
 

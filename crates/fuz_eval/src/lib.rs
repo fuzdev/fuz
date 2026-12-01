@@ -254,7 +254,12 @@ use crate::trust_root::TrustRootBasis;
 ///
 /// gro stops a run at its timeout, but a module load or a builtin call in
 /// progress finishes first, so its stop can come seconds late; past this, the
-/// process is taken as stuck.
+/// process is taken as stuck. gro's timeout counts from its runtime's start,
+/// while this clock starts at the spawn, so gro's startup before the runtime
+/// (the driver read, the pre-pass that resolves the config, the box going up,
+/// among others) runs inside this clock alone: a startup that, with any late
+/// stop, takes longer than this grace ends as [`EvalError::Timeout`], not as
+/// gro's [`EvalErrorKind::Timeout`].
 pub const TIMEOUT_GRACE: Duration = Duration::from_secs(5);
 
 /// gro's cap on its envelope, in bytes, without the trailing newline: gro
