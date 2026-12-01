@@ -200,6 +200,40 @@ mod tests {
         drop(permit);
     }
 
+    /// The PHC prefix production hashes carry: algorithm, version and cost.
+    /// Spelled out rather than read off [`DUMMY_HASH`], so a drift of either
+    /// fails. Twin of the TS `password.test.ts` literal.
+    const PRODUCTION_PREFIX: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
+
+    /// The OWASP cost, and a 16-byte salt and a 32-byte digest.
+    #[tokio::test]
+    async fn a_production_hash_carries_the_pinned_parameters() {
+        let hashed = Argon2idHasher::new()
+            .hash("pinned-parameters-Qm4".to_owned())
+            .await
+            .unwrap();
+        let phc = hashed.as_str();
+        assert!(phc.starts_with(PRODUCTION_PREFIX), "{phc}");
+        let parsed = PasswordHash::new(phc).unwrap();
+        assert_eq!(parsed.hash.unwrap().len(), 32);
+        let mut salt = [0u8; 16];
+        assert_eq!(
+            parsed.salt.unwrap().decode_b64(&mut salt).unwrap().len(),
+            16
+        );
+    }
+
+    /// The dummy verify must cost what a real one does: the same algorithm,
+    /// parameters, and salt and digest lengths.
+    #[test]
+    fn the_dummy_hash_carries_the_production_parameters() {
+        assert!(DUMMY_HASH.starts_with(PRODUCTION_PREFIX), "{DUMMY_HASH}");
+        let parsed = PasswordHash::new(DUMMY_HASH).expect("the dummy parses");
+        assert_eq!(parsed.hash.unwrap().len(), 32);
+        assert_eq!(parsed.salt.unwrap().as_str().len(), 22);
+        assert_eq!(Argon2idHasher::new().dummy_hash(), DUMMY_HASH);
+    }
+
     #[tokio::test]
     async fn a_closed_semaphore_runs_nothing() {
         static PERMITS: Semaphore = Semaphore::const_new(1);

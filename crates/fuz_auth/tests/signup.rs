@@ -8,9 +8,9 @@
 use std::sync::Arc;
 
 use fuz_auth::{
-    Argon2idHasher, AuditEmitter, PASSWORD_LENGTH_MAX, PasswordHasher, RateLimiter,
-    RateLimiterOptions, SignupError, SignupErrorKind, SignupInput, SignupOptions,
-    hash_session_token, signup_handler,
+    Argon2idHasher, AuditEmitter, DEFAULT_SIGNUP_FAIL_FLOOR_MS, DEFAULT_SIGNUP_FAIL_JITTER_MS,
+    PASSWORD_LENGTH_MAX, PasswordHasher, RateLimiter, RateLimiterOptions, SignupError,
+    SignupErrorKind, SignupInput, SignupOptions, hash_session_token, signup_handler,
 };
 use fuz_db::Pool;
 
@@ -586,6 +586,95 @@ async fn signup_rate_limit_bypasses_deadline_floor() {
         elapsed < std::time::Duration::from_millis(100),
         "429 took {elapsed:?} — floor was applied (should be fast-path)"
     );
+}
+
+/// Options with the production denial floor and a near-instant hasher, so the
+/// observed time is the floor rather than Argon2's.
+fn floored_options(pool: Pool) -> SignupOptions {
+    SignupOptions {
+        password_hasher: Arc::new(fuz_testing::TestingArgon2idHasher::new()),
+        signup_fail_floor_ms: DEFAULT_SIGNUP_FAIL_FLOOR_MS,
+        signup_fail_jitter_ms: DEFAULT_SIGNUP_FAIL_JITTER_MS,
+        ..build_options(pool)
+    }
+}
+
+/// Lower bound for a floored denial: the smallest deadline, less slack for
+/// measurement granularity.
+const fn signup_floor_lower_bound() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        DEFAULT_SIGNUP_FAIL_FLOOR_MS - DEFAULT_SIGNUP_FAIL_JITTER_MS - 15,
+    )
+}
+
+async fn denied_in(options: &SignupOptions) -> (SignupErrorKind, std::time::Duration) {
+    let start = std::time::Instant::now();
+    let err = signup_handler(
+        options,
+        None,
+        SignupInput {
+            username: "alice".into(),
+            password: "valid-password-123".into(),
+            email: None,
+        },
+    )
+    .await
+    .expect_err("denied");
+    let elapsed = start.elapsed();
+    let kind = match err {
+        SignupError::Classified { kind } => Some(kind),
+        _ => None,
+    };
+    (kind.expect("a classified denial"), elapsed)
+}
+
+/// Deny one signup under the production floor and one under none: the first
+/// takes at least the floor, the second is the control that the work alone
+/// doesn't.
+async fn assert_denial_is_floored(pool: &Pool, expected: fn(&SignupErrorKind) -> bool) {
+    let (kind, elapsed) = denied_in(&floored_options(pool.clone())).await;
+    assert!(expected(&kind), "{kind:?}");
+    assert!(
+        elapsed >= signup_floor_lower_bound(),
+        "denial took {elapsed:?}, expected >= {:?}",
+        signup_floor_lower_bound()
+    );
+    let unfloored = SignupOptions {
+        signup_fail_floor_ms: 0,
+        signup_fail_jitter_ms: 0,
+        ..floored_options(pool.clone())
+    };
+    // The fastest of three: one attempt descheduled under load isn't a floor.
+    let mut elapsed = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let (kind, attempt) = denied_in(&unfloored).await;
+        assert!(expected(&kind), "{kind:?}");
+        elapsed = elapsed.min(attempt);
+    }
+    assert!(
+        elapsed < signup_floor_lower_bound(),
+        "the fastest zero-floor denial took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn signup_no_matching_invite_takes_at_least_the_floor() {
+    let pool = fresh_db().await;
+    assert_denial_is_floored(&pool, |kind| {
+        matches!(kind, SignupErrorKind::NoMatchingInvite)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn signup_conflict_takes_at_least_the_floor() {
+    let pool = fresh_db().await;
+    enable_open_signup(&pool).await;
+    fuz_testing::seed_account_actor(&pool, "alice").await;
+    assert_denial_is_floored(&pool, |kind| {
+        matches!(kind, SignupErrorKind::SignupConflict)
+    })
+    .await;
 }
 
 #[tokio::test]

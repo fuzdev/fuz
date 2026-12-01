@@ -85,14 +85,14 @@ pub fn compute_fail_deadline(floor_ms: u64, jitter_ms: u64) -> Option<tokio::tim
     let total = if jitter_ms == 0 {
         floor_ms
     } else {
-        let span = jitter_ms * 2 + 1;
+        let span = jitter_ms.saturating_mul(2).saturating_add(1);
         let mut bytes = [0u8; 8];
         // Failure here means the OS RNG is unavailable — unreachable
         // on supported platforms; fall back to the bare floor.
-        let jitter = getrandom::fill(&mut bytes).map_or(0u64, |()| {
-            (u64::from_le_bytes(bytes) % span).saturating_sub(jitter_ms)
-        });
-        floor_ms.saturating_add(jitter)
+        // Offset from the window's bottom, so the jitter is symmetric.
+        let offset =
+            getrandom::fill(&mut bytes).map_or(jitter_ms, |()| u64::from_le_bytes(bytes) % span);
+        floor_ms.saturating_add(offset).saturating_sub(jitter_ms)
     };
     Some(tokio::time::Instant::now() + std::time::Duration::from_millis(total))
 }
@@ -167,6 +167,36 @@ mod tests {
                 "deadline {elapsed:?} outside [{lo:?}, {hi:?}]"
             );
         }
+    }
+
+    /// A jitter past the floor clamps at zero and keeps the window's top.
+    #[tokio::test(start_paused = true)]
+    async fn jitter_past_the_floor_stays_within_window() {
+        let hi = std::time::Duration::from_millis(150);
+        for _ in 0..1000 {
+            let deadline = compute_fail_deadline(50, 100).expect("deadline");
+            assert!(deadline.saturating_duration_since(tokio::time::Instant::now()) <= hi);
+        }
+    }
+
+    /// Both sides of the floor are drawn: a one-sided jitter puts about half
+    /// the deadlines exactly on the floor, a stable clamp point.
+    #[tokio::test(start_paused = true)]
+    async fn jitter_lands_on_both_sides_of_the_floor() {
+        let (floor, jitter) = (100u64, 25u64);
+        let elapsed: Vec<u64> = (0..1000)
+            .map(|_| {
+                let deadline = compute_fail_deadline(floor, jitter).expect("deadline");
+                let elapsed = deadline.saturating_duration_since(tokio::time::Instant::now());
+                u64::try_from(elapsed.as_millis()).expect("small")
+            })
+            .collect();
+        let below = elapsed.iter().filter(|ms| **ms < floor).count();
+        let above = elapsed.iter().filter(|ms| **ms > floor).count();
+        // Each side is 25 of 51 values, so about 490 of 1000; 300 is far
+        // outside chance.
+        assert!(below > 300, "{below} of 1000 below the floor");
+        assert!(above > 300, "{above} of 1000 above the floor");
     }
 
     #[tokio::test(start_paused = true)]
