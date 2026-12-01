@@ -18,7 +18,6 @@ use fuz_http::ShutdownCloser;
 use tokio_util::sync::CancellationToken;
 
 use crate::connection_registry::{ConnectionGuard, ConnectionRegistry};
-use crate::outbound_queue::Push;
 use crate::peer::PendingPeerRequests;
 use crate::ws_close_codes::{WS_CLOSE_GOING_AWAY, WS_CLOSE_GOING_AWAY_REASON};
 use crate::ws_endpoint::{SHUTDOWN_CLOSE_TIMEOUT, WsDispatchFn, run_ws_loop};
@@ -359,8 +358,7 @@ async fn nothing_is_written_after_a_cut_off_write() {
 }
 
 /// A response cut off at the shutdown bound ends the loop too: the
-/// dispatch path's writes (the queued flush, the response) stop at the
-/// cut-off like the notification path's, with no close after them.
+/// response's write stops at the cut-off like a notification's, with no close after them.
 #[tokio::test(start_paused = true)]
 async fn nothing_is_written_after_a_cut_off_response() {
     let registry = Arc::new(ConnectionRegistry::new());
@@ -406,33 +404,5 @@ async fn nothing_is_written_after_a_cut_off_response() {
     match offered.as_slice() {
         [Message::Text(text)] => assert_eq!(text.as_str(), "the response"),
         other => panic!("expected only the cut-off response, got {other:?}"),
-    }
-}
-
-/// The queued flush stops at a cut-off write: what is still queued
-/// behind it is never offered to the socket.
-#[tokio::test(start_paused = true)]
-async fn a_queued_flush_stops_at_a_cut_off_write() {
-    let closing = CancellationToken::new();
-    closing.cancel();
-    let open = CancellationToken::new();
-    let mut budget = crate::ws_endpoint::WriteBudget::new(&closing, &open);
-    let (notify_tx, mut notify_rx) = crate::connection_channel(1 << 20);
-    let queue = notify_tx.handle();
-    assert_eq!(queue.push("stalls".into()), Push::Queued);
-    assert_eq!(queue.push("queued behind it".into()), Push::Queued);
-    let mut sink = StalledSink::default();
-    let offered = Arc::clone(&sink.offered);
-
-    let flushed =
-        crate::ws_endpoint::flush_queued_frames(&mut notify_rx, &mut sink, &mut budget).await;
-    assert_eq!(
-        flushed,
-        crate::ws_endpoint::QueuedFlush::SendFailed(crate::ws_endpoint::WriteError::ShutdownCut)
-    );
-    let offered = offered.lock().expect("offered");
-    match offered.as_slice() {
-        [Message::Text(text)] => assert_eq!(text.as_str(), "stalls"),
-        other => panic!("expected only the cut-off frame, got {other:?}"),
     }
 }

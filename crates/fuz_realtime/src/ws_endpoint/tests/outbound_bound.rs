@@ -412,7 +412,7 @@ async fn a_revocation_is_not_held_behind_a_backlog() {
 /// A connection the registry closed writes nothing but its close,
 /// whichever of the loop's arms is ready when it looks: a dispatch that
 /// completes because of the close has its response dropped, and a
-/// client frame that would be answered inline — here one that does not
+/// client frame that would be answered — here one that does not
 /// parse — is not answered.
 #[tokio::test(start_paused = true)]
 async fn a_closed_connection_writes_nothing_but_its_close() {

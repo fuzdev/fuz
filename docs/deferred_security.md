@@ -166,7 +166,7 @@ credential-deadline closes — are ./crates.md (§ Spine cross-crate rules and t
   cap can hold cap × budget, and nothing bounds the sum.
 - **Sparing a slow but honest reader** — over-budget or too-slow clients are
   disconnected (4005, or a dropped socket) and must reconnect; nothing replays
-  fan-out frames a close discarded (a request's own response is never queued).
+  the frames a close discarded, an overflow's unwritten responses included.
 - **A deadline on a refused upgrade's close frame** outside shutdown.
 - **A refuse-newest cap mode** — the caps only evict.
 - **Cross-process enforcement** — caps and sweeps count one process.

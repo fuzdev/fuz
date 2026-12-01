@@ -761,10 +761,11 @@ callback `fuz_actions` supplies.
 
 - `ConnectionRegistry` (WS) and `SseRegistry` (SSE): per-account / per-session
   caps (evict-oldest), **two-phase registration** (pending → re-check →
-  admit), and a byte budget per connection. A send never waits; one that
+  admit), and a byte budget per connection, responses included. A send never waits; one that
   doesn't fit closes that connection.
-- **Every WS write has a deadline**, so a client that stops reading holds its
-  loop for one write deadline; connections close at the credential deadline.
+- **Every WS write has a deadline** and is one arm of its connection's loop, so a
+  client that stops reading holds its socket and queue for one write deadline
+  while its handlers run on; connections close at the credential deadline.
 - `audit_stream_router` (`GET /api/admin/audit/stream`) — the non-RPC gate
   pipeline over SSE.
 - `RealtimeCloser` fans each close to both registries; it's the closer every

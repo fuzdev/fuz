@@ -76,7 +76,8 @@ impl fmt::Display for ConnectionId {
 /// dropping the frame alone: the registry discards the queue, removes the
 /// entry, and the loop closes the socket with
 /// [`WS_CLOSE_OUTBOUND_OVERFLOW`](crate::WS_CLOSE_OUTBOUND_OVERFLOW) (4005).
-/// A producer is never slowed by a recipient that stopped reading.
+/// Responses and error frames are queued with everything else. A producer is
+/// never slowed by a recipient that stopped reading.
 #[must_use]
 pub fn connection_channel(outbound_queue_bytes: usize) -> (ConnectionSender, ConnectionReceiver) {
     let (sender, receiver) = outbound_queue(outbound_queue_bytes, OnClose::Discard);

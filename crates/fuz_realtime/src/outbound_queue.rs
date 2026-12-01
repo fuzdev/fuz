@@ -1,8 +1,8 @@
 //! The per-connection outbound queue — byte-budgeted, close on overflow.
 //!
-//! Every frame the server pushes at a connection outside a request's own
-//! response — a broadcast, a `send_to`, a `send_to_account`, a
-//! server-initiated request, an audit row on an SSE stream — waits here until
+//! Every frame the server sends a connection but a close — a response, an error
+//! frame, a broadcast, a `send_to`, a `send_to_account`, a server-initiated
+//! request, an audit row on an SSE stream — waits here until
 //! the connection's writer takes it. A producer never waits on a recipient
 //! (`broadcast` is synchronous and called from anywhere), so the queue is
 //! where a client that stopped reading makes the server hold memory.

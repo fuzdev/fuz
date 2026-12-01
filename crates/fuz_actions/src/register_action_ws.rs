@@ -161,7 +161,8 @@ use crate::ws_dispatch::{WsConnectionState, ws_dispatch_fn};
 pub const DEFAULT_WS_MAX_MESSAGE_BYTES: usize = fuz_http::DEFAULT_BODY_LIMIT_BYTES;
 
 /// Default byte budget of one connection's outbound queue — the frames the
-/// server has queued for a socket and its loop has not yet taken to write.
+/// server has queued for a socket, responses included, and its loop has not yet
+/// taken to write.
 ///
 /// 4 MiB — four messages at [`DEFAULT_WS_MAX_MESSAGE_BYTES`] as it stands, and a
 /// value of its own: it does not move with that constant. Each waiting
@@ -175,8 +176,9 @@ pub const DEFAULT_WS_MAX_MESSAGE_BYTES: usize = fuz_http::DEFAULT_BODY_LIMIT_BYT
 /// [`register_action_ws`] applies it, and so does
 /// [`ActionWsOptions::default`]; the value does not follow the message cap,
 /// so a consumer that raises only its inbound cap keeps this budget. A
-/// consumer whose server pushes more than this at a client between two
-/// writes — large frames, or long bursts — sets its own
+/// consumer whose server sends more than this at a client between two
+/// writes — large frames, long bursts, several large responses at once over a
+/// slow link — sets its own
 /// [`ActionWsOptions::outbound_queue_bytes`] with
 /// [`register_action_ws_with_options`].
 pub const DEFAULT_WS_OUTBOUND_QUEUE_BYTES: usize = 4 * 1024 * 1024;

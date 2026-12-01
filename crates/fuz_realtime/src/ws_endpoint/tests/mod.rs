@@ -7,4 +7,5 @@ mod outbound_bound;
 mod read_error;
 mod response_ordering;
 mod shutdown;
+mod stalled_dispatch;
 mod upgrade_refusal;

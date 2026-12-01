@@ -4,8 +4,8 @@
 //!
 //! The handlers here queue their frames synchronously in the same poll
 //! that resolves them — the exact shape that makes the completion arm
-//! and the `notify_rx` arm ready together, so without the pre-response
-//! flush the response deterministically overtakes the frames. Drives
+//! and the `notify_rx` arm ready together, so a response written directly,
+//! rather than queued behind them, overtakes the frames. Drives
 //! [`run_ws_loop`] over in-memory channels standing in for the split
 //! socket halves.
 
@@ -442,10 +442,9 @@ async fn an_expired_credential_closes_with_4001_credential_expired() {
 }
 
 /// A connection superseded by the per-account cap while a dispatch is in
-/// flight closes with 4004, not 4001, on the completion arm's flush path
-/// as well as the `notify_rx` arm's — the dispatch registers a newer
-/// connection on its own account (cap 1), then resolves, so the flush
-/// ahead of its response finds the sender gone. `select!` is unbiased,
+/// flight closes with 4004, not 4001 — the dispatch registers a newer
+/// connection on its own account (cap 1), then resolves, so its
+/// response finds the queue closed. `select!` is unbiased,
 /// so the scenario repeats to cover whichever arm observes the drop.
 #[tokio::test]
 async fn superseded_mid_dispatch_closes_with_4004() {
@@ -523,7 +522,7 @@ async fn drain_frames(harness: &mut Harness) -> Vec<Message> {
 /// response, then the 4001 close, and nothing else — the frames it
 /// queued before the close are discarded with the rest of the queue.
 /// (The dispatch resolves in the poll that closes, so this is the
-/// completion arm's flush path; the wait path is the next test.)
+/// path with nothing left in flight; the wait path is the next test.)
 #[tokio::test]
 async fn a_self_revoking_request_gets_its_response_then_4001() {
     let mut harness = Harness::start(|registry, conn_id| {

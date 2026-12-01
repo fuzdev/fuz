@@ -26,8 +26,8 @@
 //! ## Outbound bound
 //!
 //! Every send here — `send_to`, `broadcast`, `broadcast_filtered`,
-//! `send_to_account`, and through `send_to` the notify closure and
-//! `ActionPeer` request frames — queues onto the recipient's outbound channel
+//! `send_to_account`, through `send_to` the notify closure and `ActionPeer`
+//! request frames, and the loop's own responses and error frames — queues onto the recipient's outbound channel
 //! ([`connection_channel`](crate::connection_channel)), which holds a byte
 //! budget of waiting frames: each is charged its UTF-8 length plus
 //! [`OUTBOUND_FRAME_OVERHEAD_BYTES`](crate::OUTBOUND_FRAME_OVERHEAD_BYTES),
@@ -550,6 +550,12 @@ impl ConnectionRegistry {
     /// bound") and this returns `false`, as it does for that id from then on.
     /// A message of any size fits an empty queue.
     pub fn send_to(&self, id: ConnectionId, message: &str) -> bool {
+        self.send_frame(id, Utf8Bytes::from(message.to_owned()))
+    }
+
+    /// [`Self::send_to`] with a frame already built, taking its buffer without a
+    /// copy.
+    pub(crate) fn send_frame(&self, id: ConnectionId, frame: Utf8Bytes) -> bool {
         let recipient = {
             let conns = self.connections.read();
             conns
@@ -557,8 +563,7 @@ impl ConnectionRegistry {
                 .filter(|info| info.admitted)
                 .map(|info| (id, info.identity.account_id, info.sender.handle()))
         };
-        recipient
-            .is_some_and(|recipient| self.deliver(&recipient, Utf8Bytes::from(message.to_owned())))
+        recipient.is_some_and(|recipient| self.deliver(&recipient, frame))
     }
 
     /// Send one message to each admitted connection of `ids`, taking the

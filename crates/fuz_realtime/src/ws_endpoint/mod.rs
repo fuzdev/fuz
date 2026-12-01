@@ -26,17 +26,18 @@
 //!    through the `ConnectionRegistry::close_connections` path via the per-
 //!    connection token stored in `ConnectionInfo.signal`).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
 
 use fuz_http::{
@@ -129,7 +130,7 @@ fn apply_client_notification(
 ///
 /// Dispatch is concurrent (see [`run_ws_connection`]), not a
 /// one-at-a-time inline await, so without a ceiling a flooding client could
-/// grow the in-flight set (and its queued responses + pooled DB checkouts)
+/// grow the in-flight set (and its pooled DB checkouts)
 /// unbounded. Past the cap, **new requests are shed** with a `QueueOverflow`
 /// error rather than blocking `rx` — the read loop keeps demuxing inbound
 /// `Response` frames, so an in-flight server-initiated request's reply is never
@@ -140,8 +141,9 @@ fn apply_client_notification(
 /// reply — is bounded separately by
 /// [`crate::DEFAULT_MAX_IN_FLIGHT_PEER_REQUESTS_PER_CONNECTION`].
 ///
-/// Counted are the requests dispatched and not yet answered — the entries of
-/// `inflight`. Twin of `fuz_app`'s `MAX_INBOUND_DISPATCHES_PER_CONNECTION`:
+/// Counted are the requests dispatched and not yet finished — the entries of
+/// `inflight`; a finished one's response waits in the outbound queue, under its
+/// byte budget. Twin of `fuz_app`'s `MAX_INBOUND_DISPATCHES_PER_CONNECTION`:
 /// same value, same `queue_overflow` message
 /// ([`WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE`]), and the same order against the
 /// duplicate-id refusal (that one first).
@@ -168,85 +170,185 @@ fn duplicate_request_id_error() -> fuz_http::JsonrpcError {
     jsonrpc_error::invalid_request(Some(ERROR_DUPLICATE_REQUEST_ID))
 }
 
-/// Write one JSON-RPC error response for `id` to `tx`.
+/// Queue one JSON-RPC error response for `id`.
 ///
-/// `Err` only when the socket write failed — the peer is gone — or was cut
-/// off at a deadline ([`WriteBudget`]). An envelope that fails to serialize
-/// writes nothing and is not an error, as at the loop's other error writes.
-async fn send_error_frame<S>(
-    tx: &mut S,
-    budget: &mut WriteBudget<'_>,
+/// A refusal is not an error here: the connection is closed, and the loop reads
+/// that off its queue. An envelope that fails to serialize queues nothing.
+fn queue_error_frame(
+    registry: &ConnectionRegistry,
+    conn_id: crate::connection::ConnectionId,
     id: Value,
     error: fuz_http::JsonrpcError,
-) -> Result<(), WriteError>
-where
-    S: Sink<Message> + Unpin,
-{
-    let Ok(json) = serde_json::to_string(&error_response(id, error)) else {
-        return Ok(());
-    };
-    budget.send(tx, Message::Text(json.into())).await
+) {
+    if let Ok(json) = serde_json::to_string(&error_response(id, error)) {
+        registry.send_frame(conn_id, json.into());
+    }
 }
 
-/// Outcome of [`flush_queued_frames`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QueuedFlush {
-    /// The frames queued at flush time were written; the socket is live.
-    Flushed,
-    /// The registry dropped the connection's sender (a revocation, the
-    /// per-account cap, an outbound overflow, the shutdown), which discarded
-    /// whatever was still queued. Same meaning as `notify_rx.recv()` yielding
-    /// `None`: stop writing and close with the frame [`sender_dropped_exit`]
-    /// picks.
-    SenderDropped,
-    /// A socket write failed — the peer is gone — or was cut off at a
-    /// deadline ([`WriteBudget`]).
-    SendFailed(WriteError),
+/// The socket's write half and the one frame being written to it.
+///
+/// The write's state lives here, not in a future, so the loop can drop the wait
+/// ([`Self::finish`]) to run its other arms and pick the write up where it was.
+struct SocketWriter<S> {
+    tx: S,
+    current: Option<FrameWrite>,
 }
 
-/// Write the frames queued on `notify_rx` to `tx`, in order, without
-/// waiting for more.
-///
-/// The completion arm of the WS loop calls this before writing a dispatch's
-/// response, so frames the handler queued to its own connection (via
-/// `notify` / [`ConnectionRegistry::send_to`]) before it resolved reach the
-/// client ahead of the response — the `select!` alone can't promise that,
-/// since a handler that queues a frame and resolves in the same poll makes
-/// both arms ready at once.
-///
-/// The drain is bounded by the queue length at completion. Every frame the
-/// handler queued before resolving is inside that bound; frames arriving
-/// during the drain are left to the `notify_rx.recv()` arm, so an
-/// independent producer (e.g. a busy terminal's output broadcasts) can't
-/// hold the loop here and starve `rx` or other dispatches.
-///
-/// The bound is inclusive — one `try_recv` past the queued frames — because
-/// `len()` doesn't count the close: without the extra probe a connection
-/// closed after the handler's frames were written would read as `Flushed`
-/// and the response would still be written. That probe either hits `Empty` /
-/// `Disconnected` or picks up at most one frame queued mid-drain. A close
-/// discards the queue, so one that lands mid-drain ends the flush at the next
-/// `try_recv` with nothing more written.
-async fn flush_queued_frames<S>(
-    notify_rx: &mut ConnectionReceiver,
-    tx: &mut S,
-    budget: &mut WriteBudget<'_>,
-) -> QueuedFlush
-where
-    S: Sink<Message> + Unpin,
-{
-    for _ in 0..=notify_rx.len() {
-        match notify_rx.try_recv() {
-            Ok(frame) => {
-                if let Err(error) = budget.send(tx, Message::Text(frame)).await {
-                    return QueuedFlush::SendFailed(error);
-                }
+/// A frame being written.
+struct FrameWrite {
+    /// The frame, until the sink has taken it; then it is being flushed.
+    frame: Option<Message>,
+    /// The write's own deadline.
+    deadline: tokio::time::Instant,
+}
+
+impl<S: Sink<Message> + Unpin> SocketWriter<S> {
+    const fn new(tx: S) -> Self {
+        Self { tx, current: None }
+    }
+
+    /// Whether a frame is being written.
+    const fn is_busy(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// Start writing `frame`. Only when not busy.
+    fn begin(&mut self, frame: Message) {
+        debug_assert!(!self.is_busy());
+        self.current = Some(FrameWrite {
+            frame: Some(frame),
+            deadline: tokio::time::Instant::now() + WS_WRITE_STALL_TIMEOUT,
+        });
+    }
+
+    /// Drive the write in progress; ready when there is none left.
+    fn poll_write(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WriteError>> {
+        let Some(write) = self.current.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        if write.frame.is_some() {
+            ready!(self.tx.poll_ready_unpin(cx)).map_err(|_| WriteError::Failed)?;
+            if let Some(frame) = write.frame.take() {
+                self.tx
+                    .start_send_unpin(frame)
+                    .map_err(|_| WriteError::Failed)?;
             }
-            Err(TryRecvError::Empty) => return QueuedFlush::Flushed,
-            Err(TryRecvError::Disconnected) => return QueuedFlush::SenderDropped,
+        }
+        ready!(self.tx.poll_flush_unpin(cx)).map_err(|_| WriteError::Failed)?;
+        self.current = None;
+        Poll::Ready(Ok(()))
+    }
+
+    /// Wait for the write in progress, under its own deadline and the budget's
+    /// bounds. Cancel-safe: a dropped call leaves the write where it was.
+    async fn finish(&mut self, budget: &mut WriteBudget<'_>) -> Result<(), WriteError> {
+        let Some(deadline) = self.current.as_ref().map(|write| write.deadline) else {
+            return Ok(());
+        };
+        budget
+            .run_until(deadline, std::future::poll_fn(|cx| self.poll_write(cx)))
+            .await?
+    }
+
+    /// Write one frame to completion.
+    async fn send(
+        &mut self,
+        frame: Message,
+        budget: &mut WriteBudget<'_>,
+    ) -> Result<(), WriteError> {
+        self.finish(budget).await?;
+        self.begin(frame);
+        self.finish(budget).await
+    }
+
+    /// Write queued frames for as long as the socket takes them, waiting for
+    /// nothing: until the queue is empty or a write is pending.
+    ///
+    /// Run ahead of each turn of the loop, so a response joins a queue that
+    /// holds only what the socket would not take. Bounded by the queue's length
+    /// at the start, so a busy producer can't hold the loop here.
+    async fn pump(
+        &mut self,
+        queue: &mut ConnectionReceiver,
+        owed: &mut OwedReplies,
+    ) -> Result<(), WriteError> {
+        let turns = queue.len();
+        for turn in 0..=turns {
+            let mut pending = false;
+            std::future::poll_fn(|cx| match self.poll_write(cx) {
+                Poll::Pending => {
+                    pending = true;
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Ready(result) => Poll::Ready(result),
+            })
+            .await?;
+            if pending || turn == turns {
+                return Ok(());
+            }
+            let Ok(frame) = queue.try_recv() else {
+                return Ok(());
+            };
+            owed.taken(&frame);
+            self.begin(Message::Text(frame));
+        }
+        Ok(())
+    }
+}
+
+/// The responses owed past a revocation close ([`ReplyOwed`]).
+#[derive(Default)]
+struct OwedReplies {
+    /// The claims of the dispatches still in flight.
+    claims: Vec<Arc<ReplyOwed>>,
+    /// Finished and marked, not yet taken for writing: a handle to the frame
+    /// the queue holds, so a close that discards the queue doesn't lose it.
+    unsent: VecDeque<Utf8Bytes>,
+}
+
+impl OwedReplies {
+    /// A dispatch finished with `response`.
+    fn finished(&mut self, claim: &Arc<ReplyOwed>, response: Option<&Utf8Bytes>) {
+        self.claims.retain(|other| !Arc::ptr_eq(other, claim));
+        if claim.is_marked()
+            && let Some(frame) = response
+        {
+            self.unsent.push_back(frame.clone());
         }
     }
-    QueuedFlush::Flushed
+
+    /// The loop took `frame` off the queue to write it. Both hold the same
+    /// frames in the same order, so only the oldest can be it; the handle held
+    /// here keeps its buffer's address from being reused.
+    fn taken(&mut self, frame: &Utf8Bytes) {
+        if self
+            .unsent
+            .front()
+            .is_some_and(|owed| owed.as_str().as_ptr() == frame.as_str().as_ptr())
+        {
+            self.unsent.pop_front();
+        }
+    }
+
+    /// Drop all but the newest responses that fit [`OWED_REPLY_BYTES`], and
+    /// always keep the newest: the one that revoked its own connection.
+    fn trim(&mut self) {
+        let mut kept = 0;
+        let mut bytes = 0_usize;
+        for frame in self.unsent.iter().rev() {
+            bytes = bytes.saturating_add(frame.as_str().len());
+            if kept > 0 && bytes > OWED_REPLY_BYTES {
+                break;
+            }
+            kept += 1;
+        }
+        self.unsent.drain(..self.unsent.len() - kept);
+    }
+
+    /// Whether a dispatch still in flight is owed its response.
+    fn is_waiting(&self) -> bool {
+        self.claims.iter().any(|claim| claim.is_marked())
+    }
 }
 
 /// Why [`run_ws_loop`] ended — the one value its cleanup reads to pick the
@@ -345,13 +447,11 @@ const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long one write to a connection's socket may take before the loop
 /// gives the socket up.
 ///
-/// Every write the loop makes — a queued frame, a response, an error frame —
-/// is awaited inline, so while one is pending nothing else on the connection
-/// moves: its in-flight handlers are not polled (and keep whatever they hold,
-/// a pooled database client included), its queue is not drained, a close
-/// cannot be written. A client that stops reading fills its receive window
-/// and leaves the write pending for as long as it likes; this is the bound on
-/// that. A write still pending when it elapses ends the loop — the socket is
+/// A write is one arm of the loop, so while one is pending the connection's
+/// handlers run, its client is read, and its frames wait in the queue, under
+/// its byte budget; only a close frame waits behind it. A client that stops
+/// reading fills its receive window and leaves the write pending for as long as
+/// it likes; this is the bound on that. A write still pending when it elapses ends the loop — the socket is
 /// dropped with no close frame (the client sees an abnormal close, 1006 in a
 /// browser), the connection leaves the registry, its in-flight handlers are
 /// cancelled, and its pending server-initiated requests fail as
@@ -401,6 +501,14 @@ const SELF_CLOSE_REPLY_WAIT: Duration = Duration::from_millis(500);
 // The wait sits inside the close bound, so an owed reply and the close frame
 // still share the one `WS_CLOSE_WRITE_TIMEOUT` counted from the close.
 const _: () = assert!(SELF_CLOSE_REPLY_WAIT.as_millis() < WS_CLOSE_WRITE_TIMEOUT.as_millis());
+
+/// How many bytes of already finished responses a revocation close writes ahead
+/// of itself, the newest first to be kept.
+///
+/// A revocation's close frame waits behind them inside one
+/// `WS_CLOSE_WRITE_TIMEOUT`, so a backlog of them must not cost a slow client
+/// the code. The TS twin's `WS_WRITE_HIGH_WATER_BYTES`.
+const OWED_REPLY_BYTES: usize = 64 * 1024;
 
 /// A request's claim to have its response written after its own connection
 /// closes.
@@ -461,14 +569,13 @@ impl WriteError {
 
 /// The deadlines on a connection loop's writes.
 ///
-/// Every write the loop makes — a notification, a queued frame, a response,
-/// an error frame, the close and the reply to a client's close — runs
-/// through [`Self::run`] under three bounds:
+/// Every write the loop waits on — a frame, the close and the reply to a
+/// client's close — runs through [`Self::run_until`] under three bounds:
 ///
 /// - **Its own deadline**, always: the `timeout` the caller passes, counted
 ///   from the start of that write ([`WS_WRITE_STALL_TIMEOUT`] for a frame,
 ///   `WS_CLOSE_WRITE_TIMEOUT` for a close). A client that stopped reading
-///   holds the loop for one such deadline.
+///   keeps its connection for one such deadline.
 /// - **The shutdown bound**, once the registry's close-all fires. The
 ///   shutdown waits for every loop to finish closing, so one socket whose
 ///   client stopped reading must not hold the whole shutdown to its drain
@@ -485,7 +592,7 @@ impl WriteError {
 ///   — by a registry-side close (a revocation, the per-account cap, an
 ///   outbound overflow, the shutdown), each of which cancels it, or by the
 ///   loop's own teardown. A write in progress at that moment would otherwise
-///   keep the loop, its in-flight handlers and what they hold for the rest
+///   keep the closed connection, its in-flight handlers included, for the rest
 ///   of its own deadline. So the first time the signal is seen cancelled one
 ///   deadline `WS_CLOSE_WRITE_TIMEOUT` out is fixed, and the write in progress
 ///   and the close frame after it share it.
@@ -543,8 +650,17 @@ impl<'a> WriteBudget<'a> {
         timeout: Duration,
         write: F,
     ) -> Result<F::Output, WriteError> {
+        self.run_until(tokio::time::Instant::now() + timeout, write)
+            .await
+    }
+
+    /// [`Self::run`] to a deadline fixed earlier.
+    async fn run_until<F: Future>(
+        &mut self,
+        own_deadline: tokio::time::Instant,
+        write: F,
+    ) -> Result<F::Output, WriteError> {
         let mut write = std::pin::pin!(write);
-        let own_deadline = tokio::time::Instant::now() + timeout;
         let (closing, closed) = (self.closing, self.closed);
         loop {
             // each bound is fixed the first time its signal is seen fired;
@@ -576,20 +692,6 @@ impl<'a> WriteBudget<'a> {
                     return Err(cut);
                 }
             }
-        }
-    }
-
-    /// Write one frame under [`WS_WRITE_STALL_TIMEOUT`], the shutdown bound
-    /// and the close bound. `Err` when the write failed — the peer is gone —
-    /// or was abandoned at a deadline.
-    async fn send<S>(&mut self, tx: &mut S, msg: Message) -> Result<(), WriteError>
-    where
-        S: Sink<Message> + Unpin,
-    {
-        match self.run(WS_WRITE_STALL_TIMEOUT, tx.send(msg)).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => Err(WriteError::Failed),
-            Err(cut) => Err(cut),
         }
     }
 
@@ -1045,12 +1147,16 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 /// - The `select!` between server-pushed notifications
 ///   (`notify_rx.recv()`), completed dispatches, and client messages
 ///   (`rx.next()`).
-/// - **Response ordering** — a dispatch's response is never written ahead
-///   of frames its handler queued to this connection before completing
-///   (e.g. streaming `completion_progress` chunks sent via `notify`): the
-///   completion arm flushes everything already queued on `notify_rx`
-///   before the response. Frames queued *after* completion (a task the
-///   handler spawned and left running) carry no such guarantee.
+/// - **One outbound queue** — every frame the loop writes but a close, and the
+///   pong tungstenite answers a ping with, waits in the connection's queue: what the registry sends, each response, each error
+///   frame. So a dispatch's response follows the frames its handler queued to
+///   this connection before completing (e.g. streaming `completion_progress`
+///   chunks sent via `notify`), and a client that makes its responses or
+///   refusals pile up past the byte budget is closed with 4005, as on the twin.
+///   Frames go to the socket for as long as it takes them before the loop turns
+///   to anything else, so on a socket that is being read nothing waits. Frames
+///   queued *after* completion (a task the handler spawned and left running)
+///   carry no ordering guarantee.
 /// - JSON parse-error handling with a wire envelope.
 /// - JSON-RPC classification + delegation to `dispatch`.
 /// - **Per-request cancellation** — each dispatched request gets a child
@@ -1098,28 +1204,27 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   queued frame, no response of a dispatch still in flight, no answer to
 ///   a client frame it reads after the close (which it does not dispatch
 ///   either). A close therefore does not wait behind a backlog. The one
-///   exception is a revocation's owed responses: a request that revoked its
-///   own connection's credential ([`ReplyOwed`]) gets its response written
-///   just ahead of the 4001 / 4006 close, inside the close bound. Each arm of
-///   the loop checks for the close before it starts writing; a frame whose
-///   write was already in progress may finish first, inside the close bound
-///   below.
+///   exception is a revocation's owed responses: a request that settled with
+///   post-commit effects before the close ([`ReplyOwed`]) — the one that
+///   revoked its own connection's credential above all — gets its response
+///   written just ahead of the 4001 / 4006 close, inside the close bound,
+///   whether it was still in flight or already waiting in the queue (of those,
+///   the newest `OWED_REPLY_BYTES`). A frame whose write was already
+///   in progress goes first, inside the close bound below.
 /// - **The write deadline** — every write is bounded, shutdown or not: a
 ///   frame by [`WS_WRITE_STALL_TIMEOUT`], a server-side close frame by
 ///   `SHUTDOWN_CLOSE_TIMEOUT`. A write still pending at its deadline ends
 ///   the loop with no close frame, the socket dropped as it stands (a
 ///   browser reports 1006), with one `warn` line naming the connection, its
-///   account, and what was queued for it. So a client that stops reading
-///   costs the server one write deadline of a frozen loop — its in-flight
-///   handlers unpolled, their pooled clients held — and is then dropped.
+///   account, and what was queued for it. So a client that stops reading is
+///   dropped one write deadline later, its handlers having run meanwhile.
 ///   The deadline is per write, not a throughput floor: a client that takes
 ///   each frame just inside it is not dropped.
 /// - **The close bound** — once the registry closes the connection (a
 ///   revocation, the cap, an outbound overflow), a write already in progress
 ///   and the close frame after it share one `SHUTDOWN_CLOSE_TIMEOUT` counted
 ///   from the close, so a closed connection whose client stopped reading
-///   gives up its in-flight handlers and their pooled clients then, not at
-///   the write's own deadline. A write still pending at that bound ends the
+///   gives up its in-flight handlers then, not at the write's own deadline. A write still pending at that bound ends the
 ///   loop with no close frame — the client sees an abnormal close, not the
 ///   code — and one `info` line saying a close cut a stalled write.
 /// - **The shutdown bound** — once the registry's close-all fires, every
@@ -1165,29 +1270,23 @@ struct DispatchDone {
     reply_owed: Arc<ReplyOwed>,
 }
 
-/// Drop a finished dispatch's claim from the outstanding set.
-fn forget_claim(owed: &mut Vec<Arc<ReplyOwed>>, claim: &Arc<ReplyOwed>) {
-    owed.retain(|other| !Arc::ptr_eq(other, claim));
-}
-
 /// Write the responses a loop closed for a revocation still owes, then hand
 /// back the exit.
 ///
 /// Only [`LoopExit::Revoked`] and [`LoopExit::PermissionRevoked`] owe
 /// anything — the two closes a request's own post-commit drain can cause
-/// ([`ReplyOwed`]); every other exit is returned as it is. `completed` is a
-/// dispatch the completion arm already holds. Then, while any dispatch still
-/// in flight is marked, the loop waits — at most [`SELF_CLOSE_REPLY_WAIT`], and
+/// ([`ReplyOwed`]); every other exit is returned as it is. First the marked
+/// responses already finished, in order. Then, while any dispatch still in
+/// flight is marked, the loop waits — at most [`SELF_CLOSE_REPLY_WAIT`], and
 /// never past the shutdown bound — writing each marked response as it lands and
-/// dropping every unmarked one. Nothing queued is written: the close already
-/// discarded the queue. A failed write ends the loop as any failed write does,
+/// dropping every unmarked one. Nothing else queued is written: the close
+/// already discarded the queue. A failed write ends the loop as any failed write does,
 /// with no close frame after it.
 async fn write_owed_replies<S>(
     exit: LoopExit,
-    completed: Option<DispatchDone>,
     inflight: &mut FuturesUnordered<BoxFuture<'static, DispatchDone>>,
-    owed: &mut Vec<Arc<ReplyOwed>>,
-    tx: &mut S,
+    owed: &mut OwedReplies,
+    writer: &mut SocketWriter<S>,
     budget: &mut WriteBudget<'_>,
 ) -> LoopExit
 where
@@ -1196,7 +1295,7 @@ where
     if !matches!(exit, LoopExit::Revoked | LoopExit::PermissionRevoked) {
         return exit;
     }
-    let mut pending = completed;
+    owed.trim();
     let mut wait_until = tokio::time::Instant::now() + SELF_CLOSE_REPLY_WAIT;
     // the close bound starts at the close, not at the first owed write
     for bound in [budget.close_deadline(), budget.shutdown_deadline()]
@@ -1206,23 +1305,20 @@ where
         wait_until = wait_until.min(bound);
     }
     loop {
-        if let Some(done) = pending.take() {
-            forget_claim(owed, &done.reply_owed);
-            if done.reply_owed.is_marked()
-                && let Some(json) = done.response
-                && let Err(error) = budget.send(tx, Message::Text(json.into())).await
-            {
+        while let Some(frame) = owed.unsent.pop_front() {
+            if let Err(error) = writer.send(Message::Text(frame), budget).await {
                 return error.loop_exit();
             }
         }
-        if !owed.iter().any(|claim| claim.is_marked()) {
+        if !owed.is_waiting() {
             return exit;
         }
         let Ok(Some(done)) = tokio::time::timeout_at(wait_until, inflight.next()).await else {
             tracing::debug!("ws: closing without a reply still owed past the wait");
             return exit;
         };
-        pending = Some(done);
+        let response = done.response.map(Utf8Bytes::from);
+        owed.finished(&done.reply_owed, response.as_ref());
     }
 }
 
@@ -1235,7 +1331,7 @@ where
     reason = "the split socket halves plus the connection's parts, each owned by a different layer: the registry and its entry, the notification receiver and pending peer requests, the dispatch, and the loop options"
 )]
 async fn run_ws_loop<S, R>(
-    mut tx: S,
+    tx: S,
     mut rx: R,
     registry: Arc<ConnectionRegistry>,
     conn: Connection,
@@ -1281,11 +1377,10 @@ async fn run_ws_loop<S, R>(
     // finished id is a silent no-op, and the map can't grow unbounded), and
     // the claim says whether its response is owed past a revocation close.
     let mut inflight: FuturesUnordered<BoxFuture<'static, DispatchDone>> = FuturesUnordered::new();
-    // The claims of the dispatches still in `inflight`, so a loop closed for a
-    // revocation knows whether a response is still owed ([`ReplyOwed`]).
-    let mut owed: Vec<Arc<ReplyOwed>> = Vec::new();
+    let mut owed = OwedReplies::default();
+    let mut writer = SocketWriter::new(tx);
 
-    // Every write below goes through the budget: each under its own
+    // Every write below is waited on through the budget: each under its own
     // deadline, and once the registry has closed this connection or the
     // server is shutting down, the rest of this socket's writes — the one in
     // progress, the close — under one bound.
@@ -1300,53 +1395,59 @@ async fn run_ws_loop<S, R>(
     let mut silence = options.receive_timeout.map(ReceiveSilence::start);
 
     let exit = loop {
+        if let Err(error) = writer.pump(&mut notify_rx, &mut owed).await {
+            break error.loop_exit();
+        }
         tokio::select! {
+            // The frame being written. While it is, the queue is not taken from;
+            // every other arm keeps running, in-flight handlers above all.
+            written = writer.finish(&mut budget), if writer.is_busy() => {
+                if let Err(error) = written {
+                    break error.loop_exit();
+                }
+            }
             // The credential the socket was opened with expired. Nothing
             // closed the connection from the registry's side, so the loop
             // ends it as a revocation would.
             () = &mut credential_expiry => break LoopExit::CredentialExpired,
             // The client has been silent for the receive timeout.
             () = receive_silence_expired(&mut silence) => break LoopExit::ReceiveTimeout,
-            // Server-initiated message (broadcast / send_to / a server-
-            // initiated request frame / a dispatch's response routed back
-            // through the registry). `None` means the registry dropped the
+            // The registry closed the connection mid-write, which the queue arm
+            // below can't say while it waits: handlers stop here, and the write
+            // in progress is finished, or cut, under the close bound.
+            () = signal.cancelled(), if writer.is_busy() => {
+                let exit = sender_dropped_exit(&close_reason);
+                break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+            }
+            // The next frame to write (a broadcast, a `send_to`, a server-
+            // initiated request, a response, an error frame). `None` means the registry dropped the
             // sender — a revocation (4001), the per-account cap (4004), an
             // outbound overflow (4005), the shutdown (1001); `close_reason`
             // says which. The drop discarded whatever was still queued.
-            notify_msg = notify_rx.recv() => {
+            notify_msg = notify_rx.recv(), if !writer.is_busy() => {
                 let Some(msg) = notify_msg else {
                     let exit = sender_dropped_exit(&close_reason);
-                    break write_owed_replies(exit, None, &mut inflight, &mut owed, &mut tx, &mut budget).await;
+                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
                 };
-                if let Err(error) = budget.send(&mut tx, Message::Text(msg)).await {
-                    break error.loop_exit();
-                }
+                owed.taken(&msg);
+                writer.begin(Message::Text(msg));
             }
-            // A per-message dispatch completed — drop its cancellation entry,
-            // flush the frames already queued on `notify_rx`, then write its
-            // response (if any). The flush is the ordering guarantee: a
-            // handler that `notify`s its own connection and then resolves
-            // makes this arm and the `notify_rx` arm ready in the same poll,
-            // and `select!` (biased or not) could pick this one first,
-            // writing the response ahead of the handler's last frames.
-            // Guarded so an empty set doesn't busy-spin (`next()` would
-            // yield `None` immediately).
+            // A per-message dispatch completed: queue its response behind the
+            // frames its handler queued, which is the ordering guarantee. A
+            // response that does not fit closes the connection as any other
+            // frame does; one refused because the connection is already closed
+            // is dropped unless it is owed.
             Some(done) = inflight.next(), if !inflight.is_empty() => {
                 signals.complete(&done.request_id);
-                match flush_queued_frames(&mut notify_rx, &mut tx, &mut budget).await {
-                    QueuedFlush::Flushed => {}
-                    QueuedFlush::SenderDropped => {
-                        let exit = sender_dropped_exit(&close_reason);
-                        break write_owed_replies(exit, Some(done), &mut inflight, &mut owed, &mut tx, &mut budget).await;
+                let response = done.response.map(Utf8Bytes::from);
+                owed.finished(&done.reply_owed, response.as_ref());
+                if let Some(frame) = response {
+                    // what its handler just queued goes first, so a burst the
+                    // socket takes isn't charged beside its response
+                    if let Err(error) = writer.pump(&mut notify_rx, &mut owed).await {
+                        break error.loop_exit();
                     }
-                    QueuedFlush::SendFailed(error) => break error.loop_exit(),
-                }
-                forget_claim(&mut owed, &done.reply_owed);
-                let response_text = done.response;
-                if let Some(json) = response_text
-                    && let Err(error) = budget.send(&mut tx, Message::Text(json.into())).await
-                {
-                    break error.loop_exit();
+                    registry.send_frame(conn_id, frame);
                 }
             }
             // Client message.
@@ -1365,7 +1466,7 @@ async fn run_ws_loop<S, R>(
                 // dispatched nor answered.
                 if notify_rx.is_closed() {
                     let exit = sender_dropped_exit(&close_reason);
-                    break write_owed_replies(exit, None, &mut inflight, &mut owed, &mut tx, &mut budget).await;
+                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
                 }
                 let text = match msg {
                     Message::Text(t) => {
@@ -1391,18 +1492,13 @@ async fn run_ws_loop<S, R>(
                 //    (matches fuz_app + zzz wire shape).
                 let Ok(value) = serde_json::from_str::<Value>(&text) else {
                     tracing::debug!("ws: JSON parse error");
-                    if let Ok(json) =
-                        serde_json::to_string(&error_response(Value::Null, jsonrpc_error::parse_error()))
-                        && let Err(error) = budget.send(&mut tx, Message::Text(json.into())).await
-                    {
-                        break error.loop_exit();
-                    }
+                    queue_error_frame(&registry, conn_id, Value::Null, jsonrpc_error::parse_error());
                     continue;
                 };
 
                 // 2. Classify. Requests dispatch concurrently (pushed to
-                //    `inflight`); responses demux synchronously; errors write
-                //    inline (no external await).
+                //    `inflight`); responses demux synchronously; errors are
+                //    queued.
                 match classify(&value) {
                     Classified::Request { method, id, params } => {
                         // `cancel` is NOT special-cased here — it is a
@@ -1414,7 +1510,7 @@ async fn run_ws_loop<S, R>(
                         // so it never reaches `action_map`.
                         //
                         // A request is live from here until its response is
-                        // written. One reusing a live id is refused, not
+                        // queued. One reusing a live id is refused, not
                         // dispatched: two requests under one id would share a
                         // cancel entry and a reply id, and the first to finish
                         // would clear the other's. Checked before the cap — a
@@ -1423,9 +1519,7 @@ async fn run_ws_loop<S, R>(
                         // Neither refusal reaches the dispatcher, so neither
                         // charges the action rate limiters (as on the twin).
                         if signals.is_live(&id) {
-                            if let Err(error) = send_error_frame(&mut tx, &mut budget, id, duplicate_request_id_error()).await {
-                                break error.loop_exit();
-                            }
+                            queue_error_frame(&registry, conn_id, id, duplicate_request_id_error());
                             continue;
                         }
                         // Backpressure: shed new requests past the per-socket
@@ -1436,9 +1530,7 @@ async fn run_ws_loop<S, R>(
                         if inflight.len() >= MAX_INBOUND_DISPATCHES_PER_CONNECTION {
                             let error =
                                 jsonrpc_error::queue_overflow(WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE);
-                            if let Err(error) = send_error_frame(&mut tx, &mut budget, id, error).await {
-                                break error.loop_exit();
-                            }
+                            queue_error_frame(&registry, conn_id, id, error);
                             continue;
                         }
                         // Mint this request's child token — `cancel` fires it
@@ -1447,9 +1539,7 @@ async fn run_ws_loop<S, R>(
                         // shared socket token). `None` only for a live id, which
                         // the check above already refused.
                         let Some(req_token) = signals.begin(&id) else {
-                            if let Err(error) = send_error_frame(&mut tx, &mut budget, id, duplicate_request_id_error()).await {
-                                break error.loop_exit();
-                            }
+                            queue_error_frame(&registry, conn_id, id, duplicate_request_id_error());
                             continue;
                         };
                         // Move the borrowed frame fields into an owned future
@@ -1463,7 +1553,7 @@ async fn run_ws_loop<S, R>(
                         let method = method.to_owned();
                         let params = params.clone();
                         let reply_owed = Arc::new(ReplyOwed::default());
-                        owed.push(Arc::clone(&reply_owed));
+                        owed.claims.push(Arc::clone(&reply_owed));
                         inflight.push(Box::pin(options.background_writes.finish_past_commit(async move {
                             let notify_closure = ws_notify_for_connection(registry, conn_id);
                             let input = WsDispatchInput {
@@ -1489,11 +1579,7 @@ async fn run_ws_loop<S, R>(
                         }
                     }
                     Classified::Invalid { id, error } => {
-                        if let Ok(json) = serde_json::to_string(&error_response(id, error))
-                            && let Err(error) = budget.send(&mut tx, Message::Text(json.into())).await
-                        {
-                            break error.loop_exit();
-                        }
+                        queue_error_frame(&registry, conn_id, id, error);
                     }
                     Classified::Notification { method, params } => {
                         // Silent by contract — no arm here writes a frame.
@@ -1528,7 +1614,7 @@ async fn run_ws_loop<S, R>(
             "ws: write stalled, dropping the connection"
         );
     }
-    if exit == LoopExit::CloseCut {
+    let log_close_cut = || {
         // the registry recorded why it closed the connection; an unset cell
         // is a revocation or a plain removal
         tracing::info!(
@@ -1537,6 +1623,9 @@ async fn run_ws_loop<S, R>(
             close_reason = ?close_reason.get(),
             "ws: a close cut a stalled write, dropping the connection without its close frame"
         );
+    };
+    if exit == LoopExit::CloseCut {
+        log_close_cut();
     }
     signal.cancel();
     registry.remove_connection(conn_id);
@@ -1550,12 +1639,26 @@ async fn run_ws_loop<S, R>(
     // best-effort, both — the client may already be gone, and past a
     // deadline the socket drops without the frame
     if exit == LoopExit::ClosedByClient {
-        let _ = budget.run(CLOSE_REPLY_TIMEOUT, tx.close()).await;
+        let _ = budget.run(CLOSE_REPLY_TIMEOUT, writer.tx.close()).await;
     }
-    if let Some(frame) = exit.close_frame() {
+    // an exit can land mid-write: the frame being written goes first, under the
+    // close bound
+    let mut frame = exit.close_frame();
+    if frame.is_some()
+        && let Err(error) = writer.finish(&mut budget).await
+    {
+        if error == WriteError::CloseCut {
+            log_close_cut();
+        }
+        frame = None;
+    }
+    if let Some(frame) = frame {
         let written = matches!(
             budget
-                .run(WS_CLOSE_WRITE_TIMEOUT, tx.send(Message::Close(Some(frame))))
+                .run(
+                    WS_CLOSE_WRITE_TIMEOUT,
+                    writer.tx.send(Message::Close(Some(frame)))
+                )
                 .await,
             Ok(Ok(()))
         );
