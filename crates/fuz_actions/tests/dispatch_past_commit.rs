@@ -27,14 +27,14 @@ use std::time::Duration;
 use fuz_actions::{ActionHandler, ActionRegistry, ActionSpec, WsRouteState, register_action_ws};
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRouteState, AuditEmitter, AuthSpec, ConnectionCloseTarget,
-    ConnectionCloser, NoopConnectionCloser, SESSION_COOKIE_NAME,
+    ConnectionCloser, NoopConnectionCloser, PasswordHasher, SESSION_COOKIE_NAME,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{BackgroundWrites, CancellationToken, InputShape, ServeShutdown};
 use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{
-    RecordingConnectionCloser, TestEngine, TestingDbOptions, mint_session_cookie,
-    seed_account_actor, testing_keyring,
+    RecordingConnectionCloser, TestEngine, TestingArgon2idHasher, TestingDbOptions,
+    mint_session_cookie, seed_account_actor, testing_keyring,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -535,20 +535,22 @@ async fn a_drain_inside_a_handed_off_request_does_not_wait_on_itself() {
     assert_finished(&pool, &probe, &writes).await;
 }
 
-/// `POST /logout` dropped by its client while its commit is in flight: the
-/// request finishes on the tracker, so the ended session's connections are
-/// still closed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "postgres-only: a plpgsql trigger"]
-async fn a_logout_dropped_mid_commit_still_closes_the_session() {
-    let pool = DB.open().await;
+/// The account routes served over `pool`, with what the cases watch.
+struct AccountServer {
+    addr: SocketAddr,
+    closer: Arc<RecordingConnectionCloser>,
+    writes: Arc<BackgroundWrites>,
+}
+
+/// Serve the account routes at `/api/account`, their closes recorded.
+async fn serve_account(pool: &Pool) -> AccountServer {
     let writes = Arc::new(BackgroundWrites::default());
     let closer = Arc::new(RecordingConnectionCloser::default());
     let connection_closer: Arc<dyn ConnectionCloser> =
         Arc::<RecordingConnectionCloser>::clone(&closer);
     let state = AccountRouteState {
-        gate: gate(&pool, &writes),
-        password_hasher: Arc::new(fuz_auth::Argon2idHasher::new()),
+        gate: gate(pool, &writes),
+        password_hasher: Arc::new(TestingArgon2idHasher::new()),
         audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::clone(&writes))),
         connection_closer,
         bootstrap_available: Arc::new(AtomicBool::new(false)),
@@ -559,37 +561,174 @@ async fn a_logout_dropped_mid_commit_still_closes_the_session() {
     };
     let account = axum::Router::new().nest("/api/account", fuz_auth::account_router(state));
     let (addr, _served) = serve(
-        &pool,
+        pool,
         vec![group("account", account)],
         Arc::new(NoopConnectionCloser),
         &writes,
         &CancellationToken::new(),
     )
     .await;
+    AccountServer {
+        addr,
+        closer,
+        writes,
+    }
+}
+
+impl AccountServer {
+    /// Send `POST /api/account/<route>` and drop the client while the request's
+    /// commit is in flight, then wait for the hand-off, for a close `matching`
+    /// `wanted`, and for the tracker to drain.
+    async fn drop_mid_commit(
+        &self,
+        pool: &Pool,
+        route: &str,
+        cookie: Option<&str>,
+        body: &serde_json::Value,
+        wanted: impl Fn(&ConnectionCloseTarget) -> bool + Send + Sync,
+    ) {
+        let body = body.to_string();
+        let cookie = cookie.map_or_else(String::new, |value| format!("Cookie: {value}\r\n"));
+        let request = format!(
+            "POST /api/account/{route} HTTP/1.1\r\nHost: localhost\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n{cookie}\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        until_committing(pool).await;
+        assert!(
+            self.closer.closed().is_empty(),
+            "nothing closes ahead of the commit"
+        );
+        drop(stream);
+        assert_handed_off(&self.writes).await;
+
+        until("the request closed the connections it revoked", || {
+            self.closer.closed().iter().any(&wanted)
+        })
+        .await;
+        tokio::time::timeout(STEP_TIMEOUT, self.writes.drain())
+            .await
+            .expect("the tracker drains");
+    }
+}
+
+/// How many `outcome = 'success'` rows `event_type` has.
+async fn success_rows(pool: &Pool, event_type: &str) -> i64 {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM audit_log WHERE event_type = $1 AND outcome = 'success'",
+            &[&event_type],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Store the hash of `password` on the account.
+async fn set_password(pool: &Pool, account_id: uuid::Uuid, password: &str) {
+    let hash = TestingArgon2idHasher::new()
+        .hash(password.to_owned())
+        .await
+        .unwrap();
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE account SET password_hash = $1 WHERE id = $2",
+            &[&hash.as_str(), &account_id],
+        )
+        .await
+        .unwrap();
+}
+
+/// `POST /logout` dropped by its client while its commit is in flight: the
+/// request finishes on the tracker, so the ended session's connections are
+/// still closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "postgres-only: a plpgsql trigger"]
+async fn a_logout_dropped_mid_commit_still_closes_the_session() {
+    let pool = DB.open().await;
+    let server = serve_account(&pool).await;
     let (account_id, _actor_id) = seed_account_actor(&pool, "logout_mid_commit").await;
     let cookie =
         mint_session_cookie(&pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
 
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request = format!(
-        "POST /api/account/logout HTTP/1.1\r\nHost: localhost\r\n\
-         Content-Type: application/json\r\nContent-Length: 2\r\nCookie: {cookie}\r\n\r\n{{}}"
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    until_committing(&pool).await;
-    drop(stream);
-    assert_handed_off(&writes).await;
+    server
+        .drop_mid_commit(&pool, "logout", Some(&cookie), &json!({}), |target| {
+            matches!(target, ConnectionCloseTarget::Session(_))
+        })
+        .await;
+}
 
-    until("the logout closed its session's connections", || {
-        closer
-            .closed()
-            .iter()
-            .any(|target| matches!(target, ConnectionCloseTarget::Session(_)))
-    })
-    .await;
-    tokio::time::timeout(STEP_TIMEOUT, writes.drain())
+/// `POST /password` dropped while its commit is in flight: the change lands
+/// with its audit row, and the account's connections are still closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "postgres-only: a plpgsql trigger"]
+async fn a_password_change_dropped_mid_commit_still_closes_the_account() {
+    let pool = DB.open().await;
+    let server = serve_account(&pool).await;
+    let (account_id, _actor_id) = seed_account_actor(&pool, "password_mid_commit").await;
+    set_password(&pool, account_id, "the-current-password").await;
+    let cookie =
+        mint_session_cookie(&pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
+
+    let body = json!({
+        "current_password": "the-current-password",
+        "new_password": "a-new-long-password",
+    });
+    server
+        .drop_mid_commit(
+            &pool,
+            "password",
+            Some(&cookie),
+            &body,
+            |target| matches!(target, ConnectionCloseTarget::Account(id) if *id == account_id),
+        )
+        .await;
+
+    assert_eq!(success_rows(&pool, "password_change").await, 1);
+    let sessions: i64 = pool
+        .get()
         .await
-        .expect("the tracker drains");
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM auth_session WHERE account_id = $1",
+            &[&account_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(sessions, 0, "the change revoked every session");
+}
+
+/// `POST /login` past the session cap, dropped while its commit is in flight:
+/// the evicted session's connections are still closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "postgres-only: a plpgsql trigger"]
+async fn a_login_dropped_mid_commit_still_closes_the_session_it_evicted() {
+    let pool = DB.open().await;
+    let server = serve_account(&pool).await;
+    let (account_id, _actor_id) = seed_account_actor(&pool, "login_mid_commit").await;
+    set_password(&pool, account_id, "the-current-password").await;
+    for _ in 0..fuz_auth::DEFAULT_MAX_SESSIONS {
+        mint_session_cookie(&pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
+    }
+
+    let body = json!({
+        "username": "login_mid_commit",
+        "password": "the-current-password",
+    });
+    server
+        .drop_mid_commit(&pool, "login", None, &body, |target| {
+            matches!(target, ConnectionCloseTarget::Session(_))
+        })
+        .await;
+
+    assert_eq!(success_rows(&pool, "login").await, 1);
 }
 
 /// Open an upgraded socket on `/ws` under a fresh session.
