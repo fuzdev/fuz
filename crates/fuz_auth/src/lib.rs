@@ -193,7 +193,7 @@ pub use action_rate_limit::RateLimitClass;
 pub use actor_lookup_action_specs::{ACTOR_LOOKUP_IDS_MAX, ActorLookupActionSpecs};
 pub use actor_queries::{ResolveActingActorResult, query_create_role_grant, resolve_acting_actor};
 pub use actor_schema::ActorRow;
-pub use actor_search_action_specs::{ActorSearchActionSpecs, ERROR_ACTOR_SEARCH_SCOPE_REQUIRED};
+pub use actor_search_action_specs::ActorSearchActionSpecs;
 pub use admin_action_specs::AdminActionSpecs;
 pub use api_token::{
     API_TOKEN_ID_BODY_LENGTH, API_TOKEN_ID_PREFIX, API_TOKEN_LEN, API_TOKEN_PREFIX,

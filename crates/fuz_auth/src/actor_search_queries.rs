@@ -51,13 +51,13 @@ pub enum ActorSearchReach<'a> {
     /// Actors holding an active grant on one of the scopes. The handler uses it
     /// for an admin who names scopes.
     Scopes(&'a [uuid::Uuid]),
-    /// [`Self::Scopes`], over only the scopes on which an active actor of
-    /// `account_id` holds an active grant itself. With none, no rows.
+    /// Actors holding an active grant on a scope where an active actor of
+    /// `account_id` holds one itself. With none held, no rows.
     HeldScopes {
         /// The searching account.
         account_id: uuid::Uuid,
-        /// The scopes it names.
-        scope_ids: &'a [uuid::Uuid],
+        /// Narrows the held scopes to these; `None` is all of them.
+        scope_ids: Option<&'a [uuid::Uuid]>,
     },
 }
 
@@ -75,21 +75,20 @@ pub async fn query_actor_search(
     limit: i64,
 ) -> Result<Vec<ActorLookupRow>, tokio_postgres::Error> {
     let escaped_prefix = escape_like_pattern(&query.to_lowercase());
-    // Actors with an active role_grant on any of `$2`, narrowed by `held`.
-    let scoped_sql = |held: &str| {
+    // Actors with an active role_grant on a scope `in_reach` admits.
+    let scoped_sql = |in_reach: &str| {
         format!(
             "SELECT DISTINCT {ACTOR_LOOKUP_PROJECTION}
              FROM actor act
              JOIN account a ON a.id = act.account_id
              JOIN role_grant rg ON rg.actor_id = act.id
-               AND rg.scope_id = ANY($2::uuid[])
                AND {rg_active}
              WHERE act.deleted_at IS NULL
                AND a.deleted_at IS NULL
                AND LOWER(act.name) LIKE $1 || '%' ESCAPE '\\'
-               {held}
+               AND {in_reach}
              ORDER BY display_name, id
-             LIMIT $3",
+             LIMIT $2",
             rg_active = crate::role_grant_active_sql("rg"),
         )
     };
@@ -109,7 +108,10 @@ pub async fn query_actor_search(
         }
         ActorSearchReach::Scopes(scope_ids) => {
             client
-                .query(&scoped_sql(""), &[&escaped_prefix, &scope_ids, &limit])
+                .query(
+                    &scoped_sql("rg.scope_id = ANY($3::uuid[])"),
+                    &[&escaped_prefix, &limit, &scope_ids],
+                )
                 .await?
         }
         ActorSearchReach::HeldScopes {
@@ -117,25 +119,35 @@ pub async fn query_actor_search(
             scope_ids,
         } => {
             let held = format!(
-                "AND rg.scope_id IN (
+                "rg.scope_id IN (
                    SELECT own_rg.scope_id
                    FROM role_grant own_rg
                    JOIN actor own_act ON own_act.id = own_rg.actor_id
                    JOIN account own_a ON own_a.id = own_act.account_id
-                   WHERE own_a.id = $4
+                   WHERE own_a.id = $3
                      AND own_a.deleted_at IS NULL
                      AND own_act.deleted_at IS NULL
-                     AND own_rg.scope_id = ANY($2::uuid[])
+                     AND own_rg.scope_id IS NOT NULL
                      AND {own_active}
                  )",
                 own_active = crate::role_grant_active_sql("own_rg"),
             );
-            client
-                .query(
-                    &scoped_sql(&held),
-                    &[&escaped_prefix, &scope_ids, &limit, &account_id],
-                )
-                .await?
+            match scope_ids {
+                None => {
+                    client
+                        .query(&scoped_sql(&held), &[&escaped_prefix, &limit, &account_id])
+                        .await?
+                }
+                Some(scope_ids) => {
+                    let narrowed = format!("{held} AND rg.scope_id = ANY($4::uuid[])");
+                    client
+                        .query(
+                            &scoped_sql(&narrowed),
+                            &[&escaped_prefix, &limit, &account_id, &scope_ids],
+                        )
+                        .await?
+                }
+            }
         }
     };
     Ok(rows.iter().map(decode_actor_lookup_row).collect())

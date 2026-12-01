@@ -1,8 +1,7 @@
 //! `actor_search` admission-gate and reach integration tests.
 //!
-//! The unbounded-search branch (`scope_ids` absent or empty) is admin-only,
-//! and its admin check is account-grain: the account-grain posture never
-//! resolves an actor, so the gate reads the grant off the *account* rather
+//! The unbounded-search branch (`scope_ids` absent) is admin-only, and its
+//! admin check is account-grain: the account-grain posture never resolves an actor, so the gate reads the grant off the *account* rather
 //! than off a resolved actor the way an actor-grain spec would. That makes it
 //! the one place a tombstoned actor's surviving `role_grant` could admit —
 //! soft-delete is reversible and deliberately does not revoke grants — so the
@@ -13,7 +12,7 @@
 //! search has no `acting` slot to name an actor with. The gate is therefore
 //! pinned here, against the DB, with the live-actor case as the control —
 //! swap the query back to the tombstone-blind sibling and the tombstoned case
-//! answers a result set where it expects `-32602`.
+//! finds everyone where it expects no one.
 //!
 //! The non-admin reach over populated scopes follows, and the tombstone
 //! exclusion both resolvers share.
@@ -31,9 +30,8 @@ use fuz_auth::actor_queries::query_actor_soft_delete;
 use fuz_auth::actor_search_queries::{ActorSearchReach, query_actor_search};
 use fuz_auth::{
     AccountActionContext, AccountRow, ActorSearchActionSpecs, AuditEmitter, ConnectionCloser,
-    ERROR_ACTOR_SEARCH_SCOPE_REQUIRED, NoopAuditPostCommit, ROLE_ADMIN, RequestContext,
+    NoopAuditPostCommit, ROLE_ADMIN, RequestContext,
 };
-use fuz_http::JsonrpcErrorCode;
 use serde_json::{Value, json};
 
 /// Build the account-grain context `actor_search` dispatches under.
@@ -83,7 +81,7 @@ async fn search(
 }
 
 #[tokio::test]
-async fn unbounded_search_admits_an_admin_and_refuses_a_tombstoned_one() {
+async fn unbounded_search_admits_an_admin_and_not_a_tombstoned_one() {
     let pool = common::fresh_db().await;
     let (auth, actor_id) = seed_admin_account(&pool, "search_admin").await;
     fuz_testing::seed_account_actor(&pool, "search_target").await;
@@ -108,13 +106,10 @@ async fn unbounded_search_admits_an_admin_and_refuses_a_tombstoned_one() {
     );
     drop(client);
 
-    let refused = search(&pool, &auth, &params)
-        .await
-        .expect_err("a tombstoned grant must not admit the unbounded arm");
-    assert_eq!(refused.code, JsonrpcErrorCode::InvalidParams);
-    assert_eq!(
-        refused.data.expect("data carries the reason")["reason"],
-        ERROR_ACTOR_SEARCH_SCOPE_REQUIRED
+    let found = search(&pool, &auth, &params).await.expect("search");
+    assert!(
+        result_ids(&found).is_empty(),
+        "a tombstoned admin grant must not admit the unbounded arm: {found}"
     );
 }
 
@@ -189,6 +184,13 @@ async fn a_non_admin_reaches_only_scopes_its_account_holds() {
     assert!(reach(&[foreign]).await.is_empty());
     assert_eq!(reach(&[foreign, held]).await, [in_held.to_string()]);
 
+    // Naming none is every held scope; naming an empty list is none.
+    let all_held = search(&pool, &auth, &json!({"query": "member_"}))
+        .await
+        .expect("search");
+    assert_eq!(result_ids(&all_held), [in_held.to_string()]);
+    assert!(reach(&[]).await.is_empty());
+
     // A revoked one doesn't.
     run_sql(
         &pool,
@@ -204,6 +206,11 @@ async fn a_non_admin_reaches_only_scopes_its_account_holds() {
         .await
         .expect("admin search");
     assert_eq!(result_ids(&found), [in_foreign.to_string()]);
+    let none = search(&pool, &admin, &params(&[])).await.expect("search");
+    assert!(
+        result_ids(&none).is_empty(),
+        "an empty list is no one: {none}"
+    );
 }
 
 /// Each way a held grant stops lending reach, beside the live control.
@@ -212,7 +219,10 @@ async fn a_dead_grant_lends_no_reach() {
     let pool = common::fresh_db().await;
     let scope = uuid::Uuid::new_v4();
     let member = seed_member(&pool, "target_member", scope).await;
-    let params = json!({"query": "target_", "scope_ids": [scope]});
+    let forms = [
+        json!({"query": "target_", "scope_ids": [scope]}),
+        json!({"query": "target_"}),
+    ];
     for (name, kill) in [
         ("live", None),
         (
@@ -240,13 +250,15 @@ async fn a_dead_grant_lends_no_reach() {
         if let Some(sql) = kill {
             run_sql(&pool, sql, caller).await;
         }
-        let ids = result_ids(&search(&pool, &auth, &params).await.expect("search"));
         let expected: Vec<String> = if kill.is_none() {
             vec![member.to_string()]
         } else {
             Vec::new()
         };
-        assert_eq!(ids, expected, "{name}");
+        for params in &forms {
+            let ids = result_ids(&search(&pool, &auth, params).await.expect("search"));
+            assert_eq!(ids, expected, "{name}: {params}");
+        }
     }
 }
 
@@ -260,9 +272,17 @@ async fn reach_is_account_grain_and_a_global_grant_is_no_scope() {
     let params = json!({"query": "grain_", "scope_ids": [scope]});
 
     let (auth, caller) = seed_caller(&pool, "caller_grain").await;
-    common::seed_role_grant_direct(&pool, caller, "classroom_student", None).await;
-    let ids = result_ids(&search(&pool, &auth, &params).await.expect("search"));
-    assert!(ids.is_empty(), "a global non-admin grant: {ids:?}");
+    // on the searched side too, where a NULL scope could match a NULL
+    for actor_id in [caller, member] {
+        common::seed_role_grant_direct(&pool, actor_id, "classroom_student", None).await;
+    }
+    for params in [&params, &json!({"query": "grain_"})] {
+        let ids = result_ids(&search(&pool, &auth, params).await.expect("search"));
+        assert!(
+            ids.is_empty(),
+            "a global non-admin grant, {params}: {ids:?}"
+        );
+    }
 
     let client = pool.get().await.expect("pool.get");
     let second: uuid::Uuid = client
@@ -324,7 +344,11 @@ async fn search_and_lookup_exclude_soft_deleted_actors_and_accounts() {
         ActorSearchReach::Scopes(&scopes),
         ActorSearchReach::HeldScopes {
             account_id,
-            scope_ids: &scopes,
+            scope_ids: Some(&scopes),
+        },
+        ActorSearchReach::HeldScopes {
+            account_id,
+            scope_ids: None,
         },
     ] {
         let rows = query_actor_search(&client, "tomb_", reach, 10)

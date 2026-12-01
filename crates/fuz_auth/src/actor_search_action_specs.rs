@@ -9,15 +9,14 @@
 //!
 //! ## Reach
 //!
-//! A global admin searches everyone, or the scopes it names. Anyone else must
-//! pass at least one `scope_id` — none is `invalid_params` carrying
-//! [`ERROR_ACTOR_SEARCH_SCOPE_REQUIRED`] — and reaches only the named scopes on
-//! which an active actor of its account holds an active `role_grant` (any role).
-//! A scope it doesn't hold is dropped silently, so it answers as an unknown
-//! scope does. The admin check is account-grain — any **active** actor on the
-//! caller's account holding a global `admin` `role_grant` — since the
-//! account-grain posture doesn't load the caller's `role_grants` for an
-//! in-memory check. See §Authorization in `fuz_app`'s `docs/security.md`.
+//! A global admin reaches everyone; anyone else the scopes on which an active
+//! actor of its account holds an active `role_grant` (any role). `scope_ids`
+//! narrows either to the scopes it names, so an empty list answers nothing. A
+//! scope the caller doesn't hold answers as an unknown one does. The admin check
+//! is account-grain — any **active** actor on the caller's account holding a
+//! global `admin` `role_grant` — since the account-grain posture doesn't load
+//! the caller's `role_grants` for an in-memory check. See §Authorization in
+//! `fuz_app`'s `docs/security.md`.
 //!
 //! The shape boundary mirrors `account_action_specs.rs`.
 
@@ -33,8 +32,8 @@ use crate::credential_type::CredentialGate;
 use crate::params_helpers::require_text_len;
 use crate::role::ROLE_ADMIN;
 use fuz_http::{
-    InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, invalid_params,
-    method_not_found, parse_str_param, reject_null_keys, reject_unknown_keys,
+    InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, method_not_found,
+    parse_str_param, reject_null_keys, reject_unknown_keys,
 };
 
 /// Hard cap on rows returned per call. Matches TS `ACTOR_SEARCH_LIMIT_MAX`.
@@ -45,9 +44,6 @@ pub const ACTOR_SEARCH_LIMIT_DEFAULT: i64 = 20;
 pub const ACTOR_SEARCH_QUERY_LENGTH_MAX: usize = 50;
 /// Hard cap on `scope_ids`. Matches TS `ACTOR_SEARCH_SCOPE_IDS_MAX`.
 pub const ACTOR_SEARCH_SCOPE_IDS_MAX: usize = 100;
-/// Reason emitted when a non-admin caller omits `scope_ids`. Matches TS
-/// `ERROR_ACTOR_SEARCH_SCOPE_REQUIRED`.
-pub const ERROR_ACTOR_SEARCH_SCOPE_REQUIRED: &str = "actor_search_scope_required";
 
 /// Auth + dispatch entry for `actor_search`. Account-grain authenticated read;
 /// per-account rate-limited like the TS spec (`rate_limit: 'account'`).
@@ -70,8 +66,8 @@ impl ActorSearchActionSpecs {
     ///
     /// # Errors
     ///
-    /// Returns a [`JsonrpcError`] on validation failure, the admin-gate
-    /// rejection, DB error, or serialization failure.
+    /// Returns a [`JsonrpcError`] on validation failure, DB error, or
+    /// serialization failure.
     pub async fn dispatch(
         method: &str,
         params: &Value,
@@ -100,19 +96,13 @@ async fn handle_actor_search(
     let is_admin = query_account_has_active_global_role(db, &account_id, ROLE_ADMIN)
         .await
         .map_err(|e| internal_error_with_source("admin role check failed", &e))?;
-    let reach = match (is_admin, input.scope_ids.is_empty()) {
-        (true, true) => ActorSearchReach::All,
-        (true, false) => ActorSearchReach::Scopes(&input.scope_ids),
-        (false, false) => ActorSearchReach::HeldScopes {
+    let reach = match (is_admin, input.scope_ids.as_deref()) {
+        (true, None) => ActorSearchReach::All,
+        (true, Some(scope_ids)) => ActorSearchReach::Scopes(scope_ids),
+        (false, scope_ids) => ActorSearchReach::HeldScopes {
             account_id,
-            scope_ids: &input.scope_ids,
+            scope_ids,
         },
-        (false, true) => {
-            return Err(invalid_params(
-                "scope_ids required for non-admin callers",
-                Some(ERROR_ACTOR_SEARCH_SCOPE_REQUIRED),
-            ));
-        }
     };
 
     let rows = query_actor_search(db, &input.query, reach, input.limit)
@@ -131,7 +121,7 @@ async fn handle_actor_search(
 #[derive(Debug)]
 struct SearchInput {
     query: String,
-    scope_ids: Vec<uuid::Uuid>,
+    scope_ids: Option<Vec<uuid::Uuid>>,
     limit: i64,
 }
 
@@ -154,24 +144,25 @@ fn parse_search_input(params: &Value) -> Result<SearchInput, JsonrpcError> {
     require_text_len(query, ACTOR_SEARCH_QUERY_LENGTH_MAX, "query")?;
 
     let scope_ids = match params.get("scope_ids") {
-        None => Vec::new(),
+        None => None,
         Some(Value::Array(arr)) if arr.len() > ACTOR_SEARCH_SCOPE_IDS_MAX => {
             return Err(invalid_input_params(
                 "'scope_ids' exceeds the per-call cap",
                 None,
             ));
         }
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| fuz_http::is_valid_uuid(s))
-                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                    .ok_or_else(|| {
-                        invalid_input_params("'scope_ids' contains an invalid uuid", None)
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?,
+        Some(Value::Array(arr)) => Some(
+            arr.iter()
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| fuz_http::is_valid_uuid(s))
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                        .ok_or_else(|| {
+                            invalid_input_params("'scope_ids' contains an invalid uuid", None)
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
         Some(_) => return Err(invalid_input_params("'scope_ids' must be an array", None)),
     };
 
@@ -258,7 +249,10 @@ mod tests {
     fn actor_search_caps_scope_ids() {
         let params = |n: usize| json!({"query": "ab", "scope_ids": vec![SCOPE; n]});
         let at_max = parse_search_input(&params(ACTOR_SEARCH_SCOPE_IDS_MAX)).expect("at the cap");
-        assert_eq!(at_max.scope_ids.len(), ACTOR_SEARCH_SCOPE_IDS_MAX);
+        assert_eq!(
+            at_max.scope_ids.expect("named").len(),
+            ACTOR_SEARCH_SCOPE_IDS_MAX
+        );
         let error = parse_search_input(&params(ACTOR_SEARCH_SCOPE_IDS_MAX + 1))
             .expect_err("one past the cap is refused");
         assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
@@ -297,11 +291,11 @@ mod tests {
         let input = parse_search_input(&json!({"query": "ab", "scope_ids": [SCOPE], "limit": 5}))
             .expect("the declared shape must parse");
         assert_eq!(input.query, "ab");
-        assert_eq!(input.scope_ids.len(), 1);
+        assert_eq!(input.scope_ids.expect("named").len(), 1);
         assert_eq!(input.limit, 5);
 
         let defaults = parse_search_input(&json!({"query": "ab"})).expect("absent optionals");
-        assert!(defaults.scope_ids.is_empty());
+        assert!(defaults.scope_ids.is_none());
         assert_eq!(defaults.limit, ACTOR_SEARCH_LIMIT_DEFAULT);
     }
 
