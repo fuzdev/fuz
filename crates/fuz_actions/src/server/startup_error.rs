@@ -107,7 +107,8 @@ impl StartupError {
     /// one. A consumer with a better one for its deploy (an env example to
     /// point at) prints its own.
     ///
-    /// A database error gets the connectivity hint only when reaching the
+    /// A refused database URL points at `DATABASE_URL` alone, since nothing was
+    /// dialed. Another database error gets the connectivity hint only when reaching the
     /// database is what failed — before a migration or during one: a
     /// migration or a namespace lock whose driver error carries no SQLSTATE
     /// lost its connection rather than ran a bad body or hit a timeout, which
@@ -121,9 +122,9 @@ impl StartupError {
         const CONNECTIVITY: &str =
             "check that Postgres is running and DATABASE_URL points at a database";
         match self {
+            Self::Database(fuz_db::DbError::InvalidUrl(_)) => Some("check DATABASE_URL"),
             Self::Database(
-                fuz_db::DbError::InvalidUrl(_)
-                | fuz_db::DbError::PoolBuild(_)
+                fuz_db::DbError::PoolBuild(_)
                 | fuz_db::DbError::PoolGet(_)
                 | fuz_db::DbError::Postgres(_),
             ) => Some(CONNECTIVITY),
@@ -256,7 +257,7 @@ mod tests {
         assert!(
             database(fuz_db::DbError::InvalidUrl(String::new()))
                 .hint()
-                .is_some_and(|h| h.contains("DATABASE_URL"))
+                .is_some_and(|h| h == "check DATABASE_URL")
         );
         assert!(
             database(fuz_db::DbError::PoolBuild(String::new()))

@@ -743,6 +743,11 @@ mod tests {
             "postgres://h:5432/db?sslmode=disable&application_name=x",
             "postgres://h:5432/db",
         ),
+        // refused by the pool, still rendered
+        (
+            "postgres://h:5432/db?sslmode=require",
+            "postgres://h:5432/db",
+        ),
         // a query `user=` replaces the URL's in both drivers
         ("postgres://u@h/db?user=admin", "postgres://admin@h:5432/db"),
         // control characters, escape sequences, and bidi overrides stay encoded

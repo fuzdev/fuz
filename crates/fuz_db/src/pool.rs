@@ -52,6 +52,7 @@ use std::time::Duration;
 
 use deadpool_postgres::{Config, PoolConfig, Runtime, SslMode, Timeouts};
 use tokio_postgres::NoTls;
+use tokio_postgres::config::{ChannelBinding, SslMode as UrlSslMode, SslNegotiation};
 use tokio_postgres::error::SqlState;
 
 use crate::error::DbError;
@@ -111,13 +112,15 @@ pub const fn checkout_timeouts(timeout: Duration) -> Timeouts {
 /// Parses the URL into a `tokio_postgres::Config`, then translates it
 /// into `deadpool_postgres::Config`. The connection is `NoTls`: the spine
 /// assumes a co-located Postgres (localhost TCP or a Unix socket), so a
-/// remote-DB deployment needs TLS added here first. Every checkout is
-/// bounded by `options.checkout_timeout` (module doc, "Checkout timeout").
+/// remote-DB deployment needs TLS added here first. A URL that requires TLS
+/// (`sslmode=require`, `sslnegotiation=direct`, `channel_binding=require`) is
+/// refused rather than dialed in plaintext. Every checkout is bounded by
+/// `options.checkout_timeout` (module doc, "Checkout timeout").
 ///
 /// # Errors
 ///
 /// - [`DbError::InvalidUrl`] when the URL fails `tokio_postgres::Config`
-///   parsing.
+///   parsing or requires TLS.
 /// - [`DbError::PoolBuild`] when `deadpool_postgres::Config::create_pool`
 ///   fails.
 pub fn create_pool(database_url: &str, options: &PoolOptions) -> Result<Pool, DbError> {
@@ -128,12 +131,38 @@ pub fn create_pool(database_url: &str, options: &PoolOptions) -> Result<Pool, Db
 
 /// [`pool_config`] plus the pool settings [`create_pool`] applies.
 fn pool_config_with_options(database_url: &str, options: &PoolOptions) -> Result<Config, DbError> {
+    refuse_tls_requirement(&parse_url(database_url)?)?;
     let mut cfg = pool_config(database_url)?;
     cfg.pool = Some(PoolConfig {
         timeouts: checkout_timeouts(options.checkout_timeout),
         ..PoolConfig::default()
     });
     Ok(cfg)
+}
+
+fn parse_url(database_url: &str) -> Result<tokio_postgres::Config, DbError> {
+    database_url
+        .parse()
+        .map_err(|e: tokio_postgres::Error| DbError::InvalidUrl(format!("{e}")))
+}
+
+/// Refuse a URL that requires TLS.
+///
+/// The pool dials `NoTls` and the reduction drops these settings, so each would
+/// otherwise connect in plaintext while the URL says it can't.
+fn refuse_tls_requirement(config: &tokio_postgres::Config) -> Result<(), DbError> {
+    let required = if matches!(config.get_ssl_mode(), UrlSslMode::Require) {
+        "sslmode=require"
+    } else if matches!(config.get_ssl_negotiation(), SslNegotiation::Direct) {
+        "sslnegotiation=direct"
+    } else if matches!(config.get_channel_binding(), ChannelBinding::Require) {
+        "channel_binding=require"
+    } else {
+        return Ok(());
+    };
+    Err(DbError::InvalidUrl(format!(
+        "{required} is refused: connections are made without TLS"
+    )))
 }
 
 /// Parse `database_url` and reduce it to the `deadpool_postgres::Config`
@@ -149,11 +178,9 @@ fn pool_config_with_options(database_url: &str, options: &PoolOptions) -> Result
 /// # Errors
 ///
 /// Returns [`DbError::InvalidUrl`] when the URL fails `tokio_postgres::Config`
-/// parsing.
+/// parsing. A URL that requires TLS still reduces: only dialing it is refused.
 pub(crate) fn pool_config(database_url: &str) -> Result<Config, DbError> {
-    let pg_config: tokio_postgres::Config = database_url
-        .parse()
-        .map_err(|e: tokio_postgres::Error| DbError::InvalidUrl(format!("{e}")))?;
+    let pg_config = parse_url(database_url)?;
 
     let mut cfg = Config::new();
     if let Some(host) = pg_config.get_hosts().first() {
@@ -249,6 +276,34 @@ mod tests {
             Duration::from_secs(5)
         );
         assert_eq!(DEFAULT_CHECKOUT_TIMEOUT, Duration::from_secs(5));
+    }
+
+    /// A URL that says the connection is encrypted must not connect in
+    /// plaintext; the modes that tolerate plaintext still do.
+    #[test]
+    fn a_url_requiring_tls_is_refused() {
+        for param in [
+            "sslmode=require",
+            "sslnegotiation=direct",
+            "channel_binding=require",
+        ] {
+            let error = create_pool(
+                &format!("postgres://u:hunter2@localhost/db?{param}"),
+                &PoolOptions::default(),
+            )
+            .expect_err(param);
+            assert!(matches!(error, DbError::InvalidUrl(_)), "{error:?}");
+            let text = error.to_string();
+            assert!(text.contains(param), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+        for url in [
+            "postgres://u@localhost/db",
+            "postgres://u@localhost/db?sslmode=disable",
+            "postgres://u@localhost/db?sslmode=prefer",
+        ] {
+            create_pool(url, &PoolOptions::default()).expect(url);
+        }
     }
 
     #[test]
