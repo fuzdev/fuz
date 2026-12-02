@@ -185,6 +185,7 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
                     max_keys: None,
                 },
                 fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT,
+                fuz_auth::DEFAULT_ACTION_MUTATION_RATE_LIMIT,
             )
         },
     );

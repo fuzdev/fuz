@@ -139,7 +139,7 @@ impl std::fmt::Debug for PerformActionInput<'_> {
 /// connection registry.
 ///
 /// One value per server, built by `AppBackend::action_dispatch`: the same
-/// registry, audit emitter, closer, notification fan-out, and limiter pair
+/// registry, audit emitter, closer, notification fan-out, and action limiters
 /// reach both transports, so a method answers alike whichever one carried
 /// it. [`Self::perform_action_options`] adds the one per-transport piece, the
 /// server-initiated request capability.
@@ -183,8 +183,7 @@ impl ActionDispatch {
             connection_closer: Arc::clone(&self.connection_closer),
             notification_sender: Arc::clone(&self.notification_sender),
             peer,
-            account_rate_limiter: self.rate_limits.account(),
-            ip_rate_limiter: self.rate_limits.ip(),
+            rate_limits: self.rate_limits.clone(),
         }
     }
 }
@@ -213,11 +212,11 @@ pub struct PerformActionOptions {
     /// [`fuz_realtime::noop_action_peer`] (→ `NoTransport`) on HTTP — see
     /// [`ActionDispatch::perform_action_options`].
     pub peer: Arc<dyn ActionPeer>,
-    /// Per-deployment limiters consulted for every spec that declares
-    /// [`crate::ActionSpec::rate_limit`]. `None` on either axis skips it.
+    /// The deployment's action limiters, consulted for every spec that
+    /// declares [`crate::ActionSpec::rate_limit`] — built through one
+    /// [`fuz_auth::RateLimiterMode`], so every axis is enforced or none is.
     /// Threaded from [`ActionDispatch::rate_limits`].
-    pub account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
-    pub ip_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
+    pub rate_limits: ActionRateLimits,
 }
 
 impl std::fmt::Debug for PerformActionOptions {
@@ -237,8 +236,7 @@ impl Clone for PerformActionOptions {
             connection_closer: Arc::clone(&self.connection_closer),
             notification_sender: Arc::clone(&self.notification_sender),
             peer: Arc::clone(&self.peer),
-            account_rate_limiter: self.account_rate_limiter.clone(),
-            ip_rate_limiter: self.ip_rate_limiter.clone(),
+            rate_limits: self.rate_limits.clone(),
         }
     }
 }
@@ -325,8 +323,7 @@ pub(crate) async fn perform_action_with(
         spec.rate_limit,
         input.auth.map(|a| &a.account.id),
         input.client_ip.as_deref(),
-        options.account_rate_limiter.as_deref(),
-        options.ip_rate_limiter.as_deref(),
+        options.rate_limits.limiters(),
     )?;
 
     // 6. Input validation — the params shape, the one field, and the void rule

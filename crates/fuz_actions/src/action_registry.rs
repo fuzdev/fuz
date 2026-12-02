@@ -23,7 +23,8 @@
 //!   declares no role / credential gates; no empty credential allowlist).
 //!   Mirrors `fuz_app`'s `assert_route_auth_invariants`.
 //! - **Rate-limit / account axis** — an account-keyed class
-//!   ([`RateLimitClass::Account`] / [`RateLimitClass::Both`]) requires
+//!   ([`RateLimitClass::Account`] / [`RateLimitClass::Both`] /
+//!   [`RateLimitClass::Mutation`]) requires
 //!   `auth.account` = [`AuthAxis::Required`], since the per-account bucket
 //!   is keyed on the caller's account and only that axis guarantees one;
 //!   otherwise [`RegistryBuildError::AccountRateLimitWithoutRequiredAccount`].
@@ -145,7 +146,8 @@ pub enum RegistryBuildError {
         reason: &'static str,
     },
     /// A spec declared an account-keyed rate-limit class
-    /// ([`RateLimitClass::Account`] / [`RateLimitClass::Both`]) on an account
+    /// ([`RateLimitClass::Account`] / [`RateLimitClass::Both`] /
+    /// [`RateLimitClass::Mutation`]) on an account
     /// axis other than [`AuthAxis::Required`], so a request could reach the
     /// gate with no account to key the per-account bucket on. Fail loud at
     /// registry-compile time, mirroring `fuz_app`'s `compile_action_registry`.
@@ -220,9 +222,7 @@ impl ActionRegistry {
             // bucket on — fail loud at boot, not by sharing one bucket among
             // every accountless caller at runtime.
             if !matches!(spec.auth.account, AuthAxis::Required)
-                && let Some(class) = spec
-                    .rate_limit
-                    .filter(|c| matches!(c, RateLimitClass::Account | RateLimitClass::Both))
+                && let Some(class) = spec.rate_limit.filter(|c| c.keys_account())
             {
                 return Err(RegistryBuildError::AccountRateLimitWithoutRequiredAccount {
                     method,
@@ -386,7 +386,11 @@ mod tests {
         for auth in auth_without_a_required_account() {
             auth.validate()
                 .expect("the fixture is otherwise a valid spec");
-            for class in [RateLimitClass::Account, RateLimitClass::Both] {
+            for class in [
+                RateLimitClass::Account,
+                RateLimitClass::Both,
+                RateLimitClass::Mutation,
+            ] {
                 let spec = ActionSpec::new(
                     "throttled",
                     auth,
@@ -421,7 +425,11 @@ mod tests {
             AuthSpec::account_grain(CredentialGate::Any),
             AuthSpec::authenticated(CredentialGate::Any),
         ] {
-            for class in [RateLimitClass::Account, RateLimitClass::Both] {
+            for class in [
+                RateLimitClass::Account,
+                RateLimitClass::Both,
+                RateLimitClass::Mutation,
+            ] {
                 let gated =
                     ActionSpec::new("gated", auth, InputShape::Object, false, dummy_handler())
                         .with_rate_limit(class);

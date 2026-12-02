@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
-use fuz_actions::{ActionOutput, ActionRegistry, ActionSpec};
+use fuz_actions::{ActionOutput, ActionRateLimits, ActionRegistry, ActionSpec};
 use fuz_auth::ResolvedAuth;
-use fuz_auth::{AuditEmitter, CredentialType, NoopConnectionCloser, NoopNotificationSender};
+use fuz_auth::{
+    AuditEmitter, CredentialType, NoopConnectionCloser, NoopNotificationSender, RateLimiterMode,
+};
 use fuz_db::Pool;
 use fuz_http::JsonrpcError;
 use serde_json::{Value, json};
@@ -23,7 +25,7 @@ use uuid::Uuid;
 
 /// Dispatcher options over `specs` on `pool`: an audit emitter on the pool, a
 /// no-op connection closer and notification sender, the HTTP no-op peer, and
-/// no rate limiters.
+/// the action limiters disabled for testing.
 ///
 /// A suite that observes a side channel, or shares the emitter or closer with
 /// the specs it built, sets that field with the struct-update syntax
@@ -41,8 +43,7 @@ pub fn dispatch_options(pool: &Pool, specs: Vec<ActionSpec>) -> PerformActionOpt
         connection_closer: Arc::new(NoopConnectionCloser),
         notification_sender: Arc::new(NoopNotificationSender),
         peer: fuz_realtime::noop_action_peer(),
-        account_rate_limiter: None,
-        ip_rate_limiter: None,
+        rate_limits: ActionRateLimits::defaults(RateLimiterMode::DisabledForTesting),
     }
 }
 

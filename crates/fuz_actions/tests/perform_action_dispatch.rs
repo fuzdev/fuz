@@ -44,13 +44,14 @@ use axum::http::StatusCode;
 use futures::StreamExt;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_actions::{
-    ActionHandler, ActionOutput, ActionOutputHandler, ActionSpec, write_success_response,
+    ActionHandler, ActionOutput, ActionOutputHandler, ActionRateLimits, ActionSpec,
+    write_success_response,
 };
 use fuz_auth::ConnectionCloseTarget;
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, AuditEmitter, AuditEventType, AuditLogInput, AuthSpec,
-    CredentialGate, CredentialType, NoopConnectionCloser, ROLE_ADMIN, RateLimitClass, RateLimiter,
-    RateLimiterOptions,
+    CredentialGate, CredentialType, NoopConnectionCloser, ROLE_ADMIN, RateLimitClass,
+    RateLimiterMode, RateLimiterOptions,
 };
 use fuz_db::ActionDb;
 use fuz_db::Pool;
@@ -270,6 +271,13 @@ fn build_specs(effect_fired: &Arc<AtomicBool>) -> Vec<ActionSpec> {
             ok_handler(),
         )
         .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::with_side_effects(
+            "throttled_mutation",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            ok_handler(),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "probe_void",
             AuthSpec::public(),
@@ -312,23 +320,26 @@ async fn setup() -> Harness {
 
 /// `setup` with an optional per-account action budget, for the rate-limit
 /// ordering case. `Some(n)` wires a limiter of `n` attempts over a window long
-/// enough that nothing expires mid-test; `None` leaves both axes unlimited.
+/// enough that nothing expires mid-test, the other axes at their defaults;
+/// `None` leaves every axis unlimited.
 async fn setup_with_account_budget(max_attempts: Option<u32>) -> Harness {
     let pool = DB.open().await;
     let effect_fired = Arc::new(AtomicBool::new(false));
-    let account_rate_limiter = max_attempts.map(|max_attempts| {
-        Arc::new(RateLimiter::new(RateLimiterOptions {
-            max_attempts,
-            window_ms: 60_000,
-            max_keys: None,
-        }))
-    });
     // HTTP-shaped dispatch (no socket): the no-op peer returns NoTransport,
     // which no spec under test invokes
-    let options = PerformActionOptions {
-        account_rate_limiter,
-        ..dispatch_options(&pool, build_specs(&effect_fired))
-    };
+    let mut options = dispatch_options(&pool, build_specs(&effect_fired));
+    if let Some(max_attempts) = max_attempts {
+        options.rate_limits = ActionRateLimits::new(
+            RateLimiterMode::Enforced,
+            RateLimiterOptions {
+                max_attempts,
+                window_ms: 60_000,
+                max_keys: None,
+            },
+            fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT,
+            fuz_auth::DEFAULT_ACTION_MUTATION_RATE_LIMIT,
+        );
+    }
     Harness {
         options,
         pool,
@@ -1010,6 +1021,45 @@ async fn a_proto_key_refusal_sits_behind_the_role_gate() {
     )
     .await;
     assert_status(&result, StatusCode::FORBIDDEN);
+}
+
+/// The dispatcher threads the mutation limiter: with a mutation budget of 1, a
+/// second `Mutation`-class call is refused `rate_limited` — before its
+/// malformed params are read — while an `Account`-class call, a budget of its
+/// own, still passes.
+#[tokio::test]
+async fn the_mutation_class_charges_its_own_limiter() {
+    let h = setup().await;
+    let options = PerformActionOptions {
+        rate_limits: ActionRateLimits::new(
+            RateLimiterMode::Enforced,
+            fuz_auth::DEFAULT_ACTION_ACCOUNT_RATE_LIMIT,
+            fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT,
+            RateLimiterOptions {
+                max_attempts: 1,
+                window_ms: 60_000,
+                max_keys: None,
+            },
+        ),
+        ..h.options.clone()
+    };
+    let account = seed_account(&h.pool, "mutation_user", &[]).await;
+    let call = |method: &'static str, params: Value| {
+        run(
+            &options,
+            method,
+            params,
+            Some(&account),
+            Some(CredentialType::Session),
+        )
+    };
+    assert!(call("throttled_mutation", json!({})).await.is_ok());
+    let second = call("throttled_mutation", json!({ "acting": "not-a-uuid" })).await;
+    let Err(error) = &second else {
+        panic!("expected the mutation limit's refusal, got {second:?}");
+    };
+    assert_eq!(error.code, fuz_http::JsonrpcErrorCode::RateLimited);
+    assert!(call("throttled", json!({})).await.is_ok());
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
-//! Per-action rate-limit gate, and the limiter pair it charges
+//! Per-action rate-limit gate, and the limiters it charges
 //! ([`ActionRateLimits`]).
 //!
-//! Consults the IP and account limiters per the [`RateLimitClass`] a spec
+//! Consults the IP, account and mutation limiters per the [`RateLimitClass`] a spec
 //! declares on [`crate::ActionSpec::rate_limit`], surfacing `rate_limited`
 //! on rejection. Mirrors the rate-limit step of TS `perform_action.ts` with
 //! the same atomic-per-request semantics: a request rejected on one
@@ -10,7 +10,7 @@
 //! [`fn@crate::perform_action`] is the one caller on the dispatch path — every
 //! spec, the auth-family specs [`crate::auth_adapter`] builds included, is
 //! gated there, after authorization and ahead of params validation. One
-//! shared limiter pair per deployment caps the whole action surface
+//! shared set of limiters per deployment caps the whole action surface
 //! (matches TS `default_action_account_rate_limit`).
 
 use std::sync::Arc;
@@ -21,47 +21,57 @@ use fuz_auth::{
 use fuz_http::{JsonrpcError, rate_limited};
 use serde_json::json;
 
-/// The per-account and per-IP action limiters, built once.
+/// The per-account, per-IP and per-account mutation action limiters, built
+/// once.
 ///
 /// A server shares them across the dispatcher on both transports
 /// ([`crate::ActionDispatch`]), which charges every
 /// spec declaring `ActionSpec::rate_limit` through [`check_action_rate_limit`]
 /// — consumer specs and the spine's auth spec set alike. One budget per caller
-/// across all of them — the twin of `fuz_app`'s `create_app_server` threading
-/// one `action_account_rate_limiter` / `action_ip_rate_limiter` pair into
-/// every transport.
+/// and class across all of them — the twin of `fuz_app`'s `create_app_server`
+/// threading one `action_account_rate_limiter` / `action_ip_rate_limiter` /
+/// `action_mutation_rate_limiter` set into every transport.
 ///
-/// Built only through a [`RateLimiterMode`], so both axes are present or both
-/// are absent: a registered spec's rate class can never name an axis left
-/// `None` while the rest of the process enforces, and a disabled pair
+/// Built only through a [`RateLimiterMode`], so every axis is present or every
+/// one is absent: a registered spec's rate class can never name an axis left
+/// `None` while the rest of the process enforces, and a disabled set
 /// announces itself through the mode's banner.
 #[derive(Clone, Debug)]
 pub struct ActionRateLimits {
     account: Option<Arc<RateLimiter>>,
     ip: Option<Arc<RateLimiter>>,
+    mutation: Option<Arc<RateLimiter>>,
 }
 
 impl ActionRateLimits {
-    /// Both limiters at the spine defaults
+    /// Every limiter at the spine defaults
     /// ([`fuz_auth::DEFAULT_ACTION_ACCOUNT_RATE_LIMIT`],
-    /// [`fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT`]), the bounds `fuz_app`'s
-    /// defaults carry.
+    /// [`fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT`],
+    /// [`fuz_auth::DEFAULT_ACTION_MUTATION_RATE_LIMIT`]), the bounds
+    /// `fuz_app`'s defaults carry.
     #[must_use]
     pub fn defaults(mode: RateLimiterMode) -> Self {
         Self::new(
             mode,
             fuz_auth::DEFAULT_ACTION_ACCOUNT_RATE_LIMIT,
             fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT,
+            fuz_auth::DEFAULT_ACTION_MUTATION_RATE_LIMIT,
         )
     }
 
-    /// Both limiters at the given bounds — for a server that tunes them, or a
+    /// Every limiter at the given bounds — for a server that tunes them, or a
     /// test binary that caps them so a suite reaches the throttle quickly.
     #[must_use]
-    pub fn new(mode: RateLimiterMode, account: RateLimiterOptions, ip: RateLimiterOptions) -> Self {
+    pub fn new(
+        mode: RateLimiterMode,
+        account: RateLimiterOptions,
+        ip: RateLimiterOptions,
+        mutation: RateLimiterOptions,
+    ) -> Self {
         Self {
             account: mode.limiter(account),
             ip: mode.limiter(ip),
+            mutation: mode.limiter(mutation),
         }
     }
 
@@ -76,11 +86,45 @@ impl ActionRateLimits {
     pub fn ip(&self) -> Option<Arc<RateLimiter>> {
         self.ip.clone()
     }
+
+    /// The per-account mutation limiter, `None` when disabled for testing.
+    #[must_use]
+    pub fn mutation(&self) -> Option<Arc<RateLimiter>> {
+        self.mutation.clone()
+    }
+
+    /// Every limiter, borrowed for one [`check_action_rate_limit`] call.
+    #[must_use]
+    pub fn limiters(&self) -> ActionLimiters<'_> {
+        ActionLimiters {
+            account: self.account.as_deref(),
+            ip: self.ip.as_deref(),
+            mutation: self.mutation.as_deref(),
+        }
+    }
+}
+
+/// The limiters [`check_action_rate_limit`] consults, borrowed for one call.
+///
+/// The dispatcher takes them from [`ActionRateLimits::limiters`]; a direct
+/// caller (a handler gating a second axis of its own) names only the ones it
+/// charges, the rest `Default`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ActionLimiters<'a> {
+    /// Charged, keyed by account id, for [`RateLimitClass::Account`] and
+    /// [`RateLimitClass::Both`]; `None` skips that axis.
+    pub account: Option<&'a RateLimiter>,
+    /// Charged, keyed by the client IP's bucket, for [`RateLimitClass::Ip`] and
+    /// [`RateLimitClass::Both`]; `None` skips that axis.
+    pub ip: Option<&'a RateLimiter>,
+    /// Charged, keyed by account id, for [`RateLimitClass::Mutation`]; `None`
+    /// skips it.
+    pub mutation: Option<&'a RateLimiter>,
 }
 
 /// Per-action rate-limit gate.
 ///
-/// Consults the IP / account limiters per
+/// Consults the IP / account / mutation limiters per
 /// the declared [`RateLimitClass`] and surfaces [`rate_limited`] on
 /// rejection. Throttle-requests semantics (record on every successful
 /// pass) — mirrors the rate-limit step of TS `perform_action.ts`.
@@ -97,6 +141,10 @@ impl ActionRateLimits {
 /// [`fuz_http::UNRESOLVED_CLIENT_IP`], the same literal the twin's
 /// `get_client_ip` substitutes, so a caller whose address the middleware could
 /// not produce is throttled rather than exempt.
+///
+/// [`RateLimitClass::Mutation`] keys the account id like
+/// [`RateLimitClass::Account`], on the mutation limiter instead, and refuses
+/// with the same `rate_limited` error.
 ///
 /// A missing `account_id` does not skip the account axis either — it buckets
 /// under the empty key, one bucket shared by every accountless caller. No
@@ -118,8 +166,7 @@ pub fn check_action_rate_limit(
     class: Option<RateLimitClass>,
     account_id: Option<&uuid::Uuid>,
     ip_key: Option<&str>,
-    account_limiter: Option<&RateLimiter>,
-    ip_limiter: Option<&RateLimiter>,
+    limiters: ActionLimiters<'_>,
 ) -> Result<(), JsonrpcError> {
     let Some(class) = class else { return Ok(()) };
 
@@ -137,16 +184,21 @@ pub fn check_action_rate_limit(
     // limiter wasn't configured.
     // The IP key is built only once an IP-keyed class meets a limiter.
     let ip_axis: Option<(&RateLimiter, String)> = match class {
-        RateLimitClass::Ip | RateLimitClass::Both => ip_limiter.map(|l| {
+        RateLimitClass::Ip | RateLimitClass::Both => limiters.ip.map(|l| {
             (
                 l,
                 fuz_http::rate_limit_ip_key(ip_key.unwrap_or(fuz_http::UNRESOLVED_CLIENT_IP)),
             )
         }),
-        RateLimitClass::Account => None,
+        RateLimitClass::Account | RateLimitClass::Mutation => None,
     };
+    // The account-keyed axis: the account limiter, or for a mutation the
+    // mutation limiter — one budget per class, the same key.
     let account_axis: Option<(&RateLimiter, &str)> = match class {
-        RateLimitClass::Account | RateLimitClass::Both => account_limiter.map(|l| (l, account_key)),
+        RateLimitClass::Account | RateLimitClass::Both => {
+            limiters.account.map(|l| (l, account_key))
+        }
+        RateLimitClass::Mutation => limiters.mutation.map(|l| (l, account_key)),
         RateLimitClass::Ip => None,
     };
 
@@ -212,8 +264,11 @@ mod tests {
                 None,
                 Some(&alice()),
                 Some("1.1.1.1"),
-                Some(&acct),
-                Some(&ip)
+                ActionLimiters {
+                    account: Some(&acct),
+                    ip: Some(&ip),
+                    ..Default::default()
+                }
             )
             .is_ok()
         );
@@ -227,8 +282,10 @@ mod tests {
                 Some(RateLimitClass::Account),
                 Some(&alice()),
                 None,
-                Some(&acct),
-                None,
+                ActionLimiters {
+                    account: Some(&acct),
+                    ..Default::default()
+                },
             )
             .expect("first 3 calls allowed");
         }
@@ -236,8 +293,10 @@ mod tests {
             Some(RateLimitClass::Account),
             Some(&alice()),
             None,
-            Some(&acct),
-            None,
+            ActionLimiters {
+                account: Some(&acct),
+                ..Default::default()
+            },
         )
         .expect_err("4th call rejected");
         assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
@@ -255,8 +314,10 @@ mod tests {
                 Some(RateLimitClass::Account),
                 Some(&alice()),
                 None,
-                Some(&acct),
-                None,
+                ActionLimiters {
+                    account: Some(&acct),
+                    ..Default::default()
+                },
             )
             .expect("alice allowed");
         }
@@ -264,16 +325,20 @@ mod tests {
             Some(RateLimitClass::Account),
             Some(&alice()),
             None,
-            Some(&acct),
-            None,
+            ActionLimiters {
+                account: Some(&acct),
+                ..Default::default()
+            },
         )
         .expect_err("alice now blocked");
         check_action_rate_limit(
             Some(RateLimitClass::Account),
             Some(&bob()),
             None,
-            Some(&acct),
-            None,
+            ActionLimiters {
+                account: Some(&acct),
+                ..Default::default()
+            },
         )
         .expect("bob still allowed (independent key)");
     }
@@ -285,19 +350,36 @@ mod tests {
     fn account_class_buckets_a_missing_account_together() {
         let acct = limiter(2);
         for _ in 0..2 {
-            check_action_rate_limit(Some(RateLimitClass::Account), None, None, Some(&acct), None)
-                .expect("first 2 calls allowed");
+            check_action_rate_limit(
+                Some(RateLimitClass::Account),
+                None,
+                None,
+                ActionLimiters {
+                    account: Some(&acct),
+                    ..Default::default()
+                },
+            )
+            .expect("first 2 calls allowed");
         }
-        let err =
-            check_action_rate_limit(Some(RateLimitClass::Both), None, None, Some(&acct), None)
-                .expect_err("a third accountless call shares the exhausted bucket");
+        let err = check_action_rate_limit(
+            Some(RateLimitClass::Both),
+            None,
+            None,
+            ActionLimiters {
+                account: Some(&acct),
+                ..Default::default()
+            },
+        )
+        .expect_err("a third accountless call shares the exhausted bucket");
         assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
         check_action_rate_limit(
             Some(RateLimitClass::Account),
             Some(&alice()),
             None,
-            Some(&acct),
-            None,
+            ActionLimiters {
+                account: Some(&acct),
+                ..Default::default()
+            },
         )
         .expect("an account keeps its own bucket");
     }
@@ -310,8 +392,10 @@ mod tests {
                 Some(RateLimitClass::Ip),
                 Some(&alice()),
                 Some("1.1.1.1"),
-                None,
-                Some(&ip),
+                ActionLimiters {
+                    ip: Some(&ip),
+                    ..Default::default()
+                },
             )
             .expect("first 2 calls allowed");
         }
@@ -319,8 +403,10 @@ mod tests {
             Some(RateLimitClass::Ip),
             Some(&alice()),
             Some("1.1.1.1"),
-            None,
-            Some(&ip),
+            ActionLimiters {
+                ip: Some(&ip),
+                ..Default::default()
+            },
         )
         .expect_err("3rd call rejected on IP axis");
         assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
@@ -336,8 +422,10 @@ mod tests {
                 Some(RateLimitClass::Ip),
                 Some(&alice()),
                 Some(addr),
-                None,
-                Some(&ip),
+                ActionLimiters {
+                    ip: Some(&ip),
+                    ..Default::default()
+                },
             )
         };
         gate("2001:db8:1:2::1").expect("first call allowed");
@@ -359,8 +447,10 @@ mod tests {
                 Some(RateLimitClass::Ip),
                 Some(&alice()),
                 None, // no client_ip resolved
-                None,
-                Some(&ip),
+                ActionLimiters {
+                    ip: Some(&ip),
+                    ..Default::default()
+                },
             )
             .expect("first 2 calls allowed");
         }
@@ -368,8 +458,10 @@ mod tests {
             Some(RateLimitClass::Ip),
             Some(&alice()),
             None,
-            None,
-            Some(&ip),
+            ActionLimiters {
+                ip: Some(&ip),
+                ..Default::default()
+            },
         )
         .expect_err("3rd call rejected on the IP axis");
         assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
@@ -385,16 +477,20 @@ mod tests {
             Some(RateLimitClass::Ip),
             Some(&alice()),
             Some(fuz_http::UNRESOLVED_CLIENT_IP),
-            None,
-            Some(&ip),
+            ActionLimiters {
+                ip: Some(&ip),
+                ..Default::default()
+            },
         )
         .expect("first call allowed");
         let err = check_action_rate_limit(
             Some(RateLimitClass::Ip),
             Some(&alice()),
             None,
-            None,
-            Some(&ip),
+            ActionLimiters {
+                ip: Some(&ip),
+                ..Default::default()
+            },
         )
         .expect_err("the unresolved caller shares the sentinel's budget");
         assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
@@ -405,8 +501,13 @@ mod tests {
     #[test]
     fn ip_class_skips_when_no_ip_limiter() {
         for _ in 0..5 {
-            check_action_rate_limit(Some(RateLimitClass::Ip), Some(&alice()), None, None, None)
-                .expect("no limiter wired — no gate");
+            check_action_rate_limit(
+                Some(RateLimitClass::Ip),
+                Some(&alice()),
+                None,
+                ActionLimiters::default(),
+            )
+            .expect("no limiter wired — no gate");
         }
     }
 
@@ -419,8 +520,11 @@ mod tests {
                 Some(RateLimitClass::Both),
                 Some(&alice()),
                 Some("1.1.1.1"),
-                Some(&acct),
-                Some(&ip),
+                ActionLimiters {
+                    account: Some(&acct),
+                    ip: Some(&ip),
+                    ..Default::default()
+                },
             )
             .expect("first 2 allowed (under both caps)");
         }
@@ -429,8 +533,11 @@ mod tests {
             Some(RateLimitClass::Both),
             Some(&alice()),
             Some("1.1.1.1"),
-            Some(&acct),
-            Some(&ip),
+            ActionLimiters {
+                account: Some(&acct),
+                ip: Some(&ip),
+                ..Default::default()
+            },
         )
         .expect_err("3rd call rejected by IP axis");
         assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
@@ -444,19 +551,98 @@ mod tests {
                 Some(RateLimitClass::Account),
                 Some(&alice()),
                 None,
-                None,
-                None,
+                ActionLimiters::default(),
             )
             .expect("no limiter → no gate");
         }
     }
 
+    fn mutation(limiter: &RateLimiter, account: &uuid::Uuid) -> Result<(), JsonrpcError> {
+        check_action_rate_limit(
+            Some(RateLimitClass::Mutation),
+            Some(account),
+            Some("1.1.1.1"),
+            ActionLimiters {
+                mutation: Some(limiter),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// The mutation class charges its own limiter per account and sheds past
+    /// the limit with the account class's refusal.
     #[test]
-    fn both_axes_follow_the_mode() {
+    fn mutation_class_charges_per_account_and_sheds_past_the_limit() {
+        let mutation_limiter = limiter(3);
+        for _ in 0..3 {
+            mutation(&mutation_limiter, &alice()).expect("under the limit");
+        }
+        let err = mutation(&mutation_limiter, &alice()).expect_err("past the limit");
+        let account_limiter = limiter(0);
+        let account_err = check_action_rate_limit(
+            Some(RateLimitClass::Account),
+            Some(&alice()),
+            None,
+            ActionLimiters {
+                account: Some(&account_limiter),
+                ..Default::default()
+            },
+        )
+        .expect_err("a zero budget refuses");
+        assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
+        assert_eq!(err.code, account_err.code);
+        assert_eq!(err.message, account_err.message);
+        assert!(err.data.expect("retry_after")["retry_after"].as_u64() > Some(0));
+        mutation(&mutation_limiter, &bob()).expect("bob keeps his own bucket");
+    }
+
+    /// The mutation class spends neither the account nor the IP budget, and
+    /// the account class spends none of the mutation budget.
+    #[test]
+    fn mutation_class_is_a_budget_of_its_own() {
+        let account = limiter(1);
+        let ip = limiter(1);
+        let mutation_limiter = limiter(2);
+        let limiters = ActionLimiters {
+            account: Some(&account),
+            ip: Some(&ip),
+            mutation: Some(&mutation_limiter),
+        };
+        let gate = |class| check_action_rate_limit(Some(class), Some(&alice()), None, limiters);
+        gate(RateLimitClass::Mutation).expect("first mutation");
+        gate(RateLimitClass::Mutation).expect("second mutation");
+        gate(RateLimitClass::Account).expect("the account budget is untouched");
+        gate(RateLimitClass::Ip).expect("the IP budget is untouched");
+        gate(RateLimitClass::Mutation).expect_err("the mutation budget is spent");
+        assert!(!account.check(&alice().to_string()).is_allowed());
+    }
+
+    /// A drag-sized burst — a map-pin drag at ~3 writes a second for a
+    /// minute — passes well under the default mutation budget.
+    #[test]
+    fn a_drag_sized_burst_passes_the_default_mutation_budget() {
+        let limits = ActionRateLimits::defaults(RateLimiterMode::Enforced);
+        let mutation_limiter = limits.mutation().expect("enforced");
+        for i in 0..180 {
+            mutation(&mutation_limiter, &alice())
+                .unwrap_or_else(|e| panic!("write {i} refused: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn every_axis_follows_the_mode() {
         let enforced = ActionRateLimits::defaults(RateLimiterMode::Enforced);
-        assert!(enforced.account().is_some() && enforced.ip().is_some());
+        assert!(
+            enforced.account().is_some()
+                && enforced.ip().is_some()
+                && enforced.mutation().is_some()
+        );
         let disabled = ActionRateLimits::defaults(RateLimiterMode::DisabledForTesting);
-        assert!(disabled.account().is_none() && disabled.ip().is_none());
+        assert!(
+            disabled.account().is_none()
+                && disabled.ip().is_none()
+                && disabled.mutation().is_none()
+        );
     }
 
     #[test]

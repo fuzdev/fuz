@@ -1741,7 +1741,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 });
                 handler
             },
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cell_delete",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -1756,7 +1757,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 });
                 handler
             },
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "cell_list",
             AuthSpec::optional_identity(CredentialGate::Any),
@@ -1918,21 +1920,21 @@ mod tests {
     const EXPECTED_RATE_LIMITS: &[(&str, Option<RateLimitClass>)] = &[
         ("cell_create", Some(RateLimitClass::Account)),
         ("cell_get", Some(RateLimitClass::Ip)),
-        ("cell_update", None),
-        ("cell_delete", None),
+        ("cell_update", Some(RateLimitClass::Mutation)),
+        ("cell_delete", Some(RateLimitClass::Mutation)),
         ("cell_list", Some(RateLimitClass::Ip)),
         ("cell_clone", Some(RateLimitClass::Account)),
         ("cell_moderate", Some(RateLimitClass::Account)),
         ("cell_policy_set", Some(RateLimitClass::Account)),
-        ("cell_grant_create", None),
-        ("cell_grant_revoke", None),
+        ("cell_grant_create", Some(RateLimitClass::Mutation)),
+        ("cell_grant_revoke", Some(RateLimitClass::Mutation)),
         ("cell_grant_list", None),
-        ("cell_field_set", None),
-        ("cell_field_delete", None),
+        ("cell_field_set", Some(RateLimitClass::Mutation)),
+        ("cell_field_delete", Some(RateLimitClass::Mutation)),
         ("cell_field_list", Some(RateLimitClass::Ip)),
-        ("cell_item_insert", None),
-        ("cell_item_move", None),
-        ("cell_item_delete", None),
+        ("cell_item_insert", Some(RateLimitClass::Mutation)),
+        ("cell_item_move", Some(RateLimitClass::Mutation)),
+        ("cell_item_delete", Some(RateLimitClass::Mutation)),
         ("cell_item_list", Some(RateLimitClass::Ip)),
         ("cell_audit_list", None),
     ];

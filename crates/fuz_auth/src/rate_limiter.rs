@@ -102,6 +102,20 @@ pub const DEFAULT_ACTION_ACCOUNT_RATE_LIMIT: RateLimiterOptions = RateLimiterOpt
     max_keys: Some(DEFAULT_RATE_LIMITER_MAX_KEYS),
 };
 
+/// Default per-account mutation rate limit (2400 attempts / 15 min).
+///
+/// Matches `fuz_app`'s `default_action_mutation_rate_limit`. The budget the
+/// `Mutation`-classed specs charge — content writes (cell updates, deletes,
+/// grants, fields, items) — keyed by account id on a limiter of its own, so a
+/// burst of writes doesn't spend the account class's budget or the reverse.
+/// Sized for a person dragging: a map-pin drag sends about 3 writes a second,
+/// ~2.7/s sustained here across the window.
+pub const DEFAULT_ACTION_MUTATION_RATE_LIMIT: RateLimiterOptions = RateLimiterOptions {
+    max_attempts: 2400,
+    window_ms: 15 * 60_000,
+    max_keys: Some(DEFAULT_RATE_LIMITER_MAX_KEYS),
+};
+
 /// Default per-IP action-dispatcher rate limit (600 attempts / 15 min).
 ///
 /// Matches `fuz_app`'s `default_action_ip_rate_limit`. The `Ip`-classed spine

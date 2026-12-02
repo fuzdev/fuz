@@ -214,7 +214,8 @@ pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
                 });
                 handler
             },
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cell_field_delete",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -229,7 +230,8 @@ pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
                 });
                 handler
             },
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "cell_field_list",
             AuthSpec::optional_identity(CredentialGate::Any),

@@ -257,11 +257,11 @@ impl ActionSpec {
 
     /// Set the per-method rate-limit class (builder form).
     ///
-    /// For consumer-owned specs that want IP / account rate limiting through
+    /// For consumer-owned specs that want IP / account / mutation rate limiting through
     /// the dispatcher. The consumer must also wire the matching limiters into
     /// [`crate::ActionDispatch`] both transports run through; an unset limiter on
-    /// the relevant axis skips it. An account-keyed class
-    /// ([`RateLimitClass::Account`] / [`RateLimitClass::Both`]) needs
+    /// the relevant axis skips it. An account-keyed class (every one but
+    /// [`RateLimitClass::Ip`]) needs
     /// `auth.account` = `Required`; [`crate::ActionRegistry::compile`] refuses
     /// it on any other account axis.
     #[must_use]

@@ -98,14 +98,14 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         auth: AuthSpec::account_grain(CredentialGate::SESSION_ONLY),
         input: InputShape::Object,
         side_effects: true,
-        rate_limit: None,
+        rate_limit: Some(RateLimitClass::Account),
     },
     AuthActionEntry {
         method: "account_session_revoke_all",
         auth: AuthSpec::account_grain(CredentialGate::SESSION_ONLY),
         input: InputShape::Void,
         side_effects: true,
-        rate_limit: None,
+        rate_limit: Some(RateLimitClass::Account),
     },
     AuthActionEntry {
         method: "account_token_create",
@@ -119,7 +119,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         auth: AuthSpec::account_grain(CredentialGate::SESSION_ONLY),
         input: InputShape::Object,
         side_effects: true,
-        rate_limit: None,
+        rate_limit: Some(RateLimitClass::Account),
     },
 ];
 

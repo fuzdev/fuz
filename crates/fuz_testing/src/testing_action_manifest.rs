@@ -16,7 +16,7 @@ const TESTING_ACTION_MANIFEST_METHOD: &str = "_testing_action_manifest";
 
 /// Map an [`AuthAxis`] to its TS `AuthAxisState` wire string
 /// (`'none' | 'optional' | 'required'`).
-const fn auth_axis_name(axis: AuthAxis) -> &'static str {
+pub const fn auth_axis_name(axis: AuthAxis) -> &'static str {
     match axis {
         AuthAxis::None => "none",
         AuthAxis::Optional => "optional",

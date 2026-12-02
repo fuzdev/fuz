@@ -274,10 +274,10 @@ pub use primitive_schemas::{
 };
 pub use rate_limiter::{
     DEFAULT_ACTION_ACCOUNT_RATE_LIMIT, DEFAULT_ACTION_IP_RATE_LIMIT,
-    DEFAULT_LOGIN_ACCOUNT_RATE_LIMIT, DEFAULT_LOGIN_IP_RATE_LIMIT, DEFAULT_RATE_LIMITER_MAX_KEYS,
-    IN_FLIGHT_RETRY_AFTER_SECONDS, RESERVATION_WAIT_MAX, RateLimitReservation, RateLimitResult,
-    RateLimited, RateLimiter, RateLimiterMode, RateLimiterOptions, reserve_optional,
-    try_reserve_optional,
+    DEFAULT_ACTION_MUTATION_RATE_LIMIT, DEFAULT_LOGIN_ACCOUNT_RATE_LIMIT,
+    DEFAULT_LOGIN_IP_RATE_LIMIT, DEFAULT_RATE_LIMITER_MAX_KEYS, IN_FLIGHT_RETRY_AFTER_SECONDS,
+    RESERVATION_WAIT_MAX, RateLimitReservation, RateLimitResult, RateLimited, RateLimiter,
+    RateLimiterMode, RateLimiterOptions, reserve_optional, try_reserve_optional,
 };
 pub use request_context::{
     NoDbAuthorization, RequestActorContext, RequestContext, ResolvedAuthContext, ResolvedAuthOwned,

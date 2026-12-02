@@ -43,6 +43,7 @@
 //!   ([`test_app_backend`], [`inert_app_backend`]).
 //! - **The request-reads census** —
 //!   [`assert_clippy_configs_disallow_lenient_readers`] and its siblings.
+//! - **The rate census** — [`assert_rate_limit_census`].
 //!
 //! ## Lock waits
 //!
@@ -147,6 +148,22 @@
 //!    nor config-checked;
 //!  - a workspace that doesn't run it — each workspace opts in with its
 //!    own census test, as the spine does.
+//!
+//! ## The rate census
+//!
+//! [`assert_rate_limit_census`] (over [`check_rate_limit_census`]) holds a
+//! spec set to the rule that every spec [`rate_limit_census_requires_class`]
+//! names — side-effecting or callable without an account (any account axis
+//! but `Required`), and not a [`RATE_LIMIT_CENSUS_SKIPPED_PREFIX`] backdoor —
+//! declares a rate class, or appears with a non-empty reason in
+//! [`SPINE_RATE_LIMIT_EXEMPTIONS`] or the caller's own `(method, reason)`
+//! table. A stale exemption fails too (a consumer entry whose method is
+//! unmounted or needs none, an inherited one whose mounted method needs none),
+//! as does a consumer entry repeating an inherited one, and a failure lists
+//! every offense. The spine
+//! runs it over its own spec set; `fuz_app`'s cross suites run the same rule
+//! over a consumer's live action manifest, and this is the helper for a
+//! consumer with no TS cross suite.
 
 use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 
@@ -168,6 +185,7 @@ mod fresh_db;
 mod lock_wait;
 mod migration_tables;
 mod password_argon2;
+mod rate_limit_census;
 mod request_reads_census;
 mod schema_fixture;
 mod seed;
@@ -208,6 +226,10 @@ pub use lock_wait::{
 };
 pub use migration_tables::migration_created_tables;
 pub use password_argon2::{TESTING_DUMMY_HASH, TestingArgon2idHasher};
+pub use rate_limit_census::{
+    RATE_LIMIT_CENSUS_SKIPPED_PREFIX, SPINE_RATE_LIMIT_EXEMPTIONS, assert_rate_limit_census,
+    check_rate_limit_census, rate_limit_census_requires_class,
+};
 pub use request_reads_census::{
     Suppression, assert_clippy_configs_disallow_lenient_readers,
     assert_no_lints_table_allows_disallows, assert_suppressions_listed,

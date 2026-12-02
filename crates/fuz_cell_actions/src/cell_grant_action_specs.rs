@@ -43,7 +43,9 @@ use futures::future::BoxFuture;
 use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
-use fuz_auth::{AuditEventType, AuthSpec, CredentialGate, RequestActorContext, RoleRegistry};
+use fuz_auth::{
+    AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext, RoleRegistry,
+};
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
@@ -470,7 +472,8 @@ pub fn build_cell_grant_spec_set(
                 });
                 handler
             },
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cell_grant_revoke",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -489,7 +492,8 @@ pub fn build_cell_grant_spec_set(
                 });
                 handler
             },
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "cell_grant_list",
             AuthSpec::authenticated(CredentialGate::Any),

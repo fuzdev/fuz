@@ -375,8 +375,8 @@ struct StubConfig {
     enable_login_rate_limit: bool,
     /// `FUZ_ACTION_RATE_LIMIT_ENABLED` — see [`build_action_rate_limits`].
     enable_action_rate_limit: bool,
-    /// `FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS` — replaces both action limiters'
-    /// caps. Refused unless `enable_action_rate_limit` is set.
+    /// `FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS` — replaces every action limiter's
+    /// cap. Refused unless `enable_action_rate_limit` is set.
     action_rate_limit_max_attempts: Option<u32>,
     /// `FUZ_AUDIT_SSE_KEEP_ALIVE_MS` — replaces the audit stream's keep-alive
     /// interval ([`fuz_actions::server::AuditSseSpec::keep_alive`]); unset
@@ -512,8 +512,9 @@ const fn limiter_mode(enabled: bool) -> fuz_auth::RateLimiterMode {
 /// The stub's action rate limiters, built through `mode`, the posture
 /// `FUZ_ACTION_RATE_LIMIT_ENABLED` selects.
 ///
-/// One per-IP and one per-account limiter at the spine's action windows, with
-/// `max_attempts` replacing both caps when given — one pair, handed to both
+/// One per-IP, one per-account and one per-account mutation limiter at the
+/// spine's action windows, with `max_attempts` replacing every cap when given
+/// — one set, handed to both
 /// dispatcher states, which charge every classed spec (the auth families,
 /// `peer/ping`, the cell verbs), so one budget spans both transports.
 ///
@@ -535,6 +536,7 @@ fn build_action_rate_limits(
         mode,
         with_cap(fuz_auth::DEFAULT_ACTION_ACCOUNT_RATE_LIMIT),
         with_cap(fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT),
+        with_cap(fuz_auth::DEFAULT_ACTION_MUTATION_RATE_LIMIT),
     )
 }
 
@@ -1112,16 +1114,19 @@ mod tests {
         let limits = build_action_rate_limits(fuz_auth::RateLimiterMode::DisabledForTesting, None);
         assert!(limits.account().is_none());
         assert!(limits.ip().is_none());
+        assert!(limits.mutation().is_none());
     }
 
     #[test]
-    fn action_rate_limits_on_build_both_with_the_cap() {
+    fn action_rate_limits_on_build_every_axis_with_the_cap() {
         let limits = build_action_rate_limits(fuz_auth::RateLimiterMode::Enforced, Some(2));
         let account = limits.account().expect("account limiter built");
         let ip = limits.ip().expect("ip limiter built");
+        let mutation = limits.mutation().expect("mutation limiter built");
         assert!(!Arc::ptr_eq(&account, &ip));
-        // The cap replaces both limiters' `max_attempts`.
-        for limiter in [&account, &ip] {
+        assert!(!Arc::ptr_eq(&account, &mutation));
+        // The cap replaces every limiter's `max_attempts`.
+        for limiter in [&account, &ip, &mutation] {
             limiter.record("k");
             limiter.record("k");
             assert!(!limiter.check("k").is_allowed());

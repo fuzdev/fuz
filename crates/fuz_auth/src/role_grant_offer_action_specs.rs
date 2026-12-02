@@ -284,8 +284,9 @@ impl OfferCreateAuthorize for AdminOfferAuthorize {
 /// `role_grant_revoke`, and `role_grant_assign` carry `rate_limit: 'account'`
 /// — offer-spam plus the account-existence-oracle surface on create, replay
 /// churn on accept (each call locks the offer row and reads the grant), and
-/// admin-side burn on the two grant mutations. The rest are ungated:
-/// `_decline` / `_retract` / `_list` / `_history` confer nothing.
+/// admin-side burn on the two grant mutations. `_decline` / `_retract` confer
+/// nothing but write, so they carry it too, bounding the audit rows a caller
+/// can produce. The reads `_list` / `_history` are ungated.
 pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
     // `CredentialGate::SESSION_ONLY` — offering spends the caller's authority
     // to confer a role. Over a leaked API token that is a privilege pivot onto
@@ -325,14 +326,14 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         auth: AuthSpec::authenticated(CredentialGate::Any),
         input: InputShape::Object,
         side_effects: true,
-        rate_limit: None,
+        rate_limit: Some(RateLimitClass::Account),
     },
     AuthActionEntry {
         method: "role_grant_offer_retract",
         auth: AuthSpec::authenticated(CredentialGate::Any),
         input: InputShape::Object,
         side_effects: true,
-        rate_limit: None,
+        rate_limit: Some(RateLimitClass::Account),
     },
     AuthActionEntry {
         method: "role_grant_offer_list",

@@ -99,8 +99,8 @@ mod tests {
         assert_eq!(create.rate_limit, Some(RateLimitClass::Account));
         let accept = auth_action_entry("role_grant_offer_accept").expect("entry present");
         assert_eq!(accept.rate_limit, Some(RateLimitClass::Account));
-        let decline = auth_action_entry("role_grant_offer_decline").expect("entry present");
-        assert_eq!(decline.rate_limit, None);
+        let list = auth_action_entry("role_grant_offer_list").expect("entry present");
+        assert_eq!(list.rate_limit, None);
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //!   `bootstrap_route_state`, `signup_route_state`, `action_dispatch`,
 //!   `ws_route_state`), the mounted pieces every server shares (the account
 //!   REST surface as [`AuthRestRoutes`], `audit_stream_router`),
-//!   [`crate::ActionRateLimits`] (the action limiter pair, one budget across
+//!   [`crate::ActionRateLimits`] (the action limiters, one budget per class across
 //!   RPC, WS, and the auth set), and [`compile_action_registry`].
 //! - [`serve_until_shutdown`] (bind → upkeep → serve → one bounded shutdown:
 //!   close and drain the connections, join the upkeep, drain the detached

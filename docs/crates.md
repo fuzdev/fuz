@@ -801,7 +801,8 @@ keep:
 
 - A server keeps only its own domain state, action specs, and final `Router`;
   everything else is the toolkit's.
-- `ActionRateLimits` is one budget across RPC, WS, and the auth set.
+- `ActionRateLimits` is one budget per rate class across RPC, WS, and the
+  auth set.
 - `StartupError` carries the exit codes (configuration, a refused database URL, and a
   wrong transaction isolation → 2, else 1).
 - A server refuses to boot unless Postgres's `default_transaction_isolation` is
@@ -989,6 +990,13 @@ modules are private and its API is the crate root, one path per item
   listed, no `[lints]` table allows them — run by the spine and the consumer
   workspaces that adopt it, each over its own root, beside the positive
   controls that must compile under its own clippy config.
+- The rate census (`assert_rate_limit_census`, `check_rate_limit_census`):
+  every spec with side effects or callable without an account (any account
+  axis but `Required`) carries a rate class or a `(method, reason)`
+  exemption — the spine's `SPINE_RATE_LIMIT_EXEMPTIONS`, inherited, or the
+  consumer's own — and no exemption is stale; `_testing_*` specs are skipped. The spine runs it over
+  its own specs (`fuz_cell_actions/tests/rate_limit_census.rs`); it is the
+  census for a consumer with no TS cross suite.
 - A dev-dependency of the spine crates other than `fuz_db` and `fuz_http` and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).
