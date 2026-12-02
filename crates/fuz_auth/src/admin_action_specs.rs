@@ -39,6 +39,7 @@ use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
 use crate::credential_type::CredentialType;
+use crate::id_access::{IdAccess, IdAccessAdminGate};
 use crate::invite_queries::{
     Invite, InviteCreateError, InviteWithUsernames, query_create_invite,
     query_invite_delete_unclaimed, query_invite_delete_unclaimed_by_creators,
@@ -174,6 +175,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "admin_session_list",
@@ -181,6 +183,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "admin_session_revoke_all",
@@ -188,6 +191,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     AuthActionEntry {
         method: "admin_token_revoke_all",
@@ -195,6 +199,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     AuthActionEntry {
         method: "audit_log_list",
@@ -202,6 +207,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     AuthActionEntry {
         method: "audit_log_role_grant_history",
@@ -209,6 +215,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "invite_create",
@@ -216,6 +223,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "invite_list",
@@ -223,6 +231,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "invite_delete",
@@ -230,6 +239,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("invite_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     // Account soft-delete (self-or-admin) + hard-purge (keeper). delete =
     // soft, purge = hard. No `admin_` prefix: privilege lives in the auth
@@ -246,6 +256,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::SelfOrAdmin)],
     },
     AuthActionEntry {
         method: "account_purge",
@@ -253,6 +264,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     // Reactivation (inverse of soft-delete) is admin-only — no self path
     // because a tombstoned account can't authenticate.
@@ -262,6 +274,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     // App settings: read (no rate_limit, matches TS `app_settings_get_action_spec`)
     // + update (account-rate-limited mutation). Both are always in the registry;
@@ -273,6 +286,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: None,
+        id_access: &[],
     },
     AuthActionEntry {
         method: "app_settings_update",
@@ -280,6 +294,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
 ];
 

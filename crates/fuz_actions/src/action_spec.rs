@@ -42,7 +42,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use fuz_auth::{AuthSpec, RateLimitClass};
+use fuz_auth::{AuthSpec, IdAccessDecls, RateLimitClass};
 use fuz_http::{InputShape, JsonrpcError};
 use serde_json::Value;
 
@@ -109,6 +109,16 @@ pub struct ActionSpec {
     /// an HTTP call reaches the handler and refuses with `peer_no_transport`
     /// rather than `method_not_found`.
     pub ws_only: bool,
+    /// How the handler checks the caller's access to each id field the
+    /// input takes, `(field path, kind)` — a declaration the dispatcher never
+    /// reads. `&[]` (the default) declares none.
+    ///
+    /// Consumer-owned specs declare through [`ActionSpec::with_id_access`];
+    /// the auth-family specs carry their `fuz_auth::AuthActionEntry`'s,
+    /// set by the `auth_adapter` builders. `_testing_action_manifest`
+    /// reports it as the method's `id_access` column, and `fuz_testing`'s
+    /// id-access census checks it. See `fuz_auth::id_access`.
+    pub id_access: IdAccessDecls,
     /// The dispatch closure. Receives owned params + context, returns the
     /// JSON-RPC `result` (a `Value`, or an [`crate::ActionOutput`]) or
     /// `error`.
@@ -147,6 +157,7 @@ impl std::fmt::Debug for ActionSpec {
             .field("side_effects", &self.side_effects)
             .field("rate_limit", &self.rate_limit)
             .field("ws_only", &self.ws_only)
+            .field("id_access", &self.id_access)
             .field("handler", &self.handler)
             .finish()
     }
@@ -205,6 +216,7 @@ impl ActionSpec {
             side_effects,
             rate_limit: None,
             ws_only: false,
+            id_access: &[],
             handler,
         }
     }
@@ -280,6 +292,19 @@ impl ActionSpec {
         self.ws_only = true;
         self
     }
+
+    /// Declare the id fields' access kinds (builder form), replacing any
+    /// earlier declaration.
+    ///
+    /// See [`ActionSpec::id_access`]. One row per id field the input takes,
+    /// each path once: `fuz_testing`'s id-access census refuses a duplicate,
+    /// a malformed path, an `admin` kind the method's roles don't back, and a
+    /// `bound` row whose target isn't declared.
+    #[must_use]
+    pub const fn with_id_access(mut self, decls: IdAccessDecls) -> Self {
+        self.id_access = decls;
+        self
+    }
 }
 
 /// Build a public (no-auth), read-only [`ActionSpec::no_db`] spec from a bare handler
@@ -308,6 +333,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{ActionSpec, InputShape, RateLimitClass, public_no_db_spec};
+    use fuz_auth::IdAccess;
     use serde_json::{Map, Value};
 
     fn noop_spec() -> ActionSpec {
@@ -335,5 +361,14 @@ mod tests {
     #[test]
     fn with_ws_only_sets_the_marker() {
         assert!(noop_spec().with_ws_only().ws_only);
+    }
+
+    #[test]
+    fn id_access_defaults_to_none_and_the_builder_replaces_it() {
+        assert!(noop_spec().id_access.is_empty());
+        let spec = noop_spec()
+            .with_id_access(&[("a_id", IdAccess::View)])
+            .with_id_access(&[("b_id", IdAccess::Edit)]);
+        assert_eq!(spec.id_access, [("b_id", IdAccess::Edit)]);
     }
 }

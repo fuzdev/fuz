@@ -29,6 +29,7 @@ use crate::actor_queries::{actor_summary_to_value, query_actors_by_ids};
 use crate::auth_action_context::AccountActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
+use crate::id_access::IdAccess;
 use fuz_http::{
     InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, method_not_found,
     reject_unknown_keys,
@@ -46,6 +47,7 @@ pub static ACTOR_LOOKUP_ACTION_ENTRIES: &[AuthActionEntry] = &[AuthActionEntry {
     input: InputShape::Object,
     side_effects: false,
     rate_limit: Some(RateLimitClass::Account),
+    id_access: &[("ids[]", IdAccess::Public)],
 }];
 
 /// Dispatcher for the `actor_lookup` family; its entry rows are

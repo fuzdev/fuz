@@ -29,6 +29,7 @@ use crate::auth_action_context::AccountActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::connection_closer::ConnectionCloseTarget;
 use crate::credential_type::CredentialGate;
+use crate::id_access::{IdAccess, IdAccessGrain};
 use crate::params_helpers::require_text_len;
 use crate::session_queries::{
     query_session_is_live, query_session_list_for_account, query_session_revoke_all_for_account,
@@ -78,6 +79,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Void,
         side_effects: false,
         rate_limit: None,
+        id_access: &[],
     },
     AuthActionEntry {
         method: "account_session_list",
@@ -85,6 +87,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Void,
         side_effects: false,
         rate_limit: None,
+        id_access: &[],
     },
     AuthActionEntry {
         method: "account_token_list",
@@ -92,6 +95,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Void,
         side_effects: false,
         rate_limit: None,
+        id_access: &[],
     },
     AuthActionEntry {
         method: "account_session_revoke",
@@ -99,6 +103,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("session_id", IdAccess::Own(IdAccessGrain::Account))],
     },
     AuthActionEntry {
         method: "account_session_revoke_all",
@@ -106,6 +111,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Void,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "account_token_create",
@@ -113,6 +119,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[],
     },
     AuthActionEntry {
         method: "account_token_revoke",
@@ -120,6 +127,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("token_id", IdAccess::Own(IdAccessGrain::Account))],
     },
 ];
 

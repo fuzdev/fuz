@@ -39,7 +39,9 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
-use fuz_auth::{AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext};
+use fuz_auth::{
+    AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
+};
 use fuz_db::is_pg_unique_violation;
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
@@ -289,7 +291,8 @@ pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        .with_id_access(&[("parent_id", IdAccess::Edit), ("child_id", IdAccess::View)]),
         ActionSpec::with_side_effects(
             "cell_item_move",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -305,7 +308,8 @@ pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        .with_id_access(&[("parent_id", IdAccess::Edit)]),
         ActionSpec::with_side_effects(
             "cell_item_delete",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -321,7 +325,8 @@ pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        .with_id_access(&[("parent_id", IdAccess::Edit)]),
         ActionSpec::read_only(
             "cell_item_list",
             AuthSpec::optional_identity(CredentialGate::Any),
@@ -336,6 +341,7 @@ pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Ip),
+        .with_rate_limit(RateLimitClass::Ip)
+        .with_id_access(&[("parent_id", IdAccess::View), ("child_id", IdAccess::View)]),
     ]
 }

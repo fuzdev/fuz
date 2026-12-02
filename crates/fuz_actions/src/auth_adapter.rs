@@ -484,7 +484,8 @@ fn build_authenticated_action_spec(
 ///
 /// The entry's rate-limit class lands on [`ActionSpec::rate_limit`], so
 /// `perform_action` gates it like any other spec's — after authorization,
-/// ahead of params validation and the handler's transaction.
+/// ahead of params validation and the handler's transaction. Its id-access
+/// declarations land on [`ActionSpec::id_access`].
 fn auth_family_spec(entry: &AuthActionEntry, handler: ActionHandler) -> ActionSpec {
     let mut spec = ActionSpec::new(
         entry.method,
@@ -494,6 +495,7 @@ fn auth_family_spec(entry: &AuthActionEntry, handler: ActionHandler) -> ActionSp
         handler,
     );
     spec.rate_limit = entry.rate_limit;
+    spec.id_access = entry.id_access;
     spec
 }
 
@@ -627,7 +629,7 @@ mod tests {
     ///
     /// And each spec's `rate_limit` must equal its entry's class — the class
     /// the dispatcher gates and introspection (`_testing_action_manifest`)
-    /// reports.
+    /// reports — and its `id_access` its entry's declarations.
     #[test]
     fn every_built_spec_matches_its_registry_entry() {
         let specs = every_built_spec();
@@ -642,6 +644,11 @@ mod tests {
             assert_eq!(
                 spec.rate_limit, entry.rate_limit,
                 "{} must carry its entry's rate-limit class",
+                spec.method,
+            );
+            assert_eq!(
+                spec.id_access, entry.id_access,
+                "{} must carry its entry's id_access",
                 spec.method,
             );
             assert_eq!(spec.auth, entry.auth, "{} auth shape", spec.method);

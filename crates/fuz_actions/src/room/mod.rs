@@ -66,7 +66,9 @@ mod rate_limit;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use fuz_auth::{AuthSpec, CredentialGate, RateLimitClass, RequestActorContext};
+use fuz_auth::{
+    AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass, RequestActorContext,
+};
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError};
 use fuz_realtime::{
@@ -287,6 +289,12 @@ fn check_limits(
 
 /// Build the room verbs (module doc), ready to extend a consumer's registry.
 ///
+/// Each declares its id access ([`ActionSpec::id_access`]): `room_id` is
+/// `delegated` on join and watch (the consumer's [`RoomAuthorize`] decides),
+/// and `own:connection` on leave, send, state set and unwatch (the caller's
+/// own seat or watch on this connection); send's `to` is bound to it, and
+/// `rejoin_of` is `own:actor`.
+///
 /// # Errors
 ///
 /// [`RoomSpecSetError`] when the limiter can never cover a request the
@@ -316,22 +324,34 @@ pub fn build_room_spec_set(
     Ok(vec![
         room_spec(ROOM_JOIN_METHOD, account, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.join(params, &ctx).await })
-        }),
+        })
+        .with_id_access(&[
+            ("room_id", IdAccess::Delegated),
+            ("rejoin_of", IdAccess::Own(IdAccessGrain::Actor)),
+        ]),
         room_spec(ROOM_LEAVE_METHOD, None, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.leave(params, &ctx) })
-        }),
+        })
+        .with_id_access(&[("room_id", IdAccess::Own(IdAccessGrain::Connection))]),
         room_spec(ROOM_SEND_METHOD, None, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.send(params, &ctx) })
-        }),
+        })
+        .with_id_access(&[
+            ("room_id", IdAccess::Own(IdAccessGrain::Connection)),
+            ("to", IdAccess::Bound { to: "room_id" }),
+        ]),
         room_spec(ROOM_STATE_SET_METHOD, None, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.set_state(params, &ctx) })
-        }),
+        })
+        .with_id_access(&[("room_id", IdAccess::Own(IdAccessGrain::Connection))]),
         room_spec(ROOM_WATCH_METHOD, account, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.watch(params, &ctx).await })
-        }),
+        })
+        .with_id_access(&[("room_id", IdAccess::Delegated)]),
         room_spec(ROOM_UNWATCH_METHOD, None, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.unwatch(params, &ctx) })
-        }),
+        })
+        .with_id_access(&[("room_id", IdAccess::Own(IdAccessGrain::Connection))]),
     ])
 }
 

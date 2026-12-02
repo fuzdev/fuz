@@ -45,6 +45,7 @@
 //!   [`assert_clippy_configs_disallow_lenient_readers`] and its siblings.
 //! - **The rate census** — [`assert_rate_limit_census`].
 //! - **The pool census** — [`assert_pool_census`].
+//! - **The id-access census** — [`assert_id_access_census`].
 //!
 //! ## Lock waits
 //!
@@ -203,6 +204,30 @@
 //! (a REST route's own checkout); or a handler holding a pool other than the backend's — on an unreachable
 //! pool its checkout fails fast and the call answers, and on a separate live
 //! pool it gets a client and answers, so neither looks like a wait.
+//!
+//! ## The id-access census
+//!
+//! [`assert_id_access_census`] (over [`check_id_access_census`]) checks the
+//! id-access declarations each spec carries (`ActionSpec::id_access`, the
+//! `fuz_auth::IdAccess` kind per id field, reported as the
+//! `_testing_action_manifest` `id_access` column). It refuses a field declared
+//! twice in one spec; a path outside the grammar (keys joined by `.`, each
+//! `[A-Za-z_][A-Za-z0-9_]*`, then `[]` after an array and `{}` after a
+//! record, once per level); `admin:role` on a method that isn't admin-gated
+//! (admin-gated: at least one role, every one `admin` or `keeper`, since
+//! gates are any-of), and `admin:field` on one that is; and a
+//! `bound` field bound to itself, to a field the spec doesn't declare, or to
+//! another `bound` field. Lines sort by `{method}.{path}` in byte order, the
+//! [`ID_ACCESS_CENSUS_SKIPPED_PREFIX`] backdoors are skipped, and a failure
+//! lists every offense.
+//!
+//! It takes no exemption or override table: a Rust spec carries no input
+//! schema, so the census can't find an id field the spec leaves undeclared.
+//! `fuz_app`'s twin census walks the TS input schemas for that, with the
+//! consumer's exemptions and overrides, and emits the shared lines (the
+//! `admin` and `bound` rules) word for word; the manifest parity tests hold
+//! the two spines' columns equal. What it cannot see: whether a handler
+//! runs the check its declaration claims.
 
 use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 
@@ -221,6 +246,7 @@ mod daemon_token;
 mod dispatch;
 mod doubles;
 mod fresh_db;
+mod id_access_census;
 mod lock_wait;
 mod migration_tables;
 mod password_argon2;
@@ -261,6 +287,9 @@ pub use doubles::{
 pub use fresh_db::{
     FUZ_TEST_POSTGRES_URL, SUITE_NAME_LENGTH_MAX, TestDb, TestEngine, TestingDbOptions,
     budgeted_pool, fresh_test_db,
+};
+pub use id_access_census::{
+    ID_ACCESS_CENSUS_SKIPPED_PREFIX, assert_id_access_census, check_id_access_census,
 };
 pub use lock_wait::{
     LOCK_WAIT_DEADLINE, backend_pid, blocked_by, commit_as_dispatcher, lock_waiters,

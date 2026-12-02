@@ -2,11 +2,11 @@
 //!
 //! The overview is on [`create_testing_action_manifest_action_spec`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use fuz_actions::{ActionContext, ActionHandler, ActionSpec, PROTOCOL_ACTION_SPECS};
-use fuz_auth::{AuthAxis, AuthSpec, RateLimitClass};
+use fuz_auth::{AuthAxis, AuthSpec, IdAccessDecls, RateLimitClass};
 use fuz_http::InputShape;
 use serde_json::{Value, json};
 
@@ -33,9 +33,24 @@ fn sorted_strings<'a>(items: impl Iterator<Item = &'a str>) -> Vec<String> {
     v
 }
 
+/// The manifest's `id_access` column for one spec's declarations: field
+/// path → token, keys in byte order. Twin of `fuz_app`'s `id_access_column`.
+fn id_access_column(decls: IdAccessDecls) -> Value {
+    let column: BTreeMap<&str, String> = decls
+        .iter()
+        .map(|(path, access)| (*path, access.token()))
+        .collect();
+    Value::Object(
+        column
+            .into_iter()
+            .map(|(path, token)| (path.to_owned(), Value::String(token)))
+            .collect(),
+    )
+}
+
 /// Normalize one spec's method + input shape + auth + side-effects + rate
-/// limit into a manifest entry, matching the TS `action_manifest_entry`.
-/// `AuthSpec` is `Copy`, so it's taken by value.
+/// limit + id access into a manifest entry, matching the TS
+/// `action_manifest_entry`. `AuthSpec` is `Copy`, so it's taken by value.
 ///
 /// `input` is the spec's declared [`InputShape`] — `"void"` or `"object"`,
 /// the TS side's `is_void_schema(spec.input)` — so a parameterless method one
@@ -48,6 +63,12 @@ fn sorted_strings<'a>(items: impl Iterator<Item = &'a str>) -> Vec<String> {
 ///
 /// `transport` is `"ws"` for a WS-only spec and absent otherwise (module
 /// doc).
+///
+/// `id_access` is always present: the spec's declarations as an object of
+/// field path → `IdAccess::token`, `{}` when it declares none, keys in byte
+/// order (built from a `BTreeMap`, so the order holds whatever map
+/// `serde_json` is built with). A path declared twice keeps the later
+/// row; the id-access census refuses the duplicate.
 fn manifest_entry(
     method: &str,
     input: InputShape,
@@ -55,6 +76,7 @@ fn manifest_entry(
     side_effects: bool,
     rate_limit: Option<RateLimitClass>,
     ws_only: bool,
+    id_access: IdAccessDecls,
 ) -> Value {
     let mut entry = json!({
         "method": method,
@@ -73,6 +95,7 @@ fn manifest_entry(
         // matching the TS entry's nullable-not-optional `rate_limit`, so a
         // missing key reads as drift rather than a default.
         "rate_limit": rate_limit.map(RateLimitClass::name),
+        "id_access": id_access_column(id_access),
     });
     if ws_only {
         entry["transport"] = json!("ws");
@@ -106,6 +129,7 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
                     s.side_effects,
                     s.rate_limit,
                     s.ws_only,
+                    s.id_access,
                 ),
             )
         })
@@ -119,6 +143,7 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
             false,
             None,
             false,
+            &[],
         ),
     ));
     entries.sort_by(|a, b| a.0.cmp(b.0));
@@ -141,7 +166,7 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
 /// Test binaries append this to their `ActionRegistry` after the rest of the
 /// mount is assembled. It dumps the live RPC method set as a normalized
 /// `{method, input, side_effects, account, actor, roles, credential_types,
-/// rate_limit, transport?}` manifest — JSON-shaped to match `fuz_app`'s TS `ActionManifest`
+/// rate_limit, id_access, transport?}` manifest — JSON-shaped to match `fuz_app`'s TS `ActionManifest`
 /// — so the cross-backend harness can diff a Rust backend's RPC surface
 /// against the TS reference's via
 /// `assert_action_manifests_equal` (exact method-set + per-method auth shape).
@@ -169,7 +194,7 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
 /// surface both twins must mount alike, so it stays in the manifest; the
 /// entry says where it is served. A method served on both transports carries
 /// no `transport` key — read it as `"both"` — so a mount with no WS-only
-/// domain method dumps only the eight keys every entry carries.
+/// domain method dumps only the keys every entry carries.
 ///
 /// Read-only + daemon-token gated (`crate::TESTING_ACTION_AUTH`), matching
 /// `_testing_reset` and its siblings.
@@ -195,7 +220,7 @@ mod tests {
     use std::sync::Arc;
 
     use fuz_actions::{ActionHandler, ActionRegistry, ActionSpec, PROTOCOL_ACTION_SPECS};
-    use fuz_auth::{AuthSpec, CredentialGate, RateLimitClass};
+    use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass};
     use fuz_http::InputShape;
     use serde_json::Value;
 
@@ -233,7 +258,13 @@ mod tests {
                 InputShape::Object,
                 noop_handler(),
             )
-            .with_rate_limit(RateLimitClass::Both),
+            .with_rate_limit(RateLimitClass::Both)
+            // declared out of byte order, so the column's sort shows
+            .with_id_access(&[
+                ("z_id", IdAccess::View),
+                ("ids[]", IdAccess::Own(IdAccessGrain::Account)),
+                ("a.b_id", IdAccess::Bound { to: "z_id" }),
+            ]),
         );
         // What the auth adapter builds: the entry's class on `rate_limit`.
         specs.push(
@@ -448,12 +479,63 @@ mod tests {
                 "account",
                 "actor",
                 "credential_types",
+                "id_access",
                 "input",
                 "method",
                 "rate_limit",
                 "roles",
                 "side_effects"
             ]
+        );
+    }
+
+    /// The column is the spec's declarations as path → token, keys in byte
+    /// order whatever order they were declared in, and `{}` — never absent —
+    /// for a spec declaring none and for the manifest's own descriptor.
+    #[test]
+    fn entry_reports_the_declared_id_access() {
+        let manifest = build_action_manifest(&sample_mount());
+        let methods = manifest["methods"].as_array().expect("methods array");
+        let column_of = |name: &str| {
+            methods
+                .iter()
+                .find(|m| m["method"] == name)
+                .unwrap_or_else(|| panic!("entry {name} present"))["id_access"]
+                .clone()
+        };
+        let declared = column_of("mu_throttled_read");
+        assert_eq!(
+            declared,
+            serde_json::json!({
+                "a.b_id": "bound:z_id",
+                "ids[]": "own:account",
+                "z_id": "view",
+            })
+        );
+        let keys: Vec<&str> = declared
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["a.b_id", "ids[]", "z_id"], "keys in byte order");
+        assert_eq!(
+            serde_json::to_string(&declared).expect("serializes"),
+            r#"{"a.b_id":"bound:z_id","ids[]":"own:account","z_id":"view"}"#
+        );
+        assert_eq!(column_of("zeta_read"), serde_json::json!({}));
+        assert_eq!(
+            column_of(TESTING_ACTION_MANIFEST_METHOD),
+            serde_json::json!({})
+        );
+    }
+
+    /// A path declared twice keeps the later row in the column.
+    #[test]
+    fn a_duplicate_path_keeps_the_later_row() {
+        assert_eq!(
+            super::id_access_column(&[("x_id", IdAccess::View), ("x_id", IdAccess::Edit)]),
+            serde_json::json!({"x_id": "edit"})
         );
     }
 }

@@ -29,6 +29,7 @@ use crate::actor_search_queries::{ActorSearchReach, query_actor_search};
 use crate::auth_action_context::AccountActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
+use crate::id_access::IdAccess;
 use crate::params_helpers::require_text_len;
 use crate::role::ROLE_ADMIN;
 use fuz_http::{
@@ -53,6 +54,7 @@ pub static ACTOR_SEARCH_ACTION_ENTRIES: &[AuthActionEntry] = &[AuthActionEntry {
     input: InputShape::Object,
     side_effects: false,
     rate_limit: Some(RateLimitClass::Account),
+    id_access: &[("scope_ids[]", IdAccess::Member)],
 }];
 
 /// Dispatcher for the `actor_search` family; its entry rows are

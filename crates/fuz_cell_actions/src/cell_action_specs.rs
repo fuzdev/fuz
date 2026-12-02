@@ -26,7 +26,7 @@ use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
-    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, ROLE_ADMIN, RateLimitClass,
+    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN, RateLimitClass,
     RequestActorContext, RoleRegistry, is_valid_fact_hash,
 };
 use fuz_db::ActionDb;
@@ -1708,7 +1708,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Account),
+        .with_rate_limit(RateLimitClass::Account)
+        .with_id_access(&[("parent_id", IdAccess::View)]),
         ActionSpec::read_only(
             "cell_get",
             AuthSpec::optional_identity(CredentialGate::Any),
@@ -1723,7 +1724,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Ip),
+        .with_rate_limit(RateLimitClass::Ip)
+        .with_id_access(&[("id", IdAccess::View)]),
         ActionSpec::with_side_effects(
             "cell_update",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -1742,7 +1744,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        .with_id_access(&[("cell_id", IdAccess::Edit)]),
         ActionSpec::with_side_effects(
             "cell_delete",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -1758,7 +1761,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        .with_id_access(&[("cell_id", IdAccess::Edit)]),
         ActionSpec::read_only(
             "cell_list",
             AuthSpec::optional_identity(CredentialGate::Any),
@@ -1777,7 +1781,14 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Ip),
+        .with_rate_limit(RateLimitClass::Ip)
+        // the filters narrow a view-filtered set: `view`, not a kind of their own
+        .with_id_access(&[
+            ("ids[]", IdAccess::View),
+            ("ref", IdAccess::View),
+            ("created_by", IdAccess::View),
+            ("root_id", IdAccess::View),
+        ]),
         ActionSpec::with_side_effects(
             "cell_clone",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -1806,7 +1817,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Account),
+        .with_rate_limit(RateLimitClass::Account)
+        .with_id_access(&[("source_id", IdAccess::View)]),
         ActionSpec::with_side_effects(
             "cell_moderate",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -1822,7 +1834,9 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Account),
+        .with_rate_limit(RateLimitClass::Account)
+        // `view` on the input cell; `manage` on the root derived from it
+        .with_id_access(&[("cell_id", IdAccess::View)]),
         ActionSpec::with_side_effects(
             "cell_policy_set",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -1844,7 +1858,9 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Account),
+        .with_rate_limit(RateLimitClass::Account)
+        // answers view-then-manage: past the view mask, a non-manager gets 403
+        .with_id_access(&[("cell_id", IdAccess::Manage)]),
     ];
     // Grant / field / item / audit verbs concatenate their own spec sets.
     specs.extend(crate::cell_grant_action_specs::build_cell_grant_spec_set(

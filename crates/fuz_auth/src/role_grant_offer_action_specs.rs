@@ -34,6 +34,7 @@ use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
+use crate::id_access::{IdAccess, IdAccessAdminGate, IdAccessGrain};
 use crate::name_schema::is_valid_name;
 use crate::params_helpers::{parse_pagination_params, parse_role_param, require_text_len};
 use crate::request_context::RequestActorContext;
@@ -286,6 +287,14 @@ impl OfferCreateAuthorize for AdminOfferAuthorize {
 /// admin-side burn on the two grant mutations. `_decline` / `_retract` confer
 /// nothing but write, so they carry it too, bounding the audit rows a caller
 /// can produce. The reads `_list` / `_history` are ungated.
+///
+/// Id access: `role_grant_offer_create.to_actor_id` is bound to
+/// `to_account_id` — an actor that isn't the account's answers like a missing
+/// one. The binding carries a disclosure: a successful offer naming an actor
+/// tells the grantor that actor belongs to that account, the link
+/// `actor_lookup` and `actor_search` hide. Both `scope_id` fields are
+/// `delegated`: the mounting's offer predicate decides, and a consumer
+/// restates the concrete kind in its TS census overrides.
 pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
     // `CredentialGate::SESSION_ONLY` — offering spends the caller's authority
     // to confer a role. Over a leaked API token that is a privilege pivot onto
@@ -303,6 +312,16 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[
+            ("to_account_id", IdAccess::Target),
+            (
+                "to_actor_id",
+                IdAccess::Bound {
+                    to: "to_account_id",
+                },
+            ),
+            ("scope_id", IdAccess::Delegated),
+        ],
     },
     // `CredentialGate::SESSION_ONLY` — the offer verb that moves the
     // *caller's own* authority. Accepting a pending admin offer over a leaked
@@ -319,6 +338,7 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("offer_id", IdAccess::Own(IdAccessGrain::Account))],
     },
     AuthActionEntry {
         method: "role_grant_offer_decline",
@@ -326,6 +346,7 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("offer_id", IdAccess::Own(IdAccessGrain::Account))],
     },
     AuthActionEntry {
         method: "role_grant_offer_retract",
@@ -333,6 +354,7 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("offer_id", IdAccess::Own(IdAccessGrain::Actor))],
     },
     AuthActionEntry {
         method: "role_grant_offer_list",
@@ -340,6 +362,7 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: None,
+        id_access: &[("account_id", IdAccess::SelfOrAdmin)],
     },
     AuthActionEntry {
         method: "role_grant_offer_history",
@@ -347,6 +370,7 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: None,
+        id_access: &[("account_id", IdAccess::SelfOrAdmin)],
     },
     AuthActionEntry {
         method: "role_grant_revoke",
@@ -354,6 +378,10 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[
+            ("actor_id", IdAccess::Admin(IdAccessAdminGate::Role)),
+            ("role_grant_id", IdAccess::Admin(IdAccessAdminGate::Role)),
+        ],
     },
     AuthActionEntry {
         method: "role_grant_assign",
@@ -361,6 +389,11 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: true,
         rate_limit: Some(RateLimitClass::Account),
+        id_access: &[
+            ("to_account_id", IdAccess::Admin(IdAccessAdminGate::Role)),
+            ("to_actor_id", IdAccess::Admin(IdAccessAdminGate::Role)),
+            ("scope_id", IdAccess::Delegated),
+        ],
     },
 ];
 

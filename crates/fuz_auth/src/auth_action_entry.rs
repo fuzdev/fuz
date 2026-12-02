@@ -1,7 +1,7 @@
 //! Shared registry-row shape for authenticated action families.
 //!
-//! `(method, auth, input, side_effects, rate_limit)` — the five fields that
-//! every authenticated action surface (account / admin /
+//! `(method, auth, input, side_effects, rate_limit, id_access)` — the
+//! fields that every authenticated action surface (account / admin /
 //! `role_grant_offer`) needs at compile time. Each surface declares a
 //! `&'static [AuthActionEntry]` registry and `dispatch(method, ...)`
 //! routes by name.
@@ -14,6 +14,7 @@ use fuz_http::InputShape;
 
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
+use crate::id_access::IdAccessDecls;
 
 /// One row in an authenticated action registry.
 ///
@@ -38,6 +39,11 @@ pub struct AuthActionEntry {
     /// Per-method rate-limit class. `None` skips the gate. See
     /// [`crate::action_rate_limit`].
     pub rate_limit: Option<RateLimitClass>,
+    /// How the handler checks the caller's access to each id field the
+    /// input takes, `(field path, kind)`; `&[]` when it takes none. The
+    /// `fuz_actions` adapter copies it onto `ActionSpec::id_access`. See
+    /// [`crate::id_access`].
+    pub id_access: IdAccessDecls,
 }
 
 /// Every authenticated action registry this crate owns.

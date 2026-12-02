@@ -1028,6 +1028,19 @@ modules are private and its API is the crate root, one path per item
   method answers anything else; a call that panics fails. Rust only. The
   spine runs it over its own specs (`fuz_cell_actions/tests/pool_census.rs`),
   and each consumer server beside its rate census.
+- The id-access census (`assert_id_access_census`, `check_id_access_census`):
+  each spec's `id_access` declarations (`fuz_auth::IdAccess` per id field,
+  set by `ActionSpec::with_id_access` or an `AuthActionEntry`) declare each
+  field once, in the path grammar; `admin:role` sits on an admin-gated
+  method (at least one role, every one `admin` or `keeper`, since gates are
+  any-of) and `admin:field` on one that isn't; a
+  `bound` field binds to another declared, non-`bound` field of the same
+  spec. `_testing_*` specs are skipped; no exemption or override table, since
+  a Rust spec has no schema to find an undeclared field in — `fuz_app`'s twin
+  census does that, and the `admin`/`bound` lines match it word for word. The
+  spine runs it over its own specs
+  (`fuz_cell_actions/tests/id_access_census.rs`). `_testing_action_manifest`
+  reports the declarations as each entry's `id_access` column.
 - A dev-dependency of the spine crates other than `fuz_db` and `fuz_http` and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).

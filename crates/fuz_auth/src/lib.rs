@@ -155,6 +155,7 @@ pub mod actor_search_action_specs;
 pub mod admin_action_specs;
 pub mod auth_action_context;
 pub mod auth_action_entry;
+pub mod id_access;
 pub mod params_helpers;
 pub mod role_grant_offer_action_specs;
 pub mod self_service_role_action_specs;
@@ -246,6 +247,7 @@ pub use daemon_token::{
 };
 pub use error::{BootstrapError, BootstrapErrorKind, SignupError, SignupErrorKind};
 pub use hash::{SESSION_ID_LENGTH, SessionHash, hash_session_token, is_valid_session_id};
+pub use id_access::{IdAccess, IdAccessAdminGate, IdAccessDecls, IdAccessGrain};
 pub use invite_queries::{
     Invite, InviteCreateError, InviteWithUsernames, LockedInvite, query_create_invite,
     query_invite_claim_unscoped, query_invite_delete_unclaimed,

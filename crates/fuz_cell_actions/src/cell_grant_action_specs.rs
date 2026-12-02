@@ -53,7 +53,8 @@ use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::account_queries::query_account_lock_live_parties;
 use fuz_auth::{
-    AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext, RoleRegistry,
+    AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
+    RoleRegistry,
 };
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
@@ -501,7 +502,12 @@ pub fn build_cell_grant_spec_set(
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        .with_id_access(&[
+            ("cell_id", IdAccess::Manage),
+            ("principal.actor_id", IdAccess::Target),
+            ("principal.scope_id", IdAccess::Target),
+        ]),
         ActionSpec::with_side_effects(
             "cell_grant_revoke",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -521,7 +527,9 @@ pub fn build_cell_grant_spec_set(
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Mutation),
+        .with_rate_limit(RateLimitClass::Mutation)
+        // manage of the grant's cell, or the grant's own holder
+        .with_id_access(&[("grant_id", IdAccess::Manage)]),
         ActionSpec::read_only(
             "cell_grant_list",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -536,6 +544,7 @@ pub fn build_cell_grant_spec_set(
                 });
                 handler
             },
-        ),
+        )
+        .with_id_access(&[("cell_id", IdAccess::Manage)]),
     ]
 }

@@ -94,6 +94,7 @@ pub static SELF_SERVICE_ROLE_ACTION_ENTRIES: &[AuthActionEntry] = &[AuthActionEn
     input: InputShape::Object,
     side_effects: true,
     rate_limit: Some(RateLimitClass::Account),
+    id_access: &[],
 }];
 
 /// Dispatcher for the `self_service_role_set` family; its entry rows are

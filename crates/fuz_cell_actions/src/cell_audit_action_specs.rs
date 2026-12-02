@@ -24,7 +24,7 @@ use std::sync::Arc;
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
-use fuz_auth::{AuthSpec, CredentialGate, RateLimitClass, RequestActorContext};
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
@@ -102,6 +102,7 @@ pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
                 handler
             },
         )
-        .with_rate_limit(RateLimitClass::Account),
+        .with_rate_limit(RateLimitClass::Account)
+        .with_id_access(&[("cell_id", IdAccess::Manage)]),
     ]
 }
