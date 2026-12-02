@@ -1,97 +1,29 @@
-//! The rate census over the spine's own action specs: the protocol actions,
-//! the auth registries (account, admin, role-grant offer, actor lookup and
-//! search, self-service role), the cell verbs and the room verbs. Every spec
-//! with side effects or callable without an account carries a rate class or
-//! an entry in `fuz_testing::SPINE_RATE_LIMIT_EXEMPTIONS`. Twin of `fuz_app`'s census over
-//! its spine, whose `SPINE_RATE_LIMIT_EXEMPTIONS` holds the same entries.
+//! The rate census over the spine's own action specs (`common::spine_specs`).
+//! Every spec with side effects or callable without an account carries a rate
+//! class or an entry in `fuz_testing::SPINE_RATE_LIMIT_EXEMPTIONS`. Twin of
+//! `fuz_app`'s census over its spine, whose `SPINE_RATE_LIMIT_EXEMPTIONS`
+//! holds the same entries.
 
-#![expect(
-    clippy::expect_used,
-    reason = "the spec-set builder is a test fixture outside a `#[test]` fn"
-)]
+mod common;
 
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
 use fuz_actions::ActionSpec;
-use fuz_actions::auth_adapter::{
-    build_actor_lookup_specs, build_actor_search_specs, build_auth_spec_set,
-    build_self_service_role_specs,
-};
-use fuz_actions::room::{
-    RoomAuthorize, RoomAuthorizeInput, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
-};
-use fuz_auth::{
-    AdminOfferAuthorize, AuditEmitter, AuthSpec, ConnectionCloser, CredentialGate,
-    NoopConnectionCloser, RoleRegistry, RoleSpec,
-};
-use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
-use fuz_db::ActionDb;
-use fuz_http::{InputShape, JsonrpcError};
-use fuz_realtime::{ConnectionRegistry, RoomRegistry, RoomRegistryOptions};
+use fuz_auth::{AuditEmitter, AuthSpec, ConnectionCloser, CredentialGate, NoopConnectionCloser};
+use fuz_http::InputShape;
+use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{
     RATE_LIMIT_CENSUS_SKIPPED_PREFIX, SPINE_RATE_LIMIT_EXEMPTIONS, assert_rate_limit_census,
     check_rate_limit_census, unreachable_pool,
 };
 use serde_json::Value;
 
-struct DenyAll;
-
-impl RoomAuthorize for DenyAll {
-    fn authorize<'a>(
-        &'a self,
-        _input: &'a RoomAuthorizeInput<'a>,
-        _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<RoomVerdict, JsonrpcError>> {
-        Box::pin(async { Ok(RoomVerdict::Deny) })
-    }
-}
-
 /// Every spec the spine ships, built over an unreachable pool — the census
 /// reads the specs and dispatches nothing.
 fn spine_specs() -> Vec<ActionSpec> {
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    let roles = Arc::new(
-        RoleRegistry::new(vec![RoleSpec::new("cell_editor", vec![])]).expect("the roles build"),
-    );
-    let mut specs = fuz_actions::PROTOCOL_ACTION_SPECS();
-    specs.extend(build_auth_spec_set(
-        Arc::clone(&audit),
-        Arc::clone(&closer),
-        Arc::new(AdminOfferAuthorize),
-        Arc::clone(&roles),
-    ));
-    specs.extend(build_actor_lookup_specs(
-        Arc::clone(&audit),
-        Arc::clone(&closer),
-    ));
-    specs.extend(build_actor_search_specs(
-        Arc::clone(&audit),
-        Arc::clone(&closer),
-    ));
-    specs.extend(build_self_service_role_specs(
-        audit,
-        closer,
-        vec!["cell_editor".to_owned()],
-    ));
-    specs.extend(build_cell_spec_set(CellSpecSetOptions {
-        roles,
-        ..Default::default()
-    }));
-    specs.extend(
-        build_room_spec_set(RoomSpecSetOptions {
-            registry: Arc::new(RoomRegistry::new(
-                Arc::new(ConnectionRegistry::new()),
-                RoomRegistryOptions::default(),
-            )),
-            authorizer: Arc::new(DenyAll),
-            limiter: None,
-            join_extra: None,
-        })
-        .expect("the room verbs build"),
-    );
-    specs
+    common::spine_specs(audit, closer, Arc::new(ConnectionRegistry::new()))
 }
 
 #[test]

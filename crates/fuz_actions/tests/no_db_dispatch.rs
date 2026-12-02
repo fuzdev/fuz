@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::{
     ActionRegistry, ActionSpec, HEARTBEAT_METHOD, PEER_PING_METHOD, heartbeat_action_spec,
@@ -23,14 +22,13 @@ use fuz_auth::{AUTH_MIGRATIONS, AuthSpec, CredentialGate, CredentialType, Resolv
 use fuz_db::Pool;
 use fuz_http::InputShape;
 use fuz_realtime::{
-    ActionPeer, ConnectionId, ConnectionIdentity, ConnectionRegistry, PeerError, connection_channel,
+    ActionPeer, ConnectionId, ConnectionIdentity, ConnectionRegistry, connection_channel,
 };
 use fuz_testing::{
-    TestEngine, TestingDbOptions, dispatch_options, perform_with_auth, resolve_test_credential,
-    seed_account_actor,
+    InertActionPeer, TestEngine, TestingDbOptions, dispatch_options, perform_with_auth,
+    resolve_test_credential, seed_account_actor,
 };
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 
 const DB: TestingDbOptions<'static> = TestingDbOptions {
     suite: "fuz_actions",
@@ -45,27 +43,6 @@ const PROMPT: Duration = Duration::from_secs(3);
 
 /// The control's wait, which can't end while the one client is held.
 const HELD_WAIT: Duration = Duration::from_millis(200);
-
-/// A client that never replies; counts the requests that reached it.
-struct SilentPeer {
-    asked: Semaphore,
-}
-
-impl ActionPeer for SilentPeer {
-    fn request<'a>(
-        &'a self,
-        _conn: ConnectionId,
-        _method: &'a str,
-        _params: &'a Value,
-        timeout: Duration,
-    ) -> BoxFuture<'a, Result<Value, PeerError>> {
-        Box::pin(async move {
-            self.asked.add_permits(1);
-            tokio::time::sleep(timeout).await;
-            Err(PeerError::Timeout)
-        })
-    }
-}
 
 /// An actor-axis no-db method that awaits its caller.
 const ACTOR_ASK: &str = "actor_ask";
@@ -122,7 +99,7 @@ fn pool_of_one(url: &str, peer: Arc<dyn ActionPeer>) -> PerformActionOptions {
     }
 }
 
-/// Any connection id: [`SilentPeer`] reads none of it.
+/// Any connection id: [`InertActionPeer`] reads none of it.
 fn connection_id() -> ConnectionId {
     let registry = Arc::new(ConnectionRegistry::new());
     let (sender, _receiver) = connection_channel(1 << 20);
@@ -165,10 +142,8 @@ async fn account(pool: &Pool, username: &str) -> ResolvedAuth {
 async fn unanswered_requests_leave_the_pool_to_other_accounts() {
     let db = DB.open().await;
     let auth = account(&db, "no_db_reader").await;
-    let peer = Arc::new(SilentPeer {
-        asked: Semaphore::new(0),
-    });
-    let silent: Arc<dyn ActionPeer> = Arc::<SilentPeer>::clone(&peer);
+    let peer = Arc::new(InertActionPeer::new());
+    let silent: Arc<dyn ActionPeer> = Arc::<InertActionPeer>::clone(&peer);
     let options = Arc::new(pool_of_one(db.url(), silent));
 
     // Connect first, so the timed reads are one query each.
@@ -183,10 +158,9 @@ async fn unanswered_requests_leave_the_pool_to_other_accounts() {
         asks.spawn(async move { ask(&options, method, Some(&auth)).await });
     }
     // All three are waiting on the client at once, on a pool of one.
-    let _asked = tokio::time::timeout(PROMPT, peer.asked.acquire_many(3))
+    tokio::time::timeout(PROMPT, peer.until_asked(3))
         .await
-        .expect("none waits for a pooled client")
-        .unwrap();
+        .expect("none waits for a pooled client");
 
     for method in ["read", "actor_read"] {
         let read = tokio::time::timeout(

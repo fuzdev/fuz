@@ -540,6 +540,25 @@ pub fn build_app_backend(
     spec: &AppBackendSpec,
     options: &SpineBackendOptions,
 ) -> Result<AppBackend, StartupError> {
+    build_app_backend_with_pool_size(env, spec, options, fuz_db::DEFAULT_POOL_MAX_SIZE)
+}
+
+/// [`build_app_backend`] over a pool of `pool_max_size` clients.
+///
+/// For a test harness that sizes the pool: `fuz_testing`'s pool census runs a
+/// server's specs on a pool of one. A server builds through
+/// [`build_app_backend`], whose pool size is fixed
+/// ([`fuz_db::DEFAULT_POOL_MAX_SIZE`]), not configured.
+///
+/// # Errors
+///
+/// As [`build_app_backend`].
+pub fn build_app_backend_with_pool_size(
+    env: &BaseServerEnv,
+    spec: &AppBackendSpec,
+    options: &SpineBackendOptions,
+    pool_max_size: std::num::NonZeroUsize,
+) -> Result<AppBackend, StartupError> {
     let SpineBackendOptions {
         password_hasher,
         rate_limiters,
@@ -584,6 +603,7 @@ pub fn build_app_backend(
         database_url,
         &fuz_db::PoolOptions {
             checkout_timeout: env.db_checkout_timeout,
+            max_size: pool_max_size,
             ..fuz_db::PoolOptions::default()
         },
     )?;

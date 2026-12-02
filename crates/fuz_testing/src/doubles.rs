@@ -1,16 +1,24 @@
 //! In-process test doubles for the spine's capabilities: a pool that never
-//! connects ([`unreachable_pool`]) and a connection closer that records what
-//! it is asked to close ([`RecordingConnectionCloser`]).
+//! connects ([`unreachable_pool`]), a connection closer that records what it
+//! is asked to close ([`RecordingConnectionCloser`]), and a client that never
+//! answers a request ([`InertActionPeer`]).
 
 #![expect(
     clippy::expect_used,
     reason = "a test harness: a setup fault panics loudly naming the step, and the in-tests carve-out doesn't reach a library module"
 )]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
 use fuz_auth::{ConnectionCloseTarget, ConnectionCloser};
 use fuz_db::Pool;
 use fuz_http::{ShutdownCloser, ShutdownFuture};
+use fuz_realtime::{ActionPeer, ConnectionId, PeerError};
 use parking_lot::Mutex;
+use serde_json::Value;
+use tokio::sync::Notify;
 
 /// A database URL nothing answers: port `1` on loopback refuses a connection
 /// at once, with no DNS lookup and no wait on a timeout.
@@ -90,6 +98,60 @@ impl ConnectionCloser for RecordingConnectionCloser {
     }
 }
 
+/// An [`ActionPeer`] whose client never replies: each request waits out its
+/// timeout and fails [`PeerError::Timeout`], counting that it was asked.
+///
+/// For a test of what a handler holds while it awaits its caller — a silent
+/// client parks it for the whole timeout.
+#[derive(Debug, Default)]
+pub struct InertActionPeer {
+    asked: AtomicUsize,
+    on_ask: Notify,
+}
+
+impl InertActionPeer {
+    /// A peer asked nothing yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many requests have reached the peer.
+    #[must_use]
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// Wait until `count` requests in all have reached the peer; bound it
+    /// with a timeout.
+    pub async fn until_asked(&self, count: usize) {
+        loop {
+            let notified = self.on_ask.notified();
+            if self.asked() >= count {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl ActionPeer for InertActionPeer {
+    fn request<'a>(
+        &'a self,
+        _conn: ConnectionId,
+        _method: &'a str,
+        _params: &'a Value,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<Value, PeerError>> {
+        Box::pin(async move {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.on_ask.notify_waiters();
+            tokio::time::sleep(timeout).await;
+            Err(PeerError::Timeout)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +170,24 @@ mod tests {
             default.close_connections(&ConnectionCloseTarget::Token("t".to_owned())),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn an_inert_peer_counts_each_request_and_times_it_out() {
+        let peer = InertActionPeer::new();
+        let conn = fuz_realtime::ConnectionRegistry::new()
+            .add_connection(
+                fuz_realtime::connection_channel(1 << 10).0,
+                fuz_realtime::ConnectionIdentity::default(),
+                fuz_realtime::SignalToken::new(),
+            )
+            .id;
+        let (reply, ()) = tokio::join!(
+            peer.request(conn, "ask", &Value::Null, Duration::from_millis(10)),
+            peer.until_asked(1),
+        );
+        assert!(matches!(reply, Err(PeerError::Timeout)));
+        assert_eq!(peer.asked(), 1);
     }
 
     #[tokio::test]

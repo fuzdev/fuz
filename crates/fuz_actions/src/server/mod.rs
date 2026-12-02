@@ -44,8 +44,8 @@ pub use args::{
 };
 pub use backend::{
     AppBackend, AppBackendSpec, AuditSseSpec, BootedAppBackend, BrowserGateSpec,
-    SpineBackendOptions, build_app_backend, create_app_backend, ensure_read_committed,
-    parse_expected_schema,
+    SpineBackendOptions, build_app_backend, build_app_backend_with_pool_size, create_app_backend,
+    ensure_read_committed, parse_expected_schema,
 };
 pub use route_states::{AuthRestRoutes, compile_action_registry};
 pub use serve::{

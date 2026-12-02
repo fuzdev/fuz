@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use fuz_actions::server::{
-    AppBackend, AppBackendSpec, SpineBackendOptions, StartupError, build_app_backend,
+    AppBackend, AppBackendSpec, SpineBackendOptions, StartupError, build_app_backend_with_pool_size,
 };
 use fuz_actions::{ActionSpec, ExtraActionSpecsRuntime};
 use fuz_auth::SharedDaemonTokenState;
@@ -149,11 +149,15 @@ pub struct TestAppBackendOptions<'a> {
     /// The bootstrap token file, for a test of the bootstrap surface; `None`
     /// mounts none.
     pub bootstrap_token_path: Option<std::path::PathBuf>,
+    /// The pool's client cap: the spine's fixed size by default, one for the
+    /// pool census ([`crate::check_pool_census`]). A test knob only: a server's
+    /// pool size is fixed, not configured.
+    pub pool_max_size: std::num::NonZeroUsize,
 }
 
 impl TestAppBackendOptions<'static> {
     /// The inert core over `allowed_origins`: the unreachable database, the
-    /// limiters disabled, no bootstrap token.
+    /// limiters disabled, no bootstrap token, the spine's pool size.
     #[must_use]
     pub const fn inert(allowed_origins: fuz_http::AllowedOrigins) -> Self {
         Self {
@@ -161,14 +165,16 @@ impl TestAppBackendOptions<'static> {
             database_url: crate::UNREACHABLE_DATABASE_URL,
             rate_limiters: fuz_auth::RateLimiterMode::DisabledForTesting,
             bootstrap_token_path: None,
+            pool_max_size: fuz_db::DEFAULT_POOL_MAX_SIZE,
         }
     }
 }
 
 /// A spine core for an in-process router test, built without booting.
 ///
-/// Built through the production `build_app_backend` over `spec`, so the
-/// fields are the ones a server boots with, on [`crate::TestingArgon2idHasher`],
+/// Built through the production `build_app_backend` over `spec` (its pool at
+/// [`TestAppBackendOptions::pool_max_size`]), so the fields are the ones a
+/// server boots with, on [`crate::TestingArgon2idHasher`],
 /// no daemon token, no auth cleanup, no trusted proxy (the test peer is the
 /// client), and a fixture cookie key. The pool is lazy: nothing connects until
 /// a request checks a connection out, so over the unreachable database
@@ -193,7 +199,7 @@ pub fn test_app_backend(spec: &AppBackendSpec, options: TestAppBackendOptions<'_
         db_checkout_timeout: fuz_db::DEFAULT_CHECKOUT_TIMEOUT,
         db_audit_checkout_timeout: fuz_db::DEFAULT_AUDIT_CHECKOUT_TIMEOUT,
     };
-    build_app_backend(
+    build_app_backend_with_pool_size(
         &env,
         spec,
         &SpineBackendOptions {
@@ -204,6 +210,7 @@ pub fn test_app_backend(spec: &AppBackendSpec, options: TestAppBackendOptions<'_
                 fuz_auth::AuthCleanupSchedule::Off,
             )
         },
+        options.pool_max_size,
     )
     .expect("a test core builds without connecting")
 }

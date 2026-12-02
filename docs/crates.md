@@ -968,8 +968,9 @@ modules are private and its API is the crate root, one path per item
   form, `seed_extra_actor`, `grant_role` / `grant_scoped_role` returning the
   grant id, `refuse_audit_rows` over `AuditEventType`), the credential mints
   (`mint_session_cookie`, `mint_api_token`, `resolve_test_credential`),
-  `unreachable_pool` over `UNREACHABLE_DATABASE_URL`, `budgeted_pool`, and
-  `RecordingConnectionCloser`.
+  `unreachable_pool` over `UNREACHABLE_DATABASE_URL`, `budgeted_pool`,
+  `RecordingConnectionCloser`, and `InertActionPeer` (a client that never
+  replies, counting each request).
 - The dispatcher harness, for a suite that drives `perform_action` without a
   transport: `dispatch_options` (inert side channels over a spec list),
   `perform_as` (a fresh credential for an account) and `perform_with_auth`,
@@ -982,8 +983,8 @@ modules are private and its API is the crate root, one path per item
   `fuz_fact::FACT_DROP_TABLES` joined with the server's own tables — and
   `assert_strict_server_argv`, the strict command line a `testing_*` binary
   keeps. For in-process router tests, `test_app_backend` builds a spine core
-  over `TestAppBackendOptions` (the allowlist, a lazy pool's URL, the
-  limiters, a bootstrap token path), and `inert_app_backend` is its form
+  over `TestAppBackendOptions` (the allowlist, a lazy pool's URL and size,
+  the limiters, a bootstrap token path), and `inert_app_backend` is its form
   without a database. Each spine table const,
   `fuz_auth::AUTH_INTEGRATION_TRUNCATE_TABLES` (the auth tables the reset
   deletes from) among them, is held to its chain's DDL by
@@ -1002,6 +1003,20 @@ modules are private and its API is the crate root, one path per item
   consumer's own — and no exemption is stale; `_testing_*` specs are skipped. The spine runs it over
   its own specs (`fuz_cell_actions/tests/rate_limit_census.rs`); it is the
   census for a consumer with no TS cross suite.
+- The pool census (`assert_pool_census`, `check_pool_census`,
+  `PoolCensusOptions`): every spec, built over a backend whose pool holds one
+  client, answers within `POOL_CENSUS_ANSWER_DEADLINE` when dispatched with a
+  connection id and an `InertActionPeer` — so no handler checks a second
+  client out of a pool it captured while the dispatcher holds the first, or
+  holds one while it awaits its caller. Exemptions follow the rate census's
+  rules (`SPINE_POOL_CENSUS_EXEMPTIONS` inherited), stale once their method
+  answers; `inputs` gives the params that carry a method past its input checks
+  (`SPINE_POOL_CENSUS_INPUTS` inherited, a consumer row replacing an inherited
+  one). A call answering `invalid_params` never reached its handler, so it
+  fails unless `unexercised` lists it with a reason, an entry stale once its
+  method answers anything else; a call that panics fails. Rust only. The
+  spine runs it over its own specs (`fuz_cell_actions/tests/pool_census.rs`),
+  and each consumer server beside its rate census.
 - A dev-dependency of the spine crates other than `fuz_db` and `fuz_http` and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).

@@ -35,8 +35,8 @@
 //!   [`race!`] macros, which commit as the dispatcher does
 //!   ([`commit_as_dispatcher`]).
 //! - **Doubles and the dispatcher harness** — [`RecordingConnectionCloser`],
-//!   [`dispatch_options`], [`perform_as`], [`assert_rpc_ok`],
-//!   [`assert_rpc_err`].
+//!   [`InertActionPeer`], [`dispatch_options`], [`perform_as`],
+//!   [`assert_rpc_ok`], [`assert_rpc_err`].
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_backend_options`],
 //!   [`testing_reset_specs`], the `_testing_*` specs,
 //!   [`assert_strict_server_argv`]) and an in-process router test's core
@@ -44,6 +44,7 @@
 //! - **The request-reads census** —
 //!   [`assert_clippy_configs_disallow_lenient_readers`] and its siblings.
 //! - **The rate census** — [`assert_rate_limit_census`].
+//! - **The pool census** — [`assert_pool_census`].
 //!
 //! ## Lock waits
 //!
@@ -164,6 +165,44 @@
 //! runs it over its own spec set; `fuz_app`'s cross suites run the same rule
 //! over a consumer's live action manifest, and this is the helper for a
 //! consumer with no TS cross suite.
+//!
+//! ## The pool census
+//!
+//! [`assert_pool_census`] (over [`check_pool_census`]) dispatches every spec
+//! of a server, one at a time, on a pool of one client with an
+//! [`InertActionPeer`], and holds each to answering within
+//! [`POOL_CENSUS_ANSWER_DEADLINE`]. A handler that checks a second client out
+//! of the pool it captured while the dispatcher holds the first waits there
+//! for the whole checkout timeout, and in production a few such calls at once
+//! take every client; one that holds a captured client while it awaits its
+//! caller parks that client for as long as the caller stays silent. On a pool
+//! of one either shows as a call that hangs. The fix is to query through the
+//! context's own database handle (`ctx.db`).
+//!
+//! The census builds the specs itself, from the caller's factory over the
+//! census backend, since a handler only waits on itself when the pool it
+//! captured is the dispatcher's. The backend is [`test_app_backend`] over a
+//! migrated database with [`TestAppBackendOptions::pool_max_size`] at one;
+//! [`PoolCensusOptions`] carries the exemptions (the rate census's rules, plus
+//! staleness once a method answers), the params for a method whose handler
+//! only reaches the database past its input checks, and the methods the
+//! census can't call past those checks. A call answering `invalid_params`
+//! never reached its handler's work, so it fails as unexercised unless that
+//! table names it, and a call that panics fails. [`SPINE_POOL_CENSUS_EXEMPTIONS`] and
+//! [`SPINE_POOL_CENSUS_INPUTS`] are inherited, and the
+//! [`RATE_LIMIT_CENSUS_SKIPPED_PREFIX`] backdoors are skipped. Rust only: the
+//! TS spine's pool takes no size, and its test databases already serialize
+//! every query.
+//!
+//! What it cannot see: the census covers each handler only up to its first
+//! answer. The inputs use ids that name nothing, so an id-keyed handler
+//! answers from its first lookup, and the database work that would follow a
+//! lookup that finds a row never runs. Nor does it see a handler that answers
+//! some other error before it queries (a not-found or forbidden ahead of the
+//! lookup the params were meant to reach); a client taken outside an action
+//! (a REST route's own checkout); or a handler holding a pool other than the backend's — on an unreachable
+//! pool its checkout fails fast and the call answers, and on a separate live
+//! pool it gets a client and answers, so neither looks like a wait.
 
 use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 
@@ -185,6 +224,7 @@ mod fresh_db;
 mod lock_wait;
 mod migration_tables;
 mod password_argon2;
+mod pool_census;
 mod rate_limit_census;
 mod request_reads_census;
 mod schema_fixture;
@@ -215,7 +255,9 @@ pub use daemon_token::{init_daemon_token, init_daemon_token_from_env};
 pub use dispatch::{
     assert_rpc_err, assert_rpc_ok, dispatch_options, perform_as, perform_with_auth, rpc_refusal,
 };
-pub use doubles::{RecordingConnectionCloser, UNREACHABLE_DATABASE_URL, unreachable_pool};
+pub use doubles::{
+    InertActionPeer, RecordingConnectionCloser, UNREACHABLE_DATABASE_URL, unreachable_pool,
+};
 pub use fresh_db::{
     FUZ_TEST_POSTGRES_URL, SUITE_NAME_LENGTH_MAX, TestDb, TestEngine, TestingDbOptions,
     budgeted_pool, fresh_test_db,
@@ -226,6 +268,10 @@ pub use lock_wait::{
 };
 pub use migration_tables::migration_created_tables;
 pub use password_argon2::{TESTING_DUMMY_HASH, TestingArgon2idHasher};
+pub use pool_census::{
+    POOL_CENSUS_ANSWER_DEADLINE, PoolCensusOptions, SPINE_POOL_CENSUS_EXEMPTIONS,
+    SPINE_POOL_CENSUS_INPUTS, assert_pool_census, check_pool_census,
+};
 pub use rate_limit_census::{
     RATE_LIMIT_CENSUS_SKIPPED_PREFIX, SPINE_RATE_LIMIT_EXEMPTIONS, assert_rate_limit_census,
     check_rate_limit_census, rate_limit_census_requires_class,
