@@ -48,7 +48,7 @@ use fuz_testing::{
 use tower::ServiceExt; // for `oneshot`
 use uuid::Uuid;
 
-const COOKIE_NAME: &str = "fuz_session";
+const COOKIE_NAME: &str = "__Host-fuz_session";
 
 /// This suite's database: all three namespaces this facade spans, in
 /// FK order — auth first (`cell` FKs into `actor`), then cell, then fact.

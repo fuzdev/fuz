@@ -22,7 +22,9 @@ use super::startup_error::{StartupError, check_transaction_isolation};
 #[derive(Debug, Clone, Copy)]
 pub struct AppBackendSpec {
     /// The session cookie the server signs and reads (a per-app override of
-    /// [`fuz_auth::SESSION_COOKIE_NAME`]).
+    /// [`fuz_auth::SESSION_COOKIE_NAME`]). It must start with
+    /// [`fuz_auth::HOST_COOKIE_PREFIX`]: [`create_app_backend`] refuses one
+    /// that doesn't.
     pub session_cookie_name: &'static str,
     /// The migration chain, in order (auth first: the other substrates FK
     /// into `actor`). The same chain the consumer's `db-status` reports.
@@ -594,6 +596,18 @@ pub fn build_app_backend_with_pool_size(
             spec.session_cookie_name
         )));
     }
+    // host-only: no other host, a sibling subdomain included, can set or
+    // shadow a `__Host-` cookie
+    if !spec
+        .session_cookie_name
+        .starts_with(fuz_auth::HOST_COOKIE_PREFIX)
+    {
+        return Err(StartupError::Config(format!(
+            "session cookie name {:?} must start with \"{}\": the session cookie is host-only (Secure, Path=/, no Domain)",
+            spec.session_cookie_name,
+            fuz_auth::HOST_COOKIE_PREFIX
+        )));
+    }
     let audit_sse = spec.audit_sse.map(build_audit_sse).transpose()?;
     let database_url = env
         .database_url
@@ -747,7 +761,7 @@ mod tests {
 
     async fn boot(env: &BaseServerEnv, gates: BrowserGateSpec) -> StartupError {
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[fuz_auth::AUTH_MIGRATIONS],
             expected_schema_json: None,
             audit_sse: None,
@@ -825,7 +839,7 @@ mod tests {
         let env = wildcard_env("http://localhost", None);
         for host_gate in [false, true] {
             let spec = AppBackendSpec {
-                session_cookie_name: "spine_test_session",
+                session_cookie_name: "__Host-spine_test_session",
                 migration_namespaces: &[],
                 expected_schema_json: None,
                 audit_sse: None,
@@ -854,7 +868,7 @@ mod tests {
     fn the_backend_stack_options_carry_the_cookie_clear_hook() {
         let env = wildcard_env("http://localhost", None);
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -876,13 +890,13 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_static("spine_test_session=bogus"),
+            axum::http::HeaderValue::from_static("__Host-spine_test_session=bogus"),
         );
         assert_eq!(
             hook.clear_for("/api/rpc", &headers)
                 .as_ref()
                 .map(axum::http::HeaderValue::as_bytes),
-            Some(&b"spine_test_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"[..])
+            Some(&b"__Host-spine_test_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"[..])
         );
         assert_eq!(hook.clear_for("/health", &headers), None);
     }
@@ -894,7 +908,7 @@ mod tests {
     async fn a_router_over_the_backend_options_carries_the_serve_duties() {
         let env = wildcard_env("http://localhost", None);
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -926,7 +940,7 @@ mod tests {
     fn the_auth_cleanup_schedule_decides_the_duties_upkeep() {
         let env = wildcard_env("http://localhost", None);
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -1032,6 +1046,47 @@ mod tests {
         }
     }
 
+    /// A session cookie name without the `__Host-` prefix refuses the boot,
+    /// naming the rule; the prefixed default builds.
+    #[tokio::test]
+    async fn a_session_cookie_name_without_the_host_prefix_refuses_the_boot() {
+        let env = wildcard_env("http://localhost", None);
+        let build = |session_cookie_name| {
+            let spec = AppBackendSpec {
+                session_cookie_name,
+                migration_namespaces: &[],
+                expected_schema_json: None,
+                audit_sse: None,
+                browser_gates: BrowserGateSpec::DEFAULT,
+            };
+            build_app_backend(
+                &env,
+                &spec,
+                &SpineBackendOptions::production(
+                    Arc::new(fuz_auth::Argon2idHasher::new()),
+                    AuthCleanupSchedule::Off,
+                ),
+            )
+        };
+        let Err(StartupError::Config(message)) = build("fuz_session") else {
+            panic!("an unprefixed name builds");
+        };
+        assert_eq!(
+            message,
+            r#"session cookie name "fuz_session" must start with "__Host-": the session cookie is host-only (Secure, Path=/, no Domain)"#
+        );
+        // the prefix is matched exactly, case included
+        for session_cookie_name in ["__host-fuz_session", "_Host-fuz_session", "x__Host-a"] {
+            let Err(StartupError::Config(message)) = build(session_cookie_name) else {
+                panic!("{session_cookie_name:?} builds");
+            };
+            assert!(message.contains("must start with"), "{message}");
+        }
+        assert_eq!(fuz_auth::SESSION_COOKIE_NAME, "__Host-fuz_session");
+        let backend = build(fuz_auth::SESSION_COOKIE_NAME).expect("the default builds");
+        assert_eq!(backend.session_cookie_name, fuz_auth::SESSION_COOKIE_NAME);
+    }
+
     /// The two checkout vars reach what they bound: the request var every step
     /// of the pool's own checkout (the wait, a new connection's connect, a
     /// reused one's recycle), the audit var the emitter's — and neither the
@@ -1054,7 +1109,7 @@ mod tests {
         )
         .expect("the env reads");
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -1111,7 +1166,7 @@ mod tests {
         )
         .expect("the env reads");
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -1176,7 +1231,7 @@ mod tests {
         )
         .expect("the env reads");
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: Some(AuditSseSpec::DEFAULT),
@@ -1278,7 +1333,7 @@ mod tests {
             build_app_backend(
                 &env,
                 &AppBackendSpec {
-                    session_cookie_name: "spine_test_session",
+                    session_cookie_name: "__Host-spine_test_session",
                     migration_namespaces: &[],
                     expected_schema_json: None,
                     audit_sse: Some(AuditSseSpec { keep_alive }),
@@ -1350,7 +1405,7 @@ mod tests {
         )
         .expect("the env reads");
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -1407,7 +1462,7 @@ mod tests {
         )
         .expect("the env reads");
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,
@@ -1474,7 +1529,7 @@ mod tests {
         )
         .expect("the env reads");
         let spec = AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,

@@ -372,7 +372,7 @@ fn query_fault(
     )
 }
 
-/// Resolve cookie session under `cookie_name` (default `fuz_session`).
+/// Resolve cookie session under `cookie_name` (default `__Host-fuz_session`).
 async fn resolve_cookie_from_headers(
     headers: &axum::http::HeaderMap,
     keyring: &Keyring,

@@ -369,7 +369,7 @@ mod tests {
                 Keyring::new(&"k".repeat(crate::keyring::MIN_KEY_LENGTH)).expect("a keyring"),
             ),
             daemon_token_state: None,
-            session_cookie_name: "fuz_session",
+            session_cookie_name: "__Host-fuz_session",
             allowed_origins: AllowedOrigins::parse("https://app.example").expect("an allowlist"),
             background_writes: Arc::default(),
         }
@@ -386,14 +386,18 @@ mod tests {
         let gate = hook_gate();
         let hook = gate.cookie_clear_hook();
         let clear = HeaderValue::from_static(
-            "fuz_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
+            "__Host-fuz_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
         );
-        let signed =
-            crate::sign_session_cookie(&gate.keyring, "token", "fuz_session").expect("a cookie");
+        let signed = crate::sign_session_cookie(&gate.keyring, "token", "__Host-fuz_session")
+            .expect("a cookie");
         let valid = signed.split(';').next().expect("name=value").to_owned();
 
         // present and invalid: cleared, on every path under the scope
-        for invalid in ["fuz_session=bogus", "fuz_session=", "a=1; fuz_session=x.y"] {
+        for invalid in [
+            "__Host-fuz_session=bogus",
+            "__Host-fuz_session=",
+            "a=1; __Host-fuz_session=x.y",
+        ] {
             for path in ["/api", "/api/", "/api/rpc", "/api/unrouted"] {
                 assert_eq!(hook.clear_for(path, &cookie(invalid)), Some(clear.clone()));
             }
@@ -425,7 +429,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::COOKIE,
-            HeaderValue::from_static("fuz_session=secret-cookie-value"),
+            HeaderValue::from_static("__Host-fuz_session=secret-cookie-value"),
         );
         headers.insert(
             header::AUTHORIZATION,

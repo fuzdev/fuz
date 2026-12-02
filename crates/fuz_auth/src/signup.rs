@@ -754,7 +754,7 @@ mod tests {
         let account_id = Uuid::nil();
         let success = SignupSuccess {
             session_token: "signup-session-Tg5hP7".to_owned(),
-            set_cookie: "fuz_session=signup-cookie-Rm3vK8".to_owned(),
+            set_cookie: "__Host-fuz_session=signup-cookie-Rm3vK8".to_owned(),
             account: AccountRow {
                 id: account_id,
                 username: "new_user".to_owned(),

@@ -216,9 +216,6 @@ untrusted network.
 
 ### Browser sessions
 
-- **A `__Host-` cookie prefix** — the default `fuz_session` name has none, so a
-  sibling subdomain can plant one; the name is the consumer's to pass, and the
-  default is a wire value both twins share.
 - **The simple-request layer is opt-in** per route group, and the `Host` gate
   can be turned off (`StackOptions::host_gate`).
 

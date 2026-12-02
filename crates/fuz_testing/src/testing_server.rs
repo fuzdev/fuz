@@ -305,7 +305,7 @@ mod tests {
     #[tokio::test]
     async fn the_reset_specs_refuse_a_runtime_with_no_daemon_token() {
         const SPEC: AppBackendSpec = AppBackendSpec {
-            session_cookie_name: "testing_server_session",
+            session_cookie_name: "__Host-testing_server_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,

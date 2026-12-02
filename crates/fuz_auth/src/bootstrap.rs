@@ -662,7 +662,7 @@ mod tests {
         let account_id = uuid::Uuid::nil();
         let success = BootstrapSuccess {
             session_token: "bootstrap-session-Qx6yN1".to_owned(),
-            set_cookie: "fuz_session=bootstrap-cookie-Wd4pZ8".to_owned(),
+            set_cookie: "__Host-fuz_session=bootstrap-cookie-Wd4pZ8".to_owned(),
             account: AccountRow {
                 id: account_id,
                 username: "first_admin".to_owned(),

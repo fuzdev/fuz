@@ -136,7 +136,7 @@ fn well_formed_bearer() -> String {
 fn gate(pool: &Pool, daemon: Option<&SharedDaemonTokenState>) -> AuthGate {
     AuthGate {
         daemon_token_state: daemon.cloned(),
-        session_cookie_name: "fuz_session",
+        session_cookie_name: "__Host-fuz_session",
         ..fuz_testing::testing_auth_gate(pool.clone())
     }
 }
@@ -145,7 +145,7 @@ fn gate(pool: &Pool, daemon: Option<&SharedDaemonTokenState>) -> AuthGate {
 /// cookie leg verifies it and then dials the pool to look the session up.
 fn signed_cookie() -> String {
     format!(
-        "fuz_session={}",
+        "__Host-fuz_session={}",
         create_session_cookie_value(&fuz_testing::testing_keyring(), &generate_session_token())
     )
 }
@@ -372,11 +372,14 @@ async fn a_public_context_fault_answers_by_phase() {
 
 #[tokio::test]
 async fn unparseable_cookie_leg_falls_through_to_none() {
-    // A `Cookie` header with no valid signed session under `fuz_session` yields
+    // A `Cookie` header with no valid signed session under `__Host-fuz_session` yields
     // no token at the parse stage (before any DB lookup), and with no other
     // credential the walk ends at `None`.
     let mut headers = HeaderMap::new();
-    headers.insert(COOKIE, "fuz_session=not-a-signed-value".parse().unwrap());
+    headers.insert(
+        COOKIE,
+        "__Host-fuz_session=not-a-signed-value".parse().unwrap(),
+    );
     assert!(!resolve(&headers, None).await);
 }
 
@@ -462,7 +465,10 @@ async fn the_cookie_leg_reads_every_line_and_every_byte() {
     let cases: [Vec<Vec<u8>>; 3] = [
         vec![b"other=1".to_vec(), cookie.clone().into_bytes()],
         vec![sibling],
-        vec![cookie.clone().into_bytes(), b"fuz_session=bogus".to_vec()],
+        vec![
+            cookie.clone().into_bytes(),
+            b"__Host-fuz_session=bogus".to_vec(),
+        ],
     ];
     for lines in cases {
         let (pool, accepted) = counting_pool().await;
@@ -480,7 +486,7 @@ async fn the_cookie_leg_reads_every_line_and_every_byte() {
     // a bogus first pair is not skipped for the valid one on the next line
     let (pool, accepted) = counting_pool().await;
     let mut headers = HeaderMap::new();
-    headers.append(COOKIE, "fuz_session=bogus".parse().unwrap());
+    headers.append(COOKIE, "__Host-fuz_session=bogus".parse().unwrap());
     headers.append(COOKIE, cookie.parse().unwrap());
     assert!(!resolve_with_pool(&headers, None, &pool).await);
     assert_eq!(accepted.load(Ordering::SeqCst), 0);

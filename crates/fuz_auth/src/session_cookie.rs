@@ -12,14 +12,24 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::credential_headers::read_session_cookie_value;
 use crate::keyring::Keyring;
 
-/// Default cookie name (`fuz_session`). Matches `fuz_app`'s convention so
+/// Default cookie name (`__Host-fuz_session`). Matches `fuz_app`'s convention so
 /// cookies issued by either backend interoperate at the wire level.
 ///
 /// Consumers thread a per-app name through the route states + the
 /// cookie helpers below — most pass this default, but an app with a custom
-/// cookie name (e.g. `my_app_session`) passes its own so
-/// both its TS and Rust backends emit the same cookie.
-pub const SESSION_COOKIE_NAME: &str = "fuz_session";
+/// cookie name (e.g. `__Host-my_app_session`) passes its own so
+/// both its TS and Rust backends emit the same cookie. Every name starts with
+/// [`HOST_COOKIE_PREFIX`]; the spine refuses to boot on one that doesn't.
+pub const SESSION_COOKIE_NAME: &str = "__Host-fuz_session";
+
+/// The prefix every session cookie name starts with — twin of `fuz_app`'s
+/// `HOST_COOKIE_PREFIX`.
+///
+/// A browser stores a `__Host-` cookie only when it is `Secure`, from a secure
+/// origin, with `Path=/` and no `Domain` — so no other host, a sibling
+/// subdomain included, can set or shadow it. [`SESSION_COOKIE_ATTRIBUTES`]
+/// always qualifies. Case-sensitive: the spine's boot check compares bytes.
+pub const HOST_COOKIE_PREFIX: &str = "__Host-";
 
 /// Cookie max-age in seconds — 30 days. Mirrors `fuz_app`'s
 /// `AUTH_SESSION_LIFETIME_MS`.
@@ -403,15 +413,15 @@ mod tests {
             "Path=/; HttpOnly; Secure; SameSite=Strict"
         );
         assert_eq!(
-            format_session_set_cookie("fuz_session", "tok:1700000000.c2ln+/A=", 2_592_000)
+            format_session_set_cookie("__Host-fuz_session", "tok:1700000000.c2ln+/A=", 2_592_000)
                 .as_deref(),
             Ok(
-                "fuz_session=tok:1700000000.c2ln+/A=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000"
+                "__Host-fuz_session=tok:1700000000.c2ln+/A=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000"
             )
         );
         assert_eq!(
-            format_session_clear_cookie("fuz_session").as_deref(),
-            Ok("fuz_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")
+            format_session_clear_cookie("__Host-fuz_session").as_deref(),
+            Ok("__Host-fuz_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")
         );
         // a signed cookie is the formatter over the keyring's own value
         let keyring = test_keyring();
@@ -422,7 +432,7 @@ mod tests {
         assert_eq!(
             signed,
             format!(
-                "fuz_session={value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_AGE_MAX}"
+                "__Host-fuz_session={value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_AGE_MAX}"
             )
         );
     }
@@ -434,8 +444,10 @@ mod tests {
         ] {
             assert!(!is_cookie_value(value), "{value:?}");
             assert_eq!(
-                format_session_set_cookie("fuz_session", value, 60),
-                Err(SessionCookieError::InvalidValue("fuz_session".to_owned())),
+                format_session_set_cookie("__Host-fuz_session", value, 60),
+                Err(SessionCookieError::InvalidValue(
+                    "__Host-fuz_session".to_owned()
+                )),
                 "{value:?}"
             );
         }
@@ -447,7 +459,7 @@ mod tests {
             assert_eq!(sign_session_cookie(&test_keyring(), "token", name), refused);
         }
         // a refusal names the cookie, never the value
-        let error = format_session_set_cookie("fuz_session", "secret value", 60)
+        let error = format_session_set_cookie("__Host-fuz_session", "secret value", 60)
             .expect_err("a space is no cookie-octet");
         assert!(!error.to_string().contains("secret"), "{error}");
         // every token character is a name; every cookie-octet a value

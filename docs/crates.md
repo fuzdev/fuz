@@ -565,6 +565,12 @@ rules a change must keep:
   (`Path=/; HttpOnly; Secure; SameSite=Strict`), the value raw. A name or
   value outside RFC 6265 is a `SessionCookieError`: the route answers 500
   instead of dropping the header, and a bad cookie name refuses the boot.
+- **The session cookie is host-only.** Its name starts with `__Host-`
+  (`HOST_COOKIE_PREFIX`; the default is `__Host-fuz_session`), and
+  `create_app_backend` refuses to boot on a name that doesn't. A browser
+  takes a `__Host-` cookie only when it is `Secure`, `Path=/`, and has no
+  `Domain`, so a sibling subdomain can't plant or shadow the session cookie.
+  The reader still takes the first matching pair.
 - Every `AuthSpec` names a `CredentialGate`; gate order is credential → scope
   → role. A scope-narrowed token is RPC-only, and the surfaces that answer
   anonymous callers (`fuz_fact_serving`'s cell-scoped read, `/status`) answer it

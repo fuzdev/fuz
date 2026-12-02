@@ -318,8 +318,8 @@ pub use self_service_role_action_specs::{
     validate_self_service_eligible_roles,
 };
 pub use session_cookie::{
-    SESSION_AGE_MAX, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME, SessionCookie,
-    SessionCookieError, SessionCookieRead, create_session_cookie_value,
+    HOST_COOKIE_PREFIX, SESSION_AGE_MAX, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME,
+    SessionCookie, SessionCookieError, SessionCookieRead, create_session_cookie_value,
     format_session_clear_cookie, format_session_set_cookie, generate_session_token, is_cookie_name,
     is_cookie_value, parse_session_from_cookies, sign_session_cookie,
 };

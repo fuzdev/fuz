@@ -412,7 +412,7 @@ mod tests {
 
     fn boot_only_spec(host_gate: bool) -> AppBackendSpec {
         AppBackendSpec {
-            session_cookie_name: "spine_test_session",
+            session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
             expected_schema_json: None,
             audit_sse: None,

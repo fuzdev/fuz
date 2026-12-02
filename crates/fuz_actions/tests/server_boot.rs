@@ -38,7 +38,7 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
 };
 
 const SPEC: AppBackendSpec = AppBackendSpec {
-    session_cookie_name: "server_boot_session",
+    session_cookie_name: "__Host-server_boot_session",
     migration_namespaces: &[AUTH_MIGRATIONS],
     expected_schema_json: Some(r#"{"account": ["id"], "schema_version": ["namespace"]}"#),
     audit_sse: Some(fuz_actions::server::AuditSseSpec::DEFAULT),
@@ -99,7 +99,7 @@ async fn boots_a_bare_database_and_serves_ready() {
 
     assert!(has_schema_version(&backend.pool).await, "the chain ran");
     assert!(backend.audit_sse.is_some());
-    assert_eq!(backend.session_cookie_name, "server_boot_session");
+    assert_eq!(backend.session_cookie_name, "__Host-server_boot_session");
     assert!(
         !backend.bootstrap_available.load(Ordering::SeqCst),
         "no token path, no bootstrap"

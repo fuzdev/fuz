@@ -198,7 +198,7 @@ mod tests {
     /// The table, embedded at compile time.
     const TABLE: &str = include_str!("credential_conformance.json");
 
-    const COOKIE_NAME: &str = "fuz_session";
+    const COOKIE_NAME: &str = "__Host-fuz_session";
 
     /// The placeholder names the TS twin's
     /// `CREDENTIAL_CONFORMANCE_PLACEHOLDERS` lists, in its order.

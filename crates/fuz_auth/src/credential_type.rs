@@ -2,7 +2,7 @@
 //! [`CredentialGate`], the per-action allowlist over it.
 //!
 //! Mirrors `fuz_app`'s `credential_type` context key:
-//! - `Session` — cookie-based session (`fuz_session`)
+//! - `Session` — cookie-based session (`__Host-fuz_session`)
 //! - `ApiToken` — `Authorization: Bearer <token>` looked up in
 //!   `api_token` table
 //! - `DaemonToken` — `X-Daemon-Token` header with timing-safe validation
