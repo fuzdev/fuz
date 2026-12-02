@@ -1,11 +1,13 @@
 //! Shared `run_app` injection shapes for spine HTTP-server consumers.
 //!
-//! Every spine server drives the same `run_app(RunAppOptions)` lifecycle, and
-//! each one with a `testing_*` sibling binary — plus the test-only
-//! `testing_spine_stub` — exposes the same test-binary swap point: a factory
-//! that folds extra `ActionSpec`s into the registry after the standard set.
-//! This module owns its canonical, app-generic form, with the runtime it
-//! receives, so each consumer instantiates it with a one-line concrete alias.
+//! Every spine server drives the same `run_app(RunAppOptions)` lifecycle. The
+//! test-binary swap points live here: [`ExtraActionSpecsFactory`], the shared
+//! seam, folds extra `ActionSpec`s into the registry after the standard set,
+//! and [`FinalActionSpecsFactory`] is the optional last-position seam a
+//! consumer's testing binary uses to serve `_testing_action_manifest` over the
+//! fully assembled list. This module owns their canonical forms, with the
+//! runtime the first receives, so each consumer instantiates the app-generic
+//! one with a one-line concrete alias.
 //!
 //! The signal/drain half of the lifecycle lives in `fuz_http::lifecycle` —
 //! it's transport-only and depends on no spine crate. These shapes can't join
@@ -70,3 +72,18 @@ pub struct ExtraActionSpecsRuntime {
 pub type ExtraActionSpecsFactory<App> = Box<
     dyn FnOnce(Arc<App>, ExtraActionSpecsRuntime) -> Result<Vec<ActionSpec>, StartupError> + Send,
 >;
+
+/// Factory that builds action specs over the **assembled** spec list, run
+/// after [`ExtraActionSpecsFactory`], whose output is mounted last.
+///
+/// The seam `_testing_action_manifest` needs: that spec reports the mounted
+/// method set, so it must be built from every spec mounted before it, which
+/// [`ExtraActionSpecsFactory`] can't see (it gets the app and the spine's
+/// runtime, not the list). `testing_spine_stub` assembles its specs inline
+/// and needs no hook; a consumer server assembles them behind its router
+/// builder, so the last-position hook is the equivalent.
+///
+/// Production passes `None`; a test binary passes `Some(_)`, closing over
+/// `fuz_testing` in its own process so the production graph stays clean
+/// (`cargo xtask check-release`).
+pub type FinalActionSpecsFactory = Box<dyn FnOnce(&[ActionSpec]) -> Vec<ActionSpec> + Send>;
