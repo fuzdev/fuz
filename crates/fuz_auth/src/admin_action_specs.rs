@@ -292,19 +292,20 @@ impl AdminActionSpecs {
     /// serialization failure.
     pub async fn dispatch(
         method: &str,
-        params: &Value,
+        params: Value,
         ctx: &AuthenticatedActionContext<'_>,
         db: &(impl deadpool_postgres::GenericClient + ?Sized),
         roles: &RoleRegistry,
     ) -> Result<Value, JsonrpcError> {
+        // the typed-decode handlers take the params; the hand-decoded ones borrow
         match method {
-            "admin_account_list" => handle_admin_account_list(params, db, roles).await,
+            "admin_account_list" => handle_admin_account_list(&params, db, roles).await,
             "admin_session_list" => handle_admin_session_list(params, db).await,
             "admin_session_revoke_all" => {
                 handle_admin_revoke_all(
                     AuditEventType::SessionRevokeAll,
                     "session revoke_all query failed",
-                    params,
+                    &params,
                     ctx,
                     db,
                     RevokeKind::Sessions,
@@ -315,23 +316,25 @@ impl AdminActionSpecs {
                 handle_admin_revoke_all(
                     AuditEventType::TokenRevokeAll,
                     "token revoke_all query failed",
-                    params,
+                    &params,
                     ctx,
                     db,
                     RevokeKind::Tokens,
                 )
                 .await
             }
-            "audit_log_list" => handle_audit_log_list(params, db).await,
-            "audit_log_role_grant_history" => handle_audit_log_role_grant_history(params, db).await,
-            "invite_create" => handle_invite_create(params, ctx, db).await,
+            "audit_log_list" => handle_audit_log_list(&params, db).await,
+            "audit_log_role_grant_history" => {
+                handle_audit_log_role_grant_history(&params, db).await
+            }
+            "invite_create" => handle_invite_create(&params, ctx, db).await,
             "invite_list" => handle_invite_list(params, ctx, db).await,
-            "invite_delete" => handle_invite_delete(params, ctx, db).await,
-            "account_delete" => handle_account_delete(params, ctx, db).await,
-            "account_purge" => handle_account_purge(params, ctx, db).await,
-            "account_undelete" => handle_account_undelete(params, ctx, db).await,
+            "invite_delete" => handle_invite_delete(&params, ctx, db).await,
+            "account_delete" => handle_account_delete(&params, ctx, db).await,
+            "account_purge" => handle_account_purge(&params, ctx, db).await,
+            "account_undelete" => handle_account_undelete(&params, ctx, db).await,
             "app_settings_get" => handle_app_settings_get(params, db).await,
-            "app_settings_update" => handle_app_settings_update(params, ctx, db).await,
+            "app_settings_update" => handle_app_settings_update(&params, ctx, db).await,
             _ => Err(method_not_found(method)),
         }
     }
@@ -608,11 +611,11 @@ async fn handle_invite_create(
 }
 
 async fn handle_invite_list(
-    params: &Value,
+    params: Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    let _input: ActingOnlyInput = parse_strict_params(params.clone())?;
+    let _input: ActingOnlyInput = parse_strict_params(params)?;
     // No audit emit: read-only `side_effects: false` (matches TS).
     let _ = ctx;
     let invites = query_invite_list_all_with_usernames(db)
@@ -1384,10 +1387,10 @@ struct AdminSessionListResult {
 }
 
 async fn handle_admin_session_list(
-    params: &Value,
+    params: Value,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    let _input: ActingOnlyInput = parse_strict_params(params.clone())?;
+    let _input: ActingOnlyInput = parse_strict_params(params)?;
     let sessions = query_session_list_all_active(db)
         .await
         .map_err(|e| internal_error_with_source("admin_session_list query failed", &e))?;
@@ -1471,10 +1474,10 @@ struct AppSettingsUpdateResult {
 /// Read-only load of global app settings with the updater's username.
 /// No audit — `side_effects: false` read, mirrors TS `app_settings_get_handler`.
 async fn handle_app_settings_get(
-    params: &Value,
+    params: Value,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    let _input: ActingOnlyInput = parse_strict_params(params.clone())?;
+    let _input: ActingOnlyInput = parse_strict_params(params)?;
     let settings = query_app_settings_load_with_username(db)
         .await
         .map_err(|e| internal_error_with_source("app_settings_get query failed", &e))?;

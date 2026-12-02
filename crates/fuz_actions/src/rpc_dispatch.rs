@@ -90,7 +90,7 @@ pub(crate) async fn rpc_dispatch(
     origin: OriginChecked<'_>,
     client_ip: Option<&Extension<ClientIp>>,
     method: &str,
-    params: &Value,
+    params: Value,
     request_id: Value,
     transport: RpcTransport,
 ) -> Response {
@@ -212,13 +212,13 @@ pub async fn rpc_post_handler(
         return jsonrpc_error_http_response(Value::Null, parse_error());
     };
 
-    match classify(&value) {
+    match classify(value) {
         Classified::Request { method, id, params } => {
             rpc_dispatch(
                 &dispatch,
                 origin,
                 client_ip.as_ref(),
-                method,
+                &method,
                 params,
                 id,
                 RpcTransport::Post,
@@ -331,7 +331,7 @@ async fn rpc_get_dispatch(
         origin,
         client_ip.as_ref(),
         method,
-        &params,
+        params,
         id,
         RpcTransport::Get,
     )

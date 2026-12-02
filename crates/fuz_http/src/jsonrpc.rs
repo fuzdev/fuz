@@ -168,19 +168,6 @@ pub fn request_frame(method: &str, params: &Value, id: &Value) -> String {
 
 // -- Classification -----------------------------------------------------------
 
-/// Default params when the JSON-RPC envelope **omits** the `params` field.
-///
-/// A sentinel, not a wire value: [`classify`] refuses an explicit
-/// `"params": null` at the envelope, so this `Null` reaches a handler only
-/// for an absent key, and `parse_params` maps it to `{}`.
-///
-/// Public because it is the value a caller observes: both
-/// [`Classified::Request`] and [`Classified::Notification`] borrow it for
-/// their `params` when the key is absent, so the two `Null`s a caller can
-/// hold — this sentinel and a notification's literal `"params": null` —
-/// are documented as one contract rather than an unnameable internal.
-pub static NULL_PARAMS: Value = Value::Null;
-
 /// Classification result from [`classify`].
 ///
 /// Transport-agnostic — callers apply transport-specific semantics:
@@ -191,14 +178,17 @@ pub static NULL_PARAMS: Value = Value::Null;
 ///   which aborts the named in-flight request without answering a frame;
 ///   `Response` → demux to the pending-peer-request registry; error →
 ///   send envelope
+///
+/// Every field is moved out of the classified message, so the caller holds
+/// the one copy of `params` (or of a response's `result`) the parse built.
 #[derive(Debug)]
-pub enum Classified<'a> {
+pub enum Classified {
     /// Valid request — method, validated id, and params ready for
-    /// dispatch.
+    /// dispatch. An absent `params` is [`Value::Null`].
     Request {
-        method: &'a str,
+        method: String,
         id: Value,
-        params: &'a Value,
+        params: Value,
     },
     /// Inbound **response** to a server-initiated request — `{id,
     /// result}` or `{id, error}` with no `method`. The WS read loop
@@ -220,11 +210,10 @@ pub enum Classified<'a> {
     /// `params` is handed back **unvalidated**: the envelope's
     /// absent-or-object contract governs requests only (a notification
     /// carries no id to answer an error frame on), so junk `params`
-    /// reaches the caller as-is and an **absent** one is the
-    /// [`NULL_PARAMS`] sentinel. The WS read loop needs the pair to route
-    /// a `cancel` notification to its target request; every other
-    /// notification stays silent.
-    Notification { method: &'a str, params: &'a Value },
+    /// reaches the caller as-is and an **absent** one is [`Value::Null`].
+    /// The WS read loop needs the pair to route a `cancel` notification to
+    /// its target request; every other notification stays silent.
+    Notification { method: String, params: Value },
 }
 
 /// Classify a parsed JSON value as a JSON-RPC message.
@@ -255,12 +244,13 @@ pub enum Classified<'a> {
 ///    non-object is therefore `Classified::Invalid` with `invalid_request`
 ///    (-32600) and the request's own id, matching
 ///    `classify_jsonrpc_message`. An **absent** `params` yields
-///    the [`NULL_PARAMS`] sentinel.
+///    [`Value::Null`] — a sentinel, not a wire value, since an explicit
+///    `"params": null` is refused above.
 ///
 ///    Because both transports classify here, this guard runs on the POST
 ///    path *and* the WS read loop, as it does on the TS twin, whose
 ///    `classify_jsonrpc_message` both of its transports run too.
-/// 2. **Handler (`parse_params`).** The sentinel deserializes as
+/// 2. **Handler (`parse_params`).** The `Null` sentinel deserializes as
 ///    `{}` — that pairing *is* the TS dispatcher's `raw_params ?? {}`, so
 ///    an all-optional input needs no caller-side `is_null()` branch.
 ///    `parse_params` keeps its own non-object guard as defense for direct
@@ -276,10 +266,14 @@ pub enum Classified<'a> {
 /// routes a `cancel` notification to the named in-flight request and drops
 /// every other notification, while the POST path answers
 /// `invalid_request`.
+///
+/// Takes the parsed message by value and moves `method`, `id`, `params`, and
+/// a response's `result` out of it, so classifying copies none of them — a
+/// request's `params` is the one tree in flight, whatever its size.
 // TODO: Support batch requests (JSON arrays)
 #[must_use]
-pub fn classify(value: &Value) -> Classified<'_> {
-    let Some(obj) = value.as_object() else {
+pub fn classify(value: Value) -> Classified {
+    let Value::Object(mut obj) = value else {
         // non-object body: no object to read an id from, so id: null, as
         // `classify_jsonrpc_message` answers it
         return Classified::Invalid {
@@ -290,26 +284,27 @@ pub fn classify(value: &Value) -> Classified<'_> {
 
     let jsonrpc = obj.get("jsonrpc").and_then(Value::as_str);
     if jsonrpc != Some(JSONRPC_VERSION) {
-        let id = extract_id(obj);
+        let id = extract_id(&obj);
         return Classified::Invalid {
             id,
             error: invalid_request(None),
         };
     }
 
-    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+    // a non-string `method` reads as no method
+    let Some(Value::String(method)) = obj.remove("method") else {
         // No `method`: either an inbound response to a server-initiated
         // request (`{id, result|error}`) or a malformed frame. A response
         // carries a valid (string|number) id and **exactly one** of
         // `result` / `error` (both-present is malformed).
-        let id = extract_id(obj);
+        let id = extract_id(&obj);
         let has_result = obj.contains_key("result");
         let has_error = obj.contains_key("error");
         if !id.is_null() && (has_result ^ has_error) {
             let outcome = if has_result {
-                Ok(obj.get("result").cloned().unwrap_or(Value::Null))
+                Ok(obj.remove("result").unwrap_or(Value::Null))
             } else {
-                Err(parse_inbound_error(obj.get("error")))
+                Err(parse_inbound_error(obj.remove("error")))
             };
             return Classified::Response { id, outcome };
         }
@@ -321,17 +316,17 @@ pub fn classify(value: &Value) -> Classified<'_> {
 
     // No `id` field → notification (caller decides behavior). `params` is
     // passed through unvalidated — see the `Notification` variant's doc.
-    let Some(id_val) = obj.get("id") else {
+    let Some(id_val) = obj.remove("id") else {
         return Classified::Notification {
             method,
-            params: obj.get("params").unwrap_or(&NULL_PARAMS),
+            params: obj.remove("params").unwrap_or(Value::Null),
         };
     };
 
     // Validate id is string or number (`fuz_app`'s JsonrpcRequestId
     // excludes null, per MCP).
     let id = if id_val.is_string() || id_val.is_number() {
-        id_val.clone()
+        id_val
     } else {
         // null, bool, array, object ids → invalid request.
         return Classified::Invalid {
@@ -343,8 +338,8 @@ pub fn classify(value: &Value) -> Classified<'_> {
     // Envelope-level `params` contract: absent, or an object. A **present**
     // non-object — explicit `null`, an array, a scalar — is `invalid_request`
     // here, before any handler is reached (see the doc comment above).
-    let params = match obj.get("params") {
-        None => &NULL_PARAMS,
+    let params = match obj.remove("params") {
+        None => Value::Null,
         Some(params) if params.is_object() => params,
         Some(_) => {
             return Classified::Invalid {
@@ -384,10 +379,13 @@ fn extract_id(obj: &Map<String, Value>) -> Value {
     clippy::cast_possible_truncation,
     reason = "the filter admits only integral floats, `as` saturates the rest, and `i32::try_from` rejects what doesn't fit"
 )]
-fn parse_inbound_error(error: Option<&Value>) -> JsonrpcError {
-    let obj = error.and_then(Value::as_object);
+fn parse_inbound_error(error: Option<Value>) -> JsonrpcError {
+    let mut obj = match error {
+        Some(Value::Object(obj)) => obj,
+        _ => Map::new(),
+    };
     let code = obj
-        .and_then(|o| o.get("code"))
+        .get("code")
         .and_then(|v| {
             v.as_i64()
                 .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
@@ -395,12 +393,11 @@ fn parse_inbound_error(error: Option<&Value>) -> JsonrpcError {
         .and_then(|n| i32::try_from(n).ok())
         .and_then(|n| JsonrpcErrorCode::try_from(n).ok())
         .unwrap_or(JsonrpcErrorCode::InternalError);
-    let message = obj
-        .and_then(|o| o.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("peer error")
-        .to_owned();
-    let data = obj.and_then(|o| o.get("data")).cloned();
+    let message = match obj.remove("message") {
+        Some(Value::String(message)) => message,
+        _ => "peer error".to_owned(),
+    };
+    let data = obj.remove("data");
     JsonrpcError {
         code,
         message,
@@ -416,11 +413,11 @@ mod tests {
     #[test]
     fn classify_valid_request() {
         let v = json!({"jsonrpc": "2.0", "method": "ping", "id": 1, "params": {"x": 1}});
-        match classify(&v) {
+        match classify(v) {
             Classified::Request { method, id, params } => {
                 assert_eq!(method, "ping");
                 assert_eq!(id, json!(1));
-                assert_eq!(params, &json!({"x": 1}));
+                assert_eq!(params, json!({"x": 1}));
             }
             _ => panic!("expected Request"),
         }
@@ -429,7 +426,7 @@ mod tests {
     #[test]
     fn classify_request_with_string_id() {
         let v = json!({"jsonrpc": "2.0", "method": "ping", "id": "req-1"});
-        match classify(&v) {
+        match classify(v) {
             Classified::Request { id, .. } => assert_eq!(id, json!("req-1")),
             _ => panic!("expected Request"),
         }
@@ -438,8 +435,8 @@ mod tests {
     #[test]
     fn classify_missing_params_defaults_to_null() {
         let v = json!({"jsonrpc": "2.0", "method": "ping", "id": 1});
-        match classify(&v) {
-            Classified::Request { params, .. } => assert_eq!(params, &Value::Null),
+        match classify(v) {
+            Classified::Request { params, .. } => assert_eq!(params, Value::Null),
             _ => panic!("expected Request"),
         }
     }
@@ -460,7 +457,7 @@ mod tests {
             json!(true),
         ] {
             let v = json!({"jsonrpc": "2.0", "method": "ping", "id": 7, "params": params});
-            match classify(&v) {
+            match classify(v) {
                 Classified::Invalid { id, error } => {
                     assert_eq!(id, json!(7), "params: {params}");
                     assert_eq!(
@@ -478,8 +475,8 @@ mod tests {
     #[test]
     fn classify_empty_object_params_is_a_request() {
         let v = json!({"jsonrpc": "2.0", "method": "ping", "id": 1, "params": {}});
-        match classify(&v) {
-            Classified::Request { params, .. } => assert_eq!(params, &json!({})),
+        match classify(v) {
+            Classified::Request { params, .. } => assert_eq!(params, json!({})),
             _ => panic!("expected Request"),
         }
     }
@@ -494,13 +491,13 @@ mod tests {
     fn classify_notification_non_object_params_stays_a_notification() {
         for params in [json!(null), json!([1]), json!("x")] {
             let v = json!({"jsonrpc": "2.0", "method": "evt", "params": params});
-            match classify(&v) {
+            match classify(v) {
                 Classified::Notification {
                     method,
                     params: got,
                 } => {
                     assert_eq!(method, "evt");
-                    assert_eq!(got, &params, "params passed through verbatim");
+                    assert_eq!(got, params, "params passed through verbatim");
                 }
                 other => panic!("expected Notification for {params}, got {other:?}"),
             }
@@ -510,11 +507,11 @@ mod tests {
     #[test]
     fn classify_notification_no_id() {
         let v = json!({"jsonrpc": "2.0", "method": "evt"});
-        match classify(&v) {
+        match classify(v) {
             Classified::Notification { method, params } => {
                 assert_eq!(method, "evt");
                 // Absent `params` yields the sentinel, same as a request's.
-                assert_eq!(params, &Value::Null);
+                assert_eq!(params, Value::Null);
             }
             other => panic!("expected Notification, got {other:?}"),
         }
@@ -526,10 +523,10 @@ mod tests {
     #[test]
     fn classify_notification_carries_method_and_params() {
         let v = json!({"jsonrpc": "2.0", "method": "cancel", "params": {"request_id": "r-9"}});
-        match classify(&v) {
+        match classify(v) {
             Classified::Notification { method, params } => {
                 assert_eq!(method, "cancel");
-                assert_eq!(params, &json!({"request_id": "r-9"}));
+                assert_eq!(params, json!({"request_id": "r-9"}));
             }
             other => panic!("expected Notification, got {other:?}"),
         }
@@ -538,7 +535,7 @@ mod tests {
     #[test]
     fn classify_response_with_result() {
         let v = json!({"jsonrpc": "2.0", "id": "s7", "result": {"nonce": 9}});
-        match classify(&v) {
+        match classify(v) {
             Classified::Response { id, outcome } => {
                 assert_eq!(id, json!("s7"));
                 assert_eq!(outcome.unwrap(), json!({"nonce": 9}));
@@ -551,7 +548,7 @@ mod tests {
     fn classify_response_with_null_result() {
         // `{id, result: null}` is a valid success response (result present).
         let v = json!({"jsonrpc": "2.0", "id": 3, "result": null});
-        match classify(&v) {
+        match classify(v) {
             Classified::Response { id, outcome } => {
                 assert_eq!(id, json!(3));
                 assert_eq!(outcome.unwrap(), Value::Null);
@@ -567,7 +564,7 @@ mod tests {
             "id": "s1",
             "error": {"code": -32603, "message": "boom", "data": {"x": 1}},
         });
-        match classify(&v) {
+        match classify(v) {
             Classified::Response { id, outcome } => {
                 assert_eq!(id, json!("s1"));
                 let err = outcome.expect_err("error outcome");
@@ -583,7 +580,7 @@ mod tests {
     fn classify_response_unknown_error_code_coerces_to_internal() {
         // An untrusted peer can send any code; out-of-taxonomy coerces.
         let v = json!({"jsonrpc": "2.0", "id": "s1", "error": {"code": 12345, "message": "x"}});
-        match classify(&v) {
+        match classify(v) {
             Classified::Response { outcome, .. } => {
                 assert_eq!(
                     outcome.expect_err("error").code,
@@ -598,20 +595,20 @@ mod tests {
     fn classify_response_both_result_and_error_is_invalid() {
         // Malformed: a JSON-RPC reply carries exactly one of result|error.
         let v = json!({"jsonrpc": "2.0", "id": "s1", "result": 1, "error": {"code": -32603, "message": "x"}});
-        assert!(matches!(classify(&v), Classified::Invalid { .. }));
+        assert!(matches!(classify(v), Classified::Invalid { .. }));
     }
 
     #[test]
     fn classify_response_null_id_is_invalid() {
         // A response must carry a valid (string|number) id to be demuxable.
         let v = json!({"jsonrpc": "2.0", "id": null, "result": 1});
-        assert!(matches!(classify(&v), Classified::Invalid { .. }));
+        assert!(matches!(classify(v), Classified::Invalid { .. }));
     }
 
     #[test]
     fn classify_non_object_invalid() {
         let v = json!([1, 2, 3]);
-        match classify(&v) {
+        match classify(v) {
             Classified::Invalid { id, error } => {
                 assert_eq!(id, Value::Null);
                 assert_eq!(error.code, JsonrpcErrorCode::InvalidRequest);
@@ -623,7 +620,7 @@ mod tests {
     #[test]
     fn classify_missing_jsonrpc_invalid() {
         let v = json!({"method": "ping", "id": 1});
-        match classify(&v) {
+        match classify(v) {
             Classified::Invalid { id, error } => {
                 // id extracted because it's a number.
                 assert_eq!(id, json!(1));
@@ -636,13 +633,13 @@ mod tests {
     #[test]
     fn classify_wrong_jsonrpc_version_invalid() {
         let v = json!({"jsonrpc": "1.0", "method": "ping", "id": 1});
-        assert!(matches!(classify(&v), Classified::Invalid { .. }));
+        assert!(matches!(classify(v), Classified::Invalid { .. }));
     }
 
     #[test]
     fn classify_null_id_invalid() {
         let v = json!({"jsonrpc": "2.0", "method": "ping", "id": null});
-        match classify(&v) {
+        match classify(v) {
             Classified::Invalid { id, .. } => assert_eq!(id, Value::Null),
             _ => panic!("expected Invalid"),
         }
@@ -651,7 +648,7 @@ mod tests {
     #[test]
     fn classify_bool_id_invalid() {
         let v = json!({"jsonrpc": "2.0", "method": "ping", "id": true});
-        match classify(&v) {
+        match classify(v) {
             Classified::Invalid { id, .. } => assert_eq!(id, Value::Null),
             _ => panic!("expected Invalid"),
         }
@@ -660,7 +657,7 @@ mod tests {
     #[test]
     fn classify_missing_method_invalid() {
         let v = json!({"jsonrpc": "2.0", "id": 1});
-        match classify(&v) {
+        match classify(v) {
             Classified::Invalid { id, .. } => assert_eq!(id, json!(1)),
             _ => panic!("expected Invalid"),
         }
@@ -708,7 +705,7 @@ mod tests {
     #[test]
     fn parse_inbound_error_reads_an_integral_float_code_as_its_integer() {
         let read =
-            |code: Value| parse_inbound_error(Some(&json!({"code": code, "message": "m"}))).code;
+            |code: Value| parse_inbound_error(Some(json!({"code": code, "message": "m"}))).code;
         assert_eq!(read(json!(-32002)), JsonrpcErrorCode::Forbidden);
         assert_eq!(read(json!(-32002.0)), JsonrpcErrorCode::Forbidden);
         assert_eq!(read(json!(-32002.5)), JsonrpcErrorCode::InternalError);

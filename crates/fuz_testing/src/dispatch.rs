@@ -86,7 +86,7 @@ pub async fn perform_with_auth(
     let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
     let input = PerformActionInput {
         method,
-        params: &params,
+        params,
         request_id: &request_id,
         auth,
         client_ip: None,

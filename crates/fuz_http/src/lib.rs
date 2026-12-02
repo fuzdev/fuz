@@ -118,8 +118,8 @@ pub use js_whitespace::trim_js_whitespace;
 pub use json_body::{SAFE_INTEGER_MAX, decode_json_text, parse_json_body};
 pub use jsonrpc::{
     Classified, JSONRPC_VERSION, JsonrpcErrorResponse, JsonrpcNotification, JsonrpcRequest,
-    JsonrpcResponse, NULL_PARAMS, classify, error_response, jsonrpc_error_http_response,
-    notification, request_frame, success_response,
+    JsonrpcResponse, classify, error_response, jsonrpc_error_http_response, notification,
+    request_frame, success_response,
 };
 pub use jsonrpc_error::{
     BASE_JSONRPC_ERROR_CODES, ConsumerErrorCode, DB_UNAVAILABLE_MESSAGE, INVALID_PARAMS_MESSAGE,

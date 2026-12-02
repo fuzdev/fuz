@@ -120,10 +120,10 @@ pub fn build_admin_specs(
                         bridge_authenticated_context(ctx, &audit, &connection_closer)?;
                     match db {
                         ActionDb::Pool(c) => {
-                            AdminActionSpecs::dispatch(method, &params, &inner_ctx, c, &roles).await
+                            AdminActionSpecs::dispatch(method, params, &inner_ctx, c, &roles).await
                         }
                         ActionDb::Tx(t) => {
-                            AdminActionSpecs::dispatch(method, &params, &inner_ctx, t, &roles).await
+                            AdminActionSpecs::dispatch(method, params, &inner_ctx, t, &roles).await
                         }
                     }
                 })

@@ -61,7 +61,7 @@ pub async fn admin_dispatch(
 ) -> Result<Value, fuz_http::JsonrpcError> {
     fuz_auth::admin_action_specs::AdminActionSpecs::dispatch(
         method,
-        params,
+        params.clone(),
         ctx,
         db,
         &fuz_auth::RoleRegistry::default(),

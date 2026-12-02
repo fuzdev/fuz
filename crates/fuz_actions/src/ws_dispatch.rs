@@ -67,7 +67,7 @@ impl std::fmt::Debug for WsConnectionState {
 /// auth context — also cloned in.
 ///
 /// Each invocation:
-/// 1. Calls `perform_action` with the borrowed envelope (a `cancel`
+/// 1. Calls `perform_action` with the envelope, its params moved in (a `cancel`
 ///    *notification* never reaches here — the WS loop intercepts it).
 /// 2. Serializes the success/error envelope to wire text.
 ///

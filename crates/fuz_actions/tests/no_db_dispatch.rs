@@ -136,13 +136,13 @@ fn connection_id() -> ConnectionId {
 }
 
 async fn ask(options: &PerformActionOptions, method: &str, auth: Option<&ResolvedAuth>) {
-    let (params, request_id) = (json!({}), json!(1));
+    let request_id = json!(1);
     let signal = fuz_realtime::SignalToken::new();
     let span = tracing::Span::none();
     let _ = perform_action(
         PerformActionInput {
             method,
-            params: &params,
+            params: json!({}),
             request_id: &request_id,
             auth,
             client_ip: None,

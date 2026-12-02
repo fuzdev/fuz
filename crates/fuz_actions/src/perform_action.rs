@@ -91,11 +91,13 @@ use fuz_db::ActionDb;
 
 /// Inputs assembled by the transport before invoking [`perform_action`].
 ///
-/// Borrowed lifetime `'a` keeps the envelope + auth references on the
-/// stack of the calling frame so no `Arc::clone`s are paid here.
+/// Lifetime `'a` keeps the other envelope fields and auth borrowed from the
+/// calling frame, so no `Arc::clone`s are paid here.
 pub struct PerformActionInput<'a> {
     pub method: &'a str,
-    pub params: &'a Value,
+    /// Owned: the checks before the handler borrow it and the handler takes
+    /// it, so a request holds one copy of its params, never a clone.
+    pub params: Value,
     pub request_id: &'a Value,
     /// The credential the request authenticated with — `None` on anonymous
     /// callers. The dispatcher's authorization phase resolves the acting actor
@@ -279,7 +281,7 @@ pub(crate) async fn perform_action_with(
     //    nothing at all for a public or account-grain call. The
     //    `acting` selector is read from the raw params (pre typed-input
     //    codegen) only when the spec declares an actor axis.
-    let acting = read_acting(&spec.auth, input.params);
+    let acting = read_acting(&spec.auth, &input.params);
     let account = input.auth.map(|a| &a.account);
     let resolved = match authorization_phase_no_db(account, &spec.auth) {
         NoDbAuthorization::Resolved(resolved) => resolved,
@@ -328,19 +330,19 @@ pub(crate) async fn perform_action_with(
     //    validation work (see the module doc's step 6). An actor-axis call
     //    has spent the authorization phase's pool checkout by then, which is
     //    the trade the twin's ordering accepts.
-    if let Some(error) = check_params_shape(input.params) {
+    if let Some(error) = check_params_shape(&input.params) {
         return Err(error);
     }
-    if let Some(error) = check_params_walk(input.params) {
+    if let Some(error) = check_params_walk(&input.params) {
         return Err(error);
     }
-    if let Some(error) = check_acting_selector(input.params) {
+    if let Some(error) = check_acting_selector(&input.params) {
         return Err(error);
     }
     // the void rule, from the spec's declared shape rather than each void
     // handler opting in — the twin's void input refusing every shape but
     // the no-arg call
-    spec.input.check(input.params)?;
+    spec.input.check(&input.params)?;
 
     // Build the post-commit effects queue. Lives on this frame;
     // ActionContext borrows it. The dispatcher passes a `&Arc<AuditEmitter>`
@@ -351,15 +353,17 @@ pub(crate) async fn perform_action_with(
     // its dropped dispatch (a socket closed at shutdown) is still waited on.
     let post_commit_effects = PostCommitEffects::new(Arc::clone(options.audit.background_writes()));
     let auth = resolved.as_context();
+    // the dispatch below takes `input`, its params moving into the handler
+    let signal = input.signal;
 
     // 7. Dispatch — with no database for a no-db handler, else transactional
     //    iff `spec.side_effects`. Drains `post_commit_effects` post-commit;
     //    clears them on rollback.
     let result = match DbHandler::of(&spec.handler) {
-        Err(handler) => dispatch_no_db(&input, handler, options, auth).await,
+        Err(handler) => dispatch_no_db(input, handler, options, auth).await,
         Ok(handler) if spec.side_effects => {
             dispatch_in_tx(
-                &input,
+                input,
                 &spec,
                 handler,
                 options,
@@ -371,7 +375,7 @@ pub(crate) async fn perform_action_with(
         }
         Ok(handler) => {
             dispatch_pooled(
-                &input,
+                input,
                 handler,
                 options,
                 &post_commit_effects,
@@ -391,7 +395,7 @@ pub(crate) async fn perform_action_with(
     // twin answers any throw past its aborted signal `request_cancelled`; here
     // a handler bails by returning `request_cancelled` itself.
     if let Err(error) = &result
-        && input.signal.is_cancelled()
+        && signal.is_cancelled()
     {
         tracing::debug!(
             method = spec.method,
@@ -536,7 +540,7 @@ impl<'a> DbHandler<'a> {
 
 /// [`crate::ActionSpec::no_db`] path — no client and no effects to settle.
 async fn dispatch_no_db<'a>(
-    input: &PerformActionInput<'a>,
+    input: PerformActionInput<'a>,
     handler: &NoDbActionHandler,
     options: &PerformActionOptions,
     auth: ResolvedAuthContext<'a>,
@@ -545,15 +549,13 @@ async fn dispatch_no_db<'a>(
         auth,
         request_id: input.request_id,
         connection_id: input.connection_id,
-        client_ip: input.client_ip.clone(),
+        client_ip: input.client_ip,
         log: input.log,
         notify: input.notify,
         signal: input.signal,
         peer: options.peer.as_ref(),
     };
-    handler(input.params.clone(), ctx)
-        .await
-        .map(ActionOutput::from)
+    handler(input.params, ctx).await.map(ActionOutput::from)
 }
 
 /// `side_effects: true` path — open tx, run handler with `&tx`, commit
@@ -564,7 +566,7 @@ async fn dispatch_no_db<'a>(
 /// a bare `COMMIT` rolls back without an error — so the action fails and its
 /// effects are discarded instead of announcing rows that never committed.
 async fn dispatch_in_tx<'a>(
-    input: &PerformActionInput<'a>,
+    input: PerformActionInput<'a>,
     spec: &Arc<crate::ActionSpec>,
     handler: DbHandler<'_>,
     options: &PerformActionOptions,
@@ -647,7 +649,7 @@ fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
 /// client directly. Post-commit drain still runs (the pool client
 /// auto-commits each statement).
 async fn dispatch_pooled<'a>(
-    input: &PerformActionInput<'a>,
+    input: PerformActionInput<'a>,
     handler: DbHandler<'_>,
     options: &PerformActionOptions,
     post_commit_effects: &PostCommitEffects,
@@ -681,7 +683,7 @@ async fn dispatch_pooled<'a>(
 
 /// Shared body: build the [`ActionContext`], call the handler closure.
 async fn run_handler<'a>(
-    input: &PerformActionInput<'a>,
+    input: PerformActionInput<'a>,
     handler: DbHandler<'_>,
     db: ActionDb<'a>,
     post_commit_effects: &'a PostCommitEffects,
@@ -696,7 +698,7 @@ async fn run_handler<'a>(
         session_hash: input.auth.and_then(ResolvedAuth::session_hash),
         request_id: input.request_id,
         connection_id: input.connection_id,
-        client_ip: input.client_ip.clone(),
+        client_ip: input.client_ip,
         log: input.log,
         notify: input.notify,
         signal: input.signal,
@@ -706,10 +708,8 @@ async fn run_handler<'a>(
     };
 
     match handler {
-        DbHandler::Value(handler) => handler(input.params.clone(), ctx)
-            .await
-            .map(ActionOutput::from),
-        DbHandler::Output(handler) => handler(input.params.clone(), ctx).await,
+        DbHandler::Value(handler) => handler(input.params, ctx).await.map(ActionOutput::from),
+        DbHandler::Output(handler) => handler(input.params, ctx).await,
     }
 }
 

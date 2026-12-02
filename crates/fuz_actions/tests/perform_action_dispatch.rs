@@ -336,8 +336,7 @@ async fn setup_with_account_budget(max_attempts: Option<u32>) -> Harness {
     }
 }
 
-/// Drive one `perform_action` call. Borrows live on this frame for the
-/// borrowed `PerformActionInput`.
+/// Drive one `perform_action` call.
 async fn run(
     options: &PerformActionOptions,
     method: &str,

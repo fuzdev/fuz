@@ -973,15 +973,15 @@ fn classify_read_error(error: axum::Error) -> LoopExit {
 pub type WsDispatchFn =
     Arc<dyn for<'a> Fn(WsDispatchInput<'a>) -> BoxFuture<'a, Option<String>> + Send + Sync>;
 
-/// Borrowed dispatch input handed to the consumer's [`WsDispatchFn`].
+/// Dispatch input handed to the consumer's [`WsDispatchFn`].
 ///
-/// The lifetime ties to the WS message frame (request stays valid
-/// until the loop sends the response). Fields are borrowed because
-/// `params` is decoded once per message and shared between
-/// classify + dispatch.
+/// The lifetime ties to the request's future (the borrows stay valid until
+/// the loop sends the response). `params` is owned: the read loop moves it
+/// out of the classified frame and the dispatcher moves it on into the
+/// handler, so a request holds one copy of its params, never a clone.
 pub struct WsDispatchInput<'a> {
     pub method: &'a str,
-    pub params: &'a Value,
+    pub params: Value,
     pub request_id: &'a Value,
     /// Borrowed `notify` reference for per-request dispatch sites.
     /// The owning closure lives in the WS loop frame.
@@ -1499,7 +1499,7 @@ async fn run_ws_loop<S, R>(
                 // 2. Classify. Requests dispatch concurrently (pushed to
                 //    `inflight`); responses demux synchronously; errors are
                 //    queued.
-                match classify(&value) {
+                match classify(value) {
                     Classified::Request { method, id, params } => {
                         // `cancel` is NOT special-cased here — it is a
                         // notification-kind action, so a `cancel` carrying an
@@ -1542,23 +1542,22 @@ async fn run_ws_loop<S, R>(
                             queue_error_frame(&registry, conn_id, id, duplicate_request_id_error());
                             continue;
                         };
-                        // Move the borrowed frame fields into an owned future
-                        // so it can outlive this `rx` iteration. The notify
-                        // closure is rebuilt per request (cheap — one Arc
-                        // clone) so the future owns everything (`'static`).
-                        // The future yields `id` back so the completion arm
-                        // can drop this request's `signals` entry.
+                        // Move the frame's fields into an owned future so it
+                        // can outlive this `rx` iteration — `params` moves on
+                        // into the handler, never cloned. The notify closure
+                        // is rebuilt per request (cheap — one Arc clone) so
+                        // the future owns everything (`'static`). The future
+                        // yields `id` back so the completion arm can drop
+                        // this request's `signals` entry.
                         let dispatch = Arc::clone(&dispatch);
                         let registry = Arc::clone(&registry);
-                        let method = method.to_owned();
-                        let params = params.clone();
                         let reply_owed = Arc::new(ReplyOwed::default());
                         owed.claims.push(Arc::clone(&reply_owed));
                         inflight.push(Box::pin(options.background_writes.finish_past_commit(async move {
                             let notify_closure = ws_notify_for_connection(registry, conn_id);
                             let input = WsDispatchInput {
                                 method: &method,
-                                params: &params,
+                                params,
                                 request_id: &id,
                                 notify: &notify_closure,
                                 signal: &req_token,
@@ -1590,8 +1589,12 @@ async fn run_ws_loop<S, R>(
                         // params are no-ops, and every other notification is
                         // dropped.
                         let cancelled =
-                            apply_client_notification(method, params, &signals);
-                        tracing::trace!(method, cancelled, "ws: client notification");
+                            apply_client_notification(&method, &params, &signals);
+                        tracing::trace!(
+                            method = method.as_str(),
+                            cancelled,
+                            "ws: client notification"
+                        );
                     }
                 }
             }
