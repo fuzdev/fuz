@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
-use crate::account_queries::query_account_lock_live_many;
+use crate::account_queries::query_account_lock_live_parties;
 use crate::actor_queries::revoke_expired_role_grant_slot;
 use crate::role::{ROLE_ADMIN, ROLE_KEEPER, is_builtin_role};
 
@@ -554,23 +554,24 @@ pub async fn query_scope_lock_exclusive(
 /// tuple. Mirrors TS `query_role_grant_offer_create`.
 ///
 /// Pre-checks:
-/// 1. Self-target — looks up the grantor's `actor.account_id` and
-///    rejects if it matches `to_account_id`. Multi-actor-correct: the
-///    grantor → account binding is 1:1 by definition of `actor`.
+/// 1. Self-target — the grantor actor's `account_id` matches
+///    `to_account_id`. Multi-actor-correct: the grantor → account binding is
+///    1:1 by definition of `actor`.
 /// 2. Recipient — `to_account_id` is a live account with an active actor; a
 ///    named `to_actor_id` must be one of its active actors.
 /// 3. Grantor — the offering actor is active and its account live.
 ///
 /// Both parties are checked here so every caller — the spine's handler and a
 /// consumer creating offers on its own path — gets the rule. Both account rows
-/// are read under `FOR SHARE` before the insert, in one statement in id order
-/// ([`query_account_lock_live_many`]): an account delete writes its
-/// tombstone first, so a delete committed before the read is waited for and
-/// seen (the offer is refused), and one after it waits for this transaction
-/// to commit and then supersedes the offer with the party's others. Run it
-/// inside the caller's transaction, which the lock spans. The self-target
-/// check comes first, so an offer to one's own account is refused as that
-/// whatever else it names.
+/// are read under `FOR SHARE` before the insert, in one statement in id order,
+/// and the parties' actors after it
+/// ([`crate::account_queries::query_account_lock_live_parties`]): an account
+/// delete writes its tombstone first, so a delete committed before the read is
+/// waited for and seen (the offer is refused), and one after it waits for this
+/// transaction to commit and then supersedes the offer with the party's
+/// others. Run it inside the caller's transaction, which the lock spans. The
+/// self-target check comes first, so an offer to one's own account is refused
+/// as that whatever else it names.
 ///
 /// A scoped offer takes the scope lock shared before anything else
 /// ([`query_scope_lock_shared`]), so a teardown of the scope
@@ -604,43 +605,23 @@ pub async fn query_role_grant_offer_create(
     if let Some(scope_id) = input.scope_id {
         query_scope_lock_shared(client, scope_id).await?;
     }
-    // Self-target check — resolve the GRANTOR actor's account_id.
-    // Multi-actor-correct: a single account may host many actors, and
-    // self-target means "the offering actor's account == the recipient
-    // account", regardless of how many other actors live on either
-    // account. Mirrors the TS comment in `query_role_grant_offer_create`.
-    let grantor_account: Option<Uuid> = client
-        .query_opt(
-            "SELECT account_id FROM actor WHERE id = $1",
-            &[&input.from_actor_id],
-        )
-        .await?
-        .map(|row| row.get(0));
-    if grantor_account == Some(input.to_account_id) {
+    // Both parties' account rows — the recipient's by id, the grantor's by its
+    // actor — locked in one statement in id order, the order the last-admin
+    // guard locks its rows in, so the two never wait on each other; then the
+    // parties' actors, read under the lock.
+    let parties =
+        query_account_lock_live_parties(client, &[input.to_account_id], &[input.from_actor_id])
+            .await?;
+    // Self-target: the offering actor's account is the recipient account,
+    // however many actors either hosts — the grantor → account binding is
+    // 1:1 by definition of `actor`, live or not. Judged first, so an offer to
+    // one's own account is refused as that whatever else it names.
+    if parties.actor_account_id(&input.from_actor_id) == Some(input.to_account_id) {
         return Err(RoleGrantOfferError::SelfTarget);
     }
-
-    // Both parties' account rows, locked in one statement in id order — the
-    // order the last-admin guard locks its rows in, so the two never wait on
-    // each other — then judged recipient first, grantor second.
-    let parties: Vec<Uuid> = std::iter::once(input.to_account_id)
-        .chain(grantor_account)
-        .collect();
-    let live = query_account_lock_live_many(client, &parties).await?;
     // The recipient: a live account with an active actor (the named one, when
     // an actor is named).
-    if !live.contains(&input.to_account_id) {
-        return Err(RoleGrantOfferError::RecipientNotActive);
-    }
-    let recipient_actors: Vec<Uuid> = client
-        .query(
-            "SELECT id FROM actor WHERE account_id = $1 AND deleted_at IS NULL",
-            &[&input.to_account_id],
-        )
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
+    let recipient_actors = parties.account_live_actor_ids(&input.to_account_id);
     if recipient_actors.is_empty() {
         return Err(RoleGrantOfferError::RecipientNotActive);
     }
@@ -649,18 +630,8 @@ pub async fn query_role_grant_offer_create(
     {
         return Err(RoleGrantOfferError::ActorAccountMismatch);
     }
-
     // The grantor: a live actor of a live account.
-    let grantor_actor_active = client
-        .query_opt(
-            "SELECT id FROM actor WHERE id = $1 AND deleted_at IS NULL",
-            &[&input.from_actor_id],
-        )
-        .await?
-        .is_some();
-    let grantor_live = grantor_actor_active
-        && grantor_account.is_some_and(|account_id| live.contains(&account_id));
-    if !grantor_live {
+    if !parties.actor_is_live(&input.from_actor_id) {
         return Err(RoleGrantOfferError::GrantorNotActive);
     }
 

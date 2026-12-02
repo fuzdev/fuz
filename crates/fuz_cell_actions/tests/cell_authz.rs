@@ -84,6 +84,13 @@
 //!   gates — a non-manager's 404 and an unknown role's 400 never reach it — for
 //!   a new grant and a level change alike; its refusal is
 //!   `403 cell_grant_not_authorized` with no grant row and no audit row.
+//! - **A grant names a live actor.** An actor-shaped `cell_grant_create` to a
+//!   missing actor, a tombstoned one, or one of a soft-deleted account is one
+//!   body — `404` `actor not found`, no `data` — after the manage mask (a
+//!   non-manager's answer is the same for a live and a missing actor) and
+//!   before the grant hook and the owner check (a dead owner's actor is the
+//!   actor's 404), with no grant and no audit row; a grant across an
+//!   uncommitted delete of its grantee's account waits, then is refused.
 //! - **The revoke authorizer sees only a scope's would-be steward.** A mounted
 //!   `CellGrantRevokeAuthorize` is asked only when the caller neither manages
 //!   the cell nor holds the grant, and only for a role-shaped grant with a
@@ -127,7 +134,7 @@ use fuz_fact::{
 use fuz_http::JsonrpcError;
 use fuz_testing::{
     TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, grant_role, grant_scoped_role,
-    perform_as, rpc_refusal, seed_account_actor,
+    perform_as, race, rpc_refusal, seed_account_actor, seed_extra_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -2944,4 +2951,225 @@ async fn the_revoke_authorizer_is_fenced_to_scoped_role_grants_of_non_managers()
     .await;
     assert_eq!(refusal(&gone), (404, "cell_grant_not_found".to_owned()));
     assert_eq!(allow.calls(), 0, "a deleted cell never reaches the hook");
+}
+
+// -- Grant to a live actor -------------------------------------------------------
+
+/// Soft-delete an account and its actors, as an account delete writes them
+/// (the account row first).
+async fn soft_delete_account(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    account_id: Uuid,
+) -> Result<(), deadpool_postgres::tokio_postgres::Error> {
+    client
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+            &[&account_id],
+        )
+        .await?;
+    client
+        .execute(
+            "UPDATE actor SET deleted_at = NOW() WHERE account_id = $1",
+            &[&account_id],
+        )
+        .await?;
+    Ok(())
+}
+
+fn actor_grant(cell: Uuid, actor_id: Uuid) -> Value {
+    json!({
+        "cell_id": cell,
+        "level": "viewer",
+        "principal": {"kind": "actor", "actor_id": actor_id},
+    })
+}
+
+/// A refusal's whole wire body (`code`, `message`, and `data` when present).
+#[track_caller]
+fn refusal_wire(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> Value {
+    match result {
+        Err(error) => serde_json::to_value(error).unwrap(),
+        Ok(output) => panic!("expected a refusal, got Ok: {output:?}"),
+    }
+}
+
+/// An actor-shaped grant names a live actor: a missing one, a tombstoned one,
+/// and one of a soft-deleted account are the same `404 actor not found` with
+/// no `data`, ahead of the consumer's hook, writing no grant and no audit row;
+/// a non-manager gets the cell mask whether the actor exists or not.
+#[tokio::test]
+async fn a_grant_to_a_missing_or_dead_actor_is_not_found_after_the_manage_mask() {
+    let pool = DB.open().await;
+    let hook = Arc::new(CountingGrantAuthorize {
+        allow: true,
+        calls: AtomicUsize::new(0),
+    });
+    let hook_dyn: Arc<dyn CellGrantCreateAuthorize> = Arc::<CountingGrantAuthorize>::clone(&hook);
+    let options = options_full(&pool, None, Some(hook_dyn));
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (stranger, _) = seed(&pool, "stranger").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let (_, live) = seed(&pool, "live").await;
+    let (dead_account, dead) = seed(&pool, "dead").await;
+    let (tombstoned_account, tombstoned) = seed(&pool, "tombstoned").await;
+    let tombstoned_sibling = seed_extra_actor(&pool, tombstoned_account.id, "sibling").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            json!({"cell_id": cell, "level": "editor", "principal": {"kind": "actor", "actor_id": editor_actor}}),
+            &owner,
+        )
+        .await,
+    );
+    {
+        let client = pool.get().await.unwrap();
+        soft_delete_account(&client, dead_account.id).await.unwrap();
+        client
+            .execute(
+                "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+                &[&tombstoned],
+            )
+            .await
+            .unwrap();
+    }
+    let hook_calls = hook.calls.load(Ordering::SeqCst);
+    let before = count_grant_rows(&pool).await;
+
+    let expected = json!({"code": -32003, "message": "actor not found"});
+    for actor_id in [Uuid::nil(), Uuid::new_v4(), dead, tombstoned] {
+        let refused = run(
+            &options,
+            "cell_grant_create",
+            actor_grant(cell, actor_id),
+            &owner,
+        )
+        .await;
+        assert_eq!(refusal(&refused).0, 404, "{actor_id}");
+        assert_eq!(
+            refusal_wire(&refused),
+            expected,
+            "one body, no data: {actor_id}"
+        );
+    }
+    assert_eq!(
+        hook.calls.load(Ordering::SeqCst),
+        hook_calls,
+        "the hook never sees a dead actor"
+    );
+    assert_eq!(
+        count_grant_rows(&pool).await,
+        before,
+        "a refusal writes no grant and no audit"
+    );
+
+    // A non-manager — a stranger, an editor-grant holder — gets the cell mask
+    // whether the actor lives or not.
+    for caller in [&stranger, &editor] {
+        let to_live = run(
+            &options,
+            "cell_grant_create",
+            actor_grant(cell, live),
+            caller,
+        )
+        .await;
+        let to_missing = run(
+            &options,
+            "cell_grant_create",
+            actor_grant(cell, Uuid::nil()),
+            caller,
+        )
+        .await;
+        assert_eq!(refusal(&to_live), (404, "cell_not_found".to_owned()));
+        assert_eq!(
+            refusal_wire(&to_live),
+            refusal_wire(&to_missing),
+            "byte-identical for {}",
+            caller.username
+        );
+    }
+
+    // A live actor, and a live sibling of a tombstoned actor, are granted.
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            actor_grant(cell, live),
+            &owner,
+        )
+        .await,
+    );
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            actor_grant(cell, tombstoned_sibling),
+            &owner,
+        )
+        .await,
+    );
+}
+
+/// An admin managing a cell whose owner's account is soft-deleted hears the
+/// actor's 404 for a grant to the owner's actor — the actor check comes before
+/// the owner check — and a live owner's actor still hears the owner refusal.
+#[tokio::test]
+async fn a_grant_to_a_dead_owners_actor_is_not_found_before_the_owner_check() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (admin, admin_actor) = seed(&pool, "admin").await;
+    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+
+    let live_owner = run(
+        &options,
+        "cell_grant_create",
+        actor_grant(cell, owner_actor),
+        &admin,
+    )
+    .await;
+    assert_eq!(
+        refusal(&live_owner),
+        (400, "cell_grant_principal_is_owner".to_owned())
+    );
+
+    let client = pool.get().await.unwrap();
+    soft_delete_account(&client, owner.id).await.unwrap();
+    let dead_owner = run(
+        &options,
+        "cell_grant_create",
+        actor_grant(cell, owner_actor),
+        &admin,
+    )
+    .await;
+    assert_eq!(
+        refusal_wire(&dead_owner),
+        json!({"code": -32003, "message": "actor not found"})
+    );
+}
+
+/// A grant across an uncommitted delete of its grantee's account waits on the
+/// account row, then sees the tombstone and is refused, writing nothing.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_grant_across_an_uncommitted_delete_of_its_grantee_is_refused() {
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (grantee, grantee_actor) = seed(&pool, "grantee").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let (held, result, waited) = race!(
+        &pool,
+        first: |tx| soft_delete_account(&tx, grantee.id),
+        second: run(&options, "cell_grant_create", actor_grant(cell, grantee_actor), &owner).await
+    );
+    held.expect("the delete");
+    assert!(waited, "the grant waits on the tombstone's row lock");
+    assert_eq!(
+        refusal_wire(&result),
+        json!({"code": -32003, "message": "actor not found"})
+    );
+    assert_eq!(count_grant_rows(&pool).await, (0, 0), "no grant, no audit");
 }

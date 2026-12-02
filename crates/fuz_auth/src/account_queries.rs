@@ -11,7 +11,7 @@
 //! SELECT can't silently transpose two same-typed columns at one site. See
 //! the crate docs § Named projections.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -469,10 +469,11 @@ pub async fn query_update_account_password(
 /// merely references the account waits on a login. Besides the writers it
 /// orders against, it conflicts with [`query_account_lock_live`] (the token
 /// mint, the same strength), the `FOR SHARE` of
-/// [`query_account_lock_live_many`] (an offer, invite or assign create), an offer
-/// accept's locks ([`query_account_lock_for_offer_accept`], the recipient's at
-/// this strength, a grantor's shared), and the last-admin guard's
-/// `FOR NO KEY UPDATE`. None of those waits on an account
+/// [`query_account_lock_live_many`] (a write that knows its account ids) and
+/// [`query_account_lock_live_parties`] (a write naming parties by actor or
+/// account: an offer, invite, assign or cell grant create), an offer accept's locks ([`query_account_lock_for_offer_accept`],
+/// the recipient's at this strength, a grantor's shared), and the last-admin
+/// guard's `FOR NO KEY UPDATE`. None of those waits on an account
 /// row while holding a session row, and once a mint holds the lock it waits
 /// on nothing but the session rows its eviction deletes, so no cycle runs
 /// through it. Twin of `fuz_app`'s `query_account_lock_verified`.
@@ -545,7 +546,7 @@ pub async fn query_account_purge_advisory_lock(
 /// Every revoke of a grant takes it, before it locks the offers it supersedes
 /// and before it updates the grant. It keeps those offers from growing: an
 /// offer to or from the account takes the row `FOR SHARE`
-/// ([`query_account_lock_live_many`]), so none is made while the revoke runs,
+/// ([`query_account_lock_live_parties`]), so none is made while the revoke runs,
 /// and an accept by the account takes it `FOR NO KEY UPDATE`
 /// ([`query_account_lock_for_offer_accept`]), so none claims one. And it is the
 /// lock an accept of an offer from the revokee is ordered by: the accept reads
@@ -627,7 +628,9 @@ pub async fn query_account_lock_for_purge(
 /// login's lock is for the session cap — [`query_account_lock_verified`] has
 /// why, and what it conflicts with; a token mint and a login of one account
 /// take turns too. A write that only needs ordering against a delete takes
-/// [`query_account_lock_live_many`], which lets such writes run together. A
+/// [`query_account_lock_live_parties`] (parties named by actor or account) or
+/// [`query_account_lock_live_many`] (account ids known), which let such writes
+/// run together. A
 /// delete takes it too, after its last-admin guard and before the guards'
 /// second pass (`handle_account_delete`): the guard reads whether the target
 /// is an admin unlocked. And `self_service_role_set` takes it first, so a
@@ -654,12 +657,14 @@ pub async fn query_account_lock_live(
 }
 
 /// Lock live account rows in one statement, in id order, for a write that
-/// must be ordered against a delete of any of them.
+/// must be ordered against a delete of any of them and already knows their
+/// ids.
 ///
-/// An offer locks its two parties ([`crate::query_role_grant_offer_create`]),
-/// an invite its issuer ([`crate::query_create_invite`], one id), a
-/// `role_grant_assign` its recipient and its caller
-/// ([`crate::RoleGrantOfferActionSpecs`]).
+/// The spine's own writes go through [`query_account_lock_live_parties`],
+/// which takes this lock and reads the parties' actors under it; this is the
+/// primitive for a write that names accounts alone, and for a caller that
+/// locks an account first itself (`query_create_invite` re-takes it without
+/// waiting).
 ///
 /// `FOR SHARE`: the weakest lock that conflicts with a delete's `UPDATE` of
 /// the row, so these writes don't wait on one another. It also waits on a
@@ -688,9 +693,9 @@ pub async fn query_account_lock_live(
 pub async fn query_account_lock_live_many(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     account_ids: &[uuid::Uuid],
-) -> Result<std::collections::HashSet<uuid::Uuid>, tokio_postgres::Error> {
+) -> Result<HashSet<uuid::Uuid>, tokio_postgres::Error> {
     if account_ids.is_empty() {
-        return Ok(std::collections::HashSet::new());
+        return Ok(HashSet::new());
     }
     let rows = client
         .query(
@@ -699,6 +704,147 @@ pub async fn query_account_lock_live_many(
         )
         .await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// What [`query_account_lock_live_parties`] locked and read: the live account
+/// rows it holds `FOR SHARE`, and the parties' actors as read under that lock.
+///
+/// Twin of `fuz_app`'s `LockedParties`.
+#[derive(Debug, Clone, Default)]
+pub struct LockedParties {
+    live_account_ids: HashSet<uuid::Uuid>,
+    /// Every named actor, live or not, and every actor of a locked account,
+    /// oldest first (`created_at`, then `id`).
+    actors: Vec<LockedPartyActor>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LockedPartyActor {
+    id: uuid::Uuid,
+    account_id: uuid::Uuid,
+    live: bool,
+}
+
+impl LockedParties {
+    /// Whether the account's row is locked: it exists and isn't tombstoned.
+    #[must_use]
+    pub fn account_is_live(&self, account_id: &uuid::Uuid) -> bool {
+        self.live_account_ids.contains(account_id)
+    }
+
+    /// Whether the actor is live and its account's row is locked live.
+    #[must_use]
+    pub fn actor_is_live(&self, actor_id: &uuid::Uuid) -> bool {
+        self.actor(actor_id)
+            .is_some_and(|actor| actor.live && self.account_is_live(&actor.account_id))
+    }
+
+    /// The account a named actor belongs to, live or not — `None` when no
+    /// such actor exists.
+    ///
+    /// For binding checks only (an offer's self-target): it says nothing of
+    /// liveness, which [`Self::actor_is_live`] judges.
+    #[must_use]
+    pub fn actor_account_id(&self, actor_id: &uuid::Uuid) -> Option<uuid::Uuid> {
+        self.actor(actor_id).map(|actor| actor.account_id)
+    }
+
+    /// The live actors of a live account, oldest first — empty when the
+    /// account isn't live.
+    #[must_use]
+    pub fn account_live_actor_ids(&self, account_id: &uuid::Uuid) -> Vec<uuid::Uuid> {
+        if !self.account_is_live(account_id) {
+            return Vec::new();
+        }
+        self.actors
+            .iter()
+            .filter(|actor| actor.live && actor.account_id == *account_id)
+            .map(|actor| actor.id)
+            .collect()
+    }
+
+    fn actor(&self, actor_id: &uuid::Uuid) -> Option<&LockedPartyActor> {
+        self.actors.iter().find(|actor| actor.id == *actor_id)
+    }
+}
+
+/// Lock the live account rows of a write's parties — accounts named by id and
+/// the accounts of actors named by id — in one statement in id order, then
+/// read the parties' actors under the lock.
+///
+/// Every spine write that must be ordered against a delete of a party takes
+/// it: an offer its recipient and its grantor
+/// ([`crate::query_role_grant_offer_create`]), an invite its issuer
+/// ([`crate::query_create_invite`]), a `role_grant_assign` its recipient and
+/// its caller ([`crate::RoleGrantOfferActionSpecs`]), a cell grant its
+/// grantee. Run it inside the write's transaction, which the lock spans, and
+/// before the transaction locks any actor or `role_grant` row: account rows
+/// come first in the last-admin guard's order
+/// ([`crate::actor_queries::query_count_active_accounts_with_global_role_locked`]).
+///
+/// The lock is [`query_account_lock_live_many`]'s — `FOR SHARE`, one
+/// statement, the rows taken in id order — over the union of the named
+/// accounts and the named actors' accounts, each once. An actor's account
+/// never changes, so resolving it inside the locking statement is no race; an
+/// actor created after the statement's snapshot reads as missing. A delete
+/// committed first is waited for and its tombstone seen (the account isn't
+/// locked); one arriving after waits for the caller's commit. A purge is the
+/// same: its row is gone once waited out.
+///
+/// The actors are read by a second statement, after the lock: a statement
+/// that waited on a row lock rechecks only the rows it locked, so an actor
+/// read in the same statement would keep its pre-wait tombstone. It reads
+/// every named actor, live or not, and every actor of a locked account.
+///
+/// Both lists empty runs no statement. Twin of `fuz_app`'s
+/// `query_account_lock_live_parties`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_account_lock_live_parties(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    account_ids: &[uuid::Uuid],
+    actor_ids: &[uuid::Uuid],
+) -> Result<LockedParties, tokio_postgres::Error> {
+    if account_ids.is_empty() && actor_ids.is_empty() {
+        return Ok(LockedParties::default());
+    }
+    // `IN (… UNION ALL …)`, not `OR a.id IN (…)`, so the account pkey is
+    // probed and the lock sits above the sort.
+    let locked: Vec<uuid::Uuid> = client
+        .query(
+            "SELECT a.id FROM account a
+             WHERE a.deleted_at IS NULL
+               AND a.id IN (SELECT u.id FROM unnest($1::uuid[]) AS u(id)
+                            UNION ALL
+                            SELECT act.account_id FROM actor act WHERE act.id = ANY($2::uuid[]))
+             ORDER BY a.id FOR SHARE OF a",
+            &[&account_ids, &actor_ids],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let actors = client
+        .query(
+            "SELECT id, account_id, deleted_at IS NULL FROM actor
+             WHERE id = ANY($1::uuid[]) OR account_id = ANY($2::uuid[])
+             ORDER BY created_at, id",
+            &[&actor_ids, &locked],
+        )
+        .await?
+        .iter()
+        .map(|row| LockedPartyActor {
+            id: row.get(0),
+            account_id: row.get(1),
+            live: row.get(2),
+        })
+        .collect();
+    Ok(LockedParties {
+        live_account_ids: locked.into_iter().collect(),
+        actors,
+    })
 }
 
 /// Lock the account rows an offer accept is ordered by, in id order.
@@ -715,7 +861,7 @@ pub async fn query_account_lock_live_many(
 /// of the recipient waits here or is waited for whole, and never meets the
 /// accept at its offers or its actor; with a revoke's
 /// [`query_account_lock_for_revoke`], so a revoke of the recipient's grant and
-/// the accept take turns; and with [`query_account_lock_live_many`], so no
+/// the accept take turns; and with [`query_account_lock_live_parties`], so no
 /// offer to the recipient is made or refreshed while the accept holds it.
 /// Cost: an accept waits behind the recipient's own logins and token mints,
 /// which take the same lock.
@@ -733,7 +879,7 @@ pub async fn query_account_lock_live_many(
 /// Two statements, as the two strengths can't share one locking clause, the
 /// lower id first — the order the last-admin guard
 /// ([`crate::actor_queries::query_count_active_accounts_with_global_role_locked`])
-/// and [`query_account_lock_live_many`] take account rows in — so an accept
+/// and [`query_account_lock_live_parties`] take account rows in — so an accept
 /// and a guard over an admin recipient and its grantor never wait on each
 /// other in opposite orders. Neither is filtered on the grantor's tombstone:
 /// the authority read judges it. Twin of `fuz_app`'s

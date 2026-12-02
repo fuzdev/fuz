@@ -26,6 +26,14 @@
 //! [`ERROR_CELL_GRANT_UNAPPROVED`], right after the manage gate, no admin
 //! exemption — since the read predicate wouldn't honor it until approval.
 //!
+//! An actor-shaped grant names a live actor: a missing or tombstoned one, or
+//! one whose account is soft-deleted, is `404` `actor not found` with no
+//! `data`, after the manage and role gates and before the consumer's and the
+//! owner check. The grantee's account row is held `FOR SHARE` to commit
+//! (`query_account_lock_live_parties`), so an account removal and the grant
+//! are ordered: the grant is refused, or the removal waits for it and finds
+//! it as any grant made before it.
+//!
 //! A consumer may narrow who a manager grants to with a
 //! [`CellGrantCreateAuthorize`], asked after the spine's own gates and before
 //! the write; a denial is `403` [`ERROR_CELL_GRANT_NOT_AUTHORIZED`].
@@ -43,6 +51,7 @@ use futures::future::BoxFuture;
 use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
+use fuz_auth::account_queries::query_account_lock_live_parties;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext, RoleRegistry,
 };
@@ -106,7 +115,7 @@ pub struct CellGrantCreateAuthorizeInput {
 ///
 /// Asked after the spine's own gates — the manage tier (a non-manager gets the
 /// 404 mask and never reaches it), the moderation admission, and the role
-/// registry — and before the owner check and the write, for a new grant and a
+/// registry or the live-actor check — and before the owner check and the write, for a new grant and a
 /// level change alike. `Ok(false)` refuses with **403**
 /// [`ERROR_CELL_GRANT_NOT_AUTHORIZED`] and writes neither the grant nor an
 /// audit row; `Err` is a hard error. A consumer narrows sharing with it (say,
@@ -272,6 +281,25 @@ async fn handle_grant_create<C: GenericClient + ?Sized>(
             &format!("unknown role \"{role}\""),
             Some(ERROR_CELL_GRANT_UNKNOWN_ROLE),
         ));
+    }
+    // An actor-shaped principal names a live actor, held live to commit: its
+    // account's row is locked `FOR SHARE` and the actor read under it, so a
+    // delete or a purge committed first is seen, and one still to come waits
+    // for the grant, which is then one made before it (a purge cascades it,
+    // as it does every grant to the account). A missing or tombstoned actor
+    // answers the same 404, so a manager learns no more than `actor_lookup`
+    // tells anyone. After the manage mask, so a non-manager never reaches the
+    // read, and before the owner check, which a dead owner's actor never
+    // reaches.
+    if let CellGrantPrincipalInput::Actor { actor_id } = &input.principal {
+        let parties = query_account_lock_live_parties(client, &[], &[*actor_id])
+            .await
+            .map_err(|e| {
+                fuz_http::internal_error_with_source("cell grant actor lock failed", &e)
+            })?;
+        if !parties.actor_is_live(actor_id) {
+            return Err(fuz_http::not_found("actor", None));
+        }
     }
     // The consumer's gate, asked only of a manager past the spine's gates;
     // a refusal writes nothing.

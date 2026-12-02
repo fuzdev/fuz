@@ -22,13 +22,12 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::account_queries::query_account_lock_live_many;
+use crate::account_queries::query_account_lock_live_parties;
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
     query_account_has_active_global_role, query_account_has_global_role,
-    query_active_actors_by_account, query_count_active_accounts_with_global_role_locked,
-    query_create_role_grant,
+    query_count_active_accounts_with_global_role_locked, query_create_role_grant,
 };
 use crate::audit_emitter::AuditLogInput;
 use crate::audit_event_type::AuditEventType;
@@ -1683,8 +1682,9 @@ async fn handle_role_grant_assign(
         ));
     }
 
-    // Both parties' account rows, locked in one statement in id order — the
-    // lock offer-create takes (`query_role_grant_offer_create`), at
+    // Both parties' account rows, by account id, locked in one statement in id
+    // order, and their actors read under the lock — the lock offer-create
+    // takes (`query_role_grant_offer_create`), at
     // its position after every authority gate, so a caller refused the
     // conferral learns nothing of the recipient. The credential was read
     // before this transaction and nothing held the recipient: a delete or a
@@ -1693,21 +1693,16 @@ async fn handle_role_grant_assign(
     // (an undelete would bring it back) or meets a purged actor's foreign key.
     // Judged recipient first, then the caller, as offer-create judges them.
     // Mirrors the TS twin.
-    let live = query_account_lock_live_many(db, &[parsed.to_account_id, admin_account_id])
-        .await
-        .map_err(|e| internal_error_with_source("role grant assign account lock failed", &e))?;
+    let parties =
+        query_account_lock_live_parties(db, &[parsed.to_account_id, admin_account_id], &[])
+            .await
+            .map_err(|e| internal_error_with_source("role grant assign account lock failed", &e))?;
     // The recipient: a live account with an active actor (the named one, when
     // an actor is named). A missing or removed recipient 404-masks.
-    let actors = if live.contains(&parsed.to_account_id) {
-        query_active_actors_by_account(db, &parsed.to_account_id)
-            .await
-            .map_err(|e| internal_error_with_source("active_actors_for_account failed", &e))?
-    } else {
-        Vec::new()
-    };
-    let recipient_refused = parsed.to_actor_id.map_or(actors.is_empty(), |actor_id| {
-        !actors.iter().any(|a| a.id == actor_id)
-    });
+    let actors = parties.account_live_actor_ids(&parsed.to_account_id);
+    let recipient_refused = parsed
+        .to_actor_id
+        .map_or(actors.is_empty(), |actor_id| !actors.contains(&actor_id));
     if recipient_refused {
         return Err(recipient_not_found_error(parsed.to_actor_id));
     }
@@ -1715,13 +1710,10 @@ async fn handle_role_grant_assign(
     // credential was read is refused as the dead credential it now is, as
     // offer-create refuses its grantor, with no audit row from an account that
     // is gone.
-    let caller_live = live.contains(&admin_account_id)
-        && query_active_actors_by_account(db, &admin_account_id)
-            .await
-            .map_err(|e| internal_error_with_source("active_actors_for_account failed", &e))?
-            .iter()
-            .any(|a| a.id == admin_actor_id);
-    if !caller_live {
+    if !parties
+        .account_live_actor_ids(&admin_account_id)
+        .contains(&admin_actor_id)
+    {
         return Err(unauthenticated());
     }
 
@@ -1729,7 +1721,7 @@ async fn handle_role_grant_assign(
     // actor (a multi-actor account must name one).
     let target_actor_id = match (parsed.to_actor_id, actors.as_slice()) {
         (Some(actor_id), _) => actor_id,
-        (None, [single]) => single.id,
+        (None, [single]) => *single,
         (None, _) => {
             return Err(invalid_params(
                 "to_actor_id is required for a multi-actor account",

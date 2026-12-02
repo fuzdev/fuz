@@ -640,17 +640,23 @@ rules a change must keep:
   cap evictions, the expiry sweep) locks them through an id-ordered
   subselect, so two of them never lock in opposite orders, whatever plan the
   database picks.
-- **An offer and an invite are created under their principals' locks too.**
-  `query_role_grant_offer_create` takes `FOR SHARE` on its recipient's and
-  its grantor's accounts in one statement, in id order
-  (`query_account_lock_live_many`), and refuses a recipient or a grantor
+- **An offer, an invite, an assign and a cell grant are created under their
+  parties' locks too.** Each takes `query_account_lock_live_parties`:
+  `FOR SHARE` on the parties' live accounts — named by account id, or by
+  actor id and resolved in the same statement — in one statement in id
+  order, then a read of the parties' actors under the lock.
+  `query_role_grant_offer_create` takes it on its recipient's and its
+  grantor's accounts, and refuses a recipient or a grantor
   that is not an active account (`RoleGrantOfferError::RecipientNotActive`,
   `GrantorNotActive`) — a deleted recipient is refused exactly as a missing
   one; `query_create_invite` locks its issuer's account the same way and
   refuses an issuer that is not an active account
   (`InviteCreateError::IssuerNotActive`). `role_grant_assign` takes the
   same lock on its recipient and its caller, and refuses a removed recipient
-  as a missing one and a removed caller as a dead credential. An account
+  as a missing one and a removed caller as a dead credential.
+  `cell_grant_create` takes it on an actor-shaped grantee and answers a
+  missing, tombstoned, or soft-deleted-account actor the same `404`
+  `actor not found`, after the manage mask. An account
   delete, and a purge, supersedes the pending offers made by the account
   and those made to it — a purge before its cascade, so each is audited —
   notifying each offer's live party (`queue_supersede_notifications` with
@@ -660,7 +666,8 @@ rules a change must keep:
   creates offers or invites through the queries gets the rule; one that
   holds a lock on the issuer's actor or a grant row before it mints an
   invite takes the issuer's account row first
-  (`query_account_lock_live_many`), the last-admin guard's order.
+  (`query_account_lock_live_many`, the primitive for accounts known by id),
+  the last-admin guard's order.
 - **One class order: accounts, then offers, then grants and actors**, each
   in id order. The last-admin guard
   (`query_count_active_accounts_with_global_role_locked`) locks its rows

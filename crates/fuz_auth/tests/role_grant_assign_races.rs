@@ -6,8 +6,8 @@
 //! bring it back, and no foreign-key 500 on a purged actor — and none by a
 //! caller whose own account was removed since its credential was read. The
 //! handler locks both parties' account rows in one statement in id order
-//! (`query_account_lock_live_many`, `FOR SHARE`) after its authority gates and
-//! before it reads the recipient's actors, so the two are ordered: a removed
+//! (`query_account_lock_live_parties`, `FOR SHARE`) after its authority gates
+//! and reads the recipient's actors under it, so the two are ordered: a removed
 //! recipient answers as a missing one (404, or the actor mismatch when an
 //! actor was named), a removed caller as the dead credential (401), neither
 //! audited — or the removal waits for the assign to commit.

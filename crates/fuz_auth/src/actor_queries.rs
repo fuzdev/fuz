@@ -612,7 +612,7 @@ pub async fn query_account_has_active_global_role(
 ///
 /// The rows are locked in id order — account, then actor, then grant — as the
 /// sort returns them: each account's row, its actors' and its grants' before
-/// the next account's. [`crate::account_queries::query_account_lock_live_many`]
+/// the next account's. [`crate::account_queries::query_account_lock_live_parties`]
 /// and [`crate::account_queries::query_account_lock_for_offer_accept`] take
 /// account rows in the same order, so an offer, an assign or an accept between
 /// two admins and an admin's removal never wait on each other's rows in

@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use fuz_db::{col, is_pg_unique_violation, iso8601_timestamp_expr, qualify_columns};
 
-use crate::account_queries::query_account_lock_live_many;
+use crate::account_queries::query_account_lock_live_parties;
 
 /// The `invite` table's columns.
 ///
@@ -148,7 +148,7 @@ pub enum InviteCreateError {
 /// on its own path — gets the rule: an invite records no authority, so one
 /// minted for an issuer deleted mid-flight would outlive the delete that
 /// should have voided it. The issuer's account row is read under `FOR SHARE`
-/// ([`query_account_lock_live_many`]) before the insert: an account delete
+/// ([`query_account_lock_live_parties`]) before the insert: an account delete
 /// writes its tombstone first, so a delete that wrote its tombstone before the
 /// read is waited for if uncommitted and seen (the invite is refused), and one
 /// that reaches the row after it waits for this
@@ -163,7 +163,8 @@ pub enum InviteCreateError {
 /// ([`crate::actor_queries::query_count_active_accounts_with_global_role_locked`])
 /// takes them (account, then actor, then grant). So take it before the
 /// transaction locks any actor or `role_grant` row — or lock the issuer's
-/// account row first yourself ([`query_account_lock_live_many`]), which this
+/// account row first yourself
+/// ([`crate::account_queries::query_account_lock_live_many`]), which this
 /// query then re-takes without waiting: a transaction holding a lock on the
 /// issuer's admin grant while it waits here on an account row a removal holds,
 /// while the removal's guard waits on that grant, deadlocks.
@@ -184,29 +185,12 @@ pub async fn query_create_invite(
     username: Option<&str>,
     created_by: &uuid::Uuid,
 ) -> Result<Invite, InviteCreateError> {
-    // An actor's account never changes, so it is read unlocked.
-    let Some(issuer_account) = client
-        .query_opt("SELECT account_id FROM actor WHERE id = $1", &[created_by])
+    // The issuer's account row, locked by its actor; the actor read after the
+    // lock, so a delete it waited on is seen.
+    if !query_account_lock_live_parties(client, &[], &[*created_by])
         .await?
-        .map(|row| row.get::<_, uuid::Uuid>(0))
-    else {
-        return Err(InviteCreateError::IssuerNotActive);
-    };
-    if !query_account_lock_live_many(client, &[issuer_account])
-        .await?
-        .contains(&issuer_account)
+        .actor_is_live(created_by)
     {
-        return Err(InviteCreateError::IssuerNotActive);
-    }
-    // After the lock, so a delete it waited on is seen.
-    let issuer_actor_active = client
-        .query_opt(
-            "SELECT id FROM actor WHERE id = $1 AND deleted_at IS NULL",
-            &[created_by],
-        )
-        .await?
-        .is_some();
-    if !issuer_actor_active {
         return Err(InviteCreateError::IssuerNotActive);
     }
     match client
