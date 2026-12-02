@@ -541,7 +541,7 @@ async fn audit_list_by_cell_matches_each_metadata_key() {
         .await
         .expect("insert unrelated row");
 
-    let events = query_audit_log_list_by_cell(&client, cell, 50)
+    let events = query_audit_log_list_by_cell(&client, cell, None, 50)
         .await
         .expect("audit list");
     assert_eq!(events.len(), 6, "one match per cell-domain key");
@@ -553,10 +553,119 @@ async fn audit_list_by_cell_matches_each_metadata_key() {
     assert!(events.iter().all(|e| e.outcome == "success"));
 
     // Limit caps the page.
-    let capped = query_audit_log_list_by_cell(&client, cell, 2)
+    let capped = query_audit_log_list_by_cell(&client, cell, None, 2)
         .await
         .expect("capped");
     assert_eq!(capped.len(), 2);
+}
+
+/// Insert `count` audit rows naming `cell` under `cell_id`.
+async fn insert_cell_audit_rows(
+    client: &deadpool_postgres::Object,
+    actor: Uuid,
+    cell: Uuid,
+    event_type: &str,
+    count: usize,
+) {
+    let metadata = json!({ "cell_id": cell }).to_string();
+    for _ in 0..count {
+        client
+            .execute(
+                "INSERT INTO audit_log (event_type, outcome, actor_id, metadata)
+                 VALUES ($1, 'success', $2, $3::text::jsonb)",
+                &[&event_type, &actor, &metadata],
+            )
+            .await
+            .expect("insert audit row");
+    }
+}
+
+/// `seq_before` is an exclusive keyset cursor: walking page by page with the
+/// last `seq` reaches every row once, newest first, with no gap or repeat, and
+/// a cursor of the oldest row's `seq` is an empty page.
+#[tokio::test]
+async fn audit_list_by_cell_pages_by_seq_before_without_gaps() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let actor = seed_actor(&pool, "actor").await;
+    let cell = Uuid::new_v4();
+    insert_cell_audit_rows(&client, actor, cell, "cell_update", 11).await;
+    // interleaved rows naming another cell are skipped, not counted
+    insert_cell_audit_rows(&client, actor, Uuid::new_v4(), "cell_update", 3).await;
+    insert_cell_audit_rows(&client, actor, cell, "cell_update", 2).await;
+
+    let all = query_audit_log_list_by_cell(&client, cell, None, 100)
+        .await
+        .expect("whole timeline");
+    assert_eq!(all.len(), 13);
+
+    let mut walked = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let page = query_audit_log_list_by_cell(&client, cell, cursor, 4)
+            .await
+            .expect("page");
+        pages += 1;
+        assert!(page.len() <= 4);
+        if let (Some(before), Some(first)) = (cursor, page.first()) {
+            assert!(first.seq < before, "the cursor is exclusive");
+        }
+        let Some(last) = page.last() else { break };
+        cursor = Some(last.seq);
+        walked.extend(page.iter().map(|e| e.seq));
+    }
+    assert_eq!(pages, 5, "four pages of rows, then the empty one");
+    assert_eq!(
+        walked,
+        all.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        "the walk is the whole timeline, newest first, once each"
+    );
+    let oldest = all.last().expect("rows").seq;
+    assert!(
+        query_audit_log_list_by_cell(&client, cell, Some(oldest), 4)
+            .await
+            .expect("past the oldest")
+            .is_empty()
+    );
+}
+
+/// A flood of newer rows naming the cell no longer hides the older ones: the
+/// first page fills with the flood, and the cursor still reaches every row
+/// written before it.
+#[tokio::test]
+async fn audit_list_by_cell_reaches_rows_under_a_flood() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let actor = seed_actor(&pool, "actor").await;
+    let cell = Uuid::new_v4();
+    insert_cell_audit_rows(&client, actor, cell, "cell_create", 3).await;
+    insert_cell_audit_rows(&client, actor, cell, "cell_field_set", 60).await;
+
+    let first = query_audit_log_list_by_cell(&client, cell, None, 50)
+        .await
+        .expect("first page");
+    assert_eq!(first.len(), 50);
+    assert!(first.iter().all(|e| e.event_type == "cell_field_set"));
+
+    let mut cursor = first.last().map(|e| e.seq);
+    let mut older = Vec::new();
+    while let Some(before) = cursor {
+        let page = query_audit_log_list_by_cell(&client, cell, Some(before), 50)
+            .await
+            .expect("older page");
+        cursor = page.last().map(|e| e.seq);
+        older.extend(page);
+    }
+    assert_eq!(older.len(), 13);
+    assert_eq!(
+        older
+            .iter()
+            .filter(|e| e.event_type == "cell_create")
+            .count(),
+        3,
+        "the rows under the flood stay reachable"
+    );
 }
 
 #[tokio::test]

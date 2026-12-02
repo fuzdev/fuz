@@ -11,6 +11,11 @@
 //!   `CELL_LIST_LIMIT_MAX`, or an `offset` outside `0..=SAFE_INTEGER_MAX`, is
 //!   `invalid_params` with no reason, as on the TS twin — never clamped; a page
 //!   in bounds honors both.
+//! - **`cell_audit_list` pages by keyset.** `limit` defaults to
+//!   `CELL_AUDIT_LIST_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_LIST_LIMIT_MAX`;
+//!   the last event's `seq` as the next `seq_before` reaches the rows a full
+//!   first page holds back. Out-of-range input is `invalid_params` with no
+//!   reason ahead of the manage gate's 404.
 //! - **Write data is `CellData`.** A non-object `data` / `with_data_patch`, or
 //!   a non-string `label` / `summary`, is `invalid_params` with no reason on
 //!   `cell_create`, `cell_update` and `cell_clone`, ahead of the 404 mask on a
@@ -107,7 +112,9 @@ use fuz_auth::{
 };
 use fuz_cell::cell_item_queries::query_cell_item_insert;
 use fuz_cell::cell_queries::{CELL_LIST_LIMIT_MAX, query_cell_create};
-use fuz_cell::{CELL_MIGRATIONS, CellVisibility};
+use fuz_cell::{
+    CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
+};
 use fuz_cell_actions::{
     CellCreateAuthorize, CellCreateAuthorizeInput, CellDataValidator, CellGrantCreateAuthorize,
     CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize, CellGrantRevokeAuthorizeInput,
@@ -357,6 +364,160 @@ async fn cell_list_refuses_an_out_of_range_page() {
     let paged = paged["cells"].as_array().unwrap();
     assert_eq!(paged.len(), 1);
     assert_eq!(paged[0]["id"], json!(ids[1]));
+}
+
+/// Insert `count` audit rows naming `cell` under `cell_id`, the key every
+/// cell mutation's envelope carries.
+async fn insert_cell_audit_rows(pool: &Pool, actor: Uuid, cell: Uuid, count: usize) {
+    let client = pool.get().await.unwrap();
+    let metadata = json!({ "cell_id": cell }).to_string();
+    for _ in 0..count {
+        client
+            .execute(
+                "INSERT INTO audit_log (event_type, outcome, actor_id, metadata)
+                 VALUES ('cell_field_set', 'success', $1, $2::text::jsonb)",
+                &[&actor, &metadata],
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// The `seq`s of a `cell_audit_list` page, in wire order.
+#[track_caller]
+fn audit_seqs(output: &Value) -> Vec<i64> {
+    output["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["seq"].as_i64().unwrap())
+        .collect()
+}
+
+/// `cell_audit_list` pages by keyset: `limit` defaults to
+/// `CELL_AUDIT_LIST_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_LIST_LIMIT_MAX`,
+/// and passing the last `seq` as `seq_before` walks the whole timeline, so a
+/// flood of newer rows can't bury older ones. Out of bounds — a `limit` of 0
+/// or past the max, a `seq_before` below 1, a fraction, an explicit `null`,
+/// an unknown key — is 400 `invalid_params` with the generic message and no
+/// `data`, as the TS twin's schema answers, ahead of the manage gate's 404.
+#[tokio::test]
+async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (stranger, _) = seed(&pool, "stranger").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let total = usize::try_from(CELL_AUDIT_LIST_LIMIT_MAX).unwrap() + 5;
+    insert_cell_audit_rows(&pool, owner_actor, cell, total).await;
+
+    for params in [
+        json!({"cell_id": cell, "limit": 0}),
+        json!({"cell_id": cell, "limit": CELL_AUDIT_LIST_LIMIT_MAX + 1}),
+        json!({"cell_id": cell, "limit": -1}),
+        json!({"cell_id": cell, "limit": 1.5}),
+        json!({"cell_id": cell, "limit": null}),
+        json!({"cell_id": cell, "seq_before": 0}),
+        json!({"cell_id": cell, "seq_before": -1}),
+        json!({"cell_id": cell, "seq_before": 1.5}),
+        json!({"cell_id": cell, "seq_before": null}),
+        json!({"cell_id": cell, "seq_before": fuz_http::SAFE_INTEGER_MAX + 1}),
+        json!({"cell_id": cell, "before": 10}),
+        json!({"cell_id": cell, "offset": 0}),
+    ] {
+        for caller in [&owner, &stranger] {
+            match run(&options, "cell_audit_list", params.clone(), caller).await {
+                Err(error) => {
+                    assert_eq!(
+                        error.code,
+                        fuz_http::JsonrpcErrorCode::InvalidParams,
+                        "{params}"
+                    );
+                    assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{params}");
+                    assert!(error.data.is_none(), "{params}: {error:?}");
+                }
+                Ok(_) => panic!("{params}: out-of-range input was served"),
+            }
+        }
+    }
+
+    // a stranger in bounds still gets the manage gate's 404 mask
+    assert_eq!(
+        refusal(
+            &run(
+                &options,
+                "cell_audit_list",
+                json!({"cell_id": cell}),
+                &stranger
+            )
+            .await
+        ),
+        (404, "cell_not_found".to_owned())
+    );
+
+    let default_page = assert_rpc_ok(
+        run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell}),
+            &owner,
+        )
+        .await,
+    );
+    let default_seqs = audit_seqs(&default_page);
+    assert_eq!(
+        default_seqs.len(),
+        usize::try_from(CELL_AUDIT_LIST_LIMIT_DEFAULT).unwrap()
+    );
+    assert!(default_seqs.windows(2).all(|w| w[0] > w[1]), "newest first");
+    let one = assert_rpc_ok(
+        run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell, "limit": 1}),
+            &owner,
+        )
+        .await,
+    );
+    assert_eq!(audit_seqs(&one), default_seqs[..1]);
+    let at_max = assert_rpc_ok(
+        run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell, "limit": CELL_AUDIT_LIST_LIMIT_MAX}),
+            &owner,
+        )
+        .await,
+    );
+    let at_max = audit_seqs(&at_max);
+    assert_eq!(
+        at_max.len(),
+        usize::try_from(CELL_AUDIT_LIST_LIMIT_MAX).unwrap()
+    );
+
+    // the cursor reaches the rows under the first full page, then runs out
+    let rest = assert_rpc_ok(
+        run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell, "seq_before": at_max.last().unwrap(), "limit": 200}),
+            &owner,
+        )
+        .await,
+    );
+    let rest = audit_seqs(&rest);
+    assert_eq!(rest.len(), 5);
+    assert!(rest[0] < *at_max.last().unwrap(), "the cursor is exclusive");
+    let past_oldest = assert_rpc_ok(
+        run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell, "seq_before": rest.last().unwrap()}),
+            &owner,
+        )
+        .await,
+    );
+    assert!(audit_seqs(&past_oldest).is_empty());
 }
 
 /// The cell content a write carries must be `CellData` — an object whose

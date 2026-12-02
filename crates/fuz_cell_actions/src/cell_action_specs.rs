@@ -390,7 +390,7 @@ fn validate_policy_write(
 }
 
 /// Validate an optional list `limit` (`1..=max` when present) for the list
-/// verb `method` — the relation lists and `cell_list` — the twin of its
+/// verb `method` — the relation lists, `cell_list` and `cell_audit_list` — the twin of its
 /// `pipe(number, integer, min_value(1), max_value(max))`.
 pub(crate) fn validate_list_limit(
     limit: Option<i64>,
@@ -1936,7 +1936,7 @@ mod tests {
         ("cell_item_move", Some(RateLimitClass::Mutation)),
         ("cell_item_delete", Some(RateLimitClass::Mutation)),
         ("cell_item_list", Some(RateLimitClass::Ip)),
-        ("cell_audit_list", None),
+        ("cell_audit_list", Some(RateLimitClass::Account)),
     ];
 
     fn spec_set() -> Vec<fuz_actions::ActionSpec> {

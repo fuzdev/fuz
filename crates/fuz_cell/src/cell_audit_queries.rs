@@ -31,8 +31,15 @@ const CELL_AUDIT_METADATA_KEYS: &[&str] = &[
     "target_id",
 ];
 
-/// Fetch the most-recent audit rows mentioning `cell_id` on any cell-domain
-/// metadata key, newest-first by `seq`, capped at `limit`.
+/// Fetch one page of the audit rows mentioning `cell_id` on any cell-domain
+/// metadata key: newest-first by `seq`, those with `seq < seq_before` when a
+/// cursor is given, capped at `limit`.
+///
+/// `seq_before` is an exclusive keyset cursor, so a caller walks the whole
+/// timeline by passing each page's last `seq` as the next cursor. A walk is
+/// not a snapshot: a row whose transaction commits after a page covering its
+/// `seq` was read is missed by that walk and appears on the next walk from
+/// the top.
 ///
 /// # Errors
 ///
@@ -40,6 +47,7 @@ const CELL_AUDIT_METADATA_KEYS: &[&str] = &[
 pub async fn query_audit_log_list_by_cell<C: GenericClient + ?Sized>(
     client: &C,
     cell_id: Uuid,
+    seq_before: Option<i64>,
     limit: i64,
 ) -> Result<Vec<CellAuditEventRow>, CellError> {
     // The cell id is shared across every containment clause, so reuse `$1`
@@ -55,16 +63,28 @@ pub async fn query_audit_log_list_by_cell<C: GenericClient + ?Sized>(
     // table's const is `fuz_auth::audit_log_queries::AUDIT_LOG_COLUMNS` and
     // this read is a narrowing of it, so the shape it should take is a
     // derived const pinned by `omit_columns` with the decoder on `col!`.
+    let cursor = if seq_before.is_some() {
+        "AND seq < $3"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT id, seq, event_type, outcome, actor_id, {created_at}
          FROM audit_log
-         WHERE ({containment})
+         WHERE ({containment}) {cursor}
          ORDER BY seq DESC
          LIMIT $2",
         created_at = iso8601_timestamp_column("", "created_at"),
     );
     let cell_id_text = cell_id.to_string();
-    let rows = client.query(&sql, &[&cell_id_text, &limit]).await?;
+    let rows = match &seq_before {
+        Some(seq_before) => {
+            client
+                .query(&sql, &[&cell_id_text, &limit, seq_before])
+                .await?
+        }
+        None => client.query(&sql, &[&cell_id_text, &limit]).await?,
+    };
     Ok(rows
         .iter()
         .map(|row| CellAuditEventRow {
