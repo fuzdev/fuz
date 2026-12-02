@@ -24,9 +24,12 @@
 //! matches `JSON.parse`'s `Infinity` exactly because this crate builds
 //! `serde_json` with `float_roundtrip`, which feature unification turns on for
 //! every server linking it; without it, `serde_json` refuses a few numbers
-//! just under `f64::MAX` that round to it. One divergence remains, the twin's
-//! runtime, not the spec: Node's undici strips a second leading BOM, where
-//! Deno, Bun, and this decode drop only the one the spec does.
+//! just under `f64::MAX` that round to it.
+//!
+//! Ahead of the parse, a body past [`crate::MAX_JSON_TOKENS`]
+//! ([`crate::count_json_tokens`]) is `invalid_json_body` too, as an unparseable
+//! one is, and a body the server's in-flight budget can't hold
+//! ([`crate::InboundBytesBudget`]) is the flat `503 service_unavailable`.
 //!
 //! `serde_json` accepts `"\u0000"`, as `JSON.parse` does, but Postgres refuses
 //! U+0000 in `text` and `jsonb`. So a parsed object holding one in any string
@@ -40,6 +43,7 @@ use std::borrow::Cow;
 use axum::response::Response;
 use serde::de::DeserializeOwned;
 
+use crate::inbound_budget::{InboundBytesBudget, InboundBytesCharge};
 use crate::rest_error::{invalid_json_body_response, invalid_request_body_response};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -60,22 +64,36 @@ pub fn decode_json_text(body: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(body.strip_prefix(UTF8_BOM).unwrap_or(body))
 }
 
-/// Decode a JSON request body into `T`, refusing as the TS twin does.
+/// Decode a JSON request body into `T`, refusing as the TS twin does, and
+/// charge it against the server's in-flight `budget`.
 ///
 /// Call after the content-type check, as the twin's pipeline does (`415`
-/// before `400`).
+/// before `400`). The order is the token scan, the charge, then the parse, so
+/// a body the budget can't hold is never parsed. Hold the returned charge
+/// until the response.
 ///
 /// # Errors
 ///
-/// Returns the flat 400 denial `Response` (`Err`): `invalid_json_body` when
-/// the body doesn't parse as JSON (an empty body included) or isn't an
-/// object; `invalid_request_body` when the object holds U+0000 in a string or
-/// key ([`crate::scan_json_value`]) or doesn't deserialize to `T`.
+/// Returns the denial `Response` (`Err`): the flat 400 `invalid_json_body`
+/// when the body holds more than [`crate::MAX_JSON_TOKENS`] tokens, doesn't
+/// parse as JSON (an empty body included), or isn't an object; the 503
+/// [`crate::inbound_budget_exhausted_response`] when `budget` can't hold its
+/// [`crate::inbound_charge`]; the 400 `invalid_request_body` when the object
+/// holds U+0000 in a string or key ([`crate::scan_json_value`]) or doesn't
+/// deserialize to `T`.
 #[expect(
     clippy::result_large_err,
     reason = "Err is the ready-to-return axum Response — the spine REST handler idiom"
 )]
-pub fn parse_json_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
+pub fn parse_json_body<T: DeserializeOwned>(
+    body: &[u8],
+    budget: &InboundBytesBudget,
+) -> Result<(T, InboundBytesCharge), Response> {
+    // past the token cap, refused as unparseable before a tree is built
+    let tokens = crate::count_json_tokens(body).ok_or_else(invalid_json_body_response)?;
+    let charge = budget
+        .try_charge(crate::inbound_charge(body.len(), tokens))
+        .ok_or_else(crate::inbound_budget_exhausted_response)?;
     let value: serde_json::Value =
         serde_json::from_str(&decode_json_text(body)).map_err(|_| invalid_json_body_response())?;
     if !value.is_object() {
@@ -86,7 +104,8 @@ pub fn parse_json_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> 
     if crate::scan_json_value(&value).nul {
         return Err(invalid_request_body_response());
     }
-    serde_json::from_value(value).map_err(|_| invalid_request_body_response())
+    let input = serde_json::from_value(value).map_err(|_| invalid_request_body_response())?;
+    Ok((input, charge))
 }
 
 #[cfg(test)]
@@ -102,7 +121,8 @@ mod tests {
     }
 
     async fn refusal(body: &[u8]) -> String {
-        let response = parse_json_body::<Input>(body).expect_err("refused");
+        let response =
+            parse_json_body::<Input>(body, &InboundBytesBudget::new()).expect_err("refused");
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -131,6 +151,65 @@ mod tests {
         ] {
             assert_eq!(refusal(body).await, INVALID_JSON, "{}", body.escape_ascii());
         }
+    }
+
+    #[tokio::test]
+    async fn past_the_token_cap_is_invalid_json_body() {
+        let body = |n: usize| format!("{{\"name\":\"a\",\"x\":[{}]}}", vec!["0"; n].join(","));
+        // the object, two keys, a string, the array: five beside the elements
+        let at_cap = body(crate::MAX_JSON_TOKENS - 5);
+        assert_eq!(
+            refusal(at_cap.as_bytes()).await,
+            INVALID_REQUEST,
+            "at the cap it parses, then fails the schema"
+        );
+        assert_eq!(
+            refusal(body(crate::MAX_JSON_TOKENS - 4).as_bytes()).await,
+            INVALID_JSON
+        );
+    }
+
+    /// The scan, then the charge, then the parse: with the budget spent, a
+    /// body past the token cap is still `invalid_json_body`, while an
+    /// unparseable body and a valid one are the 503; the charge is held with
+    /// the input and released when dropped.
+    #[tokio::test]
+    async fn scans_then_charges_then_parses() {
+        let budget = InboundBytesBudget::new();
+        let read = |response: Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body collects");
+            (
+                status,
+                String::from_utf8(bytes.to_vec()).expect("body is utf-8"),
+            )
+        };
+        let over_cap = format!("[{}]", vec!["0"; crate::MAX_JSON_TOKENS].join(","));
+        let unavailable = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"service_unavailable"}"#.to_owned(),
+        );
+
+        let hog = budget
+            .try_charge(crate::INBOUND_BYTES_BUDGET_PER_PROCESS)
+            .expect("the budget is full");
+        let refused = |body: &[u8]| parse_json_body::<Input>(body, &budget).expect_err("refused");
+        assert_eq!(
+            read(refused(over_cap.as_bytes())).await,
+            (StatusCode::BAD_REQUEST, INVALID_JSON.to_owned())
+        );
+        assert_eq!(read(refused(b"not json")).await, unavailable);
+        assert_eq!(read(refused(br#"{"name":"a"}"#)).await, unavailable);
+
+        drop(hog);
+        let (input, charge) =
+            parse_json_body::<Input>(br#"{"name":"a"}"#, &budget).expect("parses");
+        assert_eq!(input.name, "a");
+        assert!(budget.available() < crate::INBOUND_BYTES_BUDGET_PER_PROCESS);
+        drop(charge);
+        assert_eq!(budget.available(), crate::INBOUND_BYTES_BUDGET_PER_PROCESS);
     }
 
     #[tokio::test]
@@ -172,7 +251,7 @@ mod tests {
             br#"{"name":"\u0000","name":"a"}"#,
         ] {
             assert!(
-                parse_json_body::<Input>(body).is_ok(),
+                parse_json_body::<Input>(body, &InboundBytesBudget::new()).is_ok(),
                 "{}",
                 body.escape_ascii()
             );
@@ -181,7 +260,11 @@ mod tests {
 
     #[test]
     fn decodes_as_the_fetch_body_does() {
-        let parse = |body: &[u8]| parse_json_body::<Input>(body).expect("parses");
+        let parse = |body: &[u8]| {
+            parse_json_body::<Input>(body, &InboundBytesBudget::new())
+                .expect("parses")
+                .0
+        };
         assert_eq!(parse(b" {\"name\":\"a\"}\n").name, "a");
         // one leading BOM is dropped
         assert_eq!(parse(b"\xEF\xBB\xBF{\"name\":\"a\"}").name, "a");
@@ -197,7 +280,7 @@ mod tests {
     #[test]
     fn refuses_what_the_twin_refuses_as_invalid_json() {
         let refused = |body: &str| {
-            parse_json_body::<serde_json::Value>(body.as_bytes())
+            parse_json_body::<serde_json::Value>(body.as_bytes(), &InboundBytesBudget::new())
                 .err()
                 .map(|r| r.status())
         };

@@ -161,6 +161,12 @@ pub struct ActionDispatch {
     /// declares [`crate::ActionSpec::rate_limit`] — the server's one pair,
     /// shared by both transports and the auth spec set.
     pub rate_limits: ActionRateLimits,
+    /// The server's in-flight budget on inbound JSON
+    /// ([`fuz_http::InboundBytesBudget`]): the RPC handlers charge a request
+    /// against it after the token scan and before the parse, and the WS loop
+    /// charges each request it admits. One per server, shared by both
+    /// transports.
+    pub inbound_budget: fuz_http::InboundBytesBudget,
 }
 
 impl ActionDispatch {

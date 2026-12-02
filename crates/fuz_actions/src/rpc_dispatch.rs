@@ -23,6 +23,17 @@
 //! constant, so there is nothing for that side channel to disclose.
 //! `heartbeat` and the room verbs ([`crate::room`]) are such specs.
 //!
+//! ## Inbound JSON
+//!
+//! Both handlers bound what they parse before parsing it, and before the
+//! credential walk, so an anonymous request is bounded the same: the token
+//! scan ([`fuz_http::count_json_tokens`]; past the cap, the answer an
+//! unparseable body or `?params=` gets), then a charge against the server's
+//! in-flight budget ([`ActionDispatch::inbound_budget`]; past it,
+//! `service_unavailable` at 503 with [`fuz_http::INBOUND_BUDGET_EXHAUSTED_MESSAGE`],
+//! id null on `POST` and the request's on `GET`), held until the response, then
+//! the parse.
+//!
 //! ## The GET transport
 //!
 //! `GET /rpc` reads `method` / `id` / `params` out of the query string, so
@@ -206,6 +217,21 @@ pub async fn rpc_post_handler(
         return fuz_http::unsupported_content_type_response();
     }
 
+    // The token scan, then the server's in-flight budget, then the parse —
+    // all ahead of the credential walk, so an anonymous body is bounded too. A
+    // body past the token cap is refused as an unparseable one; one the budget
+    // can't hold now is `service_unavailable` at 503, id null (nothing is
+    // parsed yet). The charge is held until the response.
+    let Some(tokens) = fuz_http::count_json_tokens(&body) else {
+        return jsonrpc_error_http_response(Value::Null, parse_error());
+    };
+    let Some(_charge) = dispatch
+        .inbound_budget
+        .try_charge(fuz_http::inbound_charge(body.len(), tokens))
+    else {
+        return jsonrpc_error_http_response(Value::Null, fuz_http::inbound_budget_exhausted());
+    };
+
     // decoded as the REST bodies are (`fuz_http::decode_json_text`) — the
     // twin reads both with `c.req.json()`
     let Ok(value) = serde_json::from_str::<Value>(&fuz_http::decode_json_text(&body)) else {
@@ -321,7 +347,22 @@ async fn rpc_get_dispatch(
 
     let id = parse_get_id(id_raw);
 
-    let params = match parse_get_params(fuz_http::query_first(query_pairs, "params")) {
+    // `?params=` as the POST body is read: the token scan, then the server's
+    // in-flight budget, then the parse, all before the credential walk. Past
+    // the token cap it is refused as `?params=` that isn't JSON.
+    let raw_params = fuz_http::query_first(query_pairs, "params");
+    let raw_params_bytes = raw_params.map_or(&b""[..], str::as_bytes);
+    let Some(tokens) = fuz_http::count_json_tokens(raw_params_bytes) else {
+        return jsonrpc_error_http_response(id, params_not_json());
+    };
+    let Some(_charge) = dispatch
+        .inbound_budget
+        .try_charge(fuz_http::inbound_charge(raw_params_bytes.len(), tokens))
+    else {
+        return jsonrpc_error_http_response(id, fuz_http::inbound_budget_exhausted());
+    };
+
+    let params = match parse_get_params(raw_params) {
         Ok(params) => params,
         Err(error) => return jsonrpc_error_http_response(id, error),
     };
@@ -365,13 +406,19 @@ fn parse_get_params(raw: Option<&str>) -> Result<Value, JsonrpcError> {
     let Some(raw) = raw else {
         return Ok(Value::Null);
     };
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|_| invalid_params("params query parameter is not valid JSON", None))?;
+    let value: Value = serde_json::from_str(raw).map_err(|_| params_not_json())?;
     Ok(if value.is_null() {
         Value::Object(serde_json::Map::new())
     } else {
         value
     })
+}
+
+/// The `-32602` a `GET /rpc` `?params=` that isn't JSON answers — the same
+/// `params query parameter is not valid JSON` the TS twin answers. One past
+/// [`fuz_http::MAX_JSON_TOKENS`] answers it too.
+fn params_not_json() -> JsonrpcError {
+    invalid_params("params query parameter is not valid JSON", None)
 }
 
 /// The `-32600` a [`crate::ActionSpec::side_effects`] method answers over

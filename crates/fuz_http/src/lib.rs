@@ -78,7 +78,9 @@ pub mod query;
 pub mod request_target;
 
 // === JSON request bodies (TS-twin `invalid_json_body` / `invalid_request_body`) ===
+pub mod inbound_budget;
 pub mod json_body;
+pub mod json_scan;
 
 // === JS `trim` whitespace, for inputs the TS twin trims ===
 pub mod js_whitespace;
@@ -110,24 +112,31 @@ pub use host::{
     FORBIDDEN_HOST_REASON, HOST_REFUSAL_WARN_INTERVAL, HostGate, forbidden_host_response,
     format_host_refusal_warning, host_layer, is_loopback_host,
 };
+pub use inbound_budget::{
+    INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN, INBOUND_BYTES_BUDGET_PER_PROCESS, InboundBytesBudget,
+    InboundBytesCharge, JSON_TOKEN_HEAP_BYTES, inbound_bytes_budget_per_connection, inbound_charge,
+    inbound_charge_max,
+};
 pub use ip_canonical::{IpFamily, normalize_ip, rate_limit_ip_key, validate_ip_strict};
 pub use ip_resolve::{
     ClientIp, UNRESOLVED_CLIENT_IP, client_ip_middleware, forwarded_for_value, resolve_client_ip,
 };
 pub use js_whitespace::trim_js_whitespace;
 pub use json_body::{SAFE_INTEGER_MAX, decode_json_text, parse_json_body};
+pub use json_scan::{MAX_JSON_TOKENS, count_json_tokens};
 pub use jsonrpc::{
     Classified, JSONRPC_VERSION, JsonrpcErrorResponse, JsonrpcNotification, JsonrpcRequest,
     JsonrpcResponse, classify, error_response, jsonrpc_error_http_response, notification,
     request_frame, success_response,
 };
 pub use jsonrpc_error::{
-    BASE_JSONRPC_ERROR_CODES, ConsumerErrorCode, DB_UNAVAILABLE_MESSAGE, INVALID_PARAMS_MESSAGE,
-    JsonrpcError, JsonrpcErrorCode, UnknownJsonrpcErrorCode, conflict, consumer_error,
-    db_unavailable, db_unavailable_with_source, error_code_to_http_status, forbidden,
-    internal_error, internal_error_with_source, invalid_input_params, invalid_params,
-    invalid_request, is_unavailable_in_chain, method_not_found, not_found, parse_error,
-    queue_overflow, rate_limited, request_cancelled, service_unavailable, timeout, unauthenticated,
+    BASE_JSONRPC_ERROR_CODES, ConsumerErrorCode, DB_UNAVAILABLE_MESSAGE,
+    INBOUND_BUDGET_EXHAUSTED_MESSAGE, INVALID_PARAMS_MESSAGE, JsonrpcError, JsonrpcErrorCode,
+    UnknownJsonrpcErrorCode, conflict, consumer_error, db_unavailable, db_unavailable_with_source,
+    error_code_to_http_status, forbidden, inbound_budget_exhausted, internal_error,
+    internal_error_with_source, invalid_input_params, invalid_params, invalid_request,
+    is_unavailable_in_chain, method_not_found, not_found, parse_error, queue_overflow,
+    rate_limited, request_cancelled, service_unavailable, timeout, unauthenticated,
     validation_error,
 };
 pub use lifecycle::{
@@ -168,7 +177,7 @@ pub use rest_error::{
     INVALID_ROUTE_PARAMS_REASON, METHOD_NOT_ALLOWED_REASON, PAYLOAD_TOO_LARGE_REASON,
     ROUTE_NOT_FOUND_REASON, SERVICE_UNAVAILABLE_REASON, audit_emit_failed_response,
     authentication_required_response, db_unavailable_response, db_unavailable_response_with_source,
-    insufficient_permissions_response, internal_error_response,
+    inbound_budget_exhausted_response, insufficient_permissions_response, internal_error_response,
     internal_error_response_with_source, invalid_json_body_response, invalid_query_params_response,
     invalid_request_body_response, invalid_route_params_response, method_not_allowed_response,
     payload_too_large_response, rest_error_response, route_not_found_response,

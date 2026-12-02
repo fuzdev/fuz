@@ -80,7 +80,10 @@ where
             notify_rx,
             Arc::new(PendingPeerRequests::new(8)),
             unreachable_dispatch(),
-            crate::ws_endpoint::WsLoopOptions::new(Arc::default()),
+            crate::ws_endpoint::WsLoopOptions::new(
+                Arc::default(),
+                fuz_http::InboundBytesBudget::new(),
+            ),
         )
         .await;
         drop(guard);
@@ -384,7 +387,10 @@ async fn nothing_is_written_after_a_cut_off_response() {
                 notify_rx,
                 Arc::new(PendingPeerRequests::new(8)),
                 dispatch,
-                crate::ws_endpoint::WsLoopOptions::new(Arc::default()),
+                crate::ws_endpoint::WsLoopOptions::new(
+                    Arc::default(),
+                    fuz_http::InboundBytesBudget::new(),
+                ),
             )
             .await;
             drop(guard);

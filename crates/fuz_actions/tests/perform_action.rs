@@ -223,6 +223,7 @@ fn dead_pool_rpc_state(registry: ActionRegistry) -> fuz_actions::ActionDispatch 
         rate_limits: fuz_actions::ActionRateLimits::defaults(
             fuz_auth::RateLimiterMode::DisabledForTesting,
         ),
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
 
@@ -660,4 +661,159 @@ async fn a_failed_credential_checkout_refuses_the_ws_upgrade_with_the_503() {
         .await
         .unwrap();
     assert_eq!(&bytes[..], br#"{"error":"service_unavailable"}"#);
+}
+
+/// A registry with one read (`whoami`) any account may call, for the budget
+/// tests: anonymous, it answers 401 once dispatched.
+fn budget_rpc_state() -> fuz_actions::ActionDispatch {
+    dead_pool_rpc_state(
+        ActionRegistry::compile(vec![ActionSpec::new(
+            "whoami",
+            AuthSpec::account_grain(fuz_auth::CredentialGate::Any),
+            InputShape::Object,
+            false,
+            no_op_handler(),
+        )])
+        .unwrap(),
+    )
+}
+
+/// `(status, body)` of a `POST /rpc` with `body`, or a `GET /rpc?{query}`.
+async fn rpc_over_http(
+    state: &fuz_actions::ActionDispatch,
+    request: axum::http::Request<axum::body::Body>,
+) -> (u16, String) {
+    use tower::ServiceExt as _;
+    let response = fuz_actions::create_rpc_router(state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+fn post(body: impl Into<String>) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::post("/rpc")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(body.into()))
+        .unwrap()
+}
+
+fn get(params: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::get(format!("/rpc?method=whoami&id=1&params={params}"))
+        .body(axum::body::Body::empty())
+        .unwrap()
+}
+
+/// `n` zeros in a JSON array.
+fn zeros(n: usize) -> String {
+    format!("[{}]", vec!["0"; n].join(","))
+}
+
+/// **Past the token cap, a body or `?params=` is refused as unparseable.** A
+/// `POST` body answers what `not json` answers (`parse_error`), a `GET`
+/// `?params=` what `?params=x` answers (`invalid_params`); at the cap each
+/// dispatches (the anonymous 401).
+#[tokio::test]
+async fn past_the_token_cap_rpc_answers_the_parse_refusal() {
+    let state = budget_rpc_state();
+    let unparseable = rpc_over_http(&state, post("not json")).await;
+    assert_eq!(unparseable.0, 400);
+    // the envelope, `jsonrpc`, its value, `id`, its value, `method`, its value,
+    // `params`, its object, `a`, the array: eleven beside the elements
+    let envelope = |n: usize| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"whoami","params":{{"a":{}}}}}"#,
+            zeros(n)
+        )
+    };
+    let at_cap = fuz_http::MAX_JSON_TOKENS - 11;
+    assert_eq!(
+        fuz_http::count_json_tokens(envelope(at_cap).as_bytes()),
+        Some(fuz_http::MAX_JSON_TOKENS)
+    );
+    assert_eq!(
+        rpc_over_http(&state, post(envelope(at_cap + 1))).await,
+        unparseable
+    );
+    assert_eq!(rpc_over_http(&state, post(envelope(at_cap))).await.0, 401);
+
+    let not_json = rpc_over_http(&state, get("x")).await;
+    assert_eq!(not_json.0, 400);
+    assert!(
+        not_json
+            .1
+            .contains("params query parameter is not valid JSON")
+    );
+    let at_cap = fuz_http::MAX_JSON_TOKENS;
+    // `zeros` is one token beside its elements; the brackets percent-encoded
+    // for the query, the commas left as they are
+    let params = |n: usize| zeros(n).replace('[', "%5B").replace(']', "%5D");
+    assert_eq!(rpc_over_http(&state, get(&params(at_cap))).await, not_json);
+    assert_eq!(rpc_over_http(&state, get(&params(at_cap - 1))).await.0, 401);
+}
+
+/// **Scan, then the budget, then the parse, then credentials.** With the
+/// server's budget spent, a body past the token cap still answers its parse
+/// refusal (the scan is first), while invalid JSON and an anonymous call to an
+/// account method both answer `service_unavailable` at 503 (the charge
+/// precedes the parse and the dispatch); once the budget frees they answer as
+/// usual, and every charge was released with its response.
+#[tokio::test]
+async fn rpc_scans_then_charges_then_parses_then_resolves_credentials() {
+    let state = budget_rpc_state();
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"whoami","params":{}}"#;
+    let over_cap = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"whoami","params":{{"a":{}}}}}"#,
+        zeros(fuz_http::MAX_JSON_TOKENS)
+    );
+    // the JSON-RPC `service_unavailable`, id null on `POST` (nothing parsed
+    // yet) and the request's id on `GET`
+    let unavailable = |id: &str| {
+        (
+            503,
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32007,"message":"server busy"}}}}"#
+            ),
+        )
+    };
+
+    let hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS)
+        .unwrap();
+    let (status, body) = rpc_over_http(&state, post(over_cap.clone())).await;
+    assert_eq!(status, 400);
+    assert!(body.contains("-32700"), "{body}");
+    assert_eq!(
+        rpc_over_http(&state, post("not json")).await,
+        unavailable("null")
+    );
+    assert_eq!(rpc_over_http(&state, post(call)).await, unavailable("null"));
+    assert_eq!(rpc_over_http(&state, get("%7B%7D")).await, unavailable("1"));
+    // a `?id=` that isn't a canonical integer is echoed as its string
+    let string_id = axum::http::Request::get("/rpc?method=whoami&id=042&params=%7B%7D")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(
+        rpc_over_http(&state, string_id).await,
+        unavailable(r#""042""#)
+    );
+    // no `?params=` is charged nothing, so it dispatches
+    let no_params = axum::http::Request::get("/rpc?method=whoami&id=1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(rpc_over_http(&state, no_params).await.0, 401);
+
+    drop(hog);
+    assert_eq!(rpc_over_http(&state, post("not json")).await.0, 400);
+    assert_eq!(rpc_over_http(&state, post(call)).await.0, 401);
+    assert_eq!(rpc_over_http(&state, get("%7B%7D")).await.0, 401);
+    assert_eq!(
+        state.inbound_budget.available(),
+        fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS
+    );
 }

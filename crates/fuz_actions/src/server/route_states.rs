@@ -111,6 +111,7 @@ impl AppBackend {
             login_account_rate_limiter: self.login_account_rate_limiter.clone(),
             login_fail_floor_ms: fuz_auth::DEFAULT_LOGIN_FAIL_FLOOR_MS,
             login_fail_jitter_ms: fuz_auth::DEFAULT_LOGIN_FAIL_JITTER_MS,
+            inbound_budget: self.inbound_budget.clone(),
         }
     }
 
@@ -149,6 +150,7 @@ impl AppBackend {
                 session_cookie_name: gate.session_cookie_name,
             }),
             gate,
+            inbound_budget: self.inbound_budget.clone(),
         }
     }
 
@@ -177,6 +179,7 @@ impl AppBackend {
                 session_cookie_name: gate.session_cookie_name,
             }),
             gate,
+            inbound_budget: self.inbound_budget.clone(),
         }
     }
 
@@ -215,6 +218,7 @@ impl AppBackend {
             connection_closer: self.connection_closer(),
             notification_sender: self.notification_sender(),
             rate_limits: limits.clone(),
+            inbound_budget: self.inbound_budget.clone(),
         }
     }
 

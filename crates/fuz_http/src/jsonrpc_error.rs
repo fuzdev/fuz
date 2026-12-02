@@ -609,6 +609,22 @@ pub fn db_unavailable() -> JsonrpcError {
     service_unavailable(DB_UNAVAILABLE_MESSAGE)
 }
 
+/// The message a request the server's in-flight budget on inbound JSON can't
+/// hold answers with over `/rpc` ([`crate::InboundBytesBudget`]).
+pub const INBOUND_BUDGET_EXHAUSTED_MESSAGE: &str = "server busy";
+
+/// The JSON-RPC answer to a `/rpc` request the server's in-flight budget
+/// can't hold.
+///
+/// `service_unavailable` (-32007, HTTP 503) with
+/// [`INBOUND_BUDGET_EXHAUSTED_MESSAGE`] and no `data`, the envelope a failed
+/// pool checkout answers ([`db_unavailable`]) with its own message.
+#[cold]
+#[must_use]
+pub fn inbound_budget_exhausted() -> JsonrpcError {
+    service_unavailable(INBOUND_BUDGET_EXHAUSTED_MESSAGE)
+}
+
 /// Log a failed pool checkout's cause chain (and `sqlstate`, when present)
 /// at `error` and answer [`db_unavailable`] — the request-surface twin of
 /// [`internal_error_with_source`] for the checkout phase.

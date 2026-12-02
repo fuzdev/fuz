@@ -198,6 +198,7 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
             connection_closer: Arc::new(NoopConnectionCloser),
             notification_sender,
             rate_limits,
+            inbound_budget: fuz_http::InboundBytesBudget::new(),
         },
         connection_registry: Arc::clone(&connections),
         required_roles: Vec::new(),

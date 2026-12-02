@@ -232,6 +232,9 @@ pub struct AppBackend {
     /// The auth cleanup's schedule ([`SpineBackendOptions::auth_cleanup`]),
     /// which [`Self::serve_duties`] attaches.
     pub auth_cleanup: AuthCleanupSchedule,
+    /// The process's in-flight budget on inbound JSON, built here once and
+    /// shared by every dispatch ([`fuz_http::InboundBytesBudget`]).
+    pub inbound_budget: fuz_http::InboundBytesBudget,
 }
 
 impl std::fmt::Debug for AppBackend {
@@ -584,6 +587,7 @@ pub fn build_app_backend(
         bootstrap_token_path: env.bootstrap_token_path.clone(),
         session_cookie_name: spec.session_cookie_name,
         auth_cleanup: *auth_cleanup,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
         pool,
     })
 }

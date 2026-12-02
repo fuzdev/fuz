@@ -41,7 +41,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use fuz_http::{
-    BackgroundWrites, Classified, SHUTDOWN_CLOSE_TIMEOUT, classify, error_response, jsonrpc_error,
+    BackgroundWrites, Classified, INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN, InboundBytesBudget,
+    SHUTDOWN_CLOSE_TIMEOUT, classify, count_json_tokens, error_response, inbound_charge,
+    jsonrpc_error,
 };
 
 use crate::connection::{CloseReason, Connection, ConnectionReceiver, NotAdmitted};
@@ -154,6 +156,23 @@ pub const MAX_INBOUND_DISPATCHES_PER_CONNECTION: usize = 128;
 /// `WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE`.
 pub const WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE: &str =
     "too many concurrent requests on this connection";
+
+/// The `queue_overflow` message past a socket's in-flight byte budget.
+///
+/// A request gets it when its charge ([`fuz_http::inbound_charge`]) would put
+/// its socket's bytes in flight past
+/// [`WsLoopOptions::inbound_bytes_budget_per_connection`]. Wire text: the TS twin
+/// answers the same `queue_overflow` with this exact message.
+pub const WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE: &str =
+    "too many request bytes in flight on this connection";
+
+/// The `queue_overflow` message past the server's in-flight budget.
+///
+/// A request gets it when [`WsLoopOptions::inbound_budget`] can't hold its
+/// charge. Wire text: the TS twin answers the same `queue_overflow` with this
+/// exact message.
+pub const WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE: &str =
+    "too many request bytes in flight on this server";
 
 /// The `data.reason` of the `invalid_request` a request gets when its id
 /// names a request still in flight on the same socket.
@@ -1051,17 +1070,36 @@ pub struct WsLoopOptions {
     /// shutdown drain waits for them. One dropped before its first commit
     /// rolls back.
     pub background_writes: Arc<BackgroundWrites>,
+    /// The server's in-flight budget on inbound JSON, shared with every other
+    /// socket and the HTTP RPC handlers. Each request admitted to dispatch
+    /// holds its [`fuz_http::inbound_charge`] against it until the dispatch is
+    /// dropped — finished, cancelled, let go with the socket, or, past its
+    /// commit, finished on [`Self::background_writes`]. A request it can't hold
+    /// is answered `queue_overflow` with
+    /// [`WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE`].
+    pub inbound_budget: InboundBytesBudget,
+    /// The charge this socket may hold in flight
+    /// ([`fuz_http::inbound_bytes_budget_per_connection`] of its message cap,
+    /// computed where the options are built); a request past it is answered
+    /// `queue_overflow` with [`WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE`].
+    /// [`Self::new`] sets [`INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN`].
+    pub inbound_bytes_budget_per_connection: usize,
 }
 
 impl WsLoopOptions {
-    /// Options over `background_writes` — the server's tracker — with no
+    /// Options over the server's tracker and in-flight budget, with no
     /// credential deadline and no receive timeout.
     #[must_use]
-    pub const fn new(background_writes: Arc<BackgroundWrites>) -> Self {
+    pub const fn new(
+        background_writes: Arc<BackgroundWrites>,
+        inbound_budget: InboundBytesBudget,
+    ) -> Self {
         Self {
             credential_deadline: None,
             receive_timeout: None,
             background_writes,
+            inbound_budget,
+            inbound_bytes_budget_per_connection: INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN,
         }
     }
 }
@@ -1176,6 +1214,15 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 /// - **The in-flight ceiling** — past [`MAX_INBOUND_DISPATCHES_PER_CONNECTION`]
 ///   running requests a new one is answered `queue_overflow` and not
 ///   dispatched; the socket stays open. The duplicate check runs first.
+/// - **The in-flight bytes** — a frame past [`fuz_http::MAX_JSON_TOKENS`] is
+///   answered `parse_error` unparsed. A request is charged
+///   [`fuz_http::inbound_charge`] after the ceiling above, against
+///   [`WsLoopOptions::inbound_bytes_budget_per_connection`] and then the server's
+///   [`WsLoopOptions::inbound_budget`]; past either it is answered
+///   `queue_overflow` ([`WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE`],
+///   [`WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE`]) and not dispatched, the
+///   socket staying open. Both are credited when the dispatch completes or is
+///   dropped.
 /// - **Inbound `Response` demux** — an `{id, result|error}` reply to a
 ///   server-initiated request is routed to `pending` for *this*
 ///   connection; a reply whose id isn't pending here is dropped + audited
@@ -1263,11 +1310,14 @@ pub async fn run_ws_connection(
 }
 
 /// One finished dispatch: its request id (to drop its cancellation entry), its
-/// response text, if any, and its [`ReplyOwed`] claim.
+/// response text, if any, its [`ReplyOwed`] claim, and its in-flight charge.
 struct DispatchDone {
     request_id: Value,
     response: Option<String>,
     reply_owed: Arc<ReplyOwed>,
+    /// The request's charge against the socket's in-flight bytes, credited
+    /// back when it completes.
+    charge: usize,
 }
 
 /// Write the responses a loop closed for a revocation still owes, then hand
@@ -1379,6 +1429,10 @@ async fn run_ws_loop<S, R>(
     let mut inflight: FuturesUnordered<BoxFuture<'static, DispatchDone>> = FuturesUnordered::new();
     let mut owed = OwedReplies::default();
     let mut writer = SocketWriter::new(tx);
+    // The in-flight dispatches' charges (`fuz_http::inbound_charge`), against
+    // `options.inbound_bytes_budget_per_connection`: charged at admission, credited at
+    // completion — a cancelled request completes too — and gone with the loop.
+    let mut inflight_bytes = 0usize;
 
     // Every write below is waited on through the budget: each under its own
     // deadline, and once the registry has closed this connection or the
@@ -1439,6 +1493,7 @@ async fn run_ws_loop<S, R>(
             // is dropped unless it is owed.
             Some(done) = inflight.next(), if !inflight.is_empty() => {
                 signals.complete(&done.request_id);
+                inflight_bytes -= done.charge;
                 let response = done.response.map(Utf8Bytes::from);
                 owed.finished(&done.reply_owed, response.as_ref());
                 if let Some(frame) = response {
@@ -1488,8 +1543,20 @@ async fn run_ws_loop<S, R>(
                     Message::Ping(_) | Message::Pong(_) => continue,
                 };
 
-                // 1. Parse JSON. On failure send parse_error envelope
-                //    (matches fuz_app + zzz wire shape).
+                // 1. Count the tokens, then parse. Past the token cap, or on a
+                //    parse failure, send the parse_error envelope (matches
+                //    fuz_app + zzz wire shape).
+                let Some(tokens) = count_json_tokens(text.as_bytes()) else {
+                    tracing::debug!("ws: JSON past the token cap");
+                    queue_error_frame(&registry, conn_id, Value::Null, jsonrpc_error::parse_error());
+                    continue;
+                };
+                // Parsed before it is charged, unlike over HTTP: an overflow is
+                // answered on the request's id, which only classification
+                // reads. The tree built here is bounded by the token cap, and
+                // the loop builds one at a time per socket; only a request
+                // admitted below keeps its tree past this arm.
+                let charge = inbound_charge(text.len(), tokens);
                 let Ok(value) = serde_json::from_str::<Value>(&text) else {
                     tracing::debug!("ws: JSON parse error");
                     queue_error_frame(&registry, conn_id, Value::Null, jsonrpc_error::parse_error());
@@ -1533,6 +1600,21 @@ async fn run_ws_loop<S, R>(
                             queue_error_frame(&registry, conn_id, id, error);
                             continue;
                         }
+                        // The bytes in flight, the socket's then the server's:
+                        // shed past either, the socket staying open.
+                        if inflight_bytes.saturating_add(charge) > options.inbound_bytes_budget_per_connection {
+                            let error =
+                                jsonrpc_error::queue_overflow(WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE);
+                            queue_error_frame(&registry, conn_id, id, error);
+                            continue;
+                        }
+                        let Some(process_charge) = options.inbound_budget.try_charge(charge) else {
+                            let error = jsonrpc_error::queue_overflow(
+                                WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE,
+                            );
+                            queue_error_frame(&registry, conn_id, id, error);
+                            continue;
+                        };
                         // Mint this request's child token — `cancel` fires it
                         // by id, teardown fires it via the parent. The handler
                         // sees it as `ctx.signal` (per-request, never the
@@ -1553,6 +1635,7 @@ async fn run_ws_loop<S, R>(
                         let registry = Arc::clone(&registry);
                         let reply_owed = Arc::new(ReplyOwed::default());
                         owed.claims.push(Arc::clone(&reply_owed));
+                        inflight_bytes += charge;
                         inflight.push(Box::pin(options.background_writes.finish_past_commit(async move {
                             let notify_closure = ws_notify_for_connection(registry, conn_id);
                             let input = WsDispatchInput {
@@ -1564,7 +1647,10 @@ async fn run_ws_loop<S, R>(
                                 reply_owed: &reply_owed,
                             };
                             let response = dispatch(input).await;
-                            DispatchDone { request_id: id, response, reply_owed }
+                            // the server's charge goes with the dispatch: here,
+                            // or wherever the future is dropped
+                            drop(process_charge);
+                            DispatchDone { request_id: id, response, reply_owed, charge }
                         })));
                     }
                     Classified::Response { id, outcome } => {

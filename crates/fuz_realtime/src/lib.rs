@@ -158,8 +158,9 @@ pub use ws_close_codes::{
 };
 pub use ws_endpoint::{
     CANCEL_METHOD, ERROR_DUPLICATE_REQUEST_ID, MAX_INBOUND_DISPATCHES_PER_CONNECTION, ReplyOwed,
-    UpgradeRefusal, WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE, WS_WRITE_STALL_TIMEOUT, WsDispatchFn,
-    WsLoopOptions, refuse_upgrade, run_ws_connection,
+    UpgradeRefusal, WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE,
+    WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE, WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE,
+    WS_WRITE_STALL_TIMEOUT, WsDispatchFn, WsLoopOptions, refuse_upgrade, run_ws_connection,
 };
 pub use ws_signals::PendingRequestSignals;
 

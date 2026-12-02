@@ -499,6 +499,7 @@ fn account_state(pool: Pool, hasher: Arc<dyn PasswordHasher>) -> AccountRouteSta
         // no internal-error case asserts the denial floor
         login_fail_floor_ms: 0,
         login_fail_jitter_ms: 0,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
 
@@ -578,6 +579,7 @@ fn bootstrap_state(
             session_cookie_name: gate.session_cookie_name,
         }),
         gate,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
 
@@ -603,6 +605,7 @@ fn signup_state(pool: Pool) -> SignupRouteState {
             signup_fail_jitter_ms: 0,
         }),
         gate,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
 
@@ -1329,6 +1332,7 @@ fn limited_signup_router(pool: Pool, ip: &Arc<RateLimiter>, account: &Arc<RateLi
             signup_fail_jitter_ms: 0,
         }),
         gate,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     };
     signup_router(state).layer(Extension(ClientIp(SIGNUP_CLIENT_IP.to_owned())))
 }

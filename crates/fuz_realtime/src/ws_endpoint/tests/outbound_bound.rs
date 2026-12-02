@@ -121,7 +121,10 @@ impl Harness {
                     notify_rx,
                     pending,
                     dispatch,
-                    crate::ws_endpoint::WsLoopOptions::new(Arc::default()),
+                    crate::ws_endpoint::WsLoopOptions::new(
+                        Arc::default(),
+                        fuz_http::InboundBytesBudget::new(),
+                    ),
                 )
                 .await;
                 drop(guard);

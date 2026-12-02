@@ -465,7 +465,12 @@ pub const TEST_PEER: std::net::SocketAddr = std::net::SocketAddr::V4(std::net::S
 ///   silently replaced by it; put that fallback in the fallback group;
 /// - when two groups route the same path, by any methods (axum's
 ///   "Cannot merge two `MethodRouter`s that both have a fallback", or its
-///   overlapping-route panic for the same method).
+///   overlapping-route panic for the same method);
+/// - when a group's [`BodyCap::Bytes`] is so large that one body at the cap
+///   can be charged past the process's in-flight budget on inbound JSON
+///   ([`crate::inbound_charge_max`] over
+///   [`crate::INBOUND_BYTES_BUDGET_PER_PROCESS`]) — it would answer `503`
+///   even on an idle server; the message names the group.
 ///
 /// A fallback nested under a path prefix (`Router::nest`) is part of its
 /// group and passes that group's gates; only a top-level one is refused.
@@ -600,9 +605,21 @@ fn gate_group(group: RouteGroup, options: &StackOptions) -> Router {
         ));
     }
     match cap {
-        BodyCap::Bytes(max_bytes) => router
-            .layer(DefaultBodyLimit::max(max_bytes))
-            .layer(body_limit_layer(max_bytes)),
+        BodyCap::Bytes(max_bytes) => {
+            // a body that size could never be charged against the process's
+            // in-flight budget, so it would answer 503 on an idle server
+            assert!(
+                crate::inbound_charge_max(max_bytes) <= crate::INBOUND_BYTES_BUDGET_PER_PROCESS,
+                "compose_stack: route group `{name}` caps bodies at {max_bytes} bytes — one body \
+                 at the cap can be charged {} bytes, past the process's in-flight budget of {}, \
+                 so it would be refused even on an idle server; lower the cap",
+                crate::inbound_charge_max(max_bytes),
+                crate::INBOUND_BYTES_BUDGET_PER_PROCESS,
+            );
+            router
+                .layer(DefaultBodyLimit::max(max_bytes))
+                .layer(body_limit_layer(max_bytes))
+        }
         BodyCap::HandlerOwned { reason } => {
             tracing::info!(
                 group = name,
@@ -1260,6 +1277,28 @@ mod tests {
             BodyCap::Bytes(SMALL_CAP),
         );
         let _ = compose_stack([spa], fallback(), &base_options());
+    }
+
+    #[test]
+    #[should_panic(expected = "route group `huge` caps bodies at")]
+    fn a_body_cap_past_the_process_budget_is_refused_at_composition() {
+        let huge = RouteGroup::new(
+            "huge",
+            Router::new().route("/huge", post(ok)),
+            BodyCap::Bytes(crate::INBOUND_BYTES_BUDGET_PER_PROCESS),
+        );
+        let _ = compose_stack([huge], fallback(), &base_options());
+    }
+
+    #[test]
+    fn the_largest_body_cap_the_process_budget_holds_composes() {
+        let tokens_heap = crate::MAX_JSON_TOKENS * crate::JSON_TOKEN_HEAP_BYTES;
+        let largest = RouteGroup::new(
+            "largest",
+            Router::new().route("/largest", post(ok)),
+            BodyCap::Bytes(crate::INBOUND_BYTES_BUDGET_PER_PROCESS - tokens_heap),
+        );
+        let _ = compose_stack([largest], fallback(), &base_options());
     }
 
     #[test]

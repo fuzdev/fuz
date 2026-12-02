@@ -231,6 +231,18 @@ pub fn db_unavailable_response() -> Response {
     rest_error_response(StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE_REASON)
 }
 
+/// Build the `503` a REST body gets when the process's in-flight budget on
+/// inbound JSON can't hold it ([`crate::InboundBytesBudget`]); `/rpc` answers
+/// the JSON-RPC [`crate::inbound_budget_exhausted`] instead.
+///
+/// The same flat `{"error": "service_unavailable"}` as
+/// [`db_unavailable_response`] — the server is out of a shared resource for now
+/// either way. No `Retry-After`: the budget frees as requests finish.
+#[must_use]
+pub fn inbound_budget_exhausted_response() -> Response {
+    rest_error_response(StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE_REASON)
+}
+
 /// Log an internal failure's cause chain at `error` and answer
 /// [`internal_error_response`].
 ///

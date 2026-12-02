@@ -46,6 +46,11 @@ pub struct AccountRouteState {
     /// [`DEFAULT_LOGIN_FAIL_JITTER_MS`](crate::account_login::DEFAULT_LOGIN_FAIL_JITTER_MS);
     /// set to `0` to disable jitter while keeping the floor.
     pub login_fail_jitter_ms: u64,
+    /// The server's in-flight budget on inbound JSON
+    /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
+    /// ([`fuz_http::parse_json_body`]) after its token scan and before its
+    /// parse, and held until the response.
+    pub inbound_budget: fuz_http::InboundBytesBudget,
 }
 
 impl std::fmt::Debug for AccountRouteState {

@@ -910,6 +910,7 @@ fn ws_app(
             rate_limits: fuz_actions::ActionRateLimits::defaults(
                 fuz_auth::RateLimiterMode::DisabledForTesting,
             ),
+            inbound_budget: fuz_http::InboundBytesBudget::new(),
         },
         connection_registry: Arc::clone(registry),
         required_roles,
@@ -1330,6 +1331,7 @@ fn bounded_state(pool: &Pool, registry: &Arc<ConnectionRegistry>, keeper: Uuid) 
             rate_limits: fuz_actions::ActionRateLimits::defaults(
                 fuz_auth::RateLimiterMode::DisabledForTesting,
             ),
+            inbound_budget: fuz_http::InboundBytesBudget::new(),
         },
         connection_registry: Arc::clone(registry),
         required_roles: Vec::new(),
@@ -1549,6 +1551,22 @@ async fn a_zero_outbound_budget_is_refused_at_registration() {
     let registry = Arc::new(ConnectionRegistry::new());
     let options = ActionWsOptions {
         outbound_queue_bytes: 0,
+        ..ActionWsOptions::default()
+    };
+    let _router =
+        register_action_ws_with_options(bounded_state(&pool, &registry, Uuid::new_v4()), options);
+}
+
+/// **Assembly.** A message cap whose one message can be charged past the
+/// process's in-flight budget is refused when the router is built: it would be
+/// refused even on an idle server.
+#[tokio::test]
+#[should_panic(expected = "past the process's in-flight budget")]
+async fn a_message_cap_past_the_process_budget_is_refused_at_registration() {
+    let pool = fuz_testing::unreachable_pool();
+    let registry = Arc::new(ConnectionRegistry::new());
+    let options = ActionWsOptions {
+        max_message_bytes: fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS,
         ..ActionWsOptions::default()
     };
     let _router =

@@ -32,6 +32,11 @@ pub struct SignupRouteState {
     /// [`SignupOptions::session_cookie_name`] — the spine wires both from
     /// this gate.
     pub gate: AuthGate,
+    /// The server's in-flight budget on inbound JSON
+    /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
+    /// ([`fuz_http::parse_json_body`]) after its token scan and before its
+    /// parse, and held until the response.
+    pub inbound_budget: fuz_http::InboundBytesBudget,
 }
 
 impl std::fmt::Debug for SignupRouteState {
@@ -74,10 +79,11 @@ async fn signup_route(
     // before parsing and a refused body answers the twin's `400`
     // (`fuz_http::parse_json_body`) rather than axum's default `422` — mirrors
     // `account_login` / `account_password`.
-    let input: SignupInput = match fuz_http::parse_json_body(&body) {
-        Ok(input) => input,
-        Err(refused) => return refused,
-    };
+    let (input, _body_charge): (SignupInput, _) =
+        match fuz_http::parse_json_body(&body, &state.inbound_budget) {
+            Ok(parsed) => parsed,
+            Err(refused) => return refused,
+        };
 
     let client_ip_str = ClientIp::from_extension(client_ip.as_ref()).map(str::to_owned);
 

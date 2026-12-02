@@ -671,6 +671,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             session_cookie_name: gate.session_cookie_name,
         }),
         gate: gate.clone(),
+        inbound_budget: backend.inbound_budget.clone(),
     });
 
     // -- Action registry: protocol + auth families + cell + the seams ------

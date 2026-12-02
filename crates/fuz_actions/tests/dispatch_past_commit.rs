@@ -144,6 +144,7 @@ fn action_dispatch(
         rate_limits: fuz_actions::ActionRateLimits::defaults(
             fuz_auth::RateLimiterMode::DisabledForTesting,
         ),
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
 
@@ -558,6 +559,7 @@ async fn serve_account(pool: &Pool) -> AccountServer {
         login_account_rate_limiter: None,
         login_fail_floor_ms: fuz_auth::DEFAULT_LOGIN_FAIL_FLOOR_MS,
         login_fail_jitter_ms: fuz_auth::DEFAULT_LOGIN_FAIL_JITTER_MS,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     };
     let account = axum::Router::new().nest("/api/account", fuz_auth::account_router(state));
     let (addr, _served) = serve(

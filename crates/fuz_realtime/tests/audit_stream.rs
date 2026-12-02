@@ -769,6 +769,7 @@ fn revocation_harness_with(
         // no revocation case asserts the denial floor
         login_fail_floor_ms: 0,
         login_fail_jitter_ms: 0,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     };
     RevocationHarness {
         stream_router: audit_stream_router(state(pool.clone(), Arc::clone(keyring), &registry)),

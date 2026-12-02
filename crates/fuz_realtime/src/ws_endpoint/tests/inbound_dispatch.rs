@@ -2,9 +2,12 @@
 //! still in flight (`invalid_request`, reason
 //! [`ERROR_DUPLICATE_REQUEST_ID`]) and a request past the in-flight cap
 //! ([`MAX_INBOUND_DISPATCHES_PER_CONNECTION`], `queue_overflow`), and their
-//! order. Drives [`run_ws_loop`] over in-memory channels with a dispatch
-//! that holds a request until its token is cancelled or the test releases
-//! it — so "in flight" is a state the test controls, not a race.
+//! order; the frame past the token cap (`parse_error`); and the in-flight
+//! byte budgets, the socket's and the server's (`queue_overflow`), credited on
+//! completion, cancel, and teardown. Drives [`run_ws_loop`] over in-memory
+//! channels with a dispatch that holds a request until its token is cancelled
+//! or the test releases it — so "in flight" is a state the test controls, not
+//! a race.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,9 +20,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::connection_registry::ConnectionRegistry;
 use crate::peer::PendingPeerRequests;
+use fuz_http::{
+    INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN, INBOUND_BYTES_BUDGET_PER_PROCESS, InboundBytesBudget,
+    MAX_JSON_TOKENS, count_json_tokens, inbound_charge,
+};
+
 use crate::ws_endpoint::{
     ERROR_DUPLICATE_REQUEST_ID, MAX_INBOUND_DISPATCHES_PER_CONNECTION,
-    WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE, WsDispatchFn, run_ws_loop,
+    WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE, WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE,
+    WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE, WsDispatchFn, run_ws_loop,
 };
 
 /// `invalid_request` and `queue_overflow` on the wire.
@@ -39,6 +48,11 @@ impl Harness {
     /// token to be cancelled, answering `"cancelled"`, or for `release`,
     /// answering `"released"`) and `quick` (answers `"quick"` at once).
     fn start() -> Self {
+        Self::start_with(InboundBytesBudget::new())
+    }
+
+    /// [`Self::start`] over the server's in-flight `budget`.
+    fn start_with(budget: InboundBytesBudget) -> Self {
         let registry = Arc::new(ConnectionRegistry::new());
         let (notify_tx, notify_rx) = crate::connection_channel(1 << 20);
         let conn = registry.add_connection(
@@ -75,7 +89,7 @@ impl Harness {
             notify_rx,
             Arc::new(PendingPeerRequests::new(8)),
             dispatch,
-            crate::ws_endpoint::WsLoopOptions::new(Arc::default()),
+            crate::ws_endpoint::WsLoopOptions::new(Arc::default(), budget),
         ));
         Self {
             client_tx,
@@ -86,8 +100,12 @@ impl Harness {
     }
 
     fn send(&self, frame: &Value) {
+        self.send_text(frame.to_string());
+    }
+
+    fn send_text(&self, text: String) {
         self.client_tx
-            .unbounded_send(Ok(Message::Text(frame.to_string().into())))
+            .unbounded_send(Ok(Message::Text(text.into())))
             .expect("loop is reading");
     }
 
@@ -224,4 +242,139 @@ async fn the_cap_admits_exactly_its_value() {
     assert_eq!(frame["error"]["code"], QUEUE_OVERFLOW, "frame: {frame}");
 
     harness.finish().await;
+}
+
+/// A `hold` request whose params carry `zeros` array elements, and its charge
+/// (under the token cap).
+fn padded_hold(id: &Value, zeros: usize) -> (String, usize) {
+    let text =
+        json!({"jsonrpc": "2.0", "id": id, "method": "hold", "params": {"a": vec![0; zeros]}})
+            .to_string();
+    // past the token cap the charge is never read
+    let tokens = count_json_tokens(text.as_bytes()).unwrap_or_default();
+    let charge = inbound_charge(text.len(), tokens);
+    (text, charge)
+}
+
+fn assert_overflow(frame: &Value, id: &Value, message: &str) {
+    assert_eq!(&frame["id"], id, "frame: {frame}");
+    assert_eq!(frame["error"]["code"], QUEUE_OVERFLOW, "frame: {frame}");
+    assert_eq!(frame["error"]["message"], message, "frame: {frame}");
+}
+
+/// A frame past the token cap is answered `parse_error` with a null id,
+/// unparsed, and the socket keeps serving; one at the cap dispatches.
+#[tokio::test]
+async fn a_frame_past_the_token_cap_is_a_parse_error() {
+    let mut harness = Harness::start();
+    // the envelope, `jsonrpc`, its value, `id`, its value, `method`, its value,
+    // `params`, its object, `a`, the array: eleven beside the elements
+    let at_cap = MAX_JSON_TOKENS - 11;
+    let (text, _) = padded_hold(&json!("over"), at_cap + 1);
+    harness.send_text(text);
+    let frame = harness.next_json().await;
+    assert_eq!(frame["id"], Value::Null, "frame: {frame}");
+    assert_eq!(frame["error"]["code"], -32700, "frame: {frame}");
+    assert_eq!(frame["error"]["message"], "parse error", "frame: {frame}");
+
+    let (text, _) = padded_hold(&json!("at"), at_cap);
+    assert_eq!(count_json_tokens(text.as_bytes()), Some(MAX_JSON_TOKENS));
+    harness.send_text(text);
+    harness.cancel(&json!("at"));
+    assert_result(&harness.next_json().await, &json!("at"), "cancelled");
+
+    harness.finish().await;
+}
+
+/// Past the socket's byte budget a request is shed with `queue_overflow` and
+/// its id, the socket open; a cancel credits its request's charge back, and
+/// so does a completion.
+#[tokio::test]
+async fn past_the_socket_byte_budget_a_request_is_shed_until_one_is_credited() {
+    let mut harness = Harness::start();
+    let (_, charge) = padded_hold(&json!(0), 16_000);
+    let fits = INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN / charge;
+    assert!(
+        fits < MAX_INBOUND_DISPATCHES_PER_CONNECTION,
+        "bytes bind first"
+    );
+    for n in 0..fits {
+        harness.send_text(padded_hold(&json!(n), 16_000).0);
+    }
+    harness.send_text(padded_hold(&json!("over"), 16_000).0);
+    assert_overflow(
+        &harness.next_json().await,
+        &json!("over"),
+        WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE,
+    );
+    // a small request still fits beside them
+    harness.request("quick", &json!("small"));
+    assert_result(&harness.next_json().await, &json!("small"), "quick");
+
+    // a cancel credits one back
+    harness.cancel(&json!(0));
+    assert_result(&harness.next_json().await, &json!(0), "cancelled");
+    harness.send_text(padded_hold(&json!("over"), 16_000).0);
+    harness.send_text(padded_hold(&json!("shed"), 16_000).0);
+    assert_overflow(
+        &harness.next_json().await,
+        &json!("shed"),
+        WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE,
+    );
+
+    // completions credit all of them back: a full budget's worth is admitted
+    // again (each answering at once now, the release having fired)
+    harness.release.cancel();
+    for _ in 0..fits {
+        assert_eq!(harness.next_json().await["result"], "released");
+    }
+    for n in 0..fits {
+        harness.send_text(padded_hold(&json!(format!("again {n}")), 16_000).0);
+        let id = json!(format!("again {n}"));
+        assert_result(&harness.next_json().await, &id, "released");
+    }
+
+    harness.finish().await;
+}
+
+/// Past the server's budget a request is shed with `queue_overflow`, the
+/// socket open; the server's charges are released when their dispatches
+/// finish and when the socket ends with requests still in flight.
+#[tokio::test]
+async fn past_the_server_budget_a_request_is_shed_and_teardown_releases_the_rest() {
+    let budget = InboundBytesBudget::new();
+    let mut harness = Harness::start_with(budget.clone());
+    let (_, charge) = padded_hold(&json!(0), 1000);
+    let hog = budget
+        .try_charge(INBOUND_BYTES_BUDGET_PER_PROCESS - 2 * charge)
+        .expect("the budget is full");
+
+    harness.send_text(padded_hold(&json!(1), 1000).0);
+    harness.send_text(padded_hold(&json!(2), 1000).0);
+    harness.send_text(padded_hold(&json!(3), 1000).0);
+    assert_overflow(
+        &harness.next_json().await,
+        &json!(3),
+        WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE,
+    );
+    assert_eq!(budget.available(), 0);
+
+    // a finished dispatch releases its charge
+    harness.cancel(&json!(1));
+    assert_result(&harness.next_json().await, &json!(1), "cancelled");
+    assert_eq!(budget.available(), charge);
+    harness.send_text(padded_hold(&json!(3), 1000).0);
+
+    drop(hog);
+    // the socket ends with 2 and 3 in flight: both charges go with it
+    harness.finish().await;
+    assert_eq!(budget.available(), INBOUND_BYTES_BUDGET_PER_PROCESS);
+    assert_eq!(
+        WS_INBOUND_CONNECTION_BYTES_OVERFLOW_MESSAGE,
+        "too many request bytes in flight on this connection"
+    );
+    assert_eq!(
+        WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE,
+        "too many request bytes in flight on this server"
+    );
 }

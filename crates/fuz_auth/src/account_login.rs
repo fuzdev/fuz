@@ -111,10 +111,11 @@ pub async fn login_handler(
         return fuz_http::unsupported_content_type_response();
     }
 
-    let input: LoginInput = match fuz_http::parse_json_body(&body) {
-        Ok(input) => input,
-        Err(refused) => return refused,
-    };
+    let (input, _body_charge): (LoginInput, _) =
+        match fuz_http::parse_json_body(&body, &state.inbound_budget) {
+            Ok(parsed) => parsed,
+            Err(refused) => return refused,
+        };
 
     let client_ip_str = ClientIp::as_str_or_unresolved(client_ip.as_ref()).to_owned();
     match login_inner(&state, client_ip_str, input).await {

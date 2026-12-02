@@ -151,7 +151,8 @@ async fn password_inner(
         ));
     }
 
-    let input: PasswordInput = fuz_http::parse_json_body(&body)?;
+    let (input, _body_charge): (PasswordInput, _) =
+        fuz_http::parse_json_body(&body, &state.inbound_budget)?;
 
     // The twin's `PasswordChangeInput` bounds both fields — `current_password`
     // as `PasswordProvided` (1..=300), `new_password` as `Password`

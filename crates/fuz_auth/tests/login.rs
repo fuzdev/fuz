@@ -127,6 +127,7 @@ fn build_state(
         // production values: the denial-floor tests below pin them end to end
         login_fail_floor_ms: DEFAULT_LOGIN_FAIL_FLOOR_MS,
         login_fail_jitter_ms: DEFAULT_LOGIN_FAIL_JITTER_MS,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
 
@@ -272,6 +273,61 @@ async fn login_rejects_unknown_body_field() {
     );
 }
 
+/// **Scan, then the budget, then the parse.** With the server's in-flight
+/// budget spent, a login body past the token cap is still `invalid_json_body`,
+/// while a valid one is the flat 503 before any lookup or verify; once the
+/// budget frees the same body reaches the handler, and its charge is released
+/// with the response.
+#[tokio::test]
+async fn login_scans_then_charges_then_parses() {
+    let (hasher, verify_hashes) = RecordingHasher::new("unused");
+    let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
+    let state = build_state(unreachable_pool(), hasher, audit, None, None);
+    let read = |response: Response| async move {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    };
+    let over_cap = Bytes::from(format!(
+        r#"{{"username":"alice","password":[{}]}}"#,
+        vec!["0"; fuz_http::MAX_JSON_TOKENS].join(",")
+    ));
+
+    let hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS)
+        .unwrap();
+    let response = login_handler(State(state.clone()), None, json_headers(), over_cap).await;
+    assert_eq!(
+        read(response).await,
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"invalid_json_body"}"#.to_owned()
+        )
+    );
+    let body = login_body("alice", "valid-password-123");
+    let response = login_handler(State(state.clone()), None, json_headers(), body.clone()).await;
+    assert_eq!(
+        read(response).await,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"service_unavailable"}"#.to_owned()
+        )
+    );
+    assert!(verify_hashes.lock().unwrap().is_empty());
+
+    drop(hog);
+    // past the budget, the handler runs: its lookup hits the dead pool
+    let response = login_handler(State(state.clone()), None, json_headers(), body).await;
+    assert_ne!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        state.inbound_budget.available(),
+        fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS
+    );
+}
+
 #[tokio::test]
 async fn login_answers_invalid_json_body_for_a_non_object_body() {
     // The twin's input validation: a body that doesn't parse, or parses to
@@ -318,6 +374,7 @@ async fn login_rejects_disallowed_origin() {
         login_account_rate_limiter: None,
         login_fail_floor_ms: DEFAULT_LOGIN_FAIL_FLOOR_MS,
         login_fail_jitter_ms: DEFAULT_LOGIN_FAIL_JITTER_MS,
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     };
 
     let mut headers = json_headers();

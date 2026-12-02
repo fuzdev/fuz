@@ -322,7 +322,9 @@ pub fn register_action_ws(state: WsRouteState) -> Router {
 /// The options set the inbound message cap, the outbound queue budget, and
 /// the receive timeout. A consumer bounds both transports with one value by
 /// passing its RPC group's `fuz_http::BodyCap::Bytes` size as
-/// `max_message_bytes`.
+/// `max_message_bytes`. Each socket's in-flight byte budget is derived from
+/// that cap ([`fuz_http::inbound_bytes_budget_per_connection`]), so one
+/// message at the cap always fits a socket with nothing else in flight.
 ///
 /// # Panics
 ///
@@ -330,9 +332,12 @@ pub fn register_action_ws(state: WsRouteState) -> Router {
 /// holds one frame at a time, so a connection would be closed with 4005 the
 /// first time a second frame is queued behind one still waiting — or if
 /// `options.receive_timeout` is `Some` zero, which would close every socket
-/// at its first check (`None` is how a consumer turns the timeout off). These
-/// are boot-time wiring invariants, caught at assembly; neither is reachable
-/// from a request path.
+/// at its first check (`None` is how a consumer turns the timeout off), or if
+/// one message at `options.max_message_bytes` can be charged past the whole
+/// process's in-flight budget ([`fuz_http::inbound_charge_max`] over
+/// [`fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS`]), which would refuse it
+/// on an idle server. These are boot-time wiring invariants, caught at
+/// assembly; none is reachable from a request path.
 pub fn register_action_ws_with_options(state: WsRouteState, options: ActionWsOptions) -> Router {
     // Fail loud at assembly, not at a connection's first send.
     assert!(
@@ -346,6 +351,16 @@ pub fn register_action_ws_with_options(state: WsRouteState, options: ActionWsOpt
         "register_action_ws_with_options: receive_timeout is zero — every socket would be closed \
          at its first check; pass a timeout (DEFAULT_WS_RECEIVE_TIMEOUT is the default), or None \
          to keep silent sockets open"
+    );
+    assert!(
+        fuz_http::inbound_charge_max(options.max_message_bytes)
+            <= fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS,
+        "register_action_ws_with_options: max_message_bytes {} — one message at the cap can be \
+         charged {} bytes, past the process's in-flight budget of {}, so it would be refused even \
+         on an idle server; lower the cap",
+        options.max_message_bytes,
+        fuz_http::inbound_charge_max(options.max_message_bytes),
+        fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS,
     );
     let pending = Arc::new(PendingPeerRequests::new(
         DEFAULT_MAX_IN_FLIGHT_PEER_REQUESTS_PER_CONNECTION,
@@ -676,6 +691,10 @@ async fn ws_handler(
             credential_deadline: resolved.credential_deadline,
             receive_timeout,
             background_writes: Arc::clone(route.dispatch.audit.background_writes()),
+            inbound_budget: route.dispatch.inbound_budget.clone(),
+            inbound_bytes_budget_per_connection: fuz_http::inbound_bytes_budget_per_connection(
+                max_message_bytes,
+            ),
         };
 
         // Build the per-socket dispatch closure.
@@ -739,5 +758,21 @@ mod tests {
             ..ActionWsOptions::default()
         };
         assert_eq!(raised.outbound_queue_bytes, DEFAULT_WS_OUTBOUND_QUEUE_BYTES);
+    }
+
+    /// A socket's in-flight byte budget is the constant at the default cap
+    /// and grows to one message's worst charge at a large one (zzz's 16 MiB),
+    /// always inside the process's budget.
+    #[test]
+    fn the_socket_byte_budget_fits_one_message_at_the_cap() {
+        assert_eq!(
+            fuz_http::inbound_bytes_budget_per_connection(DEFAULT_WS_MAX_MESSAGE_BYTES),
+            fuz_http::INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN
+        );
+        let large = 16 * DEFAULT_WS_MAX_MESSAGE_BYTES;
+        let budget = fuz_http::inbound_bytes_budget_per_connection(large);
+        assert_eq!(budget, fuz_http::inbound_charge_max(large));
+        assert!(budget > fuz_http::INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN);
+        assert!(budget <= fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS);
     }
 }

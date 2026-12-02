@@ -84,7 +84,7 @@ where
         sink,
         budget,
         reply_bytes,
-        WsLoopOptions::new(Arc::default()),
+        WsLoopOptions::new(Arc::default(), fuz_http::InboundBytesBudget::new()),
     )
 }
 
@@ -441,7 +441,7 @@ async fn a_burst_and_its_response_are_not_charged_together() {
 #[tokio::test(start_paused = true)]
 async fn a_receive_timeout_mid_write_finishes_the_write_then_closes() {
     let (sink, open, mut rx) = gate();
-    let mut options = WsLoopOptions::new(Arc::default());
+    let mut options = WsLoopOptions::new(Arc::default(), fuz_http::InboundBytesBudget::new());
     options.receive_timeout = Some(Duration::from_secs(2));
     let harness = start_with(sink, ROOMY, 1, options);
     assert!(harness.registry.send_to(harness.conn.id, r#""first""#));

@@ -1520,6 +1520,7 @@ async fn an_exhausted_limiter_answers_the_429() {
     let router = fuz_auth::bootstrap_routes::bootstrap_router(fuz_auth::BootstrapRouteState {
         options: Arc::new(options),
         gate: fuz_testing::testing_auth_gate(pool),
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
     })
     .layer(axum::Extension(fuz_http::ClientIp("1.2.3.4".to_owned())));
 
