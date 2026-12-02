@@ -143,6 +143,11 @@ impl std::fmt::Debug for PerformActionInput<'_> {
 /// reach both transports, so a method answers alike whichever one carried
 /// it. [`Self::perform_action_options`] adds the one per-transport piece, the
 /// server-initiated request capability.
+///
+/// `AppBackend::action_dispatch` is the checked constructor: it runs
+/// [`crate::ActionRateLimits::check_methods`] against the registry. A struct
+/// literal skips that check, so a per-method budget on an unmounted method, on
+/// a spec classed none or `both`, or declared twice goes unrefused.
 #[derive(Clone)]
 pub struct ActionDispatch {
     /// The front door the RPC handlers and the WS upgrade check a request at
@@ -314,7 +319,10 @@ pub(crate) async fn perform_action_with(
 
     // 5. Rate-limit gate for every spec that declares a class — consumer specs
     //    via `ActionSpec::with_rate_limit`, the auth-family specs from their
-    //    `fuz_auth::AuthActionEntry` rows (`auth_adapter`). Runs after authz so
+    //    `fuz_auth::AuthActionEntry` rows (`auth_adapter`) — plus the method's
+    //    own budget when the server declared one
+    //    (`ActionRateLimits::with_method`), charged after the class axes, in
+    //    addition to them. Runs after authz so
     //    the account key is the resolved credential account; fires ahead of
     //    validation so a flood of malformed input burns the budget it should,
     //    and before the handler's tx/pool checkout so a throttled call costs no
@@ -323,7 +331,7 @@ pub(crate) async fn perform_action_with(
         spec.rate_limit,
         input.auth.map(|a| &a.account.id),
         input.client_ip.as_deref(),
-        options.rate_limits.limiters(),
+        options.rate_limits.limiters(input.method),
     )?;
 
     // 6. Input validation — the params shape, the one field, and the void rule

@@ -378,6 +378,10 @@ struct StubConfig {
     /// `FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS` — replaces every action limiter's
     /// cap. Refused unless `enable_action_rate_limit` is set.
     action_rate_limit_max_attempts: Option<u32>,
+    /// `FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS` — mounts a budget of this
+    /// many attempts on [`METHOD_RATE_LIMIT_METHOD`]. Refused unless
+    /// `enable_action_rate_limit` is set.
+    action_method_rate_limit_max_attempts: Option<u32>,
     /// `FUZ_AUDIT_SSE_KEEP_ALIVE_MS` — replaces the audit stream's keep-alive
     /// interval ([`fuz_actions::server::AuditSseSpec::keep_alive`]); unset
     /// keeps the spine default.
@@ -411,7 +415,13 @@ impl StubConfig {
             port,
             enable_login_rate_limit: parse_stringbool(get, "FUZ_LOGIN_RATE_LIMIT_ENABLED")?,
             action_rate_limit_max_attempts: parse_action_rate_limit_max_attempts(
+                "FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS",
                 get("FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS").as_deref(),
+                enable_action_rate_limit,
+            )?,
+            action_method_rate_limit_max_attempts: parse_action_rate_limit_max_attempts(
+                "FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS",
+                get("FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS").as_deref(),
                 enable_action_rate_limit,
             )?,
             enable_action_rate_limit,
@@ -445,11 +455,13 @@ fn parse_stringbool(
     })
 }
 
-/// Parse the optional `FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS` against the
-/// enable flag. A cap is a positive integer, and setting one without
+/// Parse an optional action-limiter cap var (`FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS`,
+/// `FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS`) against the enable flag. A cap
+/// is a positive integer, and setting one without
 /// `FUZ_ACTION_RATE_LIMIT_ENABLED` is refused — a cap that silently does
 /// nothing would leave a suite asserting a throttle the stub never built.
 fn parse_action_rate_limit_max_attempts(
+    name: &str,
     raw: Option<&str>,
     enabled: bool,
 ) -> Result<Option<u32>, StartupError> {
@@ -460,15 +472,12 @@ fn parse_action_rate_limit_max_attempts(
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| {
-            StartupError::Config(format!(
-                "FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS: expected a positive integer, got {raw:?}"
-            ))
+            StartupError::Config(format!("{name}: expected a positive integer, got {raw:?}"))
         })?;
     if !enabled {
-        return Err(StartupError::Config(
-            "FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS is set but FUZ_ACTION_RATE_LIMIT_ENABLED is not"
-                .to_owned(),
-        ));
+        return Err(StartupError::Config(format!(
+            "{name} is set but FUZ_ACTION_RATE_LIMIT_ENABLED is not"
+        )));
     }
     Ok(Some(max_attempts))
 }
@@ -509,6 +518,14 @@ const fn limiter_mode(enabled: bool) -> fuz_auth::RateLimiterMode {
     }
 }
 
+/// The method `FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS` puts a budget of its
+/// own on — `cell_get`, an IP-classed public read mounted on both spines'
+/// test servers, so the per-method cross suite drives it anonymously. Not
+/// `peer/ping`, whose IP-class case shares the rate-limit cross project and
+/// would see a stacked budget change its counts. Its window is the IP class
+/// default's; the env sets only the cap.
+const METHOD_RATE_LIMIT_METHOD: &str = "cell_get";
+
 /// The stub's action rate limiters, built through `mode`, the posture
 /// `FUZ_ACTION_RATE_LIMIT_ENABLED` selects.
 ///
@@ -524,20 +541,34 @@ const fn limiter_mode(enabled: bool) -> fuz_auth::RateLimiterMode {
 ///   no action limiters under `rate_limiters: 'disabled_for_testing'`.
 /// - **On** ([`fuz_auth::RateLimiterMode::Enforced`]): the action rate-limit
 ///   cross suite drives this over a real socket with a small cap.
+///
+/// `method_max_attempts` adds a budget on [`METHOD_RATE_LIMIT_METHOD`],
+/// charged in addition to its class budget.
 fn build_action_rate_limits(
     mode: fuz_auth::RateLimiterMode,
     max_attempts: Option<u32>,
+    method_max_attempts: Option<u32>,
 ) -> ActionRateLimits {
     let with_cap = |defaults: fuz_auth::RateLimiterOptions| fuz_auth::RateLimiterOptions {
         max_attempts: max_attempts.unwrap_or(defaults.max_attempts),
         ..defaults
     };
-    ActionRateLimits::new(
+    let limits = ActionRateLimits::new(
         mode,
         with_cap(fuz_auth::DEFAULT_ACTION_ACCOUNT_RATE_LIMIT),
         with_cap(fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT),
         with_cap(fuz_auth::DEFAULT_ACTION_MUTATION_RATE_LIMIT),
-    )
+    );
+    match method_max_attempts {
+        Some(max_attempts) => limits.with_method(
+            METHOD_RATE_LIMIT_METHOD,
+            fuz_auth::RateLimiterOptions {
+                max_attempts,
+                ..fuz_auth::DEFAULT_ACTION_IP_RATE_LIMIT
+            },
+        ),
+        None => limits,
+    }
 }
 
 /// Read and check the `/ready` fixture at `path`, keeping it for the process.
@@ -641,6 +672,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     let limits = build_action_rate_limits(
         limiter_mode(config.enable_action_rate_limit),
         config.action_rate_limit_max_attempts,
+        config.action_method_rate_limit_max_attempts,
     );
 
     // -- The front door and the route states ------------------------------
@@ -829,7 +861,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     specs.push(action_manifest_spec);
     let registry = compile_action_registry(specs)?;
 
-    let dispatch = backend.action_dispatch(gate.clone(), registry, &limits);
+    let dispatch = backend.action_dispatch(gate.clone(), registry, &limits)?;
     // No role gate — matches this stub's TS twin, the `testing_spine_server`
     // module in the `fuz_app` package's own cross-backend test harness
     // (another repo, not a file here), whose `ws_endpoints` spec declares no
@@ -1113,20 +1145,26 @@ mod tests {
 
     #[test]
     fn action_rate_limits_off_build_none() {
-        let limits = build_action_rate_limits(fuz_auth::RateLimiterMode::DisabledForTesting, None);
+        let limits =
+            build_action_rate_limits(fuz_auth::RateLimiterMode::DisabledForTesting, None, Some(2));
         assert!(limits.account().is_none());
         assert!(limits.ip().is_none());
         assert!(limits.mutation().is_none());
+        assert!(limits.method(METHOD_RATE_LIMIT_METHOD).is_none());
     }
 
     #[test]
     fn action_rate_limits_on_build_every_axis_with_the_cap() {
-        let limits = build_action_rate_limits(fuz_auth::RateLimiterMode::Enforced, Some(2));
+        let limits = build_action_rate_limits(fuz_auth::RateLimiterMode::Enforced, Some(2), None);
         let account = limits.account().expect("account limiter built");
         let ip = limits.ip().expect("ip limiter built");
         let mutation = limits.mutation().expect("mutation limiter built");
         assert!(!Arc::ptr_eq(&account, &ip));
         assert!(!Arc::ptr_eq(&account, &mutation));
+        assert!(
+            limits.method(METHOD_RATE_LIMIT_METHOD).is_none(),
+            "no budget unless set"
+        );
         // The cap replaces every limiter's `max_attempts`.
         for limiter in [&account, &ip, &mutation] {
             limiter.record("k");
@@ -1196,18 +1234,19 @@ mod tests {
 
     #[test]
     fn action_rate_limit_max_attempts_parse() {
+        const NAME: &str = "FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS";
         assert!(matches!(
-            parse_action_rate_limit_max_attempts(None, false),
+            parse_action_rate_limit_max_attempts(NAME, None, false),
             Ok(None)
         ));
         assert!(matches!(
-            parse_action_rate_limit_max_attempts(Some("3"), true),
+            parse_action_rate_limit_max_attempts(NAME, Some("3"), true),
             Ok(Some(3))
         ));
         for bad in ["0", "-1", "", "three"] {
             assert!(
                 matches!(
-                    parse_action_rate_limit_max_attempts(Some(bad), true),
+                    parse_action_rate_limit_max_attempts(NAME, Some(bad), true),
                     Err(StartupError::Config(_))
                 ),
                 "{bad:?} should be refused"
@@ -1215,8 +1254,54 @@ mod tests {
         }
         // A cap without the enable flag would do nothing — refused.
         assert!(matches!(
-            parse_action_rate_limit_max_attempts(Some("3"), false),
+            parse_action_rate_limit_max_attempts(NAME, Some("3"), false),
             Err(StartupError::Config(_))
         ));
+    }
+
+    /// The method budget's cap is its own var, held to the same rules and
+    /// the same enable flag.
+    #[test]
+    fn the_method_rate_limit_cap_needs_the_enable_flag() {
+        let on = config(&[
+            ("FUZ_ACTION_RATE_LIMIT_ENABLED", "true"),
+            ("FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS", "2"),
+        ])
+        .expect("reads");
+        assert_eq!(on.action_method_rate_limit_max_attempts, Some(2));
+        assert_eq!(on.action_rate_limit_max_attempts, None);
+        let error = config(&[("FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS", "2")])
+            .expect_err("refused without the enable flag");
+        assert_eq!(error.exit_code(), 2);
+        assert_eq!(
+            error.to_string(),
+            "invalid configuration: FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS is set but FUZ_ACTION_RATE_LIMIT_ENABLED is not"
+        );
+        let error = config(&[
+            ("FUZ_ACTION_RATE_LIMIT_ENABLED", "true"),
+            ("FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS", "0"),
+        ])
+        .expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            "invalid configuration: FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS: expected a positive integer, got \"0\""
+        );
+    }
+
+    /// The enforced method budget is a limiter of its own at the cap, apart
+    /// from the IP class limiter.
+    #[test]
+    fn the_method_rate_limit_builds_a_budget_on_its_method() {
+        let limits = build_action_rate_limits(fuz_auth::RateLimiterMode::Enforced, None, Some(2));
+        let method = limits
+            .method(METHOD_RATE_LIMIT_METHOD)
+            .expect("method limiter built");
+        assert!(!Arc::ptr_eq(
+            &method,
+            &limits.ip().expect("ip limiter built")
+        ));
+        method.record("k");
+        method.record("k");
+        assert!(!method.check("k").is_allowed());
     }
 }

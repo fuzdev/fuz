@@ -205,14 +205,22 @@ impl AppBackend {
     /// The dispatcher both transports run through: `registry`, charging
     /// `limits`, through `gate` — what [`crate::create_rpc_router`] takes and
     /// [`Self::ws_route_state`] wraps.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// [`StartupError::ActionMethodRateLimit`] when a per-method budget in
+    /// `limits` ([`ActionRateLimits::with_method`]) names a method `registry`
+    /// does not mount, one whose spec has no rate class or the class `both`,
+    /// or one declared twice ([`ActionRateLimits::check_methods`]) — refused
+    /// at boot rather than left charging nothing.
     pub fn action_dispatch(
         &self,
         gate: AuthGate,
         registry: Arc<ActionRegistry>,
         limits: &ActionRateLimits,
-    ) -> ActionDispatch {
-        ActionDispatch {
+    ) -> Result<ActionDispatch, StartupError> {
+        limits.check_methods(&registry)?;
+        Ok(ActionDispatch {
             gate,
             registry,
             audit: Arc::clone(&self.audit_emitter),
@@ -220,7 +228,7 @@ impl AppBackend {
             notification_sender: self.notification_sender(),
             rate_limits: limits.clone(),
             inbound_budget: self.inbound_budget.clone(),
-        }
+        })
     }
 
     /// The WebSocket endpoint over `dispatch` and the backend's connection
@@ -363,5 +371,44 @@ mod tests {
             .audit_stream_router(backend_without.auth_gate())
             .expect_err("no registry");
         assert!(matches!(error, StartupError::Internal(_)), "{error}");
+    }
+
+    /// The dispatcher's assembly runs the method-budget check, in every mode:
+    /// a budget on a method the registry does not mount refuses to boot, and
+    /// one on a mounted, IP-classed method assembles.
+    #[test]
+    fn action_dispatch_refuses_a_budget_on_an_unmounted_method() {
+        let backend = backend(false);
+        let registry = compile_action_registry([crate::peer_ping::peer_ping_action_spec()])
+            .expect("the spec compiles");
+        let budget = fuz_auth::RateLimiterOptions {
+            max_attempts: 1,
+            window_ms: 60_000,
+            max_keys: None,
+        };
+        for mode in [
+            fuz_auth::RateLimiterMode::Enforced,
+            fuz_auth::RateLimiterMode::DisabledForTesting,
+        ] {
+            let stale = ActionRateLimits::defaults(mode).with_method("peer/pong", budget);
+            let error = backend
+                .action_dispatch(backend.auth_gate(), Arc::clone(&registry), &stale)
+                .expect_err("an unmounted method is refused");
+            assert!(
+                matches!(
+                    error,
+                    StartupError::ActionMethodRateLimit(crate::MethodRateLimitError::Unmounted(
+                        "peer/pong"
+                    ))
+                ),
+                "{error}"
+            );
+            assert_eq!(error.exit_code(), 1);
+            let mounted = ActionRateLimits::defaults(mode)
+                .with_method(crate::peer_ping::PEER_PING_METHOD, budget);
+            backend
+                .action_dispatch(backend.auth_gate(), Arc::clone(&registry), &mounted)
+                .expect("a mounted, IP-classed method assembles");
+        }
     }
 }

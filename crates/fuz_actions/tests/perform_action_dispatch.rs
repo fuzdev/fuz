@@ -1062,6 +1062,48 @@ async fn the_mutation_class_charges_its_own_limiter() {
     assert!(call("throttled", json!({})).await.is_ok());
 }
 
+/// The dispatcher charges the dispatched method's own budget
+/// (`ActionRateLimits::with_method`) after its class budget: with a budget of
+/// 1 on `throttled`, its second call is refused `rate_limited` before its
+/// malformed params are read, while `throttled_void`, the same `Account`
+/// class with no budget of its own, still passes on the same account.
+#[tokio::test]
+async fn the_dispatched_method_charges_its_own_budget() {
+    let h = setup().await;
+    let options = PerformActionOptions {
+        rate_limits: ActionRateLimits::defaults(RateLimiterMode::Enforced).with_method(
+            "throttled",
+            RateLimiterOptions {
+                max_attempts: 1,
+                window_ms: 60_000,
+                max_keys: None,
+            },
+        ),
+        ..h.options.clone()
+    };
+    options
+        .rate_limits
+        .check_methods(&options.registry)
+        .expect("the budget names a mounted, account-classed method");
+    let account = seed_account(&h.pool, "method_budget_user", &[]).await;
+    let call = |method: &'static str, params: Value| {
+        run(
+            &options,
+            method,
+            params,
+            Some(&account),
+            Some(CredentialType::Session),
+        )
+    };
+    assert!(call("throttled", json!({})).await.is_ok());
+    let second = call("throttled", json!({ "acting": "not-a-uuid" })).await;
+    let Err(error) = &second else {
+        panic!("expected the method budget's refusal, got {second:?}");
+    };
+    assert_eq!(error.code, fuz_http::JsonrpcErrorCode::RateLimited);
+    assert!(call("throttled_void", json!(null)).await.is_ok());
+}
+
 #[tokio::test]
 async fn a_proto_key_refusal_sits_behind_the_rate_limit() {
     // the walk is input validation, so it runs after the 429 gate: the first

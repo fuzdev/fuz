@@ -122,7 +122,9 @@ pub mod protocol;
 
 pub use action_context::{ActionContext, NoDbActionContext};
 pub use action_output::{ActionOutput, write_success_response};
-pub use action_rate_limit::{ActionLimiters, ActionRateLimits, check_action_rate_limit};
+pub use action_rate_limit::{
+    ActionLimiters, ActionRateLimits, MethodRateLimitError, check_action_rate_limit,
+};
 pub use action_registry::{
     ActionEntry, ActionHandler, ActionOutputHandler, ActionRegistry, NoDbActionHandler,
     RegistryBuildError,

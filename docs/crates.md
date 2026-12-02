@@ -814,7 +814,10 @@ keep:
 - A server keeps only its own domain state, action specs, and final `Router`;
   everything else is the toolkit's.
 - `ActionRateLimits` is one budget per rate class across RPC, WS, and the
-  auth set.
+  auth set. A per-method budget (`with_method`) lives on the server's limiter
+  set, not the spec: it stacks on the class budget, keys what the class keys,
+  and `action_dispatch` refuses to boot when it names an unmounted method or
+  a spec classed none or `both`, or when a method is declared twice.
 - `StartupError` carries the exit codes (configuration, a refused database URL, and a
   wrong transaction isolation → 2, else 1).
 - A server refuses to boot unless Postgres's `default_transaction_isolation` is

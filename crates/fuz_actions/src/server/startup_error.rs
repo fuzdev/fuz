@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-use crate::RegistryBuildError;
+use crate::{MethodRateLimitError, RegistryBuildError};
 
 /// The one `default_transaction_isolation` a spine server serves under.
 ///
@@ -69,6 +69,13 @@ pub enum StartupError {
     #[error("action registry compile failed")]
     ActionRegistry(#[from] RegistryBuildError),
 
+    /// A per-method action budget (`ActionRateLimits::with_method`) names a
+    /// method the registry does not mount, one whose spec has no rate class
+    /// or the class `both`, or one declared twice. A build defect: the budget
+    /// would otherwise charge nothing.
+    #[error("action method rate limits refused")]
+    ActionMethodRateLimit(#[from] MethodRateLimitError),
+
     /// The `expected_schema.json` embedded for `/ready` is not a column map.
     /// A build defect, not configuration: the fixture is compiled in.
     #[error("the embedded expected_schema.json failed to parse")]
@@ -100,6 +107,7 @@ impl StartupError {
             | Self::ShutdownGivenUp(_)
             | Self::Database(_)
             | Self::ActionRegistry(_)
+            | Self::ActionMethodRateLimit(_)
             | Self::ExpectedSchema(_)
             | Self::Internal(_) => 1,
         }
@@ -158,6 +166,7 @@ impl StartupError {
             | Self::Config(_)
             | Self::Serve(_)
             | Self::ActionRegistry(_)
+            | Self::ActionMethodRateLimit(_)
             | Self::Internal(_) => None,
         }
     }
@@ -215,7 +224,7 @@ mod tests {
 
     #[test]
     fn exit_codes_key_to_the_operator_remedy() {
-        let cases: [(StartupError, u8); 10] = [
+        let cases: [(StartupError, u8); 11] = [
             (StartupError::Config(String::new()), 2),
             (
                 StartupError::TransactionIsolation {
@@ -248,6 +257,10 @@ mod tests {
             ),
             (
                 StartupError::ActionRegistry(RegistryBuildError::EmptyMethod),
+                1,
+            ),
+            (
+                StartupError::ActionMethodRateLimit(MethodRateLimitError::Unmounted("missing")),
                 1,
             ),
             (StartupError::ExpectedSchema(malformed_json()), 1),
