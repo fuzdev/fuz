@@ -7,9 +7,16 @@
 //! - `insert` — admin / owner / editor-grant on `parent` may insert;
 //!   `child` must be view-admitted. `cell_item_position_taken` on a
 //!   `(parent_id, position)` unique violation.
-//! - `move` — admin / owner / editor-grant on `parent`. Same collision
-//!   shape; 404 when the source slot raced with a deleter.
-//! - `delete` — admin / owner / editor-grant on `parent`. Idempotent.
+//! - `move` — admin / owner / editor-grant on `parent`, and only a slot
+//!   forward `list` shows the caller: a slot whose child is hidden or
+//!   soft-deleted answers the same 404 as an empty slot (the view check is
+//!   in the move's one `UPDATE`, so a hidden slot never reaches the
+//!   collision check). `cell_item_position_taken` when a listed slot moves
+//!   onto an occupied key, whoever's child sits there.
+//! - `delete` — admin / owner / editor-grant on `parent`. Idempotent, and
+//!   reaches any slot: `deleted` reports occupancy even when the child is
+//!   hidden (never its identity), so an editor can clear an edge to a cell
+//!   they can't view.
 //! - `list` — bidirectional, either direction a page of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) items whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
@@ -136,8 +143,11 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
     validate_position(&input.position)?;
     validate_position(&input.new_position)?;
     require_editable_cell(client, auth, input.parent_id).await?;
+    // Only a slot forward `cell_item_list` shows the caller moves; a hidden
+    // or soft-deleted child's slot answers as an empty one.
     let row = query_cell_item_move(
         client,
+        &CellViewer::new(Some(auth)),
         input.parent_id,
         &input.position,
         &input.new_position,
@@ -145,7 +155,8 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
     .await
     .map_err(map_item_write_error)?;
     let Some(row) = row else {
-        // Source slot missing — raced with a deleter.
+        // No slot the caller may move — empty, raced with a deleter, or its
+        // child hidden or gone; one answer for all.
         return Err(fuz_http::not_found(
             "cell_item",
             Some(crate::cell_action_specs::ERROR_CELL_NOT_FOUND),

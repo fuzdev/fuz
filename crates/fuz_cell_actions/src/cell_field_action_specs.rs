@@ -7,7 +7,10 @@
 //! - `set` — admin / owner / editor-grant on `source` may set; `target`
 //!   must be view-admitted (so a caller can't link to a cell they couldn't
 //!   otherwise see). Idempotent UPSERT on `(source_id, name)`.
-//! - `delete` — admin / owner / editor-grant on `source`. Idempotent.
+//! - `delete` — admin / owner / editor-grant on `source`. Idempotent, and
+//!   reaches any field: `deleted` reports the name is set even when its
+//!   target is hidden (never the target), so an editor can clear a field
+//!   pointing at a cell they can't view.
 //! - `list` — bidirectional, either direction a page of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) fields whose other
 //!   end the caller may view — the view predicate runs in SQL, before the

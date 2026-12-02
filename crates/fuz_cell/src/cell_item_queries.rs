@@ -3,7 +3,8 @@
 //! Mirrors `fuz_app`'s `db/cell_item_queries.ts`. `insert` throws the
 //! underlying `23505` on a `(parent_id, position)` collision (the handler
 //! translates it to `cell_item_position_taken`); `move` is an UPDATE on the
-//! PK with the same collision shape. `delete` returns the deleted row so the
+//! PK with the same collision shape, filtered to slots whose child the
+//! [`CellViewer`] may view. `delete` returns the deleted row so the
 //! handler can audit `child_id` without a pre-fetch. Reads JOIN `cell` on
 //! the far endpoint with `deleted_at IS NULL` so items dangling off a
 //! soft-deleted cell don't surface, and apply [`can_view_cell_sql`] to it for
@@ -78,29 +79,69 @@ pub async fn query_cell_item_insert<C: GenericClient + ?Sized>(
     Ok(decode_item_row(&row))
 }
 
-/// Move an item from `position_old` to `position_new` (same parent).
+/// Move an item from `position_old` to `position_new` (same parent), when
+/// its child is live and `viewer` may view it.
 ///
-/// Returns `None` when the source row was missing (raced with a deleter).
+/// The move reaches exactly the slots [`query_cell_item_list_for_parent`]
+/// shows `viewer`: the child's liveness and [`can_view_cell_sql`] sit in the
+/// one `UPDATE`, so a slot whose child is hidden or soft-deleted matches no
+/// row and answers `None`, as an empty slot does. Being one statement is
+/// the point — no row matched means no collision is ever tried, so moving a
+/// hidden slot onto an occupied `position_new` is `None` too, never the
+/// `23505` a visible slot gets. The parent-edit gate is the caller's
+/// responsibility.
+///
+/// Returns `None` when no slot the viewer may move sits at `position_old`
+/// (empty, raced with a deleter, or its child hidden or gone).
 ///
 /// # Errors
 ///
 /// [`CellError::Db`] on driver / constraint failure — a collision with an
 /// existing row at `position_new` is a `23505` surfaced as
-/// `cell_item_position_taken`.
+/// `cell_item_position_taken`. The occupant need not be visible: a unique
+/// slot key refuses any occupied key.
 pub async fn query_cell_item_move<C: GenericClient + ?Sized>(
     client: &C,
+    viewer: &CellViewer<'_>,
     parent_id: Uuid,
     position_old: &str,
     position_new: &str,
 ) -> Result<Option<CellItemRow>, CellError> {
     let sql = format!(
-        "UPDATE cell_item SET position = $3
+        "WITH {caller_role_grants}
+         UPDATE cell_item SET position = $3
          WHERE parent_id = $1 AND position = $2
+           AND EXISTS (
+             SELECT 1 FROM cell c
+             WHERE c.id = cell_item.child_id
+               AND c.deleted_at IS NULL
+               AND {can_view}
+           )
          RETURNING {cols}",
+        caller_role_grants = caller_role_grants_cte("$6", "$7"),
+        can_view = can_view_cell_sql(
+            "c",
+            CellViewerSqlParams {
+                is_admin: "$4",
+                actor_id: "$5",
+            }
+        ),
         cols = item_columns("cell_item"),
     );
+    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
     let row = client
-        .query_opt(&sql, &[&parent_id, &position_old, &position_new])
+        .query_opt(
+            &sql,
+            &[
+                &parent_id,
+                &position_old,
+                &position_new,
+                is_admin,
+                actor_id,
+                roles,
+                scope_ids,
+            ],
+        )
         .await?;
     Ok(row.as_ref().map(decode_item_row))
 }

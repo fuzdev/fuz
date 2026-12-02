@@ -858,10 +858,14 @@ grant, plus public reads (the public and grant arms only while `moderation` is
 unset or `approved`); `can_manage_cell` = global admin ‖ owner (a scoped
 `admin` row bypasses nothing); `cell_view_sql` is the one SQL form of
 `can_view_cell`, and relation lists keep only edges whose far end the viewer
-can see, before `LIMIT`. `can_steward_cell` is a separate moderator read arm,
-composed only at the surfaces `cell_steward`'s rustdoc names. `fuz_cell` ⊥
-`fuz_actions` **(audited)**, so a serving-only consumer composes
-`can_view_cell` without the verbs.
+can see, before `LIMIT`. Slot verbs act by slot: `cell_item_move` reaches
+only the slots forward `cell_item_list` shows (a hidden or soft-deleted
+child's slot answers as an empty one), while item and field deletes and
+`cell_item_position_taken` reveal occupancy, never the child.
+`can_steward_cell` is a separate moderator read arm, composed only at the
+surfaces `cell_steward`'s rustdoc names. `fuz_cell` ⊥ `fuz_actions`
+**(audited)**, so a serving-only consumer composes `can_view_cell` without the
+verbs.
 
 `fuz_cell_actions` is the RPC verb set (`build_cell_spec_set`, its seams on
 `CellSpecSetOptions`): the core, ACL, field, item, and audit verbs. Its error

@@ -91,6 +91,12 @@
 //!   before the grant hook and the owner check (a dead owner's actor is the
 //!   actor's 404), with no grant and no audit row; a grant across an
 //!   uncommitted delete of its grantee's account waits, then is refused.
+//! - **A move reaches only listed slots.** `cell_item_move` of a slot whose
+//!   child the caller can't view, or whose child is soft-deleted, is the
+//!   empty slot's body — onto a free key and an occupied one alike — with no
+//!   move and no audit row; a viewer of the child and a global admin move it.
+//!   Occupancy is not masked: `position_taken` onto a hidden child's key, and
+//!   `deleted: true` for an item or field delete of a hidden edge.
 //! - **The revoke authorizer sees only a scope's would-be steward.** A mounted
 //!   `CellGrantRevokeAuthorize` is asked only when the caller neither manages
 //!   the cell nor holds the grant, and only for a role-shaped grant with a
@@ -117,8 +123,9 @@ use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, CredentialType, ROLE_ADMIN, RequestActorContext, RoleRegistry,
     RoleSpec,
 };
+use fuz_cell::cell_field_queries::query_cell_field_set;
 use fuz_cell::cell_item_queries::query_cell_item_insert;
-use fuz_cell::cell_queries::{CELL_LIST_LIMIT_MAX, query_cell_create};
+use fuz_cell::cell_queries::{CELL_LIST_LIMIT_MAX, query_cell_create, query_cell_delete};
 use fuz_cell::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
 };
@@ -3172,4 +3179,170 @@ async fn a_grant_across_an_uncommitted_delete_of_its_grantee_is_refused() {
         json!({"code": -32003, "message": "actor not found"})
     );
     assert_eq!(count_grant_rows(&pool).await, (0, 0), "no grant, no audit");
+}
+
+/// The `(parent_id, position, child_id)` slots of `parent`, read raw.
+async fn item_slots(pool: &Pool, parent: Uuid) -> Vec<(String, Uuid)> {
+    pool.get()
+        .await
+        .unwrap()
+        .query(
+            "SELECT position, child_id FROM cell_item WHERE parent_id = $1 ORDER BY position",
+            &[&parent],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// The count of `cell_item_move` audit rows.
+async fn count_move_audits(pool: &Pool) -> i64 {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_item_move'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// `cell_item_move` reaches only the slots forward `cell_item_list` shows: an
+/// editor moving a slot whose child is hidden from them, or soft-deleted, gets
+/// the empty slot's body — `404 cell_item not found`, reason `cell_not_found`
+/// — moving onto a free key and onto an occupied one alike (never
+/// `cell_item_position_taken`), with the slot unchanged and no audit row. A
+/// caller who can view the child moves it, and so does a global admin.
+/// Occupancy stays visible by design: a listed slot moved onto a hidden
+/// child's key is `position_taken`, and item and field deletes of a hidden
+/// edge answer `deleted: true`.
+#[tokio::test]
+async fn item_move_reaches_only_listed_slots() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let (hider, hider_actor) = seed(&pool, "hider").await;
+    let (admin, admin_actor) = seed(&pool, "admin").await;
+    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
+    let parent = seed_cell(&pool, "list", CellVisibility::Private, owner_actor).await;
+    let hidden = seed_cell(&pool, "note", CellVisibility::Private, hider_actor).await;
+    let visible = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let tombstoned = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    for grantee in [editor_actor, hider_actor] {
+        assert_rpc_ok(
+            run(
+                &options,
+                "cell_grant_create",
+                json!({"cell_id": parent, "level": "editor",
+                       "principal": {"kind": "actor", "actor_id": grantee}}),
+                &owner,
+            )
+            .await,
+        );
+    }
+    {
+        let client = pool.get().await.unwrap();
+        query_cell_item_insert(&client, parent, "a0", hidden)
+            .await
+            .unwrap();
+        query_cell_item_insert(&client, parent, "b0", visible)
+            .await
+            .unwrap();
+        query_cell_item_insert(&client, parent, "c0", tombstoned)
+            .await
+            .unwrap();
+        query_cell_field_set(&client, parent, "link", hidden)
+            .await
+            .unwrap();
+        assert!(
+            query_cell_delete(&client, tombstoned, Some(owner_actor))
+                .await
+                .unwrap()
+        );
+    }
+    let slots_before = item_slots(&pool, parent).await;
+    let move_slot = |caller: &AccountRow, from: &str, to: &str| {
+        let params = json!({"parent_id": parent, "position": from, "new_position": to});
+        let options = &options;
+        let caller = caller.clone();
+        async move { run(options, "cell_item_move", params, &caller).await }
+    };
+
+    // the empty slot's answer, onto a free key and onto an occupied one
+    let empty_slot = refusal_wire(&move_slot(&editor, "e0", "m0").await);
+    assert_eq!(
+        empty_slot,
+        json!({"code": -32003, "message": "cell_item not found",
+               "data": {"reason": "cell_not_found"}})
+    );
+    assert_eq!(
+        refusal_wire(&move_slot(&editor, "e0", "b0").await),
+        empty_slot
+    );
+    // a hidden child's slot answers the same, wherever it is moved
+    for to in ["m0", "b0", "c0"] {
+        assert_eq!(
+            refusal_wire(&move_slot(&editor, "a0", to).await),
+            empty_slot,
+            "hidden slot onto {to}"
+        );
+    }
+    // a soft-deleted child's slot too, even for the parent's owner
+    for caller in [&editor, &owner] {
+        for to in ["m0", "b0"] {
+            assert_eq!(
+                refusal_wire(&move_slot(caller, "c0", to).await),
+                empty_slot,
+                "tombstoned slot onto {to}"
+            );
+        }
+    }
+    assert_eq!(
+        item_slots(&pool, parent).await,
+        slots_before,
+        "no slot moved"
+    );
+    assert_eq!(count_move_audits(&pool).await, 0, "no move audited");
+
+    // occupancy is not masked: a listed slot onto the hidden child's key
+    assert_eq!(
+        refusal_wire(&move_slot(&editor, "b0", "a0").await),
+        json!({"code": -32602, "message": "cell_item position taken",
+               "data": {"reason": "cell_item_position_taken"}})
+    );
+
+    // a caller who can view the child moves it, and a global admin
+    let moved = assert_rpc_ok(move_slot(&hider, "a0", "m0").await);
+    assert_eq!(moved["item"]["child_id"], json!(hidden));
+    assert_eq!(moved["item"]["position"], json!("m0"));
+    let moved = assert_rpc_ok(move_slot(&admin, "m0", "a0").await);
+    assert_eq!(moved["item"]["child_id"], json!(hidden));
+    assert_eq!(count_move_audits(&pool).await, 2);
+
+    // deletes reach a hidden edge: occupancy, never the child
+    let deleted = assert_rpc_ok(
+        run(
+            &options,
+            "cell_item_delete",
+            json!({"parent_id": parent, "position": "a0"}),
+            &editor,
+        )
+        .await,
+    );
+    assert_eq!(deleted, json!({"ok": true, "deleted": true}));
+    let deleted = assert_rpc_ok(
+        run(
+            &options,
+            "cell_field_delete",
+            json!({"source_id": parent, "name": "link"}),
+            &editor,
+        )
+        .await,
+    );
+    assert_eq!(deleted, json!({"ok": true, "deleted": true}));
 }

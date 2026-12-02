@@ -4,8 +4,9 @@
 //! Exercises the raw SQL the unit tests can't reach: the grant UPSERT on
 //! the two partial unique indexes, the `(source_id, name)` field UPSERT +
 //! soft-delete JOIN filtering, the `(parent_id, position)` item collision
-//! (`23505`), fractional-index lex ordering + cursor pagination, the bulk
-//! id load, and the metadata-GIN `cell_audit` containment OR.
+//! (`23505`), the move's view filter, fractional-index lex ordering + cursor
+//! pagination, the bulk id load, and the metadata-GIN `cell_audit`
+//! containment OR.
 
 #![expect(
     clippy::expect_used,
@@ -381,14 +382,14 @@ async fn item_insert_collision_move_delete() {
     }
 
     // Move a0 → m0 (fresh slot) succeeds, returns the moved row.
-    let moved = query_cell_item_move(&client, parent, "a0", "m0")
+    let moved = query_cell_item_move(&client, &CellViewer::unrestricted(), parent, "a0", "m0")
         .await
         .expect("move")
         .expect("row present");
     assert_eq!(moved.position, "m0");
     // Moving a missing source slot → None (raced delete).
     assert!(
-        query_cell_item_move(&client, parent, "a0", "z9")
+        query_cell_item_move(&client, &CellViewer::unrestricted(), parent, "a0", "z9")
             .await
             .expect("move missing")
             .is_none()
@@ -406,6 +407,76 @@ async fn item_insert_collision_move_delete() {
             .expect("idempotent")
             .is_none()
     );
+}
+
+/// A move reaches only the slots the forward list shows its viewer: a slot
+/// whose child is private to someone else, or soft-deleted, matches nothing —
+/// onto a free key and onto an occupied one alike, so no collision is tried —
+/// while the child's owner and an unrestricted viewer move it.
+#[tokio::test]
+async fn item_move_reaches_only_slots_the_viewer_lists() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let owner = seed_actor(&pool, "owner").await;
+    let stranger = seed_actor(&pool, "stranger").await;
+    let parent = seed_cell(&pool, owner).await;
+    let hidden = seed_cell(&pool, owner).await;
+    let other = seed_cell(&pool, stranger).await;
+    let tombstoned = seed_cell(&pool, stranger).await;
+    query_cell_item_insert(&client, parent, "a0", hidden)
+        .await
+        .expect("insert a0");
+    query_cell_item_insert(&client, parent, "b0", other)
+        .await
+        .expect("insert b0");
+    query_cell_item_insert(&client, parent, "c0", tombstoned)
+        .await
+        .expect("insert c0");
+    assert!(
+        query_cell_delete(&client, tombstoned, Some(stranger))
+            .await
+            .expect("soft delete")
+    );
+
+    let stranger_view = CellViewer::for_actor(stranger, []);
+    for (from, to) in [("a0", "m0"), ("a0", "b0"), ("c0", "m0"), ("c0", "b0")] {
+        assert!(
+            query_cell_item_move(&client, &stranger_view, parent, from, to)
+                .await
+                .expect("filtered move")
+                .is_none(),
+            "{from} -> {to}"
+        );
+    }
+    // the tombstoned child's slot is unreachable even unrestricted
+    assert!(
+        query_cell_item_move(&client, &CellViewer::unrestricted(), parent, "c0", "m0")
+            .await
+            .expect("tombstoned move")
+            .is_none()
+    );
+    // a visible slot onto an occupied key still collides
+    match query_cell_item_move(&client, &stranger_view, parent, "b0", "a0").await {
+        Err(fuz_cell::CellError::Db(e)) => assert!(is_pg_unique_violation(&e), "expected 23505"),
+        other => panic!("expected unique violation, got {other:?}"),
+    }
+
+    let moved = query_cell_item_move(
+        &client,
+        &CellViewer::for_actor(owner, []),
+        parent,
+        "a0",
+        "m0",
+    )
+    .await
+    .expect("owner move")
+    .expect("row present");
+    assert_eq!(moved.child_id, hidden);
+    let moved = query_cell_item_move(&client, &CellViewer::unrestricted(), parent, "m0", "a0")
+        .await
+        .expect("unrestricted move")
+        .expect("row present");
+    assert_eq!(moved.position, "a0");
 }
 
 #[tokio::test]
