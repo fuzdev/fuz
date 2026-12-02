@@ -109,6 +109,7 @@ impl AppBackend {
             bootstrap_available: Arc::clone(&self.bootstrap_available),
             login_ip_rate_limiter: self.login_ip_rate_limiter.clone(),
             login_account_rate_limiter: self.login_account_rate_limiter.clone(),
+            login_success_rate_limiter: self.login_success_rate_limiter.clone(),
             login_fail_floor_ms: fuz_auth::DEFAULT_LOGIN_FAIL_FLOOR_MS,
             login_fail_jitter_ms: fuz_auth::DEFAULT_LOGIN_FAIL_JITTER_MS,
             inbound_budget: self.inbound_budget.clone(),

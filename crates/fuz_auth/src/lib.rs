@@ -215,15 +215,17 @@ pub use audit_event_type::{
 pub use audit_listener::{AuditListenerFn, AuditListenerId};
 pub use audit_log_queries::{
     AUDIT_LOG_DEFAULT_LIMIT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
-    AuditLogListFilters, query_audit_log_list_role_grant_history,
+    AuditLogListFilters, query_audit_log_delete_expired, query_audit_log_list_role_grant_history,
     query_audit_log_list_with_usernames,
 };
 pub use auth_action_context::{AccountActionContext, AuthenticatedActionContext};
 pub use auth_action_entry::{AUTH_ACTION_ENTRY_REGISTRIES, AuthActionEntry, auth_action_entry};
 pub use auth_cleanup::{
-    AuthCleanup, AuthCleanupOptions, AuthCleanupResult, AuthCleanupSchedule,
-    DEFAULT_AUTH_CLEANUP_INTERVAL, cleanup_expired_role_grant_offers, cleanup_expired_sessions,
-    run_auth_cleanup, spawn_auth_cleanup,
+    AUDIT_RETENTION_BATCH_SIZE, AUDIT_RETENTION_MAX_BATCHES_PER_PASS, AUDIT_RETENTION_MAX_DAYS,
+    AuditRetention, AuthCleanup, AuthCleanupError, AuthCleanupOptions, AuthCleanupResult,
+    AuthCleanupSchedule, DEFAULT_AUDIT_RETENTION, DEFAULT_AUTH_CLEANUP_INTERVAL,
+    audit_retention_is_valid, cleanup_expired_audit_log, cleanup_expired_role_grant_offers,
+    cleanup_expired_sessions, run_auth_cleanup, spawn_auth_cleanup,
 };
 pub use auth_gate::{AUTH_MIDDLEWARE_PATH, AuthGate, OriginChecked, auth_middleware_applies};
 pub use bootstrap::{
@@ -275,9 +277,10 @@ pub use primitive_schemas::{
 pub use rate_limiter::{
     DEFAULT_ACTION_ACCOUNT_RATE_LIMIT, DEFAULT_ACTION_IP_RATE_LIMIT,
     DEFAULT_ACTION_MUTATION_RATE_LIMIT, DEFAULT_LOGIN_ACCOUNT_RATE_LIMIT,
-    DEFAULT_LOGIN_IP_RATE_LIMIT, DEFAULT_RATE_LIMITER_MAX_KEYS, IN_FLIGHT_RETRY_AFTER_SECONDS,
-    RESERVATION_WAIT_MAX, RateLimitReservation, RateLimitResult, RateLimited, RateLimiter,
-    RateLimiterMode, RateLimiterOptions, reserve_optional, try_reserve_optional,
+    DEFAULT_LOGIN_IP_RATE_LIMIT, DEFAULT_LOGIN_SUCCESS_RATE_LIMIT, DEFAULT_RATE_LIMITER_MAX_KEYS,
+    IN_FLIGHT_RETRY_AFTER_SECONDS, RESERVATION_WAIT_MAX, RateLimitReservation, RateLimitResult,
+    RateLimited, RateLimiter, RateLimiterMode, RateLimiterOptions, reserve_optional,
+    try_reserve_optional,
 };
 pub use request_context::{
     NoDbAuthorization, RequestActorContext, RequestContext, ResolvedAuthContext, ResolvedAuthOwned,

@@ -1,0 +1,21 @@
+-- audit_log_retention_index: the index the audit retention sweep reads.
+--
+-- Appended, never folded into `full_auth_schema` — an already-bootstrapped DB
+-- has recorded that migration as applied, so an index added there would never
+-- land there. See the module doc in `migrations.rs`.
+--
+-- The auth cleanup deletes audit rows past their outcome's retention, in
+-- batches selected by `outcome = $1 AND created_at < cutoff`
+-- (`query_audit_log_delete_expired`), oldest first. Without this index each
+-- batch scans the whole table.
+--
+-- Lock: a plain `CREATE INDEX` holds a SHARE lock on `audit_log` until the
+-- migration chain commits, blocking every audit insert — logins included —
+-- while it builds. For a large log or a live shared database, build it out of
+-- band first, then confirm `pg_index.indisvalid` for it; this statement then
+-- finds it and does nothing:
+--
+--   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_log_outcome_created_at
+--     ON audit_log (outcome, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_outcome_created_at ON audit_log (outcome, created_at)

@@ -207,14 +207,12 @@ Queries are parameterized; the runtime-interpolated identifiers in
 
 - **TLS to the database** — `create_pool` connects `NoTls`, assuming a
   co-located Postgres.
-- **Audit log retention** — `query_audit_log_cleanup_before` exists and nothing
-  calls it.
 - **Credential rotation, backup encryption** — deployment-owned.
 - **Row-level security** — skeptical: defense in depth, but it can mask missing
   application scoping; prototype one boundary first.
 
-**Revisit when** a multi-tenant consumer ships, a database crosses an untrusted
-network, or `audit_log` needs pruning.
+**Revisit when** a multi-tenant consumer ships, or a database crosses an
+untrusted network.
 
 ### Browser sessions
 

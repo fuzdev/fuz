@@ -41,6 +41,7 @@ async fn migrations_run_once() {
             "role_grant_offer_expire_audited_at".to_owned(),
             "account_username_lowercase".to_owned(),
             "drop_provenance_stamp_foreign_keys".to_owned(),
+            "audit_log_retention_index".to_owned(),
         ],
     );
 }

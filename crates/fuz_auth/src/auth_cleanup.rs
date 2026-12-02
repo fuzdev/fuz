@@ -1,9 +1,12 @@
-//! Periodic auth cleanup — sweeps expired sessions and `role_grant` offers.
+//! Periodic auth cleanup — sweeps expired sessions, `role_grant` offers, and
+//! audit rows past their retention.
 //!
 //! Twin of `fuz_app`'s `auth/cleanup.ts`. [`run_auth_cleanup`] is one pass: it
 //! deletes expired sessions and closes the connections they opened
-//! ([`cleanup_expired_sessions`]), then audits newly expired offers
-//! ([`cleanup_expired_role_grant_offers`]), returning both counts.
+//! ([`cleanup_expired_sessions`]), audits newly expired offers
+//! ([`cleanup_expired_role_grant_offers`]), then deletes audit rows past their
+//! outcome's retention ([`cleanup_expired_audit_log`]), returning each
+//! sweep's count.
 //! [`spawn_auth_cleanup`] schedules it, and [`AuthCleanup`] is that schedule
 //! as a router's upkeep (`fuz_http::Upkeep`) — how a spine server runs it,
 //! set by its [`AuthCleanupSchedule`]. The per-pass pieces stay public for a
@@ -87,6 +90,27 @@
 //! [`CollectingAuditPostCommit`], so no listener sees an event that rolled
 //! back. The audit rows carry no `ip` — no request is behind a sweep.
 //!
+//! ## Audit retention
+//!
+//! The audit log grows with every login, failure, and admin act, so the pass
+//! ends by deleting rows past their outcome's retention
+//! ([`AuditRetention`], on [`AuthCleanupOptions::audit_retention`];
+//! [`DEFAULT_AUDIT_RETENTION`] keeps failures 90 days and successes 365;
+//! each must be within 1 through [`AUDIT_RETENTION_MAX_DAYS`], checked by
+//! [`audit_retention_is_valid`] at every entry).
+//! Failures are the volume an attacker controls and age out sooner;
+//! successes are the account history an investigation reads back.
+//!
+//! The delete runs in batches of [`AUDIT_RETENTION_BATCH_SIZE`] rows, each its
+//! own autocommit statement ([`query_audit_log_delete_expired`], oldest
+//! first through the `(outcome, created_at)` index), at most
+//! [`AUDIT_RETENTION_MAX_BATCHES_PER_PASS`] per outcome per pass: a backlog —
+//! the first pass over a long-running log — drains across ticks instead of
+//! holding locks through one long statement. The cutoff is drawn in SQL, on
+//! the database's clock. No audit row is written for the deletes: retention is
+//! policy, not an event anyone performed, and a row per sweep would itself
+//! need sweeping.
+//!
 //! ## Scheduling
 //!
 //! [`spawn_auth_cleanup`] runs the pass beside the server, on
@@ -115,6 +139,7 @@
 //!             pool: pool.clone(),
 //!             audit: Arc::clone(&audit),
 //!             connection_closer: Arc::clone(&connection_closer),
+//!             audit_retention: fuz_auth::DEFAULT_AUDIT_RETENTION,
 //!         },
 //!         interval: fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
 //!     },
@@ -122,7 +147,9 @@
 //! // set on the stack options; `fuz_http::serve_with_shutdown` spawns and joins it
 //! ```
 //!
-//! Shutdown drops a pass in progress. Both sweeps are safe to drop. A session
+//! Shutdown drops a pass in progress. Every sweep is safe to drop; a dropped
+//! retention batch is one statement, committed or not, and the next pass
+//! resumes the backlog. A session
 //! sweep dropped before its commit rolls the delete back for the next start's
 //! pass; its closes follow the commit with no await between, so one dropped
 //! inside the commit leaves at most rows deleted with their connections open
@@ -147,8 +174,9 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::audit_emitter::{AuditEmitter, AuditLogInput, CollectingAuditPostCommit};
+use crate::audit_emitter::{AuditEmitter, AuditLogInput, AuditOutcome, CollectingAuditPostCommit};
 use crate::audit_event_type::AuditEventType;
+use crate::audit_log_queries::query_audit_log_delete_expired;
 use crate::connection_closer::ConnectionCloseTarget;
 use crate::connection_closer::ConnectionCloser;
 use crate::role_grant_offer_queries::query_role_grant_offer_sweep_expired;
@@ -163,17 +191,81 @@ use crate::session_queries::query_session_cleanup_expired;
 /// lands, and how long dead rows linger.
 pub const DEFAULT_AUTH_CLEANUP_INTERVAL: Duration = Duration::from_mins(10);
 
-/// Whether a server runs the auth cleanup beside itself, and how often.
+/// How long the auth cleanup keeps audit rows, by outcome, in days.
+///
+/// Each must be within 1 through [`AUDIT_RETENTION_MAX_DAYS`]
+/// ([`audit_retention_is_valid`]): a zero retention would delete every row
+/// of its outcome on each pass, and one past the cap puts the cutoff out of
+/// the database's range, failing every pass. `fuz_actions`' backend refuses an
+/// invalid one at boot, [`spawn_auth_cleanup`] at its start, and
+/// [`run_auth_cleanup`] and [`cleanup_expired_audit_log`] before they delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditRetention {
+    /// Days a `failure` row is kept.
+    pub failure_days: u32,
+    /// Days a `success` row is kept.
+    pub success_days: u32,
+}
+
+/// The spine's audit retention: failures 90 days, successes 365. Mirrors
+/// `fuz_app`'s `DEFAULT_AUDIT_RETENTION`.
+pub const DEFAULT_AUDIT_RETENTION: AuditRetention = AuditRetention {
+    failure_days: 90,
+    success_days: 365,
+};
+
+/// The longest retention either outcome may keep, in days (about a century).
+/// Mirrors `fuz_app`'s `AUDIT_RETENTION_MAX_DAYS`.
+pub const AUDIT_RETENTION_MAX_DAYS: u32 = 36500;
+
+/// Whether both of `retention`'s day counts are within
+/// 1 through [`AUDIT_RETENTION_MAX_DAYS`]. Mirrors `fuz_app`'s
+/// `audit_retention_is_valid`.
+#[must_use]
+pub const fn audit_retention_is_valid(retention: &AuditRetention) -> bool {
+    matches!(retention.failure_days, 1..=AUDIT_RETENTION_MAX_DAYS)
+        && matches!(retention.success_days, 1..=AUDIT_RETENTION_MAX_DAYS)
+}
+
+/// Why a cleanup sweep failed.
+#[derive(Debug, thiserror::Error)]
+pub enum AuthCleanupError {
+    /// The options' [`AuditRetention`] fails [`audit_retention_is_valid`];
+    /// nothing was swept.
+    #[error(
+        "invalid audit retention {0:?}: each outcome's days must be within 1..={AUDIT_RETENTION_MAX_DAYS}"
+    )]
+    InvalidAuditRetention(AuditRetention),
+    /// The database refused or was out of reach.
+    #[error("auth cleanup database error")]
+    Db(#[from] DbError),
+}
+
+/// Rows one retention batch deletes at most ([`query_audit_log_delete_expired`]'s
+/// `limit`). Mirrors `fuz_app`'s `AUDIT_RETENTION_BATCH_SIZE`.
+pub const AUDIT_RETENTION_BATCH_SIZE: u32 = 1000;
+
+/// Batches one pass runs per outcome at most; a backlog past them waits for
+/// the next pass. Mirrors `fuz_app`'s `AUDIT_RETENTION_MAX_BATCHES_PER_PASS`.
+pub const AUDIT_RETENTION_MAX_BATCHES_PER_PASS: u32 = 10;
+
+/// Whether a server runs the auth cleanup beside itself, how often, and how
+/// long it keeps audit rows.
 ///
 /// A required choice, with no default: every server names it in its backend
 /// options, so none gets or loses the sweeps without writing it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthCleanupSchedule {
-    /// A pass when the server starts serving, then one per interval
+    /// A pass when the server starts serving, then one per `interval`
     /// ([`DEFAULT_AUTH_CLEANUP_INTERVAL`] unless the server has a reason to
-    /// differ) — what a production server runs. The interval must be
-    /// nonzero.
-    Every(Duration),
+    /// differ) — what a production server runs, with `audit_retention`
+    /// ([`DEFAULT_AUDIT_RETENTION`] unless it has a reason to differ). The
+    /// interval must be nonzero and the retention valid
+    /// ([`audit_retention_is_valid`]).
+    Every {
+        interval: Duration,
+        audit_retention: AuditRetention,
+    },
     /// No cleanup — for a server held to one that schedules none (the TS
     /// spine test server), or one whose sweeps run elsewhere.
     Off,
@@ -182,6 +274,9 @@ pub enum AuthCleanupSchedule {
 /// The auth cleanup as a router's upkeep: [`spawn_auth_cleanup`] over
 /// `options` every `interval`, spawned by `fuz_http::serve_with_shutdown`
 /// when the router starts serving and joined at its shutdown.
+///
+/// Its spawn panics as [`spawn_auth_cleanup`] does, on a zero interval or an
+/// invalid retention.
 #[derive(Debug, Clone)]
 pub struct AuthCleanup {
     pub options: AuthCleanupOptions,
@@ -196,8 +291,8 @@ impl fuz_http::Upkeep for AuthCleanup {
 }
 
 /// What the cleanup sweeps need: the pool they run on, the bound audit
-/// emitter whose listeners the offer sweep fans out to, and the closer the
-/// session sweep closes through.
+/// emitter whose listeners the offer sweep fans out to, the closer the
+/// session sweep closes through, and the audit retention.
 #[derive(Clone)]
 pub struct AuthCleanupOptions {
     pub pool: Pool,
@@ -209,6 +304,8 @@ pub struct AuthCleanupOptions {
     /// its WebSocket). Required: a sweep with nothing to close through would
     /// strand the swept sessions' connections.
     pub connection_closer: Arc<dyn ConnectionCloser>,
+    /// How long [`cleanup_expired_audit_log`] keeps audit rows, by outcome.
+    pub audit_retention: AuditRetention,
 }
 
 impl std::fmt::Debug for AuthCleanupOptions {
@@ -216,6 +313,7 @@ impl std::fmt::Debug for AuthCleanupOptions {
         f.debug_struct("AuthCleanupOptions")
             .field("pool", &self.pool)
             .field("audit", &self.audit)
+            .field("audit_retention", &self.audit_retention)
             .finish_non_exhaustive()
     }
 }
@@ -227,6 +325,8 @@ pub struct AuthCleanupResult {
     pub expired_sessions: u64,
     /// Expired offers audited (and stamped) by this pass.
     pub expired_offers: u64,
+    /// Audit rows deleted past their outcome's retention by this pass.
+    pub expired_audit_rows: u64,
 }
 
 /// Delete every expired session and close the connections each one opened,
@@ -350,24 +450,87 @@ async fn claim_and_audit_expired_offers(
     Ok(expired.len() as u64)
 }
 
-/// Run every auth cleanup sweep — expired sessions, then expired offers — and
-/// return both counts. Mirrors TS `run_auth_cleanup`.
+/// Delete audit rows past their outcome's retention, returning the count
+/// deleted. Mirrors TS `cleanup_expired_audit_log`.
+///
+/// For each outcome — `failure` at [`AuditRetention::failure_days`], then
+/// `success` at [`AuditRetention::success_days`] — deletes batches of
+/// [`AUDIT_RETENTION_BATCH_SIZE`] ([`query_audit_log_delete_expired`]) until
+/// one deletes fewer than a full batch, or
+/// [`AUDIT_RETENTION_MAX_BATCHES_PER_PASS`] have run: the rest of a backlog
+/// waits for the next pass (see the module doc's § Audit retention). Each
+/// batch commits on its own. No audit row is written, and no other table is
+/// touched.
+///
+/// # Errors
+///
+/// [`AuthCleanupError::InvalidAuditRetention`] before anything is deleted,
+/// when the retention fails [`audit_retention_is_valid`];
+/// [`AuthCleanupError::Db`] from pool checkout or a batch, the batches before
+/// it staying committed.
+pub async fn cleanup_expired_audit_log(
+    options: &AuthCleanupOptions,
+) -> Result<u64, AuthCleanupError> {
+    let retention = options.audit_retention;
+    if !audit_retention_is_valid(&retention) {
+        return Err(AuthCleanupError::InvalidAuditRetention(retention));
+    }
+    let client = options.pool.get().await.map_err(DbError::from)?;
+    let mut deleted: u64 = 0;
+    for (outcome, max_age_days) in [
+        (AuditOutcome::Failure, retention.failure_days),
+        (AuditOutcome::Success, retention.success_days),
+    ] {
+        for _ in 0..AUDIT_RETENTION_MAX_BATCHES_PER_PASS {
+            let batch = query_audit_log_delete_expired(
+                &client,
+                outcome,
+                max_age_days,
+                AUDIT_RETENTION_BATCH_SIZE,
+            )
+            .await
+            .map_err(DbError::from)?;
+            deleted += batch;
+            if batch < u64::from(AUDIT_RETENTION_BATCH_SIZE) {
+                break;
+            }
+        }
+    }
+    Ok(deleted)
+}
+
+/// Run every auth cleanup sweep — expired sessions, then expired offers, then
+/// audit rows past their retention — and return each sweep's count. Mirrors TS
+/// `run_auth_cleanup`.
 ///
 /// The session sweep ([`cleanup_expired_sessions`]) commits its delete and
 /// closes the swept sessions' connections before the offer sweep starts, so
 /// a failed offer sweep takes neither back; a session sweep whose commit
-/// failed has closed too, and the offer sweep does not run.
+/// failed has closed too, and the later sweeps do not run. The retention
+/// sweep ([`cleanup_expired_audit_log`]) runs last, so a failed one takes
+/// back neither earlier sweep.
 ///
 /// # Errors
 ///
-/// The first sweep's [`DbError`], unwrapped — there is no per-sweep
-/// isolation here; call the sweeps directly for that.
-pub async fn run_auth_cleanup(options: &AuthCleanupOptions) -> Result<AuthCleanupResult, DbError> {
+/// [`AuthCleanupError::InvalidAuditRetention`] before any sweep runs, when the
+/// retention fails [`audit_retention_is_valid`]; otherwise the first sweep's
+/// error — there is no per-sweep isolation here; call the sweeps directly for
+/// that.
+pub async fn run_auth_cleanup(
+    options: &AuthCleanupOptions,
+) -> Result<AuthCleanupResult, AuthCleanupError> {
+    if !audit_retention_is_valid(&options.audit_retention) {
+        return Err(AuthCleanupError::InvalidAuditRetention(
+            options.audit_retention,
+        ));
+    }
     let expired_sessions = cleanup_expired_sessions(options).await?;
     let expired_offers = cleanup_expired_role_grant_offers(options).await?;
+    let expired_audit_rows = cleanup_expired_audit_log(options).await?;
     Ok(AuthCleanupResult {
         expired_sessions,
         expired_offers,
+        expired_audit_rows,
     })
 }
 
@@ -380,20 +543,28 @@ pub async fn run_auth_cleanup(options: &AuthCleanupOptions) -> Result<AuthCleanu
 /// the module doc's § Scheduling). A failed
 /// pass is logged at `warn` and the next interval retries; a pass that swept
 /// something logs its counts at `info`, and one that closed a swept
-/// session's connections logs that count too. Shutdown drops a pass in
-/// progress, which is safe for both sweeps.
+/// session's connections logs that count too; the count carries the audit
+/// rows deleted past retention. Shutdown drops a pass in progress, which is
+/// safe for every sweep.
 ///
 /// Built on [`spawn_periodic`], which fixes the loop's semantics (startup
 /// pass, delayed-not-burst schedule, prompt join).
 ///
 /// # Panics
 ///
-/// If `interval` is zero, or when called outside a tokio runtime.
+/// If `interval` is zero, if `options.audit_retention` fails
+/// [`audit_retention_is_valid`], or when called outside a tokio runtime — all
+/// at the call site, before any pass runs.
 pub fn spawn_auth_cleanup(
     options: AuthCleanupOptions,
     interval: Duration,
     shutdown: CancellationToken,
 ) -> JoinHandle<()> {
+    assert!(
+        audit_retention_is_valid(&options.audit_retention),
+        "invalid audit retention {:?}: each outcome's days must be within 1..={AUDIT_RETENTION_MAX_DAYS}",
+        options.audit_retention
+    );
     spawn_periodic("auth cleanup", interval, shutdown, move || {
         let options = options.clone();
         async move {
@@ -402,10 +573,11 @@ pub fn spawn_auth_cleanup(
                 tracing::info!(
                     expired_sessions = swept.expired_sessions,
                     expired_offers = swept.expired_offers,
+                    expired_audit_rows = swept.expired_audit_rows,
                     "auth cleanup swept expired rows"
                 );
             }
-            Ok::<(), DbError>(())
+            Ok::<(), AuthCleanupError>(())
         }
     })
 }

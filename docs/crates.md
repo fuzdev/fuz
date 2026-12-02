@@ -473,7 +473,12 @@ decoding that doesn't fingerprint the backend, and `/ready`.
 - **The auth cleanup's schedule has no default.** `SpineBackendOptions` (and
   `production`, `SpineRunOptions::production`, and
   `fuz_testing::testing_backend_options`) take an `AuthCleanupSchedule`, so
-  every server writes out whether it sweeps.
+  every server writes out whether it sweeps, and with `Every` how long it keeps
+  audit rows (`fuz_auth::AuditRetention`; `DEFAULT_AUDIT_RETENTION` keeps
+  failures 90 days, successes 365). A zero interval refuses the boot, and so
+  does a retention outside `1..=AUDIT_RETENTION_MAX_DAYS` days
+  (`fuz_auth::audit_retention_is_valid`, which the cleanup's own entry points
+  check too).
 - **A shutdown that gives up fails the process.** `serve_until_shutdown`
   returns `StartupError::ShutdownGivenUp` with the `ServeShutdown` counts
   (exit `1`, and no `shutdown complete` line) when the drain bound ran out.

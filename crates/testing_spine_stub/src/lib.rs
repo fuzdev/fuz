@@ -620,9 +620,11 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         &env,
         &spec,
         SpineBackendOptions {
-            // The login limiters, opt-in via `FUZ_LOGIN_RATE_LIMIT_ENABLED` so
-            // the login-security suite drives the 429 wire shape over a real
-            // socket while the rest never meet it.
+            // The login limiters — per-IP, per-account failures, and
+            // per-account successes, each at its spine default — opt-in via
+            // `FUZ_LOGIN_RATE_LIMIT_ENABLED` so the login-security suite drives
+            // the 429 wire shape over a real socket while the rest never meet
+            // it.
             rate_limiters: limiter_mode(config.enable_login_rate_limit),
             // Off: the stub is compared against the TS spine test server,
             // which schedules no cleanup, so a sweep here would be a

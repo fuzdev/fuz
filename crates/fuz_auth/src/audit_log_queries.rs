@@ -10,6 +10,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::audit_emitter::AuditOutcome;
 use crate::audit_event_schema::AuditLogEvent;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
@@ -117,22 +118,40 @@ pub struct AuditLogEventWithUsernames {
     pub target_username: Option<String>,
 }
 
-/// Delete audit rows older than `cutoff_iso`. Returns the count.
+/// Delete up to `limit` audit rows of `outcome` older than `max_age_days`,
+/// oldest first, returning the count deleted. Mirrors `fuz_app`'s
+/// `query_audit_log_delete_expired`.
 ///
-/// `cutoff_iso` must be ISO 8601 / RFC 3339 — the SQL `::timestamptz` cast
-/// validates the shape and surfaces an error if the caller mistyped.
+/// One batch of the auth cleanup's retention sweep
+/// ([`crate::cleanup_expired_audit_log`]). The cutoff is computed in SQL
+/// (`NOW() - days * INTERVAL '1 day'`), on the database's clock, so both
+/// spines draw one boundary. The `IN (… LIMIT)` subquery bounds the statement:
+/// a backlog deletes in batches rather than in one long-locking statement.
+/// `ORDER BY created_at` range-scans `idx_audit_log_outcome_created_at` and
+/// stops at the limit, so a batch costs its own size, not the backlog's.
+///
+/// `max_age_days` must be within 1 through [`crate::AUDIT_RETENTION_MAX_DAYS`]
+/// ([`crate::audit_retention_is_valid`]); the sweep checks it before calling.
 ///
 /// # Errors
 ///
-/// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_audit_log_cleanup_before(
+/// Propagates `tokio_postgres::Error` from the underlying client — including
+/// the database's out-of-range error for a `max_age_days` past the cap.
+pub async fn query_audit_log_delete_expired(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    cutoff_iso: &str,
+    outcome: AuditOutcome,
+    max_age_days: u32,
+    limit: u32,
 ) -> Result<u64, tokio_postgres::Error> {
+    // the days bind as `integer` (`$2::int`), `LIMIT` takes `bigint`; a value
+    // past `i32::MAX` (far past the cap) binds as `i32::MAX`, which the
+    // database refuses as out of range rather than reading as negative
+    let days = i32::try_from(max_age_days).unwrap_or(i32::MAX);
+    let limit = i64::from(limit);
     client
         .execute(
-            "DELETE FROM audit_log WHERE created_at < $1::timestamptz",
-            &[&cutoff_iso],
+            "DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE outcome = $1 AND created_at < NOW() - $2::int * INTERVAL '1 day' ORDER BY created_at LIMIT $3)",
+            &[&outcome.as_str(), &days, &limit],
         )
         .await
 }

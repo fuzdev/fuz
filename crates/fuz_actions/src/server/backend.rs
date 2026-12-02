@@ -168,7 +168,8 @@ pub struct SpineBackendOptions {
     /// beside it ([`AppBackend::serve_duties`]). No default — every server
     /// writes it out, [`Self::production`] included, so none gets or loses
     /// the sweeps by omission. A production server:
-    /// `Every(fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL)`.
+    /// `Every { interval: fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
+    /// audit_retention: fuz_auth::DEFAULT_AUDIT_RETENTION }`.
     pub auth_cleanup: AuthCleanupSchedule,
 }
 
@@ -208,6 +209,9 @@ pub struct AppBackend {
     pub bootstrap_available: Arc<AtomicBool>,
     pub login_ip_rate_limiter: Option<Arc<RateLimiter>>,
     pub login_account_rate_limiter: Option<Arc<RateLimiter>>,
+    /// The per-account bound on successful logins
+    /// ([`fuz_auth::DEFAULT_LOGIN_SUCCESS_RATE_LIMIT`]).
+    pub login_success_rate_limiter: Option<Arc<RateLimiter>>,
     /// The mode the limiters above were built through; the signup limiters
     /// are built through it too.
     pub rate_limiters: RateLimiterMode,
@@ -338,12 +342,13 @@ impl AppBackend {
         let closer: Arc<dyn fuz_http::ShutdownCloser> = self.connection_closer();
         let duties = fuz_http::ServeDuties::new(closer, Arc::clone(self.background_writes()));
         match self.auth_cleanup {
-            AuthCleanupSchedule::Every(interval) => {
-                duties.with_upkeep(Arc::new(fuz_auth::AuthCleanup {
-                    options: self.auth_cleanup_options(),
-                    interval,
-                }))
-            }
+            AuthCleanupSchedule::Every {
+                interval,
+                audit_retention,
+            } => duties.with_upkeep(Arc::new(fuz_auth::AuthCleanup {
+                options: self.auth_cleanup_options(audit_retention),
+                interval,
+            })),
             AuthCleanupSchedule::Off => duties,
         }
     }
@@ -371,16 +376,21 @@ impl AppBackend {
     }
 
     /// The auth cleanup's options over this backend — its pool, its emitter
-    /// (so expiry audits reach the emitter's listeners), and
-    /// [`Self::connection_closer`] (so a swept session's connections close).
-    /// What [`Self::serve_duties`] schedules, and what a test runs a pass
-    /// over (`fuz_auth::run_auth_cleanup`).
+    /// (so expiry audits reach the emitter's listeners),
+    /// [`Self::connection_closer`] (so a swept session's connections close),
+    /// and `audit_retention`. What [`Self::serve_duties`] schedules, with the
+    /// schedule's retention, and what a test runs a pass over
+    /// (`fuz_auth::run_auth_cleanup`).
     #[must_use]
-    pub fn auth_cleanup_options(&self) -> fuz_auth::AuthCleanupOptions {
+    pub fn auth_cleanup_options(
+        &self,
+        audit_retention: fuz_auth::AuditRetention,
+    ) -> fuz_auth::AuthCleanupOptions {
         fuz_auth::AuthCleanupOptions {
             pool: self.pool.clone(),
             audit: Arc::clone(&self.audit_emitter),
             connection_closer: self.connection_closer(),
+            audit_retention,
         }
     }
 }
@@ -538,10 +548,24 @@ pub fn build_app_backend(
         auth_cleanup,
     } = options;
     let rate_limiters = *rate_limiters;
-    if *auth_cleanup == AuthCleanupSchedule::Every(Duration::ZERO) {
-        return Err(StartupError::Config(
-            "the auth cleanup's interval must be nonzero".into(),
-        ));
+    if let AuthCleanupSchedule::Every {
+        interval,
+        audit_retention,
+    } = auth_cleanup
+    {
+        if interval.is_zero() {
+            return Err(StartupError::Config(
+                "the auth cleanup's interval must be nonzero".into(),
+            ));
+        }
+        // a zero retention deletes every row of its outcome on each pass; one
+        // past the cap fails every pass on an out-of-range cutoff
+        if !fuz_auth::audit_retention_is_valid(audit_retention) {
+            return Err(StartupError::Config(format!(
+                "the auth cleanup's audit retention {audit_retention:?} must be within 1..={} days for each outcome",
+                fuz_auth::AUDIT_RETENTION_MAX_DAYS
+            )));
+        }
     }
     // a name the `Cookie` grammar cannot carry would be written as a header
     // that reads back differently, or not at all
@@ -572,6 +596,8 @@ pub fn build_app_backend(
         login_ip_rate_limiter: rate_limiters.limiter(*login_ip_rate_limit),
         login_account_rate_limiter: rate_limiters
             .limiter(fuz_auth::DEFAULT_LOGIN_ACCOUNT_RATE_LIMIT),
+        login_success_rate_limiter: rate_limiters
+            .limiter(fuz_auth::DEFAULT_LOGIN_SUCCESS_RATE_LIMIT),
         rate_limiters,
         keyring,
         password_hasher: Arc::clone(password_hasher),
@@ -874,7 +900,8 @@ mod tests {
 
     /// The backend's schedule decides the upkeep its serve duties carry, and
     /// so the router composed over its stack options: the auth cleanup for
-    /// `Every`, nothing for `Off`. A zero interval refuses the boot.
+    /// `Every`, nothing for `Off`. A zero interval refuses the boot, and so
+    /// does a retention of zero days or past the cap, on either outcome.
     #[test]
     fn the_auth_cleanup_schedule_decides_the_duties_upkeep() {
         let env = wildcard_env("http://localhost", None);
@@ -895,9 +922,16 @@ mod tests {
                 ),
             )
         };
+        let every = |interval, audit_retention| AuthCleanupSchedule::Every {
+            interval,
+            audit_retention,
+        };
         for (schedule, upkeep) in [
             (
-                AuthCleanupSchedule::Every(fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL),
+                every(
+                    fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
+                    fuz_auth::DEFAULT_AUDIT_RETENTION,
+                ),
                 1,
             ),
             (AuthCleanupSchedule::Off, 0),
@@ -914,11 +948,39 @@ mod tests {
                 .expect("the stack options carry the duties");
             assert_eq!(carried.upkeep_count(), upkeep, "{schedule:?}");
         }
-        let Err(StartupError::Config(message)) = build(AuthCleanupSchedule::Every(Duration::ZERO))
+        let Err(StartupError::Config(message)) =
+            build(every(Duration::ZERO, fuz_auth::DEFAULT_AUDIT_RETENTION))
         else {
             panic!("a zero interval builds");
         };
-        assert!(message.contains("nonzero"), "{message}");
+        assert!(message.contains("interval must be nonzero"), "{message}");
+        let past_cap = fuz_auth::AUDIT_RETENTION_MAX_DAYS + 1;
+        for audit_retention in [
+            fuz_auth::AuditRetention {
+                failure_days: 0,
+                ..fuz_auth::DEFAULT_AUDIT_RETENTION
+            },
+            fuz_auth::AuditRetention {
+                success_days: 0,
+                ..fuz_auth::DEFAULT_AUDIT_RETENTION
+            },
+            fuz_auth::AuditRetention {
+                failure_days: past_cap,
+                ..fuz_auth::DEFAULT_AUDIT_RETENTION
+            },
+            fuz_auth::AuditRetention {
+                success_days: past_cap,
+                ..fuz_auth::DEFAULT_AUDIT_RETENTION
+            },
+        ] {
+            let Err(StartupError::Config(message)) = build(every(
+                fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
+                audit_retention,
+            )) else {
+                panic!("an invalid retention builds: {audit_retention:?}");
+            };
+            assert!(message.contains("audit retention"), "{message}");
+        }
     }
 
     /// A session cookie name the `Cookie` grammar cannot carry refuses the
@@ -1302,6 +1364,73 @@ mod tests {
         assert!(
             build(RateLimiterMode::DisabledForTesting, 2)
                 .login_ip_rate_limiter
+                .is_none()
+        );
+    }
+
+    /// The login-success limiter is built through the mode at the spine's
+    /// bound, reaches the account route state, and is a bucket of its own:
+    /// filling it leaves the failure bucket untouched.
+    #[test]
+    fn the_login_success_limiter_is_built_through_the_mode() {
+        let env = BaseServerEnv::from_vars(
+            &|k| match k {
+                "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
+                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
+                _ => None,
+            },
+            fuz_http::ServerEnvOptions {
+                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
+            },
+        )
+        .expect("the env reads");
+        let spec = AppBackendSpec {
+            session_cookie_name: "spine_test_session",
+            migration_namespaces: &[],
+            expected_schema_json: None,
+            audit_sse: None,
+            browser_gates: BrowserGateSpec::DEFAULT,
+        };
+        let build = |rate_limiters| {
+            build_app_backend(
+                &env,
+                &spec,
+                &SpineBackendOptions {
+                    rate_limiters,
+                    ..SpineBackendOptions::production(
+                        Arc::new(fuz_auth::Argon2idHasher::new()),
+                        AuthCleanupSchedule::Off,
+                    )
+                },
+            )
+            .expect("the core builds without the database")
+        };
+        let backend = build(RateLimiterMode::Enforced);
+        let state = backend.account_route_state(backend.auth_gate());
+        let limiter = state
+            .login_success_rate_limiter
+            .expect("enforced builds the success limiter");
+        assert!(Arc::ptr_eq(
+            &limiter,
+            backend
+                .login_success_rate_limiter
+                .as_ref()
+                .expect("the backend holds it")
+        ));
+        for _ in 0..fuz_auth::DEFAULT_LOGIN_SUCCESS_RATE_LIMIT.max_attempts {
+            assert!(limiter.check("k").is_allowed());
+            limiter.record("k");
+        }
+        assert!(!limiter.check("k").is_allowed(), "the login-success bound");
+        let account = state
+            .login_account_rate_limiter
+            .expect("enforced builds the account limiter");
+        assert!(account.check("k").is_allowed(), "a bucket of its own");
+        assert!(
+            build(RateLimiterMode::DisabledForTesting)
+                .login_success_rate_limiter
                 .is_none()
         );
     }

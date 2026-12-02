@@ -88,9 +88,9 @@ use futures::StreamExt;
 use fuz_auth::ConnectionCloseTarget;
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRouteState, AuditEmitter, AuditLogEvent, AuthCleanupOptions,
-    AuthCleanupResult, ConnectionCloser, CredentialGate, Keyring, NoopConnectionCloser,
-    PasswordHasher, ROLE_ADMIN, SESSION_COOKIE_NAME, TokenScopeDocument, account_router,
-    register_revocation_guard, run_auth_cleanup,
+    AuthCleanupResult, ConnectionCloser, CredentialGate, DEFAULT_AUDIT_RETENTION, Keyring,
+    NoopConnectionCloser, PasswordHasher, ROLE_ADMIN, SESSION_COOKIE_NAME, TokenScopeDocument,
+    account_router, register_revocation_guard, run_auth_cleanup,
 };
 use fuz_db::Pool;
 use fuz_http::ShutdownCloser;
@@ -766,6 +766,7 @@ fn revocation_harness_with(
         bootstrap_available: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         login_ip_rate_limiter: None,
         login_account_rate_limiter: None,
+        login_success_rate_limiter: None,
         // no revocation case asserts the denial floor
         login_fail_floor_ms: 0,
         login_fail_jitter_ms: 0,
@@ -1195,12 +1196,14 @@ async fn the_auth_cleanup_sweep_closes_an_expired_sessions_connections() {
         pool: h.pool.clone(),
         audit: Arc::clone(&h.audit),
         connection_closer: Arc::clone(&h.connection_closer),
+        audit_retention: DEFAULT_AUDIT_RETENTION,
     };
     assert_eq!(
         run_auth_cleanup(&options).await.unwrap(),
         AuthCleanupResult {
             expired_sessions: 1,
             expired_offers: 0,
+            expired_audit_rows: 0,
         }
     );
     assert_eq!(

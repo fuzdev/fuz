@@ -23,6 +23,13 @@
 //!   count stays at the cap and the survivors are the newest.
 //! - **Rate-limit fast path** — an exhausted bucket returns 429 *before* any
 //!   `verify` / DB work runs.
+//! - **Login-success bound** — the per-account success bucket
+//!   (`DEFAULT_LOGIN_SUCCESS_RATE_LIMIT`) is charged only by a minted session:
+//!   the success past its bound is a 429 with `Retry-After`, a wrong password
+//!   never charges it, and a full one refuses a wrong password too, before the
+//!   verify. An unknown account reserves nothing; the 429 gives back the IP
+//!   and account slots; a concurrent burst mints at most the cap; and a mint
+//!   refused on a changed account, or failed, leaves the bucket uncharged.
 //! - **Denial timing floor** — both 401 paths elapse at least the configured
 //!   floor, so the residual DB-presence delta between "no such account" and
 //!   "account exists, wrong password" isn't an enumeration oracle (the
@@ -41,15 +48,18 @@ use std::sync::atomic::AtomicBool;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, StatusCode, header::CONTENT_TYPE, header::ORIGIN, header::SET_COOKIE};
+use axum::http::{
+    HeaderMap, StatusCode, header::CONTENT_TYPE, header::ORIGIN, header::RETRY_AFTER,
+    header::SET_COOKIE,
+};
 use axum::response::Response;
 use futures::future::{BoxFuture, FutureExt};
 use fuz_auth::account_login::{DEFAULT_LOGIN_FAIL_FLOOR_MS, DEFAULT_LOGIN_FAIL_JITTER_MS};
 use fuz_auth::{
-    AccountRouteState, AuditEmitter, ConnectionCloseTarget, ConnectionCloser, DEFAULT_MAX_SESSIONS,
-    HashedPassword, NoopConnectionCloser, PASSWORD_LENGTH_MAX, PasswordHashError, PasswordHasher,
-    RateLimitResult, RateLimiter, RateLimiterOptions, USERNAME_PROVIDED_LENGTH_MAX, login_handler,
-    query_session_enforce_limit,
+    AccountRouteState, AuditEmitter, ConnectionCloseTarget, ConnectionCloser,
+    DEFAULT_LOGIN_SUCCESS_RATE_LIMIT, DEFAULT_MAX_SESSIONS, HashedPassword, NoopConnectionCloser,
+    PASSWORD_LENGTH_MAX, PasswordHashError, PasswordHasher, RateLimitResult, RateLimiter,
+    RateLimiterOptions, USERNAME_PROVIDED_LENGTH_MAX, login_handler, query_session_enforce_limit,
 };
 use fuz_db::Pool;
 use fuz_http::ClientIp;
@@ -124,6 +134,7 @@ fn build_state(
         bootstrap_available: Arc::new(AtomicBool::new(false)),
         login_ip_rate_limiter,
         login_account_rate_limiter,
+        login_success_rate_limiter: None,
         // production values: the denial-floor tests below pin them end to end
         login_fail_floor_ms: DEFAULT_LOGIN_FAIL_FLOOR_MS,
         login_fail_jitter_ms: DEFAULT_LOGIN_FAIL_JITTER_MS,
@@ -372,6 +383,7 @@ async fn login_rejects_disallowed_origin() {
         bootstrap_available: Arc::new(AtomicBool::new(false)),
         login_ip_rate_limiter: None,
         login_account_rate_limiter: None,
+        login_success_rate_limiter: None,
         login_fail_floor_ms: DEFAULT_LOGIN_FAIL_FLOOR_MS,
         login_fail_jitter_ms: DEFAULT_LOGIN_FAIL_JITTER_MS,
         inbound_budget: fuz_http::InboundBytesBudget::new(),
@@ -1213,6 +1225,338 @@ async fn login_rate_limited_short_circuits_before_verify() {
     assert!(
         verify_hashes.lock().unwrap().is_empty(),
         "rate-limited request must not reach the password verify"
+    );
+}
+
+/// A state over `pool` whose only limiter is the spine's login-success bound,
+/// and that limiter.
+fn success_limited_state(
+    pool: &Pool,
+    hasher: Arc<dyn PasswordHasher>,
+) -> (AccountRouteState, Arc<RateLimiter>) {
+    let limiter = Arc::new(RateLimiter::new(DEFAULT_LOGIN_SUCCESS_RATE_LIMIT));
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let state = AccountRouteState {
+        login_success_rate_limiter: Some(Arc::clone(&limiter)),
+        ..build_state(pool.clone(), hasher, audit, None, None)
+    };
+    (state, limiter)
+}
+
+async fn login_audit_row_count(pool: &Pool) -> i64 {
+    let client = pool.get().await.expect("pool.get");
+    client
+        .query_one(
+            "SELECT count(*) FROM audit_log WHERE event_type = 'login'",
+            &[],
+        )
+        .await
+        .expect("count audit rows")
+        .get(0)
+}
+
+#[tokio::test]
+async fn login_success_past_the_success_bound_is_a_429_with_retry_after() {
+    // The bound's every success mints; the one past it answers the login 429,
+    // with `Retry-After`, before the verify and with no audit row.
+    let pool = fresh_db().await;
+    seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, verify_hashes) = RecordingHasher::new("correct-password");
+    let (state, _) = success_limited_state(&pool, hasher);
+
+    for attempt in 0..DEFAULT_LOGIN_SUCCESS_RATE_LIMIT.max_attempts {
+        let response = call_login(&state, Some("10.0.0.40"), "alice", "correct-password").await;
+        assert_eq!(response.status(), StatusCode::OK, "success {attempt}");
+    }
+    let verified = verify_hashes.lock().unwrap().len();
+    let audited = login_audit_row_count(&pool).await;
+
+    let response = call_login(&state, Some("10.0.0.40"), "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: u64 = response
+        .headers()
+        .get(RETRY_AFTER)
+        .expect("a Retry-After header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .expect("Retry-After in seconds");
+    assert!(retry_after > 0, "{retry_after}");
+    assert!(response.headers().get(SET_COOKIE).is_none());
+    assert_eq!(
+        verify_hashes.lock().unwrap().len(),
+        verified,
+        "the 429 answers before the verify"
+    );
+    assert_eq!(
+        login_audit_row_count(&pool).await,
+        audited,
+        "the 429 writes no audit row"
+    );
+}
+
+#[tokio::test]
+async fn login_wrong_password_does_not_charge_the_success_bucket() {
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let (state, limiter) = success_limited_state(&pool, hasher);
+
+    // one short of the bound, so a single charge would fill it
+    let key = alice_id.to_string();
+    for _ in 0..DEFAULT_LOGIN_SUCCESS_RATE_LIMIT.max_attempts - 1 {
+        limiter.record(&key);
+    }
+    for _ in 0..3 {
+        let response = call_login(&state, Some("10.0.0.41"), "alice", "wrong-password").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    assert!(
+        limiter.check(&key).is_allowed(),
+        "a wrong password must not charge the success bucket"
+    );
+    let response = call_login(&state, Some("10.0.0.41"), "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !limiter.check(&key).is_allowed(),
+        "the success charged the last slot"
+    );
+}
+
+#[tokio::test]
+async fn login_wrong_password_against_a_full_success_bucket_is_a_429() {
+    // A full success bucket answers every login for the account with the 429,
+    // a wrong password included — before the verify, so it charges no failure
+    // bucket and writes no audit row.
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, verify_hashes) = RecordingHasher::new("correct-password");
+    let (state, limiter) = success_limited_state(&pool, hasher);
+    let account_limiter = limiter_of(1);
+    let state = AccountRouteState {
+        login_account_rate_limiter: Some(Arc::clone(&account_limiter)),
+        ..state
+    };
+    let key = alice_id.to_string();
+    for _ in 0..DEFAULT_LOGIN_SUCCESS_RATE_LIMIT.max_attempts {
+        limiter.record(&key);
+    }
+
+    let response = call_login(&state, Some("10.0.0.42"), "alice", "wrong-password").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().get(RETRY_AFTER).is_some());
+    assert!(verify_hashes.lock().unwrap().is_empty());
+    assert!(
+        account_limiter.check(&key).is_allowed(),
+        "the 429 charges no failure bucket"
+    );
+    assert_eq!(login_audit_row_count(&pool).await, 0);
+}
+
+/// A [`PasswordHasher`] that accepts every password, and rewrites the
+/// account's stored hash while it verifies — so the mint's lock finds the
+/// account changed under it (`query_account_lock_verified` false).
+struct ChangingHasher {
+    pool: Pool,
+}
+
+impl PasswordHasher for ChangingHasher {
+    fn hash(
+        &self,
+        _password: String,
+    ) -> BoxFuture<'static, Result<HashedPassword, PasswordHashError>> {
+        async move { Ok(HashedPassword::new("changing-hash".to_owned())) }.boxed()
+    }
+
+    fn verify(&self, _password: String, _hash: String) -> BoxFuture<'static, bool> {
+        let pool = self.pool.clone();
+        async move {
+            let client = pool.get().await.expect("pool.get");
+            client
+                .execute(
+                    "UPDATE account SET password_hash = 'changed-mid-verify'",
+                    &[],
+                )
+                .await
+                .expect("change the hash");
+            true
+        }
+        .boxed()
+    }
+
+    fn dummy_hash(&self) -> &'static str {
+        DUMMY_HASH_SENTINEL
+    }
+}
+
+#[tokio::test]
+async fn login_unknown_account_reserves_nothing_on_the_success_bucket() {
+    // A success limiter that refuses every reservation: an unknown account's
+    // login reaches its 401, so it reserved nothing there.
+    let pool = fresh_db().await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let state = AccountRouteState {
+        login_success_rate_limiter: Some(limiter_of(0)),
+        login_fail_floor_ms: 0,
+        login_fail_jitter_ms: 0,
+        ..build_state(pool.clone(), hasher, audit, None, None)
+    };
+    let response = call_login(&state, Some("10.0.0.43"), "nobody", "any-password").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_success_429_gives_back_the_ip_and_account_reservations() {
+    // Both failure buckets admit one attempt: were either reservation kept or
+    // charged by the success bucket's 429, the next check would be refused.
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let (state, limiter) = success_limited_state(&pool, hasher);
+    let ip_limiter = limiter_of(1);
+    let account_limiter = limiter_of(1);
+    let state = AccountRouteState {
+        login_ip_rate_limiter: Some(Arc::clone(&ip_limiter)),
+        login_account_rate_limiter: Some(Arc::clone(&account_limiter)),
+        ..state
+    };
+    let key = alice_id.to_string();
+    for _ in 0..DEFAULT_LOGIN_SUCCESS_RATE_LIMIT.max_attempts {
+        limiter.record(&key);
+    }
+
+    let response = call_login(&state, Some("10.0.0.44"), "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        ip_limiter.check("10.0.0.44").is_allowed(),
+        "the IP slot is back"
+    );
+    assert!(
+        account_limiter.check(&key).is_allowed(),
+        "the account slot is back"
+    );
+}
+
+#[tokio::test]
+async fn login_success_charges_the_success_bucket_alone_and_resets_the_account_bucket() {
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let ip_limiter = limiter_of(1);
+    let account_limiter = limiter_of(3);
+    let success_limiter = limiter_of(1);
+    let key = alice_id.to_string();
+    account_limiter.record(&key);
+    account_limiter.record(&key);
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let state = AccountRouteState {
+        login_success_rate_limiter: Some(Arc::clone(&success_limiter)),
+        ..build_state(
+            pool.clone(),
+            hasher,
+            audit,
+            Some(Arc::clone(&ip_limiter)),
+            Some(Arc::clone(&account_limiter)),
+        )
+    };
+
+    let response = call_login(&state, Some("10.0.0.45"), "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !success_limiter.check(&key).is_allowed(),
+        "the success bucket is charged"
+    );
+    assert!(
+        ip_limiter.check("10.0.0.45").is_allowed(),
+        "the IP bucket is not"
+    );
+    account_limiter.record(&key);
+    account_limiter.record(&key);
+    assert!(
+        account_limiter.check(&key).is_allowed(),
+        "the account bucket was reset (else 2 pre + 2 post >= 3)"
+    );
+}
+
+#[tokio::test]
+async fn login_burst_of_correct_logins_mints_at_most_the_success_cap() {
+    // Reservations count while in flight, so a concurrent burst can't all pass
+    // before any records: of twice the cap, the cap mints and the rest 429.
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let success_limiter = limiter_of(3);
+    let state = AccountRouteState {
+        login_success_rate_limiter: Some(Arc::clone(&success_limiter)),
+        ..build_state(pool.clone(), hasher, audit, None, None)
+    };
+
+    let responses = futures::future::join_all(
+        (0..6).map(|_| call_login(&state, Some("10.0.0.46"), "alice", "correct-password")),
+    )
+    .await;
+    let count = |status| responses.iter().filter(|r| r.status() == status).count();
+    assert_eq!(
+        (count(StatusCode::OK), count(StatusCode::TOO_MANY_REQUESTS)),
+        (3, 3)
+    );
+    assert!(!success_limiter.check(&alice_id.to_string()).is_allowed());
+}
+
+#[tokio::test]
+async fn login_refused_on_a_changed_account_leaves_the_success_bucket_uncharged() {
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let success_limiter = limiter_of(1);
+    let state = AccountRouteState {
+        login_success_rate_limiter: Some(Arc::clone(&success_limiter)),
+        login_fail_floor_ms: 0,
+        login_fail_jitter_ms: 0,
+        ..build_state(
+            pool.clone(),
+            Arc::new(ChangingHasher { pool: pool.clone() }),
+            audit,
+            None,
+            None,
+        )
+    };
+
+    let response = call_login(&state, Some("10.0.0.47"), "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        success_limiter.check(&alice_id.to_string()).is_allowed(),
+        "a refused mint must not charge the success bucket"
+    );
+}
+
+#[tokio::test]
+async fn login_mint_failure_leaves_the_success_bucket_uncharged() {
+    // The account resolves and the password verifies, so the request reaches
+    // the session insert — into a table that is gone: the flat 500.
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let success_limiter = limiter_of(1);
+    let state = AccountRouteState {
+        login_success_rate_limiter: Some(Arc::clone(&success_limiter)),
+        ..build_state(pool.clone(), hasher, audit, None, None)
+    };
+    pool.get()
+        .await
+        .expect("pool.get")
+        .batch_execute("ALTER TABLE auth_session RENAME TO auth_session_gone")
+        .await
+        .expect("rename");
+
+    let response = call_login(&state, Some("10.0.0.48"), "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        success_limiter.check(&alice_id.to_string()).is_allowed(),
+        "a failed mint must not charge the success bucket"
     );
 }
 

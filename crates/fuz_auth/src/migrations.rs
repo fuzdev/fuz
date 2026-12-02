@@ -90,6 +90,10 @@ const ACCOUNT_USERNAME_LOWERCASE: &str = include_str!("migrations/account_userna
 const DROP_PROVENANCE_STAMP_FOREIGN_KEYS: &str =
     include_str!("migrations/drop_provenance_stamp_foreign_keys.sql");
 
+/// `(outcome, created_at)` btree on `audit_log` — the index the auth cleanup's
+/// retention sweep selects its batches through.
+const AUDIT_LOG_RETENTION_INDEX: &str = include_str!("migrations/audit_log_retention_index.sql");
+
 /// Flat ordered migration list. **Frozen + append-only** — entries here are
 /// never edited, renamed, or reordered; every schema change is a new appended
 /// `Migration`. See the module doc for the silent-outage rationale.
@@ -129,6 +133,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "drop_provenance_stamp_foreign_keys",
         sql: DROP_PROVENANCE_STAMP_FOREIGN_KEYS,
+    },
+    Migration {
+        name: "audit_log_retention_index",
+        sql: AUDIT_LOG_RETENTION_INDEX,
     },
 ];
 

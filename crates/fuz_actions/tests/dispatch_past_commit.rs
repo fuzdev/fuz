@@ -557,6 +557,7 @@ async fn serve_account(pool: &Pool) -> AccountServer {
         bootstrap_available: Arc::new(AtomicBool::new(false)),
         login_ip_rate_limiter: None,
         login_account_rate_limiter: None,
+        login_success_rate_limiter: None,
         login_fail_floor_ms: fuz_auth::DEFAULT_LOGIN_FAIL_FLOOR_MS,
         login_fail_jitter_ms: fuz_auth::DEFAULT_LOGIN_FAIL_JITTER_MS,
         inbound_budget: fuz_http::InboundBytesBudget::new(),

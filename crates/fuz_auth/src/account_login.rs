@@ -5,7 +5,8 @@
 //! that accepts either. Identifier canonicalization at the boundary
 //! (`fuz_http::trim_js_whitespace` — the JS `String.prototype.trim` set, not
 //! Rust's `trim` — then lowercased); per-IP + per-account rate limit before any
-//! DB / argon2 work; dummy-hash timing equalization on missing accounts;
+//! DB / argon2 work, and a per-account bound on successful logins before the
+//! argon2 verify; dummy-hash timing equalization on missing accounts;
 //! audit row on both success and failure — the success row written in the
 //! session's transaction, last before its commit, so a refused row mints no
 //! session; the failure row spawned on the pool, never holding the 401. The
@@ -229,6 +230,25 @@ async fn login_inner(
     .await
     .map_err(|limited| rate_limit_exceeded(limited.retry_after))?;
 
+    // The success bucket, keyed by the resolved account's id and charged only
+    // once a session is minted: it bounds how fast one credential mints
+    // sessions, which the failure buckets above never see (a success resets
+    // the account one). Reserved before the verify so a full bucket answers
+    // the same fast 429 as the others — no floor, no audit row, no Argon2
+    // work. Every path but a mint releases it, a wrong password and a
+    // cancelled request included, so guesses never spend it. An unknown
+    // account reserves nothing.
+    let success_reservation = reserve_optional(
+        state
+            .login_success_rate_limiter
+            .as_deref()
+            .filter(|_| resolved_account_id.is_some()),
+        &resolved_account_id.map_or_else(String::new, |id| id.to_string()),
+        RESERVATION_WAIT_MAX,
+    )
+    .await
+    .map_err(|limited| rate_limit_exceeded(limited.retry_after))?;
+
     let dummy_hash = state.password_hasher.dummy_hash().to_owned();
     let (password_hash, account) = match account_with_hash {
         Some(row) => (row.password_hash.clone(), Some(row)),
@@ -271,6 +291,7 @@ async fn login_inner(
         // misses against a nonexistent account share one bucket too.
         ip_reservation.record();
         account_reservation.record();
+        success_reservation.release();
         let failure_account_id = resolved_account_id;
         let mut input = AuditLogInput::for_event(AuditEventType::Login)
             .failure()
@@ -297,9 +318,11 @@ async fn login_inner(
     // See `RateLimiter::reset`: zeroing it here let an attacker holding any one
     // credential interleave their own successful logins with guesses against
     // arbitrary victim usernames and spray indefinitely from a single address.
-    // A success records nothing: both reservations are released.
+    // A success records nothing on the failure buckets: both reservations
+    // are released. It records on the success bucket, which nothing resets.
     ip_reservation.release();
     account_reservation.release();
+    success_reservation.record();
     if let Some(ref limiter) = state.login_account_rate_limiter {
         limiter.reset(&account_rate_key);
     }

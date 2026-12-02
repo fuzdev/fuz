@@ -34,6 +34,10 @@ pub struct AccountRouteState {
     pub bootstrap_available: Arc<AtomicBool>,
     pub login_ip_rate_limiter: Option<Arc<RateLimiter>>,
     pub login_account_rate_limiter: Option<Arc<RateLimiter>>,
+    /// The per-account bound on successful logins
+    /// ([`DEFAULT_LOGIN_SUCCESS_RATE_LIMIT`](crate::rate_limiter::DEFAULT_LOGIN_SUCCESS_RATE_LIMIT)),
+    /// keyed by account id and charged only by a login that mints a session.
+    pub login_success_rate_limiter: Option<Arc<RateLimiter>>,
     /// Minimum wall-clock time (ms) for login 401 denial responses — the
     /// username-enumeration defense described on
     /// [`DEFAULT_LOGIN_FAIL_FLOOR_MS`](crate::account_login::DEFAULT_LOGIN_FAIL_FLOOR_MS).
@@ -64,6 +68,10 @@ impl std::fmt::Debug for AccountRouteState {
             .field(
                 "has_login_account_limiter",
                 &self.login_account_rate_limiter.is_some(),
+            )
+            .field(
+                "has_login_success_limiter",
+                &self.login_success_rate_limiter.is_some(),
             )
             .field("login_fail_floor_ms", &self.login_fail_floor_ms)
             .field("login_fail_jitter_ms", &self.login_fail_jitter_ms)

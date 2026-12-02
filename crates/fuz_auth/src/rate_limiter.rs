@@ -88,6 +88,20 @@ pub const DEFAULT_LOGIN_ACCOUNT_RATE_LIMIT: RateLimiterOptions = RateLimiterOpti
     max_keys: Some(DEFAULT_RATE_LIMITER_MAX_KEYS),
 };
 
+/// Default per-account login-success rate limit (30 successes / 15 min).
+///
+/// Matches `fuz_app`'s `default_login_success_rate_limit`. Keyed by account
+/// id and charged only when a login mints a session, so it bounds how fast
+/// one credential can mint sessions — each mint can evict the account's
+/// oldest past the session cap, and each writes an audit row — which the
+/// failure buckets never see, since a success resets the account one. A wrong
+/// password never charges it; nothing resets it.
+pub const DEFAULT_LOGIN_SUCCESS_RATE_LIMIT: RateLimiterOptions = RateLimiterOptions {
+    max_attempts: 30,
+    window_ms: 15 * 60_000,
+    max_keys: Some(DEFAULT_RATE_LIMITER_MAX_KEYS),
+};
+
 /// Default per-account action-dispatcher rate limit (1200 attempts / 15 min).
 ///
 /// Matches `fuz_app`'s `default_action_account_rate_limit`. Keyed by account

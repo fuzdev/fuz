@@ -496,6 +496,7 @@ fn account_state(pool: Pool, hasher: Arc<dyn PasswordHasher>) -> AccountRouteSta
         bootstrap_available: Arc::new(AtomicBool::new(false)),
         login_ip_rate_limiter: None,
         login_account_rate_limiter: None,
+        login_success_rate_limiter: None,
         // no internal-error case asserts the denial floor
         login_fail_floor_ms: 0,
         login_fail_jitter_ms: 0,

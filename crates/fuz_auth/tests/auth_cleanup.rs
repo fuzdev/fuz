@@ -21,8 +21,13 @@
 //! `src/test/auth/cleanup.db.test.ts` (the offer sweep and the full pass) and
 //! `src/test/auth/cleanup.sessions.db.test.ts` (the session sweep).
 //!
+//! The audit retention sweep: failure and success rows go past their own
+//! retention (backdated on the database's clock), a backlog past one pass's
+//! cap is left for the next, the full pass reports the count, and nothing
+//! else is touched.
+//!
 //! Plus the scheduler's wiring (`spawn_auth_cleanup`): its startup pass runs
-//! both sweeps, it sweeps again on its interval, and cancelling its token
+//! the sweeps, it sweeps again on its interval, and cancelling its token
 //! ends it — twin of `src/test/auth/cleanup.schedule.test.ts`. The loop's own
 //! timing rules are `fuz_sys::periodic`'s tests (twin:
 //! `src/test/periodic.test.ts`).
@@ -37,10 +42,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use fuz_auth::{
-    AuditEmitter, AuditLogEvent, AuthCleanupOptions, AuthCleanupResult, ConnectionCloseTarget,
-    ConnectionCloser, CreateRoleGrantOfferInput, NoopConnectionCloser, RoleGrantOffer,
-    cleanup_expired_role_grant_offers, cleanup_expired_sessions, query_role_grant_offer_create,
-    run_auth_cleanup, spawn_auth_cleanup,
+    AUDIT_RETENTION_BATCH_SIZE, AUDIT_RETENTION_MAX_BATCHES_PER_PASS, AUDIT_RETENTION_MAX_DAYS,
+    AuditEmitter, AuditLogEvent, AuditRetention, AuthCleanupError, AuthCleanupOptions,
+    AuthCleanupResult, ConnectionCloseTarget, ConnectionCloser, CreateRoleGrantOfferInput,
+    DEFAULT_AUDIT_RETENTION, NoopConnectionCloser, RoleGrantOffer, audit_retention_is_valid,
+    cleanup_expired_audit_log, cleanup_expired_role_grant_offers, cleanup_expired_sessions,
+    query_role_grant_offer_create, run_auth_cleanup, spawn_auth_cleanup,
 };
 use fuz_db::Pool;
 use fuz_testing::{
@@ -132,6 +139,7 @@ fn options_with_closer(pool: &Pool) -> (AuthCleanupOptions, Arc<RecordingConnect
             pool: pool.clone(),
             audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
             connection_closer: Arc::<RecordingConnectionCloser>::clone(&closer),
+            audit_retention: DEFAULT_AUDIT_RETENTION,
         },
         closer,
     )
@@ -182,6 +190,7 @@ fn options_recording(pool: &Pool) -> (AuthCleanupOptions, Arc<Mutex<Vec<Arc<Audi
             pool: pool.clone(),
             audit,
             connection_closer: Arc::new(NoopConnectionCloser),
+            audit_retention: DEFAULT_AUDIT_RETENTION,
         },
         events,
     )
@@ -512,6 +521,7 @@ async fn run_auth_cleanup_deletes_only_expired_sessions_and_sweeps_offers() {
         AuthCleanupResult {
             expired_sessions: 1,
             expired_offers: 2,
+            expired_audit_rows: 0,
         }
     );
     assert_eq!(remaining_sessions(&pool).await, ["cleanup-live"]);
@@ -757,6 +767,7 @@ async fn the_session_sweep_closes_only_after_the_delete_commits() {
         pool: pool.clone(),
         audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
         connection_closer: Arc::<CommitProbingCloser>::clone(&closer),
+        audit_retention: DEFAULT_AUDIT_RETENTION,
     };
     assert_eq!(cleanup_expired_sessions(&options).await.unwrap(), 2);
 
@@ -991,6 +1002,7 @@ async fn listeners_fire_only_after_the_commit() {
         pool: pool.clone(),
         audit,
         connection_closer: Arc::new(NoopConnectionCloser),
+        audit_retention: DEFAULT_AUDIT_RETENTION,
     };
 
     assert_eq!(
@@ -1061,6 +1073,7 @@ async fn spawn_auth_cleanup_sweeps_at_startup_and_on_its_interval_until_cancelle
             pool: pool.clone(),
             audit,
             connection_closer: Arc::<RecordingConnectionCloser>::clone(&closer),
+            audit_retention: DEFAULT_AUDIT_RETENTION,
         },
         // short, so the second pass below arrives without a wait worth
         // naming; the startup pass must not need it
@@ -1161,4 +1174,304 @@ async fn the_session_sweep_takes_its_rows_in_id_order() {
     let (swept, ()) = tokio::join!(sweep, take_high);
     assert_eq!(swept.expect("the sweep"), 2);
     assert!(remaining_sessions(&pool).await.is_empty());
+}
+
+// -- Audit retention ----------------------------------------------------------
+
+/// Insert `n` `login` audit rows of `outcome`, then backdate them `age_days`
+/// on the database's clock, returning their ids.
+async fn seed_audit_rows(pool: &Pool, outcome: &str, n: i64, age_days: i32) -> Vec<Uuid> {
+    let client = pool.get().await.unwrap();
+    let ids: Vec<Uuid> = client
+        .query(
+            "INSERT INTO audit_log (event_type, outcome)
+             SELECT 'login', $1 FROM generate_series(1, $2::bigint) RETURNING id",
+            &[&outcome, &n],
+        )
+        .await
+        .expect("insert audit rows")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    client
+        .execute(
+            "UPDATE audit_log SET created_at = NOW() - $1::int * INTERVAL '1 day'
+             WHERE id = ANY($2)",
+            &[&age_days, &ids],
+        )
+        .await
+        .expect("backdate audit rows");
+    ids
+}
+
+/// The ids of every audit row left, sorted.
+async fn remaining_audit_ids(pool: &Pool) -> Vec<Uuid> {
+    let client = pool.get().await.unwrap();
+    let mut ids: Vec<Uuid> = client
+        .query("SELECT id FROM audit_log", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
+    ids.sort();
+    ids
+}
+
+fn retention_options(pool: &Pool) -> AuthCleanupOptions {
+    AuthCleanupOptions {
+        pool: pool.clone(),
+        audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
+        connection_closer: Arc::new(NoopConnectionCloser),
+        audit_retention: DEFAULT_AUDIT_RETENTION,
+    }
+}
+
+/// Failure rows past the failure retention go; newer failures stay, and so do
+/// success rows of the same age, which keep the longer retention.
+#[tokio::test]
+async fn the_retention_sweep_deletes_failures_past_their_retention() {
+    let pool = fresh_db().await;
+    let failure_days = i32::try_from(DEFAULT_AUDIT_RETENTION.failure_days).unwrap();
+    let old = seed_audit_rows(&pool, "failure", 3, failure_days + 1).await;
+    let newer = seed_audit_rows(&pool, "failure", 2, failure_days - 1).await;
+    let success = seed_audit_rows(&pool, "success", 2, failure_days + 1).await;
+
+    let deleted = cleanup_expired_audit_log(&retention_options(&pool))
+        .await
+        .unwrap();
+    assert_eq!(deleted, old.len() as u64);
+    assert_eq!(
+        remaining_audit_ids(&pool).await,
+        sorted([newer, success].concat())
+    );
+}
+
+/// Success rows follow the success retention's boundary.
+#[tokio::test]
+async fn the_retention_sweep_deletes_successes_past_their_retention() {
+    let pool = fresh_db().await;
+    let success_days = i32::try_from(DEFAULT_AUDIT_RETENTION.success_days).unwrap();
+    let old = seed_audit_rows(&pool, "success", 2, success_days + 1).await;
+    let newer = seed_audit_rows(&pool, "success", 3, success_days - 1).await;
+
+    let deleted = cleanup_expired_audit_log(&retention_options(&pool))
+        .await
+        .unwrap();
+    assert_eq!(deleted, old.len() as u64);
+    assert_eq!(remaining_audit_ids(&pool).await, sorted(newer));
+}
+
+/// The retention is the options', not the default: a shorter one draws its
+/// own boundary.
+#[tokio::test]
+async fn the_retention_sweep_reads_the_options_retention() {
+    let pool = fresh_db().await;
+    let old_failure = seed_audit_rows(&pool, "failure", 1, 8).await;
+    let kept_failure = seed_audit_rows(&pool, "failure", 1, 6).await;
+    let old_success = seed_audit_rows(&pool, "success", 1, 31).await;
+    let kept_success = seed_audit_rows(&pool, "success", 1, 29).await;
+    let options = AuthCleanupOptions {
+        audit_retention: AuditRetention {
+            failure_days: 7,
+            success_days: 30,
+        },
+        ..retention_options(&pool)
+    };
+
+    let deleted = cleanup_expired_audit_log(&options).await.unwrap();
+    assert_eq!(deleted, (old_failure.len() + old_success.len()) as u64);
+    assert_eq!(
+        remaining_audit_ids(&pool).await,
+        sorted([kept_failure, kept_success].concat())
+    );
+}
+
+/// A backlog past one pass's cap deletes the cap's worth, and the rest waits
+/// for the next pass.
+#[tokio::test]
+#[ignore = "pglet: a hashed uncorrelated `IN` sub-plan (each batch re-runs it per outer row, so a backlog past the pass cap takes minutes)"]
+async fn a_retention_backlog_past_the_pass_cap_waits_for_the_next_pass() {
+    let pool = fresh_postgres_db().await;
+    let cap =
+        u64::from(AUDIT_RETENTION_BATCH_SIZE) * u64::from(AUDIT_RETENTION_MAX_BATCHES_PER_PASS);
+    let extra: u64 = 5;
+    let failure_days = i32::try_from(DEFAULT_AUDIT_RETENTION.failure_days).unwrap();
+    seed_audit_rows(
+        &pool,
+        "failure",
+        i64::try_from(cap + extra).unwrap(),
+        failure_days + 1,
+    )
+    .await;
+    let kept = seed_audit_rows(&pool, "failure", 1, 1).await;
+    let options = retention_options(&pool);
+
+    assert_eq!(cleanup_expired_audit_log(&options).await.unwrap(), cap);
+    assert_eq!(
+        remaining_audit_ids(&pool).await.len() as u64,
+        extra + 1,
+        "the backlog past the cap is left"
+    );
+    assert_eq!(cleanup_expired_audit_log(&options).await.unwrap(), extra);
+    assert_eq!(remaining_audit_ids(&pool).await, kept);
+    assert_eq!(cleanup_expired_audit_log(&options).await.unwrap(), 0);
+}
+
+/// The full pass reports the retention sweep's count, writes no audit row of
+/// its own, and leaves the other tables alone.
+#[tokio::test]
+async fn run_auth_cleanup_reports_the_audit_rows_it_deleted_and_touches_nothing_else() {
+    let pool = fresh_db().await;
+    let a = seed_accounts(&pool).await;
+    seed_sessions(&pool, &[("retention-live", a.recipient_account_id, false)]).await;
+    offer(
+        &pool,
+        a.grantor_actor_id,
+        a.recipient_account_id,
+        None,
+        "teacher",
+        future(),
+    )
+    .await;
+    let failure_days = i32::try_from(DEFAULT_AUDIT_RETENTION.failure_days).unwrap();
+    let success_days = i32::try_from(DEFAULT_AUDIT_RETENTION.success_days).unwrap();
+    seed_audit_rows(&pool, "failure", 4, failure_days + 1).await;
+    seed_audit_rows(&pool, "success", 2, success_days + 1).await;
+    let kept = sorted(
+        [
+            seed_audit_rows(&pool, "failure", 1, 1).await,
+            seed_audit_rows(&pool, "success", 1, 1).await,
+        ]
+        .concat(),
+    );
+    let counts = |pool: Pool| async move {
+        let client = pool.get().await.unwrap();
+        let mut counts = Vec::new();
+        for table in ["account", "actor", "auth_session", "role_grant_offer"] {
+            let count: i64 = client
+                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+                .await
+                .unwrap()
+                .get(0);
+            counts.push((table, count));
+        }
+        counts
+    };
+    let before = counts(pool.clone()).await;
+
+    assert_eq!(
+        run_auth_cleanup(&retention_options(&pool)).await.unwrap(),
+        AuthCleanupResult {
+            expired_sessions: 0,
+            expired_offers: 0,
+            expired_audit_rows: 6,
+        }
+    );
+    assert_eq!(
+        remaining_audit_ids(&pool).await,
+        kept,
+        "no audit row is written for the deletes"
+    );
+    assert_eq!(counts(pool.clone()).await, before);
+}
+
+/// The bounds are inclusive: one day and the cap are valid, zero and one past
+/// the cap are not, on either outcome.
+#[test]
+fn audit_retention_is_valid_holds_each_outcome_to_one_through_the_cap() {
+    let with = |failure_days, success_days| AuditRetention {
+        failure_days,
+        success_days,
+    };
+    assert!(audit_retention_is_valid(&DEFAULT_AUDIT_RETENTION));
+    assert!(audit_retention_is_valid(&with(1, 1)));
+    assert!(audit_retention_is_valid(&with(
+        AUDIT_RETENTION_MAX_DAYS,
+        AUDIT_RETENTION_MAX_DAYS
+    )));
+    for (failure_days, success_days) in [
+        (0, 365),
+        (90, 0),
+        (AUDIT_RETENTION_MAX_DAYS + 1, 365),
+        (90, AUDIT_RETENTION_MAX_DAYS + 1),
+    ] {
+        assert!(!audit_retention_is_valid(&with(failure_days, success_days)));
+    }
+}
+
+const fn invalid_retentions() -> [AuditRetention; 2] {
+    [
+        AuditRetention {
+            failure_days: 0,
+            ..DEFAULT_AUDIT_RETENTION
+        },
+        AuditRetention {
+            success_days: AUDIT_RETENTION_MAX_DAYS + 1,
+            ..DEFAULT_AUDIT_RETENTION
+        },
+    ]
+}
+
+/// A direct caller passing an invalid retention is refused before anything is
+/// swept: the expired session, the old audit rows, and the new ones all stay.
+#[tokio::test]
+async fn an_invalid_retention_is_refused_before_any_sweep() {
+    let pool = fresh_db().await;
+    let a = seed_accounts(&pool).await;
+    seed_sessions(
+        &pool,
+        &[("retention-expired", a.recipient_account_id, true)],
+    )
+    .await;
+    seed_audit_rows(&pool, "failure", 2, 1000).await;
+    seed_audit_rows(&pool, "success", 2, 1).await;
+    let before = remaining_audit_ids(&pool).await;
+    for audit_retention in invalid_retentions() {
+        let options = AuthCleanupOptions {
+            audit_retention,
+            ..retention_options(&pool)
+        };
+        let error = run_auth_cleanup(&options).await.expect_err("refused");
+        assert!(
+            matches!(error, AuthCleanupError::InvalidAuditRetention(r) if r == audit_retention),
+            "{error:?}"
+        );
+        let error = cleanup_expired_audit_log(&options)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, AuthCleanupError::InvalidAuditRetention(_)),
+            "{error:?}"
+        );
+    }
+    assert_eq!(remaining_audit_ids(&pool).await, before);
+    assert_eq!(remaining_sessions(&pool).await, ["retention-expired"]);
+}
+
+/// The scheduler refuses an invalid retention at its call, before any pass.
+#[tokio::test]
+async fn spawn_auth_cleanup_panics_on_an_invalid_retention() {
+    for audit_retention in invalid_retentions() {
+        let options = AuthCleanupOptions {
+            audit_retention,
+            ..retention_options(&fuz_testing::unreachable_pool())
+        };
+        let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            spawn_auth_cleanup(options, HOUR, CancellationToken::new())
+        }));
+        let Err(payload) = spawned else {
+            panic!("an invalid retention spawned: {audit_retention:?}");
+        };
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(message.contains("invalid audit retention"), "{message}");
+    }
 }

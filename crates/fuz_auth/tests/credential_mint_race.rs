@@ -135,6 +135,7 @@ fn build_state(pool: Pool, hasher: Arc<LatchHasher>) -> AccountRouteState {
         bootstrap_available: Arc::new(AtomicBool::new(false)),
         login_ip_rate_limiter: None,
         login_account_rate_limiter: None,
+        login_success_rate_limiter: None,
         login_fail_floor_ms: 0,
         login_fail_jitter_ms: 0,
         inbound_budget: fuz_http::InboundBytesBudget::new(),
