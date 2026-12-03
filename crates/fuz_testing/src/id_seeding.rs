@@ -9,7 +9,9 @@
 //! field without a seeder `nil` at coverage time; a Rust spec carries no
 //! input schema to detect a name by, so here such a field fails when it runs
 //! (`no nil for …`). Each twin has a line the other can't: Rust refuses a
-//! method named twice in a table, which a TS record can't hold. A field is **masked** when its effective kind (the declared
+//! method named twice in a table, which a TS record can't hold.
+//!
+//! A field is **masked** when its effective kind (the declared
 //! [`IdAccess`], an override applied) is `view`, `edit`, `manage`, `member`,
 //! `own`, or `self_or_admin`, or `bound` to a masked field. `admin`,
 //! `target`, `public`, and `possession` stay declared, not tested; a
@@ -30,8 +32,9 @@
 //! 2. **control** — A's params unchanged, once per arm, last: it must answer
 //!    otherwise than every nil of its arm.
 //!
-//! No answer may be a server error. Every call runs through the pool
-//! census's rig, so a handler that waits on a second client, holds a client
+//! No answer may be a server error. Every foreign, nil, and control call
+//! runs through the pool census's rig (a world's own seeding calls dispatch
+//! plainly), so a handler that waits on a second client, holds a client
 //! across its peer, keeps one, or panics past its first lookup fails here
 //! too — the census itself reaches only each handler's first answer. A
 //! field's nil comes from A's value: the nil UUID for a UUID, an API token
@@ -144,6 +147,43 @@ impl IdSeedingContext<'_> {
         }
     }
 
+    /// Put an embedded fact `holder` holds, as `_testing_put_fact` does (a
+    /// real upload's row and holder), and return its prefixed hash — or
+    /// `None` when the backend migrated no fact tables.
+    ///
+    /// # Panics
+    ///
+    /// On a database fault.
+    pub async fn put_held_fact(&self, holder: &IdSeedingAccount) -> Option<String> {
+        let client = self.pool().get().await.expect("pool.get");
+        let has_facts: bool = client
+            .query_one("SELECT to_regclass('fact_holder') IS NOT NULL", &[])
+            .await
+            .expect("probe the fact tables")
+            .get(0);
+        if !has_facts {
+            return None;
+        }
+        let content = format!("id seeding fact {}", holder.actor_id);
+        let hash = fuz_crypto::ContentHash::blake3(content.as_bytes()).to_prefixed();
+        let size = i64::try_from(content.len()).expect("a short fact");
+        client
+            .execute(
+                "INSERT INTO fact (hash, bytes, size) VALUES ($1, $2, $3)",
+                &[&hash, &content.as_bytes(), &size],
+            )
+            .await
+            .expect("put the fact");
+        client
+            .execute(
+                "INSERT INTO fact_holder (actor_id, hash) VALUES ($1, $2)",
+                &[&holder.actor_id, &hash],
+            )
+            .await
+            .expect("hold the fact");
+        Some(hash)
+    }
+
     /// Call `method` as `caller` and return its result.
     ///
     /// # Panics
@@ -210,7 +250,9 @@ pub struct IdSeedingOptions<'a> {
     /// entry for an inherited method drops the spine's seeder there.
     pub skips: &'a [(&'a str, &'a str)],
     /// `(method.field, kind)` restating a field's kind for this mounting —
-    /// a `delegated` field is tested under it.
+    /// a `delegated` field is tested under it. A backend on the default offer
+    /// predicate passes none: the TS twin's default overrides restate its two
+    /// `delegated` fields as `admin` kinds, untested either way.
     pub overrides: &'a [(&'a str, IdAccess)],
 }
 
@@ -821,7 +863,14 @@ fn offer_grantor_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSee
 
 /// A fresh account owning a private root cell with a private child, the
 /// child an item of the root and its `link` field, and a viewer grant on the
-/// root to another fresh account's actor.
+/// root to another fresh account's actor. Where the backend migrated the fact
+/// tables, the child's data attaches a fact the owner holds, at
+/// `rows.fact_ref`, which `cell_list` filters by.
+///
+/// Where the TS twin differs, it changes nothing tested: its grantee is the
+/// keeper's actor and its offer grantor the keeper, and it gives the child a
+/// `kind` the reference spines' gated create admits, which the spine's own
+/// specs here don't mount.
 fn cell_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld> {
     Box::pin(async move {
         let owner = ctx.account("seeded_cell_owner", &[]).await;
@@ -830,11 +879,16 @@ fn cell_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld>
             .call(&owner, "cell_create", json!({"data": {"seeded": "root"}}))
             .await;
         let root_id = text(&root, "/cell/id");
+        let fact_ref = ctx.put_held_fact(&owner).await;
+        let mut data = json!({"seeded": "child"});
+        if let Some(fact_ref) = &fact_ref {
+            data["attachment"] = json!(fact_ref);
+        }
         let child = ctx
             .call(
                 &owner,
                 "cell_create",
-                json!({"data": {"seeded": "child"}, "parent_id": root_id}),
+                json!({"data": data, "parent_id": root_id}),
             )
             .await;
         let child_id = text(&child, "/cell/id");
@@ -858,17 +912,18 @@ fn cell_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld>
             )
             .await;
         let actor_id = owner.actor_id.to_string();
-        IdSeededWorld {
-            rows: rows([
-                ("root_id", root_id),
-                ("child_root_id", text(&child, "/cell/root_id")),
-                ("child_id", child_id),
-                ("actor_id", actor_id),
-                ("grantee_actor_id", grantee.actor_id.to_string()),
-                ("grant_id", text(&grant, "/grant/id")),
-            ]),
-            owner,
+        let mut rows = rows([
+            ("root_id", root_id),
+            ("child_root_id", text(&child, "/cell/root_id")),
+            ("child_id", child_id),
+            ("actor_id", actor_id),
+            ("grantee_actor_id", grantee.actor_id.to_string()),
+            ("grant_id", text(&grant, "/grant/id")),
+        ]);
+        if let Some(fact_ref) = fact_ref {
+            rows.insert("fact_ref", fact_ref);
         }
+        IdSeededWorld { owner, rows }
     })
 }
 
@@ -905,7 +960,8 @@ fn actor_search_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeed
     })
 }
 
-const CELL_LIST_REF_UNSEEDED: &str = "a fact ref needs a fact the owner holds, which an in-process world has no upload to put; the TS twin seeds one where the backend serves facts";
+const CELL_LIST_REF_UNSEEDED: &str =
+    "a fact ref needs a fact the owner holds, which a backend without the fact tables can't hold";
 
 macro_rules! cell_seeder {
     ($params:expr) => {
@@ -993,11 +1049,17 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         IdSeeder {
             unseeded: &[("ref", CELL_LIST_REF_UNSEEDED)],
             // one filter per arm: `cell_list` ANDs its filters
-            ..cell_seeder!(|w| vec![
-                json!({"ids": [w.row("child_id")]}),
-                json!({"created_by": w.row("actor_id")}),
-                json!({"root_id": w.row("child_root_id")}),
-            ])
+            ..cell_seeder!(|w| {
+                let mut arms = vec![
+                    json!({"ids": [w.row("child_id")]}),
+                    json!({"created_by": w.row("actor_id")}),
+                    json!({"root_id": w.row("child_root_id")}),
+                ];
+                if let Some(fact_ref) = w.rows.get("fact_ref") {
+                    arms.push(json!({"ref": fact_ref}));
+                }
+                arms
+            })
         },
     ),
     (
