@@ -461,11 +461,18 @@ fn closed_stream_response() -> Response {
     event_stream_response(Body::from(SSE_CONNECTED_COMMENT))
 }
 
+/// The nginx response header that turns proxy buffering off per response.
+const X_ACCEL_BUFFERING: &str = "x-accel-buffering";
+
 fn event_stream_response(body: Body) -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-cache")
+        // an nginx in front passes each event on as it is written instead of
+        // buffering the stream, so a deploy needs no stream-specific location;
+        // twin of fuz_app's `SSE_RESPONSE_HEADERS`
+        .header(X_ACCEL_BUFFERING, "no")
         .body(body)
         // builder only errors on invalid header values, all static here.
         .unwrap_or_else(|_| fuz_http::internal_error_response())
@@ -586,6 +593,23 @@ mod tests {
     /// [`CredentialGate::Any`], the one edit that reopens the channel
     /// silently, fails here too. The pool builds lazily from a URL, so this
     /// half needs no database.
+    /// The stream answers `X-Accel-Buffering: no`, so an nginx in front passes
+    /// events on unbuffered with no stream-specific location (`fuz_app`'s
+    /// `SSE_RESPONSE_HEADERS` sends the same).
+    #[test]
+    fn the_stream_response_turns_proxy_buffering_off() {
+        let response = super::closed_stream_response();
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        assert_eq!(header("x-accel-buffering").as_deref(), Some("no"));
+        assert_eq!(header("content-type").as_deref(), Some("text/event-stream"));
+    }
+
     #[test]
     fn the_stock_route_state_admits_the_session_channel_only() {
         let pool = fuz_db::create_pool(
