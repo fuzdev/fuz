@@ -129,6 +129,12 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 ///   a role past the keeper and last-admin guards of `role_grant_revoke` and
 ///   `account_delete`, and writes none of their audit events, so the
 ///   revocation guard closes no live connection. Revoke through those verbs.
+/// - `role_grant_offer` and `invite` — the paths to authority. A row delete
+///   only narrows access, but it writes no `role_grant_offer_retract` or
+///   `invite_delete` row and sends the offer's recipient nothing, and
+///   deleting an accepted offer erases the provenance of the grant it made
+///   (`role_grant.source_offer_id` goes null). Retract or delete through
+///   `role_grant_offer_retract` and `invite_delete`.
 /// - `schema_version` — the migration tracker. Already refused by the
 ///   single-column-primary-key rule (its key is `(namespace, name)`), but
 ///   that is incidental: naming it here keeps the protection if the key
@@ -142,6 +148,8 @@ pub const NON_DELETABLE_TABLES: &[&str] = &[
     "app_settings",
     "actor",
     "role_grant",
+    "role_grant_offer",
+    "invite",
     "schema_version",
 ];
 
@@ -1746,6 +1754,99 @@ mod row_delete_pg_tests {
             (counts.get::<_, i64>(0), counts.get::<_, i64>(1)),
             (1, 1),
             "the policy refusal must delete NOTHING"
+        );
+    }
+
+    /// The paths to authority: a row delete would write no retract or
+    /// `invite_delete` row, and deleting an accepted offer would null the
+    /// provenance of the grant it made.
+    #[tokio::test]
+    async fn offer_and_invite_rows_are_refused_and_survive() {
+        let pool = DB.open().await;
+        let mut client = pool.get().await.unwrap();
+        let row = client
+            .query_one(
+                "WITH a AS (INSERT INTO account (username, password_hash) VALUES ('u', 'h') \
+                 RETURNING id), \
+                 ac AS (INSERT INTO actor (account_id, name) SELECT id, 'u' FROM a RETURNING id) \
+                 SELECT a.id::text, ac.id::text FROM a, ac",
+                &[],
+            )
+            .await
+            .unwrap();
+        let (account_id_text, actor_id): (String, String) = (row.get(0), row.get(1));
+        let grant_id: String = client
+            .query_one(
+                "INSERT INTO role_grant (actor_id, role) VALUES ($1::text::uuid, 'admin') \
+                 RETURNING id::text",
+                &[&actor_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let offer_id: String = client
+            .query_one(
+                "INSERT INTO role_grant_offer \
+                 (from_actor_id, to_account_id, role, expires_at, accepted_at, \
+                 resulting_role_grant_id) \
+                 VALUES ($1::text::uuid, $2::text::uuid, 'admin', NOW() + INTERVAL '1 day', \
+                 NOW(), $3::text::uuid) RETURNING id::text",
+                &[&actor_id, &account_id_text, &grant_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        client
+            .execute(
+                "UPDATE role_grant SET source_offer_id = $1::text::uuid \
+                 WHERE id = $2::text::uuid",
+                &[&offer_id, &grant_id],
+            )
+            .await
+            .unwrap();
+        let invite_id: String = client
+            .query_one(
+                "INSERT INTO invite (username) VALUES ('invited') RETURNING id::text",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
+        let (audit, account_id) = test_audit(&pool);
+        let browsable: &[&str] = &["role_grant_offer", "invite"];
+        for (table, id) in [("role_grant_offer", &offer_id), ("invite", &invite_id)] {
+            let resp = perform_row_delete(
+                &mut client,
+                &audit,
+                RowDeleteOptions {
+                    browsable_tables: browsable,
+                    ..delete_options(table, id, &[], account_id)
+                },
+            )
+            .await
+            .expect_err("a path to authority must be refused");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{table}");
+            assert_eq!(error_code(resp).await, "table_not_deletable", "{table}");
+        }
+
+        let counts = client
+            .query_one(
+                "SELECT (SELECT COUNT(*) FROM role_grant_offer)::bigint, \
+                 (SELECT COUNT(*) FROM invite)::bigint, \
+                 (SELECT COUNT(*) FROM role_grant WHERE source_offer_id IS NOT NULL)::bigint",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                counts.get::<_, i64>(0),
+                counts.get::<_, i64>(1),
+                counts.get::<_, i64>(2)
+            ),
+            (1, 1, 1),
+            "the policy refusal must delete NOTHING, the grant's provenance included"
         );
     }
 
