@@ -91,12 +91,56 @@ pub const fn error_response(id: Value, error: JsonrpcError) -> JsonrpcErrorRespo
 ///
 /// The error envelope on `id` as an `application/json` body, at the status
 /// the error's code maps to ([`crate::error_code_to_http_status`]) — the one
-/// rendering every HTTP RPC refusal and dispatch error shares.
+/// rendering every HTTP RPC refusal and dispatch error shares. A
+/// `rate_limited` error carrying a `data.retry_after` (seconds) whose ceiling
+/// is a whole number from 0 to 2^53 − 1 also answers
+/// `Retry-After: ceil(retry_after)`, as REST's 429 does; a WS
+/// frame has no headers and carries `data.retry_after` alone. Twin of
+/// `fuz_app`'s `jsonrpc_error_http_headers`.
 #[must_use]
 pub fn jsonrpc_error_http_response(id: Value, error: JsonrpcError) -> axum::response::Response {
     use axum::response::IntoResponse as _;
     let status = crate::error_code_to_http_status(error.code);
-    (status, axum::Json(error_response(id, error))).into_response()
+    let retry_after = retry_after_header(&error);
+    let mut response = (status, axum::Json(error_response(id, error))).into_response();
+    if let Some(value) = retry_after {
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, value);
+    }
+    response
+}
+
+/// The largest `Retry-After` either twin writes: JS's `Number.MAX_SAFE_INTEGER`,
+/// so the TS spine, whose numbers are doubles, answers the same range.
+const MAX_RETRY_AFTER_SECONDS: u64 = (1 << 53) - 1;
+/// [`MAX_RETRY_AFTER_SECONDS`] as a double, which holds it exactly.
+const MAX_RETRY_AFTER_SECONDS_F64: f64 = 9_007_199_254_740_991.0;
+
+/// The `Retry-After` value a `rate_limited` error derives from its
+/// `data.retry_after`: the ceiling of a non-negative number of seconds, up to
+/// [`MAX_RETRY_AFTER_SECONDS`]; `None` for any other error, shape, or value.
+fn retry_after_header(error: &JsonrpcError) -> Option<axum::http::HeaderValue> {
+    if error.code != JsonrpcErrorCode::RateLimited {
+        return None;
+    }
+    let seconds = error.data.as_ref()?.get("retry_after")?;
+    let ceiling = if let Some(whole) = seconds.as_u64() {
+        whole
+    } else {
+        let float = seconds.as_f64()?;
+        if !(0.0..=MAX_RETRY_AFTER_SECONDS_F64).contains(&float) {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "in 0..=2^53 - 1, checked above, so the ceiling is exact"
+        )]
+        let ceiled = float.ceil() as u64;
+        ceiled
+    };
+    (ceiling <= MAX_RETRY_AFTER_SECONDS).then(|| axum::http::HeaderValue::from(ceiling))
 }
 
 /// Build a JSON-RPC notification string for broadcasting to WebSocket
@@ -409,6 +453,54 @@ fn parse_inbound_error(error: Option<Value>) -> JsonrpcError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn retry_after_of(error: JsonrpcError) -> Option<String> {
+        jsonrpc_error_http_response(json!(1), error)
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .map(|value| value.to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn rate_limited_answers_retry_after_as_the_ceiling_of_data() {
+        use crate::jsonrpc_error::{queue_overflow, rate_limited};
+        let limited = |data: Value| rate_limited("rate limited", Some(data));
+        assert_eq!(
+            retry_after_of(limited(json!({"retry_after": 7}))).as_deref(),
+            Some("7")
+        );
+        assert_eq!(
+            retry_after_of(limited(json!({"retry_after": 0}))).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            retry_after_of(limited(json!({"retry_after": 2.1}))).as_deref(),
+            Some("3")
+        );
+        // no number of seconds, no header
+        assert_eq!(retry_after_of(limited(json!({"retry_after": -1}))), None);
+        assert_eq!(retry_after_of(limited(json!({"retry_after": "7"}))), None);
+        assert_eq!(retry_after_of(limited(json!({}))), None);
+        assert_eq!(retry_after_of(limited(json!(7))), None);
+        // past 2^53 - 1, the TS twin's largest exact whole number, none
+        assert_eq!(
+            retry_after_of(limited(json!({"retry_after": 9_007_199_254_740_991_u64}))).as_deref(),
+            Some("9007199254740991")
+        );
+        assert_eq!(
+            retry_after_of(limited(json!({"retry_after": 9_007_199_254_740_992_u64}))),
+            None
+        );
+        assert_eq!(retry_after_of(limited(json!({"retry_after": 1e21}))), None);
+        assert_eq!(retry_after_of(rate_limited("rate limited", None)), None);
+        // another 429 carries none, whatever its data says
+        let mut overflow = queue_overflow("full");
+        overflow.data = Some(json!({"retry_after": 7}));
+        assert_eq!(retry_after_of(overflow), None);
+        assert_eq!(retry_after_of(invalid_request(None)), None);
+        let response = jsonrpc_error_http_response(json!(1), limited(json!({"retry_after": 7})));
+        assert_eq!(response.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
 
     #[test]
     fn classify_valid_request() {

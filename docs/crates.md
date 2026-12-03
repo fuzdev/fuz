@@ -411,6 +411,10 @@ gates (the Origin-only allowlist with no Referer fallback, the `Host` gate,
 the CORS simple-request gate), strict param / query / JSON-body
 decoding that doesn't fingerprint the backend, and `/ready`.
 
+- **An HTTP RPC error is rendered once** (`jsonrpc_error_http_response`): the
+  envelope at its code's status, and on a `rate_limited` error carrying a
+  `data.retry_after`, `Retry-After: ceil(retry_after)`, as REST's 429. A WS
+  frame has no headers and carries `data.retry_after` alone.
 - **`compose_stack` is the one composition root**: route groups, each with a
   body cap and an origin scope, behind one fixed layer order, so an over-cap
   body is 413 before 403 and unrouted paths pass the same gates. The stack
