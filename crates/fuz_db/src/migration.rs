@@ -179,8 +179,8 @@ pub fn assert_migration_namespaces(namespaces: &[MigrationNamespace]) -> Result<
 ///   during the chain transaction.
 ///
 /// Otherwise:
-/// - [`DbError::PoolGet`] / [`DbError::Postgres`] for driver-level
-///   failures.
+/// - [`DbError::PoolGet`] / [`DbError::Postgres`] / [`DbError::CommitFailed`]
+///   for driver-level failures.
 ///
 /// A failed advisory unlock after a namespace's chain committed also returns
 /// [`DbError::Postgres`], so the caller sees a failed run although that

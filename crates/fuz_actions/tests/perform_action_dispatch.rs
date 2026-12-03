@@ -81,6 +81,8 @@ struct Harness {
     options: PerformActionOptions,
     pool: TestDb,
     effect_fired: Arc<AtomicBool>,
+    /// The closer `probe_swallow` queues its close on, with `params.close`.
+    closer: Arc<fuz_testing::RecordingConnectionCloser>,
 }
 
 /// Build the test specs:
@@ -91,7 +93,8 @@ struct Harness {
 ///   then a failing statement whose error it drops before returning `Ok` —
 ///   the handler bug the dispatcher's checked commit catches. With
 ///   `params.recover == true` it recovers properly instead, through a
-///   savepoint, so the commit goes through.
+///   savepoint, so the commit goes through. With `params.close == true` it
+///   also queues a revocation close on the harness's closer.
 /// - `probe_ro` (public, read-only): queues the same effect, fails iff
 ///   `params.fail == true` (drives the no-tx `dispatch_pooled` Ok/Err arms).
 /// - `needs_account` (authenticated): trivial `Ok` — for the 401 gate.
@@ -109,7 +112,10 @@ struct Harness {
 /// - `typed_output` (public, read-only, [`ActionSpec::new_output`]): queues the
 ///   same effect and returns a typed [`ActionOutput`] — for the output-handler
 ///   arm of the dispatcher.
-fn build_specs(effect_fired: &Arc<AtomicBool>) -> Vec<ActionSpec> {
+fn build_specs(
+    effect_fired: &Arc<AtomicBool>,
+    closer: &Arc<dyn fuz_auth::ConnectionCloser>,
+) -> Vec<ActionSpec> {
     let probe_handler: ActionHandler = {
         let effect_fired = Arc::clone(effect_fired);
         Arc::new(move |params, ctx| {
@@ -147,8 +153,10 @@ fn build_specs(effect_fired: &Arc<AtomicBool>) -> Vec<ActionSpec> {
 
     let swallow_handler: ActionHandler = {
         let effect_fired = Arc::clone(effect_fired);
+        let closer = Arc::clone(closer);
         Arc::new(move |params, ctx| {
             let effect_fired = Arc::clone(&effect_fired);
+            let closer = Arc::clone(&closer);
             Box::pin(async move {
                 let ActionDb::Tx(tx) = &ctx.db else {
                     return Err(fuz_http::internal_error("probe expects an in-tx client"));
@@ -165,6 +173,13 @@ fn build_specs(effect_fired: &Arc<AtomicBool>) -> Vec<ActionSpec> {
                 .await?;
                 ctx.post_commit_effects
                     .push_fn(move || async move { effect_fired.store(true, Ordering::SeqCst) });
+                if params.get("close").and_then(Value::as_bool) == Some(true) {
+                    fuz_auth::queue_connection_close(
+                        ctx.post_commit_effects,
+                        &closer,
+                        ConnectionCloseTarget::Account(uuid::Uuid::nil()),
+                    );
+                }
                 let recover = params.get("recover").and_then(Value::as_bool) == Some(true);
                 if recover {
                     tx.batch_execute("SAVEPOINT before_failure")
@@ -327,7 +342,10 @@ async fn setup_with_account_budget(max_attempts: Option<u32>) -> Harness {
     let effect_fired = Arc::new(AtomicBool::new(false));
     // HTTP-shaped dispatch (no socket): the no-op peer returns NoTransport,
     // which no spec under test invokes
-    let mut options = dispatch_options(&pool, build_specs(&effect_fired));
+    let closer = Arc::new(fuz_testing::RecordingConnectionCloser::default());
+    let closer_dyn: Arc<dyn fuz_auth::ConnectionCloser> =
+        Arc::<fuz_testing::RecordingConnectionCloser>::clone(&closer);
+    let mut options = dispatch_options(&pool, build_specs(&effect_fired, &closer_dyn));
     if let Some(max_attempts) = max_attempts {
         options.rate_limits = ActionRateLimits::new(
             RateLimiterMode::Enforced,
@@ -344,6 +362,7 @@ async fn setup_with_account_budget(max_attempts: Option<u32>) -> Harness {
         options,
         pool,
         effect_fired,
+        closer,
     }
 }
 
@@ -495,6 +514,41 @@ async fn swallowed_statement_error_fails_the_action_and_discards_effects() {
         count(&h.pool, "audit_log").await,
         0,
         "in-tx audit row rolled back"
+    );
+}
+
+/// A commit whose probe fails was never sent, so nothing landed: a queued
+/// revocation close stays unrun, like every other effect — only a failure of
+/// the `COMMIT` itself closes.
+#[tokio::test]
+async fn swallowed_statement_error_closes_nothing() {
+    let h = setup().await;
+    let result = run(
+        &h.options,
+        "probe_swallow",
+        json!({"close": true}),
+        None,
+        None,
+    )
+    .await;
+    assert_status(&result, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(h.closer.closed(), [], "the probe arm closes nothing");
+    assert!(!h.effect_fired.load(Ordering::SeqCst));
+
+    // the positive control: the same close queued by a handler that recovers
+    // runs after its commit
+    let result = run(
+        &h.options,
+        "probe_swallow",
+        json!({"close": true, "recover": true}),
+        None,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        h.closer.closed(),
+        [ConnectionCloseTarget::Account(uuid::Uuid::nil())]
     );
 }
 
@@ -1643,6 +1697,114 @@ async fn a_revocation_whose_in_tx_audit_write_fails_is_rolled_back() {
         stream.next().await.unwrap().unwrap(),
         "data: kept\n\n",
         "the stream still receives the fan-out"
+    );
+}
+
+/// A deferred constraint trigger that refuses the `COMMIT` of any transaction
+/// that ran `operation` on `table` — every statement passes, the commit step
+/// fails. Both are spliced in as SQL, so pass only fixed test constants.
+async fn refuse_commit_after(pool: &Pool, operation: &str, table: &str) {
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(&format!(
+            "CREATE OR REPLACE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected commit fault'; END $$; \
+             CREATE CONSTRAINT TRIGGER refuse_commit_{table} AFTER {operation} ON {table} \
+             DEFERRABLE INITIALLY DEFERRED \
+             FOR EACH ROW EXECUTE FUNCTION refuse_commit();"
+        ))
+        .await
+        .unwrap();
+}
+
+/// **A revocation whose commit step fails still closes.** A `COMMIT` refused
+/// or left unanswered may have landed the revocation, and a connection left
+/// open on a revoked credential never rechecks it — so the queued closes run,
+/// while the broadcasts and listener fan-out stay discarded, and the answer is
+/// the same opaque 500.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "postgres-only: a deferred constraint trigger"]
+async fn a_failed_commit_step_still_runs_the_revocation_closes() {
+    let pool = DB.postgres_only().open().await;
+    refuse_commit_after(&pool, "DELETE", "auth_session").await;
+    let closer = Arc::new(fuz_testing::RecordingConnectionCloser::default());
+    let options = auth_spec_options(
+        &pool,
+        Arc::<fuz_testing::RecordingConnectionCloser>::clone(&closer),
+    );
+    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h = Arc::clone(&heard);
+    options.audit.add_listener(Arc::new(move |_| {
+        h.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }));
+
+    let user = seed_account(&pool, "failed_commit_revoker", &[]).await;
+    seed_sessions(&pool, user.id, 1).await;
+    let result = run(
+        &options,
+        "account_session_revoke_all",
+        json!(null),
+        Some(&user),
+        Some(CredentialType::Session),
+    )
+    .await;
+
+    assert_status(&result, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        closer.closed(),
+        [ConnectionCloseTarget::Account(user.id)],
+        "the handler's queued close ran"
+    );
+    options.audit.drain_inflight().await;
+    assert_eq!(heard.load(Ordering::SeqCst), 0, "no listener heard the row");
+    // the seeded session and the one the call authenticated with
+    assert_eq!(
+        count(&pool, "auth_session").await,
+        2,
+        "the server refused the commit"
+    );
+}
+
+/// **A role revoke closes through the queue, not only the listener.** No
+/// handler closes for a role; the revocation guard binds its closer on the
+/// emitter, so the in-tx `role_grant_revoke` row queues the role close
+/// itself — which a failed commit step runs, where the listener never hears
+/// the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "postgres-only: a deferred constraint trigger"]
+async fn a_role_revoke_whose_commit_step_fails_still_closes_the_role() {
+    let pool = DB.postgres_only().open().await;
+    let closer = Arc::new(fuz_testing::RecordingConnectionCloser::default());
+    let options = auth_spec_options(
+        &pool,
+        Arc::<fuz_testing::RecordingConnectionCloser>::clone(&closer),
+    );
+    fuz_auth::register_revocation_guard(&options.audit, &options.connection_closer);
+
+    let admin = seed_account(&pool, "role_revoke_admin", &[ROLE_ADMIN]).await;
+    let (target_account, target_actor) = seed_account_actor(&pool, "role_revoke_target").await;
+    let grant_id = grant_role(&pool, target_actor, ROLE_ADMIN).await;
+    refuse_commit_after(&pool, "UPDATE", "role_grant").await;
+
+    let result = run(
+        &options,
+        "role_grant_revoke",
+        json!({"actor_id": target_actor, "role_grant_id": grant_id}),
+        Some(&admin),
+        Some(CredentialType::Session),
+    )
+    .await;
+
+    assert_status(&result, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        closer.closed(),
+        [ConnectionCloseTarget::Role {
+            account_id: target_account,
+            role: ROLE_ADMIN.to_owned(),
+        }],
+        "the row's queued close ran; the listener never heard it"
     );
 }
 

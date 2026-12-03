@@ -18,9 +18,9 @@
 //! repeat of that close) runs after. A request dropped once its commit has
 //! started (its client disconnected) finishes on the server's write tracker,
 //! close included (`fuz_http::BackgroundWrites::finish_past_commit`). A commit
-//! whose answer never arrives is the gap: a database connection lost
-//! mid-commit answers the 500 and closes nothing, though the change may have
-//! landed.
+//! step that fails — refused, or its answer lost to a database connection
+//! dropped mid-commit, when the change may have landed — closes the account's
+//! connections first, then answers the 500.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -45,7 +45,7 @@ use crate::audit_emitter::{
 };
 use crate::audit_event_type::AuditEventType;
 use crate::auth_gate::OriginChecked;
-use crate::connection_closer::ConnectionCloseTarget;
+use crate::connection_closer::{ConnectionCloseTarget, close_after_failed_commit};
 use crate::credential_type::CredentialGate;
 use crate::password::{
     PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, PASSWORD_PROVIDED_LENGTH_MIN, password_length,
@@ -410,7 +410,8 @@ struct ChangeRequest<'a> {
 /// The 503 for a pool checkout or a timed-out statement; the flat 500 for any
 /// other failure of the `BEGIN`, a statement, the audit row, or the commit. The transaction is rolled back,
 /// so the hash, the sessions, and the tokens are all as they were — unless the
-/// commit's answer was lost in transit, when the change may have landed.
+/// commit's answer was lost in transit, when the change may have landed. So a
+/// failure of the commit step itself closes the account's connections first.
 #[expect(
     clippy::result_large_err,
     reason = "Err is the ready-to-return axum Response — the spine's REST handler idiom"
@@ -498,9 +499,16 @@ async fn change_password(
 
     match revoked {
         Ok(Some((sessions_revoked, tokens_revoked))) => {
-            commit_checked(tx)
-                .await
-                .map_err(|e| internal_error_response_with_source("password: commit failed", &e))?;
+            commit_checked(tx).await.map_err(|e| {
+                // a commit step that failed may have landed the change
+                close_after_failed_commit(
+                    &e,
+                    state.connection_closer.as_ref(),
+                    &[ConnectionCloseTarget::Account(*account_id)],
+                    "/password",
+                );
+                internal_error_response_with_source("password: commit failed", &e)
+            })?;
             Ok(PasswordChange::Committed {
                 sessions_revoked,
                 tokens_revoked,

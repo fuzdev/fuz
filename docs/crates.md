@@ -808,7 +808,8 @@ callback `fuz_actions` supplies.
 The dispatch framework, top of the spine: `ActionSpec`, `ActionRegistry`,
 `ActionContext`, and `perform_action` (one enforcement order on HTTP and WS;
 a transaction iff `side_effects`, committed with `commit_checked`, post-commit
-effects drained only after it; no client at all for a no-database handler, the
+effects drained only after it, and the queued revocation closes run too when
+the `COMMIT` itself fails; no client at all for a no-database handler, the
 only kind that can send its client a request), the `/rpc` router, the WS endpoint
 (`register_action_ws`), the protocol actions, and the `run_app` seams.
 
@@ -1120,11 +1121,21 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
 
 - In-transaction revocation handlers close sockets on the post-commit queue
   (`queue_connection_close`), never before the commit — a client rechecking on a
-  4001 can't find the revoked row still there.
+  4001 can't find the revoked row still there. An in-transaction revocation
+  audit row queues its own close there too, on the closer
+  `register_revocation_guard` bound; it is a role revoke's only queued close.
+  Duplicates (same closer, equal target) are queued once.
+- A commit step that fails — the `COMMIT` refused, or its answer lost
+  (`DbError::CommitFailed`) — may have landed the revocation, so the queued
+  closes run then too, and only they: broadcasts and listener fan-out stay
+  dropped. A handler error, a refused audit row, or a failed `commit_checked`
+  probe (the `COMMIT` never sent) closes nothing. A close queued as a raw
+  effect rather than through `queue_connection_close` is not covered.
 - REST `/logout` and `/password` write their audit row in the revocation's
   transaction and close inline once it commits, then drain the row's listeners
   (the revocation guard repeats the close). A rollback — a refused audit row
-  included — closes nothing. The closer must reach SSE: a stream never
+  included — closes nothing; a failed commit step closes before the 500, as
+  `/login` does for the sessions its cap evicted. The closer must reach SSE: a stream never
   rechecks its credential. `/logout` closes only the session it ends (its
   row names it, `metadata.session_id`, and declares `RevocationScope::Session`)
   — the account's other sessions and tokens stay valid; `/password` closes
@@ -1149,7 +1160,8 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
 - The revocation guard (WS and SSE alike) dispatches on `AUDIT_EVENT_SPECS`'
   `RevocationScope` and fires only on a written audit row. A global
   `role_grant_revoke` closes the account's connections gated on the role (WS
-  with 4006).
+  with 4006) — through the close the emitter queues for the row, and again
+  from the listener.
 - Cap evictions (`/login` past the session cap, `account_token_create` past the
   token cap) write no revoking audit row, so their handlers close the evicted
   credential's connections directly after the commit.

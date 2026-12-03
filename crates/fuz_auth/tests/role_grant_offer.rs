@@ -2393,13 +2393,21 @@ async fn an_off_grammar_role_is_invalid_params_and_is_not_audited() {
     assert_eq!(count_audit_rows(&client).await, before + 1);
 }
 
-/// Counts the closures a handler queues for after its commit — the audit
-/// listener fan-out and the WS notifications both go through it.
+/// Counts what a handler queues for after its commit — the audit listener
+/// fan-out, the WS notifications, and any connection close all go through it.
 #[derive(Default)]
 struct CountingPostCommit(std::sync::atomic::AtomicUsize);
 
 impl fuz_auth::AuditPostCommit for CountingPostCommit {
     fn queue_notify(&self, _notify: fuz_auth::AuditNotifyFn) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn queue_close(
+        &self,
+        _closer: &std::sync::Arc<dyn fuz_auth::ConnectionCloser>,
+        _target: fuz_auth::ConnectionCloseTarget,
+    ) {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

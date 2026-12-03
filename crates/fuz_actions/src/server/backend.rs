@@ -515,6 +515,14 @@ pub async fn create_app_backend(
 /// In that order: the emitter runs its listeners in registration order, so a
 /// revocation's row reaches the streams before the listener's close ends them
 /// — the order the TS twin's `create_app_server` registers them in.
+///
+/// The post-commit queue runs its entries in queue order on both twins, but
+/// what they queue differs for a role revoke. Here the emitter queues the
+/// row's close after the row's fan-out, so the row reaches the streams before
+/// the close; TS role revokes queue their close before writing the row, so
+/// TS closes first and fans out after. A session or account revocation queues
+/// its close before its row on both twins. Either way the guard listener
+/// repeats the close after the fan-out.
 fn register_audit_listeners(backend: &AppBackend) {
     if let Some(sse) = &backend.audit_sse {
         fuz_realtime::register_audit_sse_listener(&backend.audit_emitter, sse);

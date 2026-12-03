@@ -38,6 +38,16 @@ pub enum DbError {
     #[error("transaction was aborted by an earlier statement error and rolled back")]
     TransactionAborted(#[source] tokio_postgres::Error),
 
+    /// The `COMMIT` of [`crate::pool::commit_checked`] itself failed, past its
+    /// probe. Either the server refused it (a deferred constraint, a
+    /// serialization failure: rolled back) or its answer never arrived (a lost
+    /// connection, a `FATAL`), when the transaction may have committed. The two
+    /// are not told apart: a caller that must act on a commit that may have
+    /// landed — closing a revocation's connections — treats both as possibly
+    /// committed. The source is the driver error.
+    #[error("transaction commit failed")]
+    CommitFailed(#[source] tokio_postgres::Error),
+
     /// The migration runner or [`crate::migration::baseline`] refused or
     /// failed — see [`MigrationError`].
     ///

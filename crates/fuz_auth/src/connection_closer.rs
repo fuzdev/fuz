@@ -17,10 +17,11 @@
 //! ## Why the handlers close directly
 //!
 //! The one revocation no handler closes for is a role's
-//! ([`ConnectionCloseTarget::Role`]): the audit listener is its only closer.
-//! That is enough for a role because both role-revoke handlers write their
-//! audit row inside the request transaction: a revoke that commits has its
-//! row, so the listener's close cannot be lost to a failed audit write.
+//! ([`ConnectionCloseTarget::Role`]): its close comes from its audit row. Both
+//! role-revoke handlers write that row inside the request transaction, and
+//! [`crate::AuditEmitter::emit_in_tx`] queues the row's close on the closer
+//! [`crate::register_revocation_guard`] bound, beside the listener's — so a
+//! revoke that commits closes, and one whose commit step fails closes too.
 //!
 //! The audit listener closes connections too, once the audit row has
 //! committed. Every revocation writes its row in its own transaction (the
@@ -42,11 +43,25 @@
 //! its session straight away, and before the commit the row it probes is
 //! still there, so the probe reads "valid" and the client is left holding a
 //! dead socket. [`queue_connection_close`] defers the close onto the request's
-//! post-commit queue — run after the commit, dropped on rollback, so a
+//! post-commit queue — run after the commit, dropped on a rollback, so a
 //! rolled-back revocation also leaves the connections alone. REST handlers close
 //! inline once their own write has committed — `/logout`'s session delete,
 //! `/login`'s session-cap eviction, and `/password`'s change each after the
 //! transaction it opens, so one that rolls back closes nothing.
+//!
+//! ## Closing on a failed commit
+//!
+//! A commit step that fails — the `COMMIT` refused, or its answer lost — may
+//! have landed the revocation, and a connection left open on a revoked
+//! credential never rechecks it. So queued closes run then too
+//! ([`crate::AuditPostCommit::queue_close`]), and `/logout`, `/password`, and
+//! `/login` (the sessions its cap evicted) close before answering their 500
+//! (`close_after_failed_commit`). Only the
+//! closes: broadcasts and listener fan-out stay discarded, since announcing
+//! rows that may not exist is not safe to over-fire, while an extra close only
+//! drops a socket that reconnects on a credential still good. A handler
+//! error, a statement error, a refused audit row, or a commit never sent (the
+//! failed probe of [`fuz_db::commit_checked`]) closes nothing.
 //! The scheduled session sweep ([`crate::auth_cleanup`]) is the one close
 //! with no request behind it: it closes each expired session it deletes, after
 //! the commit of the transaction that deletes them.
@@ -138,8 +153,8 @@ pub enum ConnectionCloseTarget {
     /// **Over-closes an any-of gate**: a connection whose endpoint listed
     /// several roles closes on the loss of any of them, whether or not the
     /// account still holds another; its client reconnects into the gate when
-    /// it still qualifies. No handler queues it: the audit listener is a
-    /// role's only closer, which the in-transaction audit row makes enough
+    /// it still qualifies. No handler queues it: the role-revoke audit row's
+    /// close is its only one, queued by the emitter and run by the listener
     /// (module doc).
     Role {
         /// The account that lost the role.
@@ -149,20 +164,39 @@ pub enum ConnectionCloseTarget {
     },
 }
 
-/// Queue a connection close on `post_commit`, so it runs only after the request
-/// transaction commits (and never on rollback). See the module doc for why
-/// an in-transaction revocation must not close inline.
+/// Queue a connection close on `post_commit`, run after the request commits.
+///
+/// It also runs when the commit step fails, and never on a rollback. See the
+/// module doc for why an in-transaction revocation must not close inline, and
+/// why a failed commit still closes.
 pub fn queue_connection_close(
     post_commit: &dyn AuditPostCommit,
     closer: &Arc<dyn ConnectionCloser>,
     target: ConnectionCloseTarget,
 ) {
-    let closer = Arc::clone(closer);
-    post_commit.queue_notify(Box::new(move || {
-        Box::pin(async move {
-            closer.close_connections(&target);
-        })
-    }));
+    post_commit.queue_close(closer, target);
+}
+
+/// Close `targets` when `error` is the commit step's own failure
+/// ([`fuz_db::DbError::CommitFailed`]), which may have landed the revocation —
+/// for a REST handler that owns its transaction, before it answers the 500.
+/// Any other error closes nothing: the commit was never sent.
+pub(crate) fn close_after_failed_commit(
+    error: &fuz_db::DbError,
+    closer: &dyn ConnectionCloser,
+    targets: &[ConnectionCloseTarget],
+    route: &'static str,
+) {
+    if targets.is_empty() || !matches!(error, fuz_db::DbError::CommitFailed(_)) {
+        return;
+    }
+    tracing::warn!(
+        route,
+        "commit failed: closing the revocation's connections anyway"
+    );
+    for target in targets {
+        closer.close_connections(target);
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +262,42 @@ mod tests {
             targets,
             "each target closes once, after the commit"
         );
+    }
+
+    #[test]
+    fn a_failure_other_than_the_commit_step_closes_nothing() {
+        // only `DbError::CommitFailed` may have landed the revocation; any
+        // other error means the `COMMIT` was never sent. A driver error can't
+        // be built outside the driver, so variants without one stand in here
+        // for the probe arm, which `fuz_actions`' dispatch suite drives for
+        // real (`swallowed_statement_error_closes_nothing`).
+        let recording = RecordingCloser::default();
+        let target = ConnectionCloseTarget::Account(uuid::Uuid::new_v4());
+        for error in [
+            fuz_db::DbError::InvalidIdentifier("x".to_owned()),
+            fuz_db::DbError::PoolBuild("x".to_owned()),
+            fuz_db::DbError::InvalidUrl("x".to_owned()),
+        ] {
+            close_after_failed_commit(&error, &recording, std::slice::from_ref(&target), "/test");
+        }
+        assert!(recording.closed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_queued_close_is_queued_once_per_closer_and_target() {
+        // a handler's close and its audit row's name the same one
+        let recording = Arc::new(RecordingCloser::default());
+        let closer: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&recording);
+        let other: Arc<dyn ConnectionCloser> = Arc::new(RecordingCloser::default());
+        let post_commit = CollectingAuditPostCommit::default();
+        let account = ConnectionCloseTarget::Account(uuid::Uuid::new_v4());
+        queue_connection_close(&post_commit, &closer, account.clone());
+        queue_connection_close(&post_commit, &closer, account.clone());
+        queue_connection_close(&post_commit, &other, account.clone());
+        let session = ConnectionCloseTarget::Session("hash".to_owned());
+        queue_connection_close(&post_commit, &closer, session.clone());
+        post_commit.drain().await;
+        assert_eq!(recording.closed(), [account, session]);
     }
 
     #[tokio::test]

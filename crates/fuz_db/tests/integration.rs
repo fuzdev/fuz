@@ -194,7 +194,7 @@ async fn commit_checked_refuses_a_transaction_a_swallowed_error_aborted() {
 async fn commit_checked_reports_a_commit_time_constraint_failure() {
     // A deferred constraint passes the probe (the transaction is healthy) and
     // fails at `COMMIT` itself, which PostgreSQL reports as an error — the
-    // checked commit surfaces it as `DbError::Postgres`, never `Ok`.
+    // checked commit surfaces it as `DbError::CommitFailed`, never `Ok`.
     let pool = DB.postgres_only().open().await;
 
     let client = pool.get().await.unwrap();
@@ -219,8 +219,8 @@ async fn commit_checked_reports_a_commit_time_constraint_failure() {
     let result = commit_checked(tx).await;
     drop(client);
 
-    let Err(DbError::Postgres(source)) = result else {
-        panic!("expected a COMMIT-time Postgres error, got {result:?}");
+    let Err(DbError::CommitFailed(source)) = result else {
+        panic!("expected a COMMIT-time failure, got {result:?}");
     };
     assert_eq!(classify_pg_error(&source), PgErrorKind::ForeignKeyViolation);
 

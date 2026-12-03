@@ -4,6 +4,21 @@
 //! WS broadcasts, log lines, anything that should fire after the request
 //! transaction commits but should NOT fire if it rolls back.
 //!
+//! ## Revocation closes: run even on a failed commit
+//!
+//! Effects run iff the transaction committed; revocation closes also run when
+//! the commit step fails. A `COMMIT` refused or left unanswered may have landed
+//! the revocation, and a connection left open on a revoked credential never
+//! rechecks it, while an extra close only drops a socket that reconnects on a
+//! credential still good. So closes queued through
+//! [`fuz_auth::queue_connection_close`] (or an in-tx revocation audit row) are
+//! entries of their own in the one ordered queue
+//! ([`PostCommitEffects::push_close`]): a commit drains everything in order, a
+//! failed commit step runs only the closes ([`PostCommitEffects::run_closes`]),
+//! and a rollback drops everything. A close a
+//! consumer queues as a raw effect thunk ([`PostCommitEffects::push`]) is not
+//! covered — use the close helpers.
+//!
 //! ## Design choice: `Box<dyn FnOnce() -> BoxFuture>` queue
 //!
 //! Considered three shapes:
@@ -30,8 +45,9 @@
 //! ## Drain shape: concurrent fan-out, on its own task
 //!
 //! [`PostCommitEffects::drain_all`] runs the queued futures **concurrently**
-//! via [`futures::future::join_all`]. Effects that need ordering must be
-//! combined into one queued future internally.
+//! via [`futures::future::join_all`], each started in queue order. Effects that
+//! need ordering past their start must be combined into one queued future
+//! internally.
 //!
 //! The fan-out runs on a spawned task that the drain awaits, so dropping the
 //! dispatching future — an HTTP client that disconnects, a socket whose
@@ -55,7 +71,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use fuz_auth::{AuditNotifyFn, AuditPostCommit};
+use fuz_auth::{AuditNotifyFn, AuditPostCommit, ConnectionCloseTarget, ConnectionCloser};
 use fuz_http::BackgroundWrites;
 
 /// A single deferred side-effect.
@@ -66,17 +82,28 @@ use fuz_http::BackgroundWrites;
 /// closure).
 pub type PostCommitEffect = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 
-/// FIFO queue of [`PostCommitEffect`]s drained after the request tx commits.
+/// One entry of the queue: a deferred effect, or a revocation close.
+enum Queued {
+    Effect(PostCommitEffect),
+    Close(Arc<dyn ConnectionCloser>, ConnectionCloseTarget),
+}
+
+/// FIFO queue of [`PostCommitEffect`]s and revocation closes, drained after
+/// the request tx commits.
+///
+/// One ordered queue, as the TS twin's: [`Self::drain_all`] starts each entry
+/// in queue order, so a revocation row's fan-out reaches the streams before
+/// the close the emitter queued after it ends them.
 ///
 /// `std::sync::Mutex` (not `tokio::sync::Mutex`) — the queue is mutated
 /// from sync code (push) and drained from async code (`drain_all`);
-/// critical sections are O(1) Vec push/swap with no `.await` inside.
+/// critical sections are O(n) at most, with no `.await` inside.
 ///
 /// Stored on [`super::ActionContext`] so handlers see the queue through
 /// `&ctx.post_commit_effects` without `&mut ctx` propagating through every
 /// handler signature.
 pub struct PostCommitEffects {
-    queue: Mutex<Vec<PostCommitEffect>>,
+    queue: Mutex<Vec<Queued>>,
     /// The tracker [`Self::drain_all`] spawns its fan-out on, so shutdown
     /// awaits a drain whose dispatching future was dropped.
     background_writes: Arc<BackgroundWrites>,
@@ -109,7 +136,7 @@ impl PostCommitEffects {
     /// rollback the queue is dropped without running.
     pub fn push(&self, effect: PostCommitEffect) {
         if let Ok(mut q) = self.queue.lock() {
-            q.push(effect);
+            q.push(Queued::Effect(effect));
         }
     }
 
@@ -128,41 +155,63 @@ impl PostCommitEffects {
         }));
     }
 
-    /// Number of queued effects.
+    /// Push a revocation close of `target` on `closer`: run after the request
+    /// transaction commits, and also when its commit step fails
+    /// ([`Self::run_closes`]); dropped on a rollback.
+    ///
+    /// A close already queued on the same closer for an equal target is not
+    /// queued again — a handler's close and its audit row's name the same one.
+    pub fn push_close(&self, closer: &Arc<dyn ConnectionCloser>, target: ConnectionCloseTarget) {
+        if let Ok(mut q) = self.queue.lock() {
+            let queued = q.iter().any(|entry| {
+                matches!(entry, Queued::Close(c, t) if Arc::ptr_eq(c, closer) && *t == target)
+            });
+            if !queued {
+                q.push(Queued::Close(Arc::clone(closer), target));
+            }
+        }
+    }
+
+    /// Number of queued effects and closes.
     #[must_use]
     pub fn len(&self) -> usize {
         self.queue.lock().map_or(0, |q| q.len())
     }
 
-    /// `true` if no effects are queued.
+    /// `true` if no effects or closes are queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Drain every queued effect and run them concurrently, on a task
-    /// spawned through the queue's [`BackgroundWrites`] that this awaits.
+    /// Drain every queued effect and close and run them concurrently, on a
+    /// task spawned through the queue's [`BackgroundWrites`] that this awaits.
     ///
-    /// Awaits all futures with [`futures::future::join_all`] — one slow
-    /// effect doesn't block the others. Individual effects that need
-    /// ordering must be composed into one queued future before
-    /// pushing. Dropping the returned future doesn't cancel the effects, and
-    /// the tracker counts them until they end (see the module doc); a
-    /// panicking effect is logged, not propagated. An effect must never await
-    /// the tracker's drain: it runs on a tracked task, where a drain returns at
-    /// once (`BackgroundWrites::drain`), so it would wait for nothing.
+    /// Each entry starts in queue order — a close runs when its turn comes, an
+    /// effect is first polled then — and the effects are awaited together with
+    /// [`futures::future::join_all`], so one slow effect doesn't block the
+    /// others. Individual effects that need ordering past their start must be
+    /// composed into one queued future before pushing. Dropping the returned
+    /// future doesn't cancel the effects, and the tracker counts them until
+    /// they end (see the module doc); a panicking effect is logged, not
+    /// propagated. An effect must never await the tracker's drain: it runs on
+    /// a tracked task, where a drain returns at once
+    /// (`BackgroundWrites::drain`), so it would wait for nothing.
     pub async fn drain_all(&self) {
-        let drained = {
-            let Ok(mut q) = self.queue.lock() else {
-                return;
-            };
-            std::mem::take(&mut *q)
-        };
+        let drained = self.take();
         if drained.is_empty() {
             return;
         }
         let task = self.background_writes.spawn(async move {
-            let futures: Vec<_> = drained.into_iter().map(|effect| effect()).collect();
+            let futures: Vec<BoxFuture<'static, ()>> = drained
+                .into_iter()
+                .map(|entry| match entry {
+                    Queued::Effect(effect) => effect(),
+                    Queued::Close(closer, target) => Box::pin(async move {
+                        closer.close_connections(&target);
+                    }),
+                })
+                .collect();
             futures::future::join_all(futures).await;
         });
         if let Err(e) = task.await {
@@ -173,11 +222,33 @@ impl PostCommitEffects {
         }
     }
 
+    /// Run the queued revocation closes, in queue order, and only those,
+    /// emptying the queue — called when the commit step fails; the effects
+    /// are dropped unrun. Returns how many closes ran. Sync, like
+    /// [`ConnectionCloser::close_connections`], so nothing can cancel it
+    /// half-done.
+    pub fn run_closes(&self) -> usize {
+        let mut ran = 0;
+        for entry in self.take() {
+            if let Queued::Close(closer, target) = entry {
+                closer.close_connections(&target);
+                ran += 1;
+            }
+        }
+        ran
+    }
+
     /// Clear the queue without running anything (called on rollback).
     pub fn clear(&self) {
         if let Ok(mut q) = self.queue.lock() {
             q.clear();
         }
+    }
+
+    fn take(&self) -> Vec<Queued> {
+        self.queue
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut q| std::mem::take(&mut *q))
     }
 }
 
@@ -188,10 +259,14 @@ impl PostCommitEffects {
 /// When the request transaction commits, the dispatcher drains
 /// `post_commit_effects` and the queued notify fires; on rollback the
 /// queue is cleared and the notify never runs (matching the in-tx
-/// audit row's fate).
+/// audit row's fate). A queued close is a [`PostCommitEffects::push_close`].
 impl AuditPostCommit for PostCommitEffects {
     fn queue_notify(&self, notify: AuditNotifyFn) {
         self.push(Box::new(move || notify()));
+    }
+
+    fn queue_close(&self, closer: &Arc<dyn ConnectionCloser>, target: ConnectionCloseTarget) {
+        self.push_close(closer, target);
     }
 }
 
@@ -267,6 +342,134 @@ mod tests {
             1,
             "the effect ran to completion"
         );
+    }
+
+    /// Records each close instead of closing anything.
+    #[derive(Default)]
+    struct RecordingCloser(Mutex<Vec<ConnectionCloseTarget>>);
+
+    impl fuz_http::ShutdownCloser for RecordingCloser {
+        fn close_all_connections(&self) -> usize {
+            0
+        }
+        fn wait_closed(&self) -> fuz_http::ShutdownFuture<'_> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl ConnectionCloser for RecordingCloser {
+        fn close_connections(&self, target: &ConnectionCloseTarget) -> usize {
+            self.0.lock().unwrap().push(target.clone());
+            1
+        }
+    }
+
+    /// A queue holding one counted effect and one close, both through the
+    /// [`AuditPostCommit`] bridge, as a revocation handler queues them.
+    fn queue_with_a_close() -> (
+        PostCommitEffects,
+        Arc<AtomicU32>,
+        Arc<RecordingCloser>,
+        ConnectionCloseTarget,
+    ) {
+        let q = PostCommitEffects::new(Arc::default());
+        let counter = Arc::new(AtomicU32::new(0));
+        let c = Arc::clone(&counter);
+        q.queue_notify(Box::new(move || {
+            Box::pin(async move {
+                c.fetch_add(1, Ordering::SeqCst);
+            })
+        }));
+        let recording = Arc::new(RecordingCloser::default());
+        let closer: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&recording);
+        let target = ConnectionCloseTarget::Account(uuid::Uuid::new_v4());
+        fuz_auth::queue_connection_close(&q, &closer, target.clone());
+        (q, counter, recording, target)
+    }
+
+    #[tokio::test]
+    async fn a_drain_runs_the_closes_and_the_effects() {
+        let (q, counter, recording, target) = queue_with_a_close();
+        assert_eq!(q.len(), 2);
+        q.drain_all().await;
+        assert_eq!(*recording.0.lock().unwrap(), [target]);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert!(q.is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_closes_runs_only_the_closes() {
+        // a failed commit step: the revocation may have landed, its broadcast
+        // must not go out
+        let (q, counter, recording, target) = queue_with_a_close();
+        assert_eq!(q.run_closes(), 1);
+        q.clear();
+        q.drain_all().await;
+        assert_eq!(*recording.0.lock().unwrap(), [target], "closed once");
+        assert_eq!(counter.load(Ordering::SeqCst), 0, "the effect never ran");
+    }
+
+    #[tokio::test]
+    async fn clear_drops_the_closes_too() {
+        let (q, counter, recording, _) = queue_with_a_close();
+        q.clear();
+        assert!(q.is_empty());
+        q.drain_all().await;
+        assert!(recording.0.lock().unwrap().is_empty());
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    /// Records each close as `"close"` into a log shared with the effects.
+    struct OrderCloser(Arc<Mutex<Vec<&'static str>>>);
+
+    impl fuz_http::ShutdownCloser for OrderCloser {
+        fn close_all_connections(&self) -> usize {
+            0
+        }
+        fn wait_closed(&self) -> fuz_http::ShutdownFuture<'_> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl ConnectionCloser for OrderCloser {
+        fn close_connections(&self, _target: &ConnectionCloseTarget) -> usize {
+            self.0.lock().unwrap().push("close");
+            1
+        }
+    }
+
+    #[tokio::test]
+    async fn a_drain_runs_entries_in_queue_order() {
+        let q = PostCommitEffects::new(Arc::default());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let effect_log = Arc::clone(&log);
+        q.push_fn(move || async move {
+            effect_log.lock().unwrap().push("effect");
+        });
+        let closer: Arc<dyn ConnectionCloser> = Arc::new(OrderCloser(Arc::clone(&log)));
+        q.push_close(
+            &closer,
+            ConnectionCloseTarget::Account(uuid::Uuid::new_v4()),
+        );
+        q.drain_all().await;
+        assert_eq!(*log.lock().unwrap(), ["effect", "close"]);
+    }
+
+    #[tokio::test]
+    async fn push_close_queues_a_closer_and_target_once() {
+        let q = PostCommitEffects::new(Arc::default());
+        let recording = Arc::new(RecordingCloser::default());
+        let closer: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&recording);
+        let other_recording = Arc::new(RecordingCloser::default());
+        let other: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&other_recording);
+        let target = ConnectionCloseTarget::Account(uuid::Uuid::new_v4());
+        q.push_close(&closer, target.clone());
+        q.push_close(&closer, target.clone());
+        q.push_close(&other, target.clone());
+        assert_eq!(q.len(), 2, "the repeat on the same closer is dropped");
+        q.drain_all().await;
+        assert_eq!(*recording.0.lock().unwrap(), std::slice::from_ref(&target));
+        assert_eq!(*other_recording.0.lock().unwrap(), [target]);
     }
 
     #[tokio::test]

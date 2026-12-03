@@ -36,9 +36,11 @@
 //! - the one audit listener, `fuz_auth::register_revocation_guard`,
 //!   which repeats a revocation's close on its materialized row
 //!   (`fuz_auth::ConnectionCloseTarget::from_audit_event` — a no-op repeat when a
-//!   handler closed first) and is the only closer of a role revocation: a
-//!   stream gated on the revoked role ([`ConnectionIdentity::required_roles`])
-//!   ends on the same rows as a socket gated on it.
+//!   handler closed first), and the emitter, which queues the same close
+//!   for an in-transaction revocation row so it also runs when the commit
+//!   step fails — together the only closers of a role revocation: a stream
+//!   gated on the revoked role ([`ConnectionIdentity::required_roles`]) ends
+//!   on the same rows as a socket gated on it.
 //!
 //! The audit fan-out listener ([`register_audit_sse_listener`](crate::register_audit_sse_listener))
 //! only broadcasts; it closes nothing. Over-closing a one-way admin feed is

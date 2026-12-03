@@ -31,7 +31,7 @@ use crate::audit_emitter::{
     AuditLogInput, CollectingAuditPostCommit, emit_failure_row, route_audit_emit,
 };
 use crate::audit_event_type::AuditEventType;
-use crate::connection_closer::ConnectionCloseTarget;
+use crate::connection_closer::{ConnectionCloseTarget, close_after_failed_commit};
 use crate::password::PASSWORD_LENGTH_MAX;
 use crate::primitive_schemas::USERNAME_PROVIDED_LENGTH_MAX;
 use crate::rate_limiter::{RESERVATION_WAIT_MAX, reserve_optional};
@@ -376,7 +376,8 @@ struct MintedSession {
 ///
 /// The 503 for a pool checkout or a timed-out statement, the flat 500 for any
 /// other failure of the `BEGIN`, a statement, the cookie, the audit row, or the
-/// commit.
+/// commit. A failure of the commit step itself may have landed the cap's
+/// eviction, so it closes the evicted sessions' connections first.
 #[expect(
     clippy::result_large_err,
     reason = "Err is the ready-to-return axum Response — the spine's REST handler idiom"
@@ -425,9 +426,16 @@ async fn mint_login_session(
     )
     .await
     .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
-    commit_checked(tx)
-        .await
-        .map_err(|e| internal_error_response_with_source("login: commit failed", &e))?;
+    commit_checked(tx).await.map_err(|e| {
+        // a commit step that failed may have landed the cap's eviction
+        let evicted: Vec<_> = session
+            .evicted
+            .iter()
+            .map(|hash| ConnectionCloseTarget::Session(hash.clone()))
+            .collect();
+        close_after_failed_commit(&e, state.connection_closer.as_ref(), &evicted, "/login");
+        internal_error_response_with_source("login: commit failed", &e)
+    })?;
     Ok(Some(MintedSession {
         session,
         response_headers,

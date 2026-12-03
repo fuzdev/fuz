@@ -136,7 +136,8 @@ impl StartupError {
             Self::Database(
                 fuz_db::DbError::PoolBuild(_)
                 | fuz_db::DbError::PoolGet(_)
-                | fuz_db::DbError::Postgres(_),
+                | fuz_db::DbError::Postgres(_)
+                | fuz_db::DbError::CommitFailed(_),
             ) => Some(CONNECTIVITY),
             Self::Database(fuz_db::DbError::Migration(
                 fuz_db::MigrationError::Failed { source, .. }

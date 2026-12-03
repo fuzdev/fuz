@@ -21,7 +21,7 @@ use crate::account_route_state::AccountRouteState;
 use crate::audit_emitter::{AuditLogInput, CollectingAuditPostCommit, route_audit_emit};
 use crate::audit_event_type::AuditEventType;
 use crate::auth_gate::OriginChecked;
-use crate::connection_closer::ConnectionCloseTarget;
+use crate::connection_closer::{ConnectionCloseTarget, close_after_failed_commit};
 use crate::credential_type::CredentialGate;
 use crate::route_helpers::clear_session_cookie_header;
 use crate::route_response::credential_type_required_response;
@@ -121,9 +121,16 @@ async fn logout_inner(
     )
     .await
     .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
-    commit_checked(tx)
-        .await
-        .map_err(|e| internal_error_response_with_source("logout: commit failed", &e))?;
+    commit_checked(tx).await.map_err(|e| {
+        // a commit step that failed may have ended the session
+        close_after_failed_commit(
+            &e,
+            state.connection_closer.as_ref(),
+            &[ConnectionCloseTarget::Session(session_hash.to_owned())],
+            "/logout",
+        );
+        internal_error_response_with_source("logout: commit failed", &e)
+    })?;
 
     // Close the ended session's connections once the delete has committed —
     // the session alone, as `fuz_app`'s logout does. It reaches every

@@ -51,12 +51,18 @@
 //!    `true`, and with no client at all for a [`crate::ActionSpec::no_db`]
 //!    spec. Audit rows emitted via [`ActionContext::audit_emit`] join the tx.
 //! 8. **Post-commit drain** — `post_commit_effects` (audit listener fan-out,
-//!    WS broadcasts, log lines) runs **after** the tx commits. On
-//!    rollback the queue is dropped without running — and a failed commit is a
-//!    rollback, including the one a bare `COMMIT` hides: a handler that
-//!    swallowed a failed statement and returned `Ok` leaves the tx aborted,
-//!    which [`fuz_db::commit_checked`] detects and refuses (`internal_error`,
-//!    logged at `error` as the handler bug it is).
+//!    WS broadcasts, log lines) runs **after** the tx commits: effects run
+//!    iff committed; revocation closes also run when the commit step fails.
+//!    On rollback the queue is dropped without running, including the
+//!    rollback a bare `COMMIT` hides: a handler that swallowed a failed
+//!    statement and returned `Ok` leaves the tx aborted, which
+//!    [`fuz_db::commit_checked`] detects and refuses (`internal_error`, logged
+//!    at `error` as the handler bug it is). A `COMMIT` that itself fails —
+//!    refused, or its answer lost — may have landed, so the queued revocation
+//!    closes run ([`PostCommitEffects::run_closes`], logged at `warn`) and the
+//!    rest is dropped; the answer is the same opaque `internal_error`. A close
+//!    queued as a raw effect thunk rather than through
+//!    [`fuz_auth::queue_connection_close`] is not covered.
 //!
 //! ## DEV-only output validation
 //!
@@ -264,9 +270,10 @@ pub async fn perform_action(
 }
 
 /// [`perform_action`] with a hook the dispatcher runs once the handler has
-/// settled `Ok` (its transaction committed) and before the post-commit drain —
-/// called only when that drain has effects to run, since only a drain can close
-/// the caller's own connection. The WS dispatcher marks the request's
+/// settled `Ok` and before the post-commit drain (its transaction committed)
+/// or the revocation closes of a failed commit step — called only when effects
+/// or closes are queued, since only those can close the caller's own
+/// connection. The WS dispatcher marks the request's
 /// `fuz_realtime::ReplyOwed` there, so a handler that revokes its own
 /// connection's credential still gets its response written ahead of the close.
 pub(crate) async fn perform_action_with(
@@ -387,6 +394,7 @@ pub(crate) async fn perform_action_with(
         Ok(handler) => {
             dispatch_pooled(
                 input,
+                spec.method,
                 handler,
                 options,
                 &post_commit_effects,
@@ -607,12 +615,16 @@ async fn dispatch_in_tx<'a>(
     .await;
 
     // Commit (or roll back) the handler's tx, then settle the post-commit
-    // effects by outcome — a commit that fails is an `Err` like a handler's,
-    // so its effects are discarded unrun (a failed commit is a rollback).
-    let committed = match outcome {
+    // effects by outcome — a commit whose probe fails is a rollback like a
+    // handler's `Err`; one whose `COMMIT` fails may have landed, which runs
+    // the revocation closes alone.
+    let settled = match outcome {
         Ok(output) => match fuz_db::commit_checked(tx).await {
-            Ok(()) => Ok(output),
-            Err(e) => Err(commit_failure(spec.method, &e)),
+            Ok(()) => Settled::Committed(output),
+            Err(e @ fuz_db::DbError::CommitFailed(_)) => {
+                Settled::CommitFailed(commit_failure(spec.method, &e))
+            }
+            Err(e) => Settled::RolledBack(commit_failure(spec.method, &e)),
         },
         Err(e) => {
             if let Err(rb) = tx.rollback().await {
@@ -622,21 +634,23 @@ async fn dispatch_in_tx<'a>(
                     "db tx rollback failed"
                 );
             }
-            Err(e)
+            Settled::RolledBack(e)
         }
     };
     // Back to the pool ahead of the drain, which may wait on other work.
     drop(client);
-    settle_effects(post_commit_effects, committed, on_settled).await
+    settle_effects(post_commit_effects, spec.method, settled, on_settled).await
 }
 
 /// Map a failed [`fuz_db::commit_checked`] to the action's wire error.
 ///
-/// Both failures answer the same opaque `internal_error` — the caller learns
-/// only that the action did not commit. An aborted transaction is logged at
-/// `error` with the method: the handler returned `Ok` after one of its
-/// statements failed, having swallowed the error, so it is a handler bug the
-/// dispatcher catches rather than an operational failure.
+/// Every failure answers the same opaque `internal_error`. A failed probe
+/// means the action did not commit; a failed `COMMIT`
+/// ([`fuz_db::DbError::CommitFailed`]) means it may have — refused, or its
+/// answer lost. An aborted transaction is logged at `error` with the method:
+/// the handler returned `Ok` after one of its statements failed, having
+/// swallowed the error, so it is a handler bug the dispatcher catches rather
+/// than an operational failure.
 #[cold]
 fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
     const DETAIL: &str = "db tx commit failed";
@@ -650,7 +664,9 @@ fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
             );
             fuz_http::internal_error(DETAIL)
         }
-        fuz_db::DbError::Postgres(source) => internal_error_with_source(DETAIL, source),
+        fuz_db::DbError::Postgres(source) | fuz_db::DbError::CommitFailed(source) => {
+            internal_error_with_source(DETAIL, source)
+        }
         other => internal_error_with_source(DETAIL, other),
     }
 }
@@ -661,6 +677,7 @@ fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
 /// auto-commits each statement).
 async fn dispatch_pooled<'a>(
     input: PerformActionInput<'a>,
+    method: &str,
     handler: DbHandler<'_>,
     options: &PerformActionOptions,
     post_commit_effects: &PostCommitEffects,
@@ -689,7 +706,11 @@ async fn dispatch_pooled<'a>(
     // No commit barrier on the pooled path (each statement auto-commits), but
     // the post-commit contract still holds: settle effects by outcome so a
     // handler that queued effects then returned `Err` discards them.
-    settle_effects(post_commit_effects, outcome, on_settled).await
+    let settled = match outcome {
+        Ok(output) => Settled::Committed(output),
+        Err(e) => Settled::RolledBack(e),
+    };
+    settle_effects(post_commit_effects, method, settled, on_settled).await
 }
 
 /// Shared body: build the [`ActionContext`], call the handler closure.
@@ -726,21 +747,36 @@ async fn run_handler<'a>(
 
 // -- Helpers ------------------------------------------------------------------
 
-/// Settle the post-commit effect queue by handler outcome: drain (run) every
-/// queued effect on `Ok`, discard them on `Err`.
+/// How a dispatch's transaction ended, as [`settle_effects`] reads it.
+enum Settled {
+    /// The handler returned `Ok` and its transaction committed (or, pooled,
+    /// each statement auto-committed).
+    Committed(ActionOutput),
+    /// Nothing committed: the handler's `Err`, or a commit never sent (the
+    /// failed probe of [`fuz_db::commit_checked`]).
+    RolledBack(JsonrpcError),
+    /// The `COMMIT` itself failed — refused, or its answer lost — so the
+    /// transaction may have committed.
+    CommitFailed(JsonrpcError),
+}
+
+/// Settle the post-commit effect queue by how the dispatch ended: drain (run)
+/// every queued effect and close on a commit, run only the revocation closes
+/// on a failed commit step, discard everything on a rollback.
 ///
-/// The contract is "effects run **iff** the handler returned `Ok`" — i.e. iff
-/// its transaction committed. Shared by both dispatch paths ([`dispatch_in_tx`],
-/// [`dispatch_pooled`]) so the drain-vs-discard decision lives in one place.
-/// The TS twin pins the same contract via `dispatch_with_post_commit_rollback`
-/// in `http/pending_effects.ts`.
+/// The contract is "effects run **iff** committed; revocation closes also run
+/// when the commit step fails". Shared by both dispatch paths
+/// ([`dispatch_in_tx`], [`dispatch_pooled`]) so the decision lives in one
+/// place. The TS twin pins the same contract via
+/// `dispatch_with_post_commit_rollback` in `http/pending_effects.ts`.
 async fn settle_effects(
     post_commit_effects: &PostCommitEffects,
-    outcome: Result<ActionOutput, JsonrpcError>,
+    method: &str,
+    settled: Settled,
     on_settled: &(dyn Fn() + Send + Sync),
 ) -> Result<ActionOutput, JsonrpcError> {
-    match outcome {
-        Ok(output) => {
+    match settled {
+        Settled::Committed(output) => {
             if !post_commit_effects.is_empty() {
                 on_settled();
             }
@@ -752,7 +788,22 @@ async fn settle_effects(
             post_commit_effects.drain_all().await;
             Ok(output)
         }
-        Err(e) => {
+        Settled::CommitFailed(e) => {
+            if !post_commit_effects.is_empty() {
+                on_settled();
+            }
+            // a revocation that may have landed closes anyway; broadcasts and
+            // listener fan-out stay discarded
+            if post_commit_effects.run_closes() > 0 {
+                tracing::warn!(
+                    method,
+                    "commit failed: closing the revocation's connections anyway"
+                );
+            }
+            post_commit_effects.clear();
+            Err(e)
+        }
+        Settled::RolledBack(e) => {
             post_commit_effects.clear();
             Err(e)
         }
@@ -761,10 +812,90 @@ async fn settle_effects(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_acting_selector, check_params_shape, check_params_walk, read_acting};
-    use fuz_auth::{AuthSpec, CredentialGate};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::{
+        Settled, check_acting_selector, check_params_shape, check_params_walk, read_acting,
+        settle_effects,
+    };
+    use crate::post_commit_effects::PostCommitEffects;
+    use fuz_auth::{
+        AuditPostCommit, AuthSpec, ConnectionCloseTarget, ConnectionCloser, CredentialGate,
+    };
     use serde_json::{Value, json};
     use uuid::Uuid;
+
+    /// Records each close instead of closing anything.
+    #[derive(Default)]
+    struct RecordingCloser(std::sync::Mutex<Vec<ConnectionCloseTarget>>);
+
+    impl fuz_http::ShutdownCloser for RecordingCloser {
+        fn close_all_connections(&self) -> usize {
+            0
+        }
+        fn wait_closed(&self) -> fuz_http::ShutdownFuture<'_> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl ConnectionCloser for RecordingCloser {
+        fn close_connections(&self, target: &ConnectionCloseTarget) -> usize {
+            self.0.lock().unwrap().push(target.clone());
+            1
+        }
+    }
+
+    /// Settle a queue holding a revocation close and a broadcast stand-in as
+    /// `settled` reads, returning the closes and whether the broadcast ran.
+    async fn settle(settled: Settled) -> (Vec<ConnectionCloseTarget>, u32) {
+        let effects = PostCommitEffects::new(Arc::default());
+        let broadcasts = Arc::new(AtomicU32::new(0));
+        let b = Arc::clone(&broadcasts);
+        effects.queue_notify(Box::new(move || {
+            Box::pin(async move {
+                b.fetch_add(1, Ordering::SeqCst);
+            })
+        }));
+        let recording = Arc::new(RecordingCloser::default());
+        let closer: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&recording);
+        fuz_auth::queue_connection_close(
+            &effects,
+            &closer,
+            ConnectionCloseTarget::Session("hash".to_owned()),
+        );
+        let _ = settle_effects(&effects, "probe", settled, &|| {}).await;
+        assert!(effects.is_empty(), "settling empties the queue");
+        let closes = recording.0.lock().unwrap().clone();
+        (closes, broadcasts.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn a_commit_runs_the_closes_and_the_effects() {
+        let (closes, broadcasts) = settle(Settled::Committed(json!({"ok": true}).into())).await;
+        assert_eq!(closes.len(), 1);
+        assert_eq!(broadcasts, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_commit_step_runs_the_closes_and_drops_the_effects() {
+        let error = fuz_http::internal_error("db tx commit failed");
+        let (closes, broadcasts) = settle(Settled::CommitFailed(error)).await;
+        assert_eq!(
+            closes,
+            [ConnectionCloseTarget::Session("hash".to_owned())],
+            "a revocation that may have landed closes"
+        );
+        assert_eq!(broadcasts, 0, "no broadcast for rows that may not exist");
+    }
+
+    #[tokio::test]
+    async fn a_rollback_closes_nothing() {
+        let error = fuz_http::internal_error("handler failed");
+        let (closes, broadcasts) = settle(Settled::RolledBack(error)).await;
+        assert_eq!(closes, []);
+        assert_eq!(broadcasts, 0);
+    }
 
     /// A `gen_random_uuid()`-shaped v4 — the all-ones id every hand-written
     /// fixture reaches for is itself refused by the wire UUID grammar

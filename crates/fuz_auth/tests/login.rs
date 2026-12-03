@@ -66,7 +66,7 @@ use fuz_http::ClientIp;
 use fuz_testing::{RecordingConnectionCloser, unreachable_pool};
 
 mod common;
-use common::fresh_db;
+use common::{fresh_db, fresh_postgres_db};
 
 /// Sentinel returned by [`RecordingHasher::dummy_hash`] — the login handler
 /// feeds this to `verify` on the account-not-found path, so a recorded value
@@ -1132,6 +1132,58 @@ async fn login_closes_an_evicted_session_after_the_eviction_commits() {
         *closer.seen_at_close.lock().unwrap(),
         [0],
         "one close, for a row already gone when it ran"
+    );
+}
+
+/// **A login whose commit step fails still closes the sessions its cap
+/// evicted.** The commit may have landed the eviction (its answer lost), and a
+/// connection left open on an evicted session never rechecks it. Here the
+/// server refused the commit, so the close finds the evicted row still there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "postgres-only: a plpgsql trigger"]
+async fn login_failed_commit_closes_the_evicted_session_anyway() {
+    let pool = fresh_postgres_db().await;
+    seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let mut state = build_state(pool.clone(), hasher, audit, None, None);
+    let closer = Arc::new(CommitProbingCloser {
+        pool: pool.clone(),
+        seen_at_close: Mutex::new(Vec::new()),
+    });
+    state.connection_closer = Arc::<CommitProbingCloser>::clone(&closer);
+
+    let cap = usize::try_from(DEFAULT_MAX_SESSIONS).expect("cap fits usize");
+    for _ in 0..cap {
+        let response = call_login(&state, Some("9.9.9.9"), "alice", "correct-password").await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    assert!(
+        closer.seen_at_close.lock().unwrap().is_empty(),
+        "nothing evicted yet"
+    );
+    // a deferred trigger on the eviction's DELETE: every statement passes, the
+    // `COMMIT` fails
+    pool.get()
+        .await
+        .expect("pool.get")
+        .batch_execute(
+            "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected commit fault'; END $$; \
+             CREATE CONSTRAINT TRIGGER refuse_commit AFTER DELETE ON auth_session \
+             DEFERRABLE INITIALLY DEFERRED \
+             FOR EACH ROW EXECUTE FUNCTION refuse_commit();",
+        )
+        .await
+        .expect("trigger installs");
+
+    let response = call_login(&state, Some("9.9.9.9"), "alice", "correct-password").await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        *closer.seen_at_close.lock().unwrap(),
+        [1],
+        "one close, for the evicted row the refused commit left in place"
     );
 }
 

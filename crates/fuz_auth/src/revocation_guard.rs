@@ -34,9 +34,11 @@
 //! broadcasts, notifications, and the audit stream's rows reach every
 //! admitted connection of the endpoint with no per-recipient filter, so one
 //! left open past the revocation would keep receiving what the gate exists to
-//! withhold. No handler closes for a role, so this listener is its only
-//! closer — through the closer it is handed, which for a consumer with both
-//! transports is the `RealtimeCloser` fan-out reaching the audit streams too.
+//! withhold. No handler closes for a role, so the guard is its only closer —
+//! this listener, and the close the emitter queues for the row on the same
+//! closer ([`register_revocation_guard`]) — through the closer it is handed,
+//! which for a consumer with both transports is the `RealtimeCloser` fan-out
+//! reaching the audit streams too.
 //!
 //! ## Failure-outcome rows never close sockets
 //!
@@ -131,9 +133,16 @@ impl ConnectionCloseTarget {
 /// `emitter`: each row [`ConnectionCloseTarget::from_audit_event`] reads a target
 /// from closes it on `closer`.
 ///
+/// It also binds `closer` on the emitter, so an in-transaction revocation row
+/// queues its close on the request's post-commit queue
+/// ([`AuditEmitter::emit_in_tx`]): that close runs when the commit step fails
+/// too, where this listener never hears the row. On a commit both close
+/// (idempotent).
+///
 /// The listener body is sync (no `.await`) wrapped in `Box::pin(async {
 /// … })` to satisfy the emitter's boxed-future listener signature.
 pub fn register_revocation_guard(emitter: &AuditEmitter, closer: &Arc<dyn ConnectionCloser>) {
+    emitter.add_revocation_closer(Arc::clone(closer));
     let closer = Arc::clone(closer);
     emitter.add_listener(Arc::new(move |event| {
         let closer = Arc::clone(&closer);

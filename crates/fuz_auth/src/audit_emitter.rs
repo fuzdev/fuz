@@ -41,6 +41,7 @@ use crate::audit_event_type::{
 };
 use crate::audit_listener::{AuditListenerFn, AuditListenerId};
 use crate::audit_log_queries::{audit_log_columns, decode_audit_log_row};
+use crate::connection_closer::{ConnectionCloseTarget, ConnectionCloser};
 use crate::credential_type::CredentialType;
 use fuz_http::BackgroundWrites;
 use fuz_http::{JsonrpcError, internal_error_with_source};
@@ -258,6 +259,11 @@ pub struct AuditEmitter {
     /// lets [`Self::remove_listener`] take out one registration of a
     /// listener registered twice.
     listeners: RwLock<Vec<(AuditListenerId, AuditListenerFn)>>,
+    /// The closers [`crate::register_revocation_guard`] bound, which
+    /// [`Self::emit_in_tx`] queues a revocation row's close on as well
+    /// ([`AuditPostCommit::queue_close`]), so the close also runs when the
+    /// commit step fails, where the listener fan-out is dropped.
+    revocation_closers: RwLock<Vec<Arc<dyn ConnectionCloser>>>,
     /// The tracker this emitter's pool writes are spawned on — the server's
     /// one, which its backend owns and its [`crate::AuthGate`] holds too.
     background_writes: Arc<BackgroundWrites>,
@@ -284,6 +290,7 @@ impl AuditEmitter {
             pool,
             checkout_timeout: fuz_db::DEFAULT_AUDIT_CHECKOUT_TIMEOUT,
             listeners: RwLock::new(Vec::new()),
+            revocation_closers: RwLock::new(Vec::new()),
             background_writes,
         }
     }
@@ -310,6 +317,13 @@ impl AuditEmitter {
     #[must_use]
     pub const fn background_writes(&self) -> &Arc<BackgroundWrites> {
         &self.background_writes
+    }
+
+    /// Bind `closer` as a revocation closer: every in-tx revocation row queues
+    /// its close on it ([`Self::emit_in_tx`]). Called by
+    /// [`crate::register_revocation_guard`] beside its listener.
+    pub(crate) fn add_revocation_closer(&self, closer: Arc<dyn ConnectionCloser>) {
+        self.revocation_closers.write().push(closer);
     }
 
     /// How many writes on [`Self::background_writes`] are in flight —
@@ -429,6 +443,12 @@ impl AuditEmitter {
     /// with a state mutation. Listener fan-out is queued via
     /// `post_commit` and runs **after** the request tx commits.
     ///
+    /// A row that revokes ([`ConnectionCloseTarget::from_audit_event`]) also
+    /// queues its close on each closer [`crate::register_revocation_guard`]
+    /// bound, through [`AuditPostCommit::queue_close`]: the listener's close
+    /// runs only after a commit, and the queued one runs as well when the
+    /// commit step itself fails, when the revocation may have landed.
+    ///
     /// For attempt/failure audits that should survive rollback, use
     /// [`Self::emit`] (pool-routed). See [`crate::AUDIT_EVENT_SPECS`]
     /// for the per-event routing policy.
@@ -456,11 +476,19 @@ impl AuditEmitter {
             );
             return Ok(());
         };
+        // the fan-out first, then the close: the drain starts them in queue
+        // order, so the row reaches the streams before the close ends them
+        let target = ConnectionCloseTarget::from_audit_event(&event);
         let emitter = Arc::clone(self);
         let event = Arc::new(event);
         post_commit.queue_notify(Box::new(move || {
             Box::pin(async move { emitter.notify(event).await })
         }));
+        if let Some(target) = target {
+            for closer in self.revocation_closers.read().iter() {
+                post_commit.queue_close(closer, target.clone());
+            }
+        }
         Ok(())
     }
 
@@ -627,13 +655,24 @@ pub type AuditNotifyFn = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send + 'st
 /// at all (CLI tooling, REPL probes) — the audit row still lands, but no
 /// listener fires.
 ///
+/// Two lanes: notify closures run iff the transaction commits; revocation
+/// closes ([`Self::queue_close`]) run on a commit too, and also when the commit
+/// step itself fails — refused, or its answer lost — since the revocation may
+/// have landed. A handler error, a statement error, or a commit that was never
+/// sent closes nothing. A close queued as a raw notify closure is not covered:
+/// queue it through [`crate::queue_connection_close`].
+///
 /// **Object-safe** — consumed as `&dyn AuditPostCommit` by
 /// [`AuditEmitter::emit_in_tx`] and
-/// [`crate::AuthenticatedActionContext`]. Sync method (no async on
+/// [`crate::AuthenticatedActionContext`]. Sync methods (no async on
 /// this trait).
 pub trait AuditPostCommit: Send + Sync {
     /// Queue a notify closure to run after the request tx commits.
     fn queue_notify(&self, notify: AuditNotifyFn);
+
+    /// Queue a revocation close of `target` on `closer`, run after the request
+    /// tx commits and also when its commit step fails.
+    fn queue_close(&self, closer: &Arc<dyn ConnectionCloser>, target: ConnectionCloseTarget);
 }
 
 /// No-op post-commit hook — drops every queued closure unrun.
@@ -651,6 +690,7 @@ pub struct NoopAuditPostCommit;
 
 impl AuditPostCommit for NoopAuditPostCommit {
     fn queue_notify(&self, _notify: AuditNotifyFn) {}
+    fn queue_close(&self, _closer: &Arc<dyn ConnectionCloser>, _target: ConnectionCloseTarget) {}
 }
 
 /// Post-commit hook that collects queued closures until the caller drains
@@ -664,9 +704,19 @@ impl AuditPostCommit for NoopAuditPostCommit {
 /// fans out for rows that never landed. `fuz_actions::PostCommitEffects` is
 /// the dispatcher's equivalent; `fuz_auth` sits below `fuz_actions`, so this
 /// is the one an auth-layer caller can name.
+///
+/// A handler that owns its transaction closes for itself when its commit step
+/// fails (`/password`, `/logout`); [`Self::drain`] runs the queued closes only
+/// after a commit.
 #[derive(Default)]
 pub struct CollectingAuditPostCommit {
-    queued: Mutex<Vec<AuditNotifyFn>>,
+    queued: Mutex<Vec<Collected>>,
+}
+
+/// One entry of [`CollectingAuditPostCommit`]'s queue.
+enum Collected {
+    Notify(AuditNotifyFn),
+    Close(Arc<dyn ConnectionCloser>, ConnectionCloseTarget),
 }
 
 impl std::fmt::Debug for CollectingAuditPostCommit {
@@ -678,19 +728,36 @@ impl std::fmt::Debug for CollectingAuditPostCommit {
 }
 
 impl CollectingAuditPostCommit {
-    /// Run every queued closure, in queue order, and empty the queue. Call
-    /// only after the transaction the closures were queued against commits.
+    /// Run every queued closure and close, in queue order, and empty the
+    /// queue. Call only after the transaction they were queued against
+    /// commits.
     pub async fn drain(&self) {
         let queued = std::mem::take(&mut *self.queued.lock());
-        for notify in queued {
-            notify().await;
+        for entry in queued {
+            match entry {
+                Collected::Notify(notify) => notify().await,
+                Collected::Close(closer, target) => {
+                    closer.close_connections(&target);
+                }
+            }
         }
     }
 }
 
 impl AuditPostCommit for CollectingAuditPostCommit {
     fn queue_notify(&self, notify: AuditNotifyFn) {
-        self.queued.lock().push(notify);
+        self.queued.lock().push(Collected::Notify(notify));
+    }
+
+    /// Skips a close already queued on the same closer for an equal target.
+    fn queue_close(&self, closer: &Arc<dyn ConnectionCloser>, target: ConnectionCloseTarget) {
+        let mut queued = self.queued.lock();
+        let dup = queued.iter().any(|entry| {
+            matches!(entry, Collected::Close(c, t) if Arc::ptr_eq(c, closer) && *t == target)
+        });
+        if !dup {
+            queued.push(Collected::Close(Arc::clone(closer), target));
+        }
     }
 }
 

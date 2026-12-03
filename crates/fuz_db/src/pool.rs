@@ -315,9 +315,10 @@ pub(crate) fn pool_config(database_url: &str) -> Result<Config, DbError> {
 ///   been rolled back. This is a bug in the code that ran inside it, which
 ///   swallowed the statement error that aborted it.
 /// - [`DbError::Postgres`] when the probe fails for another reason (the
-///   transaction is rolled back, best effort) or the `COMMIT` itself fails —
-///   a deferred constraint or a serialization failure, which `PostgreSQL`
-///   reports as an error.
+///   transaction is rolled back, best effort): the `COMMIT` was never sent.
+/// - [`DbError::CommitFailed`] when the `COMMIT` itself fails — a deferred
+///   constraint or a serialization failure, which `PostgreSQL` reports as an
+///   error, or a connection lost before its answer, when it may have landed.
 pub async fn commit_checked(tx: deadpool_postgres::Transaction<'_>) -> Result<(), DbError> {
     // from here a drop no longer rolls the transaction back for certain: the
     // owner of a scoped request finishes it instead (`crate::commit_watch`)
@@ -335,7 +336,7 @@ pub async fn commit_checked(tx: deadpool_postgres::Transaction<'_>) -> Result<()
             },
         );
     }
-    tx.commit().await.map_err(DbError::Postgres)
+    tx.commit().await.map_err(DbError::CommitFailed)
 }
 
 #[cfg(test)]

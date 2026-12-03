@@ -367,16 +367,16 @@ async fn refuse_statement(pool: &Pool, operation: &str, table: &str) {
 /// Make every transaction that updates a row of `table` fail at its `COMMIT`,
 /// with each of its statements succeeding.
 ///
-/// A deferred constraint trigger: queued by the `UPDATE`, run when the
-/// transaction commits. `table` is spliced in as SQL, so pass only a fixed
-/// test constant.
-async fn refuse_commit(pool: &Pool, table: &str) {
+/// A deferred constraint trigger: queued by `operation` on `table`, run when
+/// the transaction commits. Both are spliced in as SQL, so pass only fixed
+/// test constants.
+async fn refuse_commit(pool: &Pool, operation: &str, table: &str) {
     execute(
         pool,
         &format!(
             "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'injected commit fault'; END $$; \
-             CREATE CONSTRAINT TRIGGER refuse_commit AFTER UPDATE ON {table} \
+             CREATE CONSTRAINT TRIGGER refuse_commit AFTER {operation} ON {table} \
              DEFERRABLE INITIALLY DEFERRED \
              FOR EACH ROW EXECUTE FUNCTION refuse_commit();"
         ),
@@ -981,6 +981,42 @@ async fn logout_session_delete_failure_answers_the_flat_500() {
     assert_flat_500(&reply);
 }
 
+/// A logout whose commit fails answers the 500 and leaves the session, and
+/// still closes its connections: a commit step that fails may have ended the
+/// session (its answer lost). A refused delete closes nothing — the commit was
+/// never reached.
+#[tokio::test]
+#[ignore = "postgres-only: a plpgsql trigger"]
+async fn logout_failed_commit_closes_the_session_anyway() {
+    let pool = fresh_postgres_db().await;
+    let (_, _, cookie) = seed_session(&pool, "logout_commit").await;
+    refuse_commit(&pool, "DELETE", "auth_session").await;
+    let closer = Arc::new(fuz_testing::RecordingConnectionCloser::default());
+    let mut state = account_state(pool.clone(), StubHasher::accepting());
+    state.connection_closer = Arc::<fuz_testing::RecordingConnectionCloser>::clone(&closer);
+
+    let reply = post_logout(account_router(state), &cookie).await;
+
+    assert_flat_500(&reply);
+    let reply = get_status(account_routes(pool.clone()), &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "the session is still live");
+    let closed = closer.closed();
+    assert!(
+        matches!(closed.as_slice(), [ConnectionCloseTarget::Session(_)]),
+        "one session close, got {closed:?}"
+    );
+
+    let pool = fresh_postgres_db().await;
+    let (_, _, cookie) = seed_session(&pool, "logout_refused_delete").await;
+    refuse_statement(&pool, "DELETE", "auth_session").await;
+    let closer = Arc::new(fuz_testing::RecordingConnectionCloser::default());
+    let mut state = account_state(pool.clone(), StubHasher::accepting());
+    state.connection_closer = Arc::<fuz_testing::RecordingConnectionCloser>::clone(&closer);
+    let reply = post_logout(account_router(state), &cookie).await;
+    assert_flat_500(&reply);
+    assert_eq!(closer.closed(), [], "a refused delete closes nothing");
+}
+
 // -- /password ----------------------------------------------------------------
 
 #[tokio::test]
@@ -1081,7 +1117,7 @@ async fn password_token_revocation_failure_answers_the_flat_500() {
 async fn password_commit_failure_answers_the_flat_500() {
     let pool = fresh_postgres_db().await;
     let (_, _, cookie) = seed_session(&pool, "password_commit").await;
-    refuse_commit(&pool, "account").await;
+    refuse_commit(&pool, "UPDATE", "account").await;
     let reply = post_password(account_routes(pool.clone()), &cookie).await;
     assert_flat_500(&reply);
 }
@@ -1131,15 +1167,18 @@ async fn password_refused_token_revocation_changes_nothing() {
     assert_eq!(closer.closes(), [], "a failed change closes nothing");
 }
 
-/// A commit that fails after all three statements succeeded changes nothing
-/// and closes nothing — the close waits for the commit's answer.
+/// A commit that fails after all three statements succeeded changes nothing,
+/// and still closes the account's connections before the 500: a commit step
+/// that fails may have landed the change (its answer lost), and a connection
+/// left open on a revoked credential never rechecks it. Here the server
+/// refused it, so the close finds the credentials as they were.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
-async fn password_failed_commit_changes_nothing_and_closes_nothing() {
+async fn password_failed_commit_changes_nothing_and_closes_anyway() {
     let pool = fresh_postgres_db().await;
     let (account_id, cookie) = seed_credentials(&pool, "password_atomic_commit").await;
     let (router, closer) = probed_routes(&pool, StubHasher::accepting());
-    refuse_commit(&pool, "account").await;
+    refuse_commit(&pool, "UPDATE", "account").await;
 
     let reply = post_password(router, &cookie).await;
 
@@ -1148,7 +1187,11 @@ async fn password_failed_commit_changes_nothing_and_closes_nothing() {
         Credentials::read(&pool, account_id).await,
         Credentials::seeded()
     );
-    assert_eq!(closer.closes(), [], "a failed commit closes nothing");
+    assert_eq!(
+        closer.closes(),
+        [(account_id, Credentials::seeded())],
+        "a failed commit closes anyway"
+    );
 }
 
 /// The change that commits: the new hash is stored, every session and token
@@ -1998,7 +2041,7 @@ async fn password_failed_change_audits_nothing() {
         match fault {
             "session revocation" => refuse_statement(&pool, "DELETE", "auth_session").await,
             "token revocation" => refuse_statement(&pool, "DELETE", "api_token").await,
-            _ => refuse_commit(&pool, "account").await,
+            _ => refuse_commit(&pool, "UPDATE", "account").await,
         }
 
         let reply = post_password(account_routes(pool.clone()), &cookie).await;
