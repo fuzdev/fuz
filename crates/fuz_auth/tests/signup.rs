@@ -1245,3 +1245,112 @@ async fn signup_dropped_after_its_hash_costs_an_attempt_on_each_bucket() {
         "account bucket"
     );
 }
+
+/// A [`PasswordHasher`] whose `hash` turns open signup off before it finishes —
+/// an admin's switch landing while a signup waits on its hash. Over a
+/// one-connection pool, its checkout waits for the settings load running beside
+/// it to hand the connection back, so the load has read `open_signup = true`.
+struct ClosingHasher {
+    pool: Pool,
+}
+
+impl PasswordHasher for ClosingHasher {
+    fn hash(
+        &self,
+        password: String,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<fuz_auth::HashedPassword, fuz_auth::PasswordHashError>,
+    > {
+        let pool = self.pool.clone();
+        Box::pin(async move {
+            let client = pool.get().await.expect("pool.get");
+            client
+                .execute(
+                    "UPDATE app_settings SET open_signup = false WHERE id = 1",
+                    &[],
+                )
+                .await
+                .expect("close signup");
+            Ok(fuz_auth::HashedPassword::new(format!("h:{password}")))
+        })
+    }
+
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> futures::future::BoxFuture<'static, bool> {
+        Box::pin(std::future::pending())
+    }
+
+    fn dummy_hash(&self) -> &'static str {
+        "h:<dummy>"
+    }
+}
+
+/// Options over a one-connection pool whose hasher closes signup mid-hash.
+async fn closing_mid_hash() -> (fuz_testing::TestDb, SignupOptions) {
+    let pool = fresh_db().await;
+    enable_open_signup(&pool).await;
+    pool.resize(1);
+    let mut options = build_options(pool.clone());
+    options.password_hasher = Arc::new(ClosingHasher { pool: pool.clone() });
+    (pool, options)
+}
+
+#[tokio::test]
+async fn signup_closed_during_its_hash_needs_an_invite() {
+    let (pool, options) = closing_mid_hash().await;
+
+    let err = signup_handler(&options, None, signup_input("closed_mid_hash"))
+        .await
+        .expect_err("signup closed before the transaction");
+    assert!(
+        matches!(
+            err,
+            SignupError::Classified {
+                kind: SignupErrorKind::NoMatchingInvite
+            }
+        ),
+        "{err:?}"
+    );
+    let client = pool.get().await.expect("pool.get");
+    let accounts: i64 = client
+        .query_one("SELECT COUNT(*) FROM account", &[])
+        .await
+        .expect("account count")
+        .get(0);
+    assert_eq!(accounts, 0, "no account");
+    // the refusal is recorded as an invite-gated one: no `open_signup` flag
+    options.audit.drain_inflight().await;
+    let metadata: String = client
+        .query_one(
+            "SELECT metadata::text FROM audit_log
+             WHERE event_type = 'signup' AND outcome = 'failure'",
+            &[],
+        )
+        .await
+        .expect("failure row")
+        .get(0);
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).expect("metadata json");
+    assert_eq!(metadata["reason"], "no_match", "{metadata}");
+    assert!(metadata.get("open_signup").is_none(), "{metadata}");
+}
+
+#[tokio::test]
+async fn signup_closed_during_its_hash_spends_a_matching_invite() {
+    let (pool, options) = closing_mid_hash().await;
+    let invite_id = seed_invite(&pool, None, Some("closed_mid_hash")).await;
+
+    let success = signup_handler(&options, None, signup_input("closed_mid_hash"))
+        .await
+        .expect("the invite admits it");
+    let client = pool.get().await.expect("pool.get");
+    let claimed_by: Option<uuid::Uuid> = client
+        .query_one("SELECT claimed_by FROM invite WHERE id = $1", &[&invite_id])
+        .await
+        .expect("invite read")
+        .get(0);
+    assert_eq!(claimed_by, Some(success.account.id));
+}

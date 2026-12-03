@@ -20,6 +20,10 @@
 //! (which spends an invite), a 5xx other than a panic once signup reaches its
 //! hash, and a request with no resolved client IP.
 //! The per-account limiter bounds retries of one username only.
+//!
+//! An open read is read again inside the transaction, so a switch to
+//! invite-only made while a signup waits on its hash governs that signup: it
+//! needs an invite.
 
 use std::sync::Arc;
 
@@ -335,12 +339,40 @@ pub async fn signup_handler(
     // lowercase). `None` stays None: no email is fine.
     let email_opt: Option<&str> = input.email.as_deref();
 
+    // The settings were read beside the hash, which can wait on an Argon2
+    // permit: a switch to invite-only committed since then governs this
+    // signup, so an open read is read again here, and a closed answer takes
+    // the invite path below.
+    let open_signup = if app_settings.open_signup {
+        match query_app_settings_load(&tx).await {
+            Ok(settings) => settings.open_signup,
+            Err(e) => {
+                release_rate_limits(ip_reservation, account_reservation);
+                tx.rollback().await.ok();
+                emit_failure_audit(
+                    &options.audit,
+                    client_ip.as_deref(),
+                    failure_metadata(
+                        SignupErrorKind::InternalError,
+                        &canonical_username,
+                        None,
+                        input.email.as_deref(),
+                        app_settings.open_signup,
+                    ),
+                );
+                return Err(SignupError::Query(e));
+            }
+        }
+    } else {
+        false
+    };
+
     // Find + claim must run inside the same tx so the row lock makes
     // them atomic — concurrent signups for the same invite block on the
     // lock and observe the post-commit state. The loser's
     // `find_for_update` returns no row (winner flipped `claimed_at`)
     // and falls through to `no_matching_invite` — no race window.
-    let invite_id: Option<Uuid> = if app_settings.open_signup {
+    let invite_id: Option<Uuid> = if open_signup {
         None
     } else {
         match query_invite_find_unclaimed_match_for_update(&tx, email_opt, &canonical_username)
@@ -358,7 +390,7 @@ pub async fn signup_handler(
                         &canonical_username,
                         None,
                         input.email.as_deref(),
-                        app_settings.open_signup,
+                        open_signup,
                     ),
                 );
                 wait_for_deadline(fail_deadline).await;
@@ -379,7 +411,7 @@ pub async fn signup_handler(
                         &canonical_username,
                         None,
                         input.email.as_deref(),
-                        app_settings.open_signup,
+                        open_signup,
                     ),
                 );
                 return Err(SignupError::Query(e));
@@ -400,7 +432,7 @@ pub async fn signup_handler(
             password_hash: password_hash.as_str(),
             email: email_opt,
             invite_id,
-            open_signup: app_settings.open_signup,
+            open_signup,
             client_ip: client_ip.as_deref(),
         },
     )
@@ -435,7 +467,7 @@ pub async fn signup_handler(
                         &canonical_username,
                         invite_id,
                         input.email.as_deref(),
-                        app_settings.open_signup,
+                        open_signup,
                     ),
                 );
                 wait_for_deadline(fail_deadline).await;
@@ -455,7 +487,7 @@ pub async fn signup_handler(
                     &canonical_username,
                     invite_id,
                     input.email.as_deref(),
-                    app_settings.open_signup,
+                    open_signup,
                 ),
             );
             return Err(e);
@@ -478,7 +510,7 @@ pub async fn signup_handler(
                 &canonical_username,
                 invite_id,
                 input.email.as_deref(),
-                app_settings.open_signup,
+                open_signup,
             ),
         );
         return Err(SignupError::Commit(e));
@@ -505,7 +537,7 @@ pub async fn signup_handler(
     // invite-gated success is bounded by the invites an admin minted, so it
     // records nothing (a class signing up on its invites from one NAT egress
     // would otherwise run the bucket dry).
-    if app_settings.open_signup {
+    if open_signup {
         ip_reservation.record();
     } else {
         ip_reservation.release();
