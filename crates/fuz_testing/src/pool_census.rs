@@ -12,13 +12,13 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use fuz_actions::ActionSpec;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::server::AppBackend;
+use fuz_actions::{ActionOutput, ActionSpec};
 use fuz_auth::{AuthAxis, AuthSpec, CredentialGate, CredentialType, ResolvedAuth};
 use fuz_db::Pool;
-use fuz_http::{InputShape, JsonrpcErrorCode};
-use fuz_realtime::{ActionPeer, ConnectionId, ConnectionIdentity, SignalToken};
+use fuz_http::{InputShape, JsonrpcError, JsonrpcErrorCode};
+use fuz_realtime::{ActionPeer, ConnectionId, ConnectionIdentity, ConnectionRegistry, SignalToken};
 use serde_json::{Value, json};
 
 use crate::doubles::InertActionPeer;
@@ -214,6 +214,188 @@ async fn drive(
     inputs: &[(&str, Value, InputRow)],
 ) -> Vec<(&'static str, Outcome)> {
     let pool = &backend.pool;
+    assert_census_pool(pool).await;
+
+    let censused: Vec<(&'static str, AuthSpec, InputShape)> = specs
+        .iter()
+        .filter(|spec| !skipped(spec.method))
+        .map(|spec| (spec.method, spec.auth, spec.input))
+        .collect();
+    let rig = CensusRig::new(backend, specs);
+
+    let mut outcomes = Vec::with_capacity(censused.len());
+    for (index, (method, auth, input)) in censused.into_iter().enumerate() {
+        let credential = credential(pool, index, &auth).await;
+        let row = inputs.iter().find(|(m, _, _)| *m == method);
+        let (params, input_row) = row.map_or_else(
+            || {
+                let params = match input {
+                    InputShape::Void => Value::Null,
+                    InputShape::Object => json!({}),
+                };
+                (params, InputRow::None)
+            },
+            |(_, params, input_row)| (params.clone(), *input_row),
+        );
+        let outcome = match rig.call(method, params, credential).await {
+            CensusedCall::Answered(Err(error)) if error.code == JsonrpcErrorCode::InvalidParams => {
+                Outcome::Rejected {
+                    message: match error.data {
+                        Some(data) => format!("{} {data}", error.message),
+                        None => error.message,
+                    },
+                    input: input_row,
+                }
+            }
+            CensusedCall::Answered(_) | CensusedCall::Asked => Outcome::Passed,
+            CensusedCall::Offended(CallOffense::Panicked) => Outcome::Panicked,
+            CensusedCall::Offended(CallOffense::SecondClient) => Outcome::SecondClient,
+            CensusedCall::Offended(CallOffense::HeldAcrossPeer) => Outcome::HeldAcrossPeer,
+            CensusedCall::Offended(CallOffense::KeptClient) => {
+                outcomes.push((method, Outcome::KeptClient));
+                break;
+            }
+        };
+        outcomes.push((method, outcome));
+    }
+    outcomes
+}
+
+/// What a censused call breaks: the census's offenses, shared with the id
+/// seeding runner, whose every call is censused too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallOffense {
+    /// It never answered and never asked its client.
+    SecondClient,
+    /// It asked its client while the pool stayed empty.
+    HeldAcrossPeer,
+    /// After it ended the pool had no client to hand out.
+    KeptClient,
+    /// It panicked instead of answering.
+    Panicked,
+}
+
+impl CallOffense {
+    /// The offense's words, as the census's lines name it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SecondClient => "second client",
+            Self::HeldAcrossPeer => "held across peer",
+            Self::KeptClient => "kept a client",
+            Self::Panicked => "panicked",
+        }
+    }
+}
+
+/// How one censused call ended.
+pub enum CensusedCall {
+    /// It answered within the deadline, and the pool settled after.
+    Answered(Result<ActionOutput, JsonrpcError>),
+    /// It asked its client while the pool could still hand one out: no
+    /// offense, and no answer (the call is dropped at the ask).
+    Asked,
+    /// It broke the pool-of-one contract.
+    Offended(CallOffense),
+}
+
+/// The dispatcher a census runs every call through: the backend's pool of
+/// one, its audit and closer, and an inert peer that records each ask.
+pub struct CensusRig {
+    peer: Arc<InertActionPeer>,
+    options: Arc<PerformActionOptions>,
+    realtime: Arc<ConnectionRegistry>,
+}
+
+impl CensusRig {
+    /// A rig over `backend`'s pool and `specs`.
+    pub fn new(backend: &AppBackend, specs: Vec<ActionSpec>) -> Self {
+        let peer = Arc::new(InertActionPeer::new());
+        let inert: Arc<dyn ActionPeer> = Arc::<InertActionPeer>::clone(&peer);
+        let options = Arc::new(PerformActionOptions {
+            audit: Arc::clone(&backend.audit_emitter),
+            connection_closer: backend.connection_closer(),
+            peer: inert,
+            ..crate::dispatch_options(&backend.pool, specs)
+        });
+        Self {
+            peer,
+            options,
+            realtime: Arc::clone(&backend.realtime),
+        }
+    }
+
+    /// The rig's dispatch options.
+    pub fn options(&self) -> &PerformActionOptions {
+        &self.options
+    }
+
+    /// Perform `method` under `auth` with a connection id and the inert peer,
+    /// as the census does: an answer within the deadline, an ask while the
+    /// pool can still hand out a client, or an offense.
+    pub async fn call(
+        &self,
+        method: &'static str,
+        params: Value,
+        auth: Option<ResolvedAuth>,
+    ) -> CensusedCall {
+        let pool = &self.options.pool;
+        // kept alive until the call ends, so a frame sent to it is queued
+        let (sender, _receiver) = fuz_realtime::connection_channel(1 << 20);
+        let connection_id = self
+            .realtime
+            .add_connection(sender, ConnectionIdentity::default(), SignalToken::new())
+            .id;
+        let asked = self.peer.asked();
+        let mut call = tokio::spawn(dispatch(
+            Arc::clone(&self.options),
+            method,
+            params,
+            auth,
+            connection_id,
+        ));
+        let (ended, answered) = tokio::select! {
+            biased;
+            result = &mut call => {
+                // the call is never aborted before it ends, so a join error
+                // is its panic
+                let ended = result.map_or(
+                    CensusedCall::Offended(CallOffense::Panicked),
+                    CensusedCall::Answered,
+                );
+                (ended, true)
+            }
+            () = self.peer.until_asked(asked + 1) => {
+                let ended = if settled(pool).await {
+                    CensusedCall::Asked
+                } else {
+                    CensusedCall::Offended(CallOffense::HeldAcrossPeer)
+                };
+                (ended, false)
+            }
+            () = tokio::time::sleep(POOL_CENSUS_ANSWER_DEADLINE) => {
+                (CensusedCall::Offended(CallOffense::SecondClient), false)
+            }
+        };
+        if !answered {
+            // dropping the call returns whatever client it holds
+            call.abort();
+            let _ = call.await;
+        }
+        if settled(pool).await {
+            ended
+        } else {
+            CensusedCall::Offended(CallOffense::KeptClient)
+        }
+    }
+}
+
+/// The census pool's preconditions: one client, a checkout timeout past
+/// [`POOL_CENSUS_ANSWER_DEADLINE`], and a client to hand out.
+///
+/// # Panics
+///
+/// When any fails.
+pub async fn assert_census_pool(pool: &Pool) {
     let status = pool.status();
     assert_eq!(
         status.max_size, 1,
@@ -231,81 +413,6 @@ async fn drive(
         settled(pool).await,
         "the census pool hands out no client: is the database up and migrated?"
     );
-
-    let censused: Vec<(&'static str, AuthSpec, InputShape)> = specs
-        .iter()
-        .filter(|spec| !skipped(spec.method))
-        .map(|spec| (spec.method, spec.auth, spec.input))
-        .collect();
-    let peer = Arc::new(InertActionPeer::new());
-    let inert: Arc<dyn ActionPeer> = Arc::<InertActionPeer>::clone(&peer);
-    let options = Arc::new(PerformActionOptions {
-        audit: Arc::clone(&backend.audit_emitter),
-        connection_closer: backend.connection_closer(),
-        peer: inert,
-        ..crate::dispatch_options(pool, specs)
-    });
-
-    let mut outcomes = Vec::with_capacity(censused.len());
-    for (index, (method, auth, input)) in censused.into_iter().enumerate() {
-        let credential = credential(pool, index, &auth).await;
-        let row = inputs.iter().find(|(m, _, _)| *m == method);
-        let (params, input_row) = row.map_or_else(
-            || {
-                let params = match input {
-                    InputShape::Void => Value::Null,
-                    InputShape::Object => json!({}),
-                };
-                (params, InputRow::None)
-            },
-            |(_, params, input_row)| (params.clone(), *input_row),
-        );
-        // kept alive until the call ends, so a frame sent to it is queued
-        let (sender, _receiver) = fuz_realtime::connection_channel(1 << 20);
-        let connection_id = backend
-            .realtime
-            .add_connection(sender, ConnectionIdentity::default(), SignalToken::new())
-            .id;
-        let asked = peer.asked();
-        let mut call = tokio::spawn(dispatch(
-            Arc::clone(&options),
-            method,
-            params,
-            credential,
-            connection_id,
-        ));
-        let (outcome, answered) = tokio::select! {
-            biased;
-            rejection = &mut call => {
-                let outcome = match rejection {
-                    Ok(Some(message)) => Outcome::Rejected { message, input: input_row },
-                    Ok(None) => Outcome::Passed,
-                    // the call is never aborted before it ends, so a join
-                    // error is its panic
-                    Err(_) => Outcome::Panicked,
-                };
-                (outcome, true)
-            }
-            () = peer.until_asked(asked + 1) => {
-                let outcome =
-                    if settled(pool).await { Outcome::Passed } else { Outcome::HeldAcrossPeer };
-                (outcome, false)
-            }
-            () = tokio::time::sleep(POOL_CENSUS_ANSWER_DEADLINE) => (Outcome::SecondClient, false),
-        };
-        if !answered {
-            // dropping the call returns whatever client it holds
-            call.abort();
-            let _ = call.await;
-        }
-        if settled(pool).await {
-            outcomes.push((method, outcome));
-        } else {
-            outcomes.push((method, Outcome::KeptClient));
-            break;
-        }
-    }
-    outcomes
 }
 
 /// Whether the pool hands out a client within the deadline (and takes it
@@ -341,20 +448,19 @@ async fn credential(pool: &Pool, index: usize, auth: &AuthSpec) -> Option<Resolv
     Some(crate::resolve_test_credential(pool, account_id, credential_type).await)
 }
 
-/// Perform one censused call; `Some(message)` when it answered
-/// `invalid_params`.
+/// Perform one censused call.
 async fn dispatch(
     options: Arc<PerformActionOptions>,
     method: &'static str,
     params: Value,
     auth: Option<ResolvedAuth>,
     connection_id: ConnectionId,
-) -> Option<String> {
+) -> Result<ActionOutput, JsonrpcError> {
     let request_id = json!(1);
     let signal = SignalToken::new();
     let span = tracing::Span::none();
     let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
-    let result = perform_action(
+    perform_action(
         PerformActionInput {
             method,
             params,
@@ -368,14 +474,7 @@ async fn dispatch(
         },
         &options,
     )
-    .await;
-    match result {
-        Err(error) if error.code == JsonrpcErrorCode::InvalidParams => Some(match error.data {
-            Some(data) => format!("{} {data}", error.message),
-            None => error.message,
-        }),
-        Ok(_) | Err(_) => None,
-    }
+    .await
 }
 
 /// A well-formed v4 UUID no row holds.

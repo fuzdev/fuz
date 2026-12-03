@@ -350,7 +350,8 @@ shipped).
   authz'd reader.
 - `fuz_db_admin` — the allowlist-gated table browser.
 - `fuz_testing` — test-only spine fixtures, the test-database harness, and
-  the shared request-reads, rate, pool, and id-access censuses.
+  the shared request-reads, rate, pool, and id-access censuses beside the
+  id seeding runner.
 
 **npm bridge** — `fuzi_core`, the engine behind `fuzi`: prints nothing, never
 runs package code.

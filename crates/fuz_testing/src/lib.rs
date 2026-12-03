@@ -46,6 +46,7 @@
 //! - **The rate census** — [`assert_rate_limit_census`].
 //! - **The pool census** — [`assert_pool_census`].
 //! - **The id-access census** — [`assert_id_access_census`].
+//! - **The id seeding runner** — [`assert_id_seeding`].
 //!
 //! ## Lock waits
 //!
@@ -228,6 +229,21 @@
 //! `admin` and `bound` rules) word for word; the manifest parity tests hold
 //! the two spines' columns equal. What it cannot see: whether a handler
 //! runs the check its declaration claims.
+//!
+//! ## The id seeding runner
+//!
+//! [`assert_id_seeding`] (over [`check_id_seeding`]) checks what the
+//! id-access census can't: that a handler runs the check its declaration
+//! claims. Per spec with a masked field, a seeder ([`IdSeeder`]) builds two
+//! worlds through the public verbs, and the runner calls as one world's owner
+//! with the other world's id, then a nil id: the two answers must be equal,
+//! and the owner's own call must answer otherwise. It runs on the pool
+//! census's backend, every call held to the census's offenses, so a handler
+//! that misuses the pool past its first lookup fails here too.
+//! [`SPINE_ID_SEEDERS`] is inherited; the coverage lines
+//! ([`check_id_seeding_coverage`]) it shares with `fuz_app`'s twin match word
+//! for word (the TS twin's name-detected nil line has no Rust input schema to
+//! run on). The module doc of `id_seeding` has the rules.
 
 use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 
@@ -247,6 +263,7 @@ mod dispatch;
 mod doubles;
 mod fresh_db;
 mod id_access_census;
+mod id_seeding;
 mod lock_wait;
 mod migration_tables;
 mod password_argon2;
@@ -290,6 +307,10 @@ pub use fresh_db::{
 };
 pub use id_access_census::{
     ID_ACCESS_CENSUS_SKIPPED_PREFIX, assert_id_access_census, check_id_access_census,
+};
+pub use id_seeding::{
+    IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions, IdWorldSeeder,
+    SPINE_ID_SEEDERS, assert_id_seeding, check_id_seeding, check_id_seeding_coverage,
 };
 pub use lock_wait::{
     LOCK_WAIT_DEADLINE, backend_pid, blocked_by, commit_as_dispatcher, lock_waiters,

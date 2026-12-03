@@ -1062,6 +1062,17 @@ modules are private and its API is the crate root, one path per item
   method answers anything else; a call that panics fails. Rust only. The
   spine runs it over its own specs (`fuz_cell_actions/tests/pool_census.rs`),
   and each consumer server beside its rate census.
+- The id seeding runner (`assert_id_seeding`, `check_id_seeding`,
+  `IdSeedingOptions`, `IdSeeder`, `SPINE_ID_SEEDERS`): on the pool census's
+  backend, each masked id field (`view`, `edit`, `manage`, `member`, `own`,
+  `self_or_admin`, or `bound` to one) answers another world's row as it
+  answers a nil id, and the owner's own row otherwise; every call is held
+  to the pool census's offenses. A consumer passes seeders for its own
+  masked methods or a reasoned skip, replacing an inherited seeder only with
+  `replaces_inherited`; the coverage lines it shares with `fuz_app`'s twin
+  match word for word (the TS twin's name-detected nil line needs an input
+  schema, so here such a field fails when it runs). The spine runs it over its own specs
+  (`fuz_cell_actions/tests/id_seeding.rs`), with a planted existence oracle.
 - The id-access census (`assert_id_access_census`, `check_id_access_census`):
   each spec's `id_access` declarations (`fuz_auth::IdAccess` per id field,
   set by `ActionSpec::with_id_access` or an `AuthActionEntry`) declare each
