@@ -29,6 +29,14 @@
 //!   its rows, and a scoped assign and offer create against a delete and a
 //!   purge of their recipient, in both orders: the second waits, and neither
 //!   fails on a deadlock.
+//! - **A `revoked_with` cascade** — an admin's revoke of a global anchor, whose
+//!   cascade revokes a dependent grant at the scope, against a teardown of the
+//!   scope, in both orders: the cascade locks every offer it reaches first, so
+//!   neither deadlocks. A barrier makes the cycle a batch-by-batch lock would
+//!   close happen: the cascade pauses in its re-check of the recipient's own
+//!   offer at the scope (a `reauthorize` that blocks once), and the teardown
+//!   started then must wait on it, not take the recipient's incoming offer
+//!   first.
 //! - **The key** — the lock lands in `pg_locks` under the two-`int4` form with
 //!   the folded key, asserted as literals; the vectors themselves are a unit
 //!   test in `role_grant_offer_queries`.
@@ -53,12 +61,12 @@ use fuz_auth::role_grant_offer_action_specs::{
 use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     CreateRoleGrantOfferInput, OfferCreateAuthorize, OfferCreateAuthorizeInput,
-    RevokeForScopeResult, RoleGrantOfferActionSpecs, RoleRegistry, query_role_grant_offer_create,
-    query_role_grant_revoke_for_scope, query_scope_lock_exclusive,
+    RevokeForScopeResult, RoleGrantOfferActionSpecs, RoleRegistry, default_expiry_from_now,
+    query_role_grant_offer_create, query_role_grant_revoke_for_scope, query_scope_lock_exclusive,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{TestDb, in_tx, race};
+use fuz_testing::{TestDb, in_tx, race, until_blocked_by_or};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -829,4 +837,317 @@ async fn the_scope_lock_lands_in_pg_locks_as_the_two_int4_form_the_folded_key() 
         )]
     );
     tx.rollback().await.unwrap();
+}
+
+// -- a `revoked_with` cascade against a teardown --------------------------------
+
+/// The anchor role whose global revoke takes [`ROLE`] grants with it.
+const ANCHOR: &str = "scope_race_anchor";
+
+fn cascade_registry() -> RoleRegistry {
+    RoleRegistry::new(vec![
+        RoleSpec::new(ANCHOR, vec![GrantPath::Admin]),
+        RoleSpec::new(ROLE, vec![GrantPath::Admin]).revoked_with(ANCHOR),
+    ])
+    .unwrap()
+}
+
+/// `role_grant_revoke` by `auth` of `grant` on `actor_id`, on `tx`, under
+/// [`cascade_registry`].
+async fn cascade_revoke(
+    pool: &Pool,
+    auth: &RequestActorContext,
+    actor_id: Uuid,
+    grant: Uuid,
+    tx: &deadpool_postgres::Transaction<'_>,
+) -> Result<Value, JsonrpcError> {
+    let audit = common::build_audit(pool.clone());
+    let closer = common::closer();
+    let ctx = common::ctx(auth, &audit, &closer);
+    let result = RoleGrantOfferActionSpecs::dispatch(
+        "role_grant_revoke",
+        &json!({ "actor_id": actor_id, "role_grant_id": grant }),
+        &ctx,
+        &ActionDb::Tx(tx),
+        &ScopeTableAuthorize,
+        &cascade_registry(),
+    )
+    .await;
+    audit.drain_inflight().await;
+    result
+}
+
+/// The recipient holds a global anchor grant and a dependent grant at two
+/// scopes, has a pending offer to it at each, and has made one at each: the
+/// rows both a cascade and a teardown reach. Returns the scopes, the anchor
+/// grant, and the recipient's own offers.
+async fn cascade_reaching(
+    pool: &Pool,
+    caller: &RequestActorContext,
+    recipient: &RequestActorContext,
+) -> ([Uuid; 2], Uuid, [Uuid; 2]) {
+    let (scopes, _) = two_scopes_reaching(pool, caller, recipient).await;
+    let anchor = seed_role_grant_direct(pool, recipient.actor.id, ANCHOR, None).await;
+    let client = pool.get().await.unwrap();
+    let mut outgoing = [Uuid::nil(); 2];
+    for (i, scope_id) in scopes.into_iter().enumerate() {
+        outgoing[i] = query_role_grant_offer_create(
+            &client,
+            CreateRoleGrantOfferInput {
+                from_actor_id: recipient.actor.id,
+                to_account_id: caller.account.id,
+                to_actor_id: None,
+                role: ROLE.to_owned(),
+                scope_kind: Some(SCOPE_KIND.to_owned()),
+                scope_id: Some(scope_id),
+                message: None,
+                expires_at: default_expiry_from_now(),
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    }
+    (scopes, anchor, outgoing)
+}
+
+/// Pending offers to `account_id` at `scope_id`.
+async fn pending_offers_to(pool: &Pool, account_id: Uuid, scope_id: Uuid) -> i64 {
+    count(
+        pool,
+        "SELECT COUNT(*) FROM role_grant_offer
+         WHERE to_account_id = $1 AND scope_id = $2 AND accepted_at IS NULL
+           AND declined_at IS NULL AND retracted_at IS NULL AND superseded_at IS NULL",
+        &[&account_id, &scope_id],
+    )
+    .await
+}
+
+/// Whether `offer_id` is still pending.
+async fn offer_pending(pool: &Pool, offer_id: Uuid) -> bool {
+    count(
+        pool,
+        "SELECT COUNT(*) FROM role_grant_offer
+         WHERE id = $1 AND accepted_at IS NULL AND declined_at IS NULL
+           AND retracted_at IS NULL AND superseded_at IS NULL",
+        &[&offer_id],
+    )
+    .await
+        == 1
+}
+
+/// The end state of a cascade against a teardown of `scopes[0]`: no grant at
+/// either scope, no offer to the recipient at either, nothing pending at the
+/// torn-down scope, and the recipient's own offer at `scopes[1]` still
+/// pending — the re-check admits it (the scope stands).
+async fn assert_cascade_end_state(
+    pool: &Pool,
+    recipient: &RequestActorContext,
+    scopes: [Uuid; 2],
+    outgoing: [Uuid; 2],
+) {
+    for scope_id in scopes {
+        assert_eq!(active_grants(pool, scope_id).await, 0, "no grant outlives");
+        assert_eq!(
+            pending_offers_to(pool, recipient.account.id, scope_id).await,
+            0,
+            "no offer to the recipient outlives"
+        );
+    }
+    assert_eq!(
+        pending_offers(pool, scopes[0]).await,
+        0,
+        "the torn-down scope keeps no offer"
+    );
+    assert!(
+        offer_pending(pool, outgoing[1]).await,
+        "the recipient's offer at the standing scope passes the re-check"
+    );
+}
+
+async fn a_cascade_and_a_teardown_commit(cascade_first: bool) {
+    let (pool, keeper, caller, recipient) = setup().await;
+    let (scopes, anchor, outgoing) = cascade_reaching(&pool, &caller, &recipient).await;
+    if cascade_first {
+        let (revoked, torn_down, waited) = race!(
+            &pool,
+            first: |held| cascade_revoke(&pool, &keeper, recipient.actor.id, anchor, &held),
+            second: in_tx!(pool, |tx| teardown(&tx, scopes[0]))
+        );
+        assert_ok(&revoked, "the cascade");
+        assert!(waited, "the teardown waits on the cascade");
+        assert_ok(&torn_down, "the teardown");
+    } else {
+        let (torn_down, revoked, waited) = race!(
+            &pool,
+            first: |held| teardown(&held, scopes[0]),
+            second: in_tx!(pool, |tx| cascade_revoke(&pool, &keeper, recipient.actor.id, anchor, &tx))
+        );
+        assert_ok(&torn_down, "the teardown");
+        assert!(waited, "the cascade waits on the teardown");
+        assert_no_server_error(&revoked, "the cascade");
+        assert_ok(&revoked, "the cascade");
+    }
+    assert_cascade_end_state(&pool, &recipient, scopes, outgoing).await;
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoked_with_cascade_then_a_teardown_commit() {
+    a_cascade_and_a_teardown_commit(true).await;
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_teardown_then_a_revoked_with_cascade_commit() {
+    a_cascade_and_a_teardown_commit(false).await;
+}
+
+/// [`ScopeTableAuthorize`], whose `reauthorize` pauses once, while armed, on
+/// an offer at `scope` — inside a revoke's re-check, after its offer lock and
+/// its grant update — reporting the backend it runs on.
+struct PausingAuthorize {
+    scope: Uuid,
+    armed: std::sync::atomic::AtomicBool,
+    paused: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    pid: std::sync::Mutex<Option<i32>>,
+}
+
+impl OfferCreateAuthorize for PausingAuthorize {
+    fn authorize<'a>(
+        &'a self,
+        auth: &'a RequestActorContext,
+        input: &'a OfferCreateAuthorizeInput,
+        db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
+        ScopeTableAuthorize.authorize(auth, input, db)
+    }
+
+    fn reauthorize<'a>(
+        &'a self,
+        grantor: &'a RequestActorContext,
+        input: &'a OfferCreateAuthorizeInput,
+        db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
+        Box::pin(async move {
+            if input.scope_id == Some(self.scope)
+                && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let pid: i32 = db.query("SELECT pg_backend_pid()", &[]).await.unwrap()[0].get(0);
+                *self.pid.lock().unwrap() = Some(pid);
+                self.paused.notify_one();
+                self.release.notified().await;
+            }
+            ScopeTableAuthorize.authorize(grantor, input, db).await
+        })
+    }
+}
+
+/// The cascade's deadlock, made to happen: the anchor revoke pauses in its
+/// re-check of the recipient's own offer at X (`o_out`, the higher id),
+/// holding it; a teardown of X then locks X's offers in id order, the
+/// recipient's incoming one (`o_in`, the lower id) first. Locked batch by
+/// batch, the cascade would hold `o_out` without `o_in`, the teardown would
+/// take `o_in` and wait on `o_out`, and the dependent revoke at X would then
+/// wait on `o_in`: a cycle. Locked in one statement first, the cascade holds
+/// both, the teardown waits on it, and both commit.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_cascade_paused_in_its_recheck_holds_every_offer_a_teardown_needs() {
+    let (pool, keeper, caller, recipient) = setup().await;
+    let (scope_x, o_in) = offer_at_new_scope(&pool, &caller, &recipient).await;
+    let client = pool.get().await.unwrap();
+    query_create_role_grant(
+        &client,
+        &recipient.actor.id,
+        ROLE,
+        Some(SCOPE_KIND),
+        Some(&scope_x),
+        Some(&caller.actor.id),
+        None,
+    )
+    .await
+    .unwrap();
+    let anchor = seed_role_grant_direct(&pool, recipient.actor.id, ANCHOR, None).await;
+    let o_out = query_role_grant_offer_create(
+        &client,
+        CreateRoleGrantOfferInput {
+            from_actor_id: recipient.actor.id,
+            to_account_id: caller.account.id,
+            to_actor_id: None,
+            role: ROLE.to_owned(),
+            scope_kind: Some(SCOPE_KIND.to_owned()),
+            scope_id: Some(scope_x),
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    // deterministic lock order: `o_in` sorts first, `o_out` last
+    let (low, high) = (Uuid::from_u128(1), Uuid::from_u128(u128::MAX));
+    for (from, to) in [(o_in, low), (o_out, high)] {
+        client
+            .execute(
+                "UPDATE role_grant_offer SET id = $2 WHERE id = $1",
+                &[&from, &to],
+            )
+            .await
+            .unwrap();
+    }
+
+    let authorize = PausingAuthorize {
+        scope: scope_x,
+        armed: std::sync::atomic::AtomicBool::new(true),
+        paused: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        pid: std::sync::Mutex::new(None),
+    };
+    let teardown_done = std::sync::atomic::AtomicBool::new(false);
+    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let cascade = async {
+        in_tx!(pool, |tx| async {
+            let audit = common::build_audit(pool.clone());
+            let closer = common::closer();
+            let ctx = common::ctx(&keeper, &audit, &closer);
+            RoleGrantOfferActionSpecs::dispatch(
+                "role_grant_revoke",
+                &json!({ "actor_id": recipient.actor.id, "role_grant_id": anchor }),
+                &ctx,
+                &ActionDb::Tx(&tx),
+                &authorize,
+                &cascade_registry(),
+            )
+            .await
+        })
+    };
+    let torn_down = async {
+        go_rx.await.unwrap();
+        let result = in_tx!(pool, |tx| teardown(&tx, scope_x));
+        teardown_done.store(true, std::sync::atomic::Ordering::SeqCst);
+        result
+    };
+    let orchestrate = async {
+        authorize.paused.notified().await;
+        let cascade_pid = authorize.pid.lock().unwrap().expect("the paused backend");
+        go_tx.send(()).unwrap();
+        let blocked = until_blocked_by_or(
+            &pool,
+            cascade_pid,
+            || teardown_done.load(std::sync::atomic::Ordering::SeqCst),
+            "the teardown neither waits on the cascade nor finishes",
+        )
+        .await;
+        authorize.release.notify_one();
+        blocked
+    };
+    let (revoked, torn_down, blocked) = tokio::join!(cascade, torn_down, orchestrate);
+    assert!(blocked, "the teardown waits on the paused cascade");
+    assert_no_server_error(&revoked, "the cascade");
+    assert_ok(&revoked, "the cascade");
+    assert_ok(&torn_down, "the teardown (no 40P01)");
+    assert_eq!(active_grants(&pool, scope_x).await, 0);
+    assert_eq!(pending_offers(&pool, scope_x).await, 0);
 }

@@ -642,6 +642,12 @@ rules a change must keep:
   `granted_by`, `revoked_by`, `source_offer_id`,
   `actor.updated_by` / `deleted_by`, `cell.updated_by` and
   `cell_grant.granted_by` carry no foreign key, and keep a purged actor's id.
+  One authorization decision reads the role-grant stamps: the self-service
+  toggle refuses to re-enable a role while an admin's revoke of the
+  account's global grant of it stands (`role_self_service_revoked`,
+  `query_account_global_role_revoke_stands`) — a `revoked_by` outside the
+  account with no `granted_by` outside it since. A dangling stamp (a purged
+  revoker) matches no actor of the account, so its revoke still stands.
   Every multi-row delete of `auth_session` or `api_token` rows (revoke-alls,
   cap evictions, the expiry sweep) locks them through an id-ordered
   subselect, so two of them never lock in opposite orders, whatever plan the
@@ -680,10 +686,12 @@ rules a change must keep:
   `FOR NO KEY UPDATE` in account-id order, never blocking an insert's
   foreign-key key share on a counted row (which can only add an admin). An
   accept locks both parties' accounts, lower id first
-  (`query_account_lock_for_offer_accept`: the recipient's `FOR NO KEY UPDATE`,
-  and for an unscoped admin offer the grantor's `FOR SHARE`, under which it
-  reads the grantor's authority — every removal of a global admin takes that
-  row first), then claims its offer and its pending siblings in one
+  (`query_account_lock_for_offer_accept`: the recipient's `FOR NO KEY UPDATE`
+  and the grantor's `FOR SHARE`, under which it re-checks the grantor's
+  authority — every revoke of a grantor's grant and every removal takes that
+  row first, except a scope teardown, which revokes under the scope's lock
+  exclusive, against the accept's shared take of it, and supersedes every
+  offer at its scope), then claims its offer and its pending siblings in one
   id-ordered statement. Every transaction that writes more than one offer
   row locks them all first, in id order (`offer_rows_locked_in_id_order`:
   delete and purge, a revoke before its grant update, scope teardown, the
@@ -708,6 +716,22 @@ rules a change must keep:
   `query_scope_lock_shared` first; a consumer teardown calls the cascade
   before it touches its scope row, or takes `query_scope_lock_exclusive`
   first.
+- **An offer carries its grantor's authority.** An accept re-checks the
+  grantor against its current grants (`OfferGrantorCheck`: the registry's
+  grant path, a builtin's global `admin`, else the mounting's
+  `OfferCreateAuthorize::reauthorize`, which defaults to `authorize`), and
+  refuses a stale offer `role_grant_offer_not_authorized`, leaving it
+  pending. Every grant revoke (`query_revoke_role_grant`) re-checks the
+  revokee's outgoing pending offers against the grants it keeps and
+  supersedes exactly the refused ones; an account removal supersedes them
+  all. The revoke-time check runs under the offer rows' locks, not the scope
+  lock. A consumer whose own verbs mint offers outside the RPC's policy
+  overrides `reauthorize` to admit them.
+- **A role may be revoked with another** (`RoleSpec::revoked_with`): the
+  admin `role_grant_revoke` of a global anchor grant revokes the actor's
+  grants of every dependent role in the same transaction, each audited with
+  the anchor as `cause_id` and reason `role_grant_revoked_with`. Never on a
+  self-service disable, a scoped anchor, or a direct query call.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
 - `AuditEventType` is the spine-wide closed registry (auth and cell events);

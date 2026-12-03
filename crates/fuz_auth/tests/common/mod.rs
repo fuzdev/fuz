@@ -31,10 +31,12 @@ use std::sync::Arc;
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext,
-    CollectingAuditPostCommit, ConnectionCloser, CredentialType, NoopAuditPostCommit,
-    NoopConnectionCloser, NoopNotificationSender, NotificationSender,
+    CollectingAuditPostCommit, ConnectionCloser, CredentialType, GrantPath, NoopAuditPostCommit,
+    NoopConnectionCloser, NoopNotificationSender, NotificationSender, OfferCreateAuthorize,
+    OfferCreateAuthorizeInput, OfferGrantorCheck, RoleRegistry, RoleSpec,
 };
-use fuz_db::Pool;
+use fuz_db::{ActionDb, Pool};
+use fuz_http::JsonrpcError;
 use fuz_testing::{TestDb, TestEngine, TestingDbOptions, seed_account_actor};
 use serde_json::Value;
 
@@ -58,13 +60,13 @@ pub async fn admin_dispatch(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
-) -> Result<Value, fuz_http::JsonrpcError> {
+) -> Result<Value, JsonrpcError> {
     fuz_auth::admin_action_specs::AdminActionSpecs::dispatch(
         method,
         params.clone(),
         ctx,
         db,
-        &fuz_auth::RoleRegistry::default(),
+        &RoleRegistry::default(),
     )
     .await
 }
@@ -305,4 +307,45 @@ pub fn ctx_observed<'a>(
 #[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn budgeted_pool(db: &TestDb, checkouts: usize) -> Pool {
     fuz_testing::budgeted_pool(db.url(), checkouts)
+}
+
+/// An offer predicate that admits everything — for suites about lock order
+/// and query mechanics, not authority, and to prove a refusal happens in the
+/// spine ahead of any consumer predicate.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub struct AdmitAll;
+
+impl OfferCreateAuthorize for AdmitAll {
+    fn authorize<'a>(
+        &'a self,
+        _auth: &'a RequestActorContext,
+        _input: &'a OfferCreateAuthorizeInput,
+        _db: &'a ActionDb<'a>,
+    ) -> futures::future::BoxFuture<'a, Result<bool, JsonrpcError>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// The app roles the query-level suites offer directly, each admin-grantable.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub static PERMISSIVE_ROLES: std::sync::LazyLock<RoleRegistry> = std::sync::LazyLock::new(|| {
+    RoleRegistry::new(
+        ["teacher", "student", "lock_order_role", "scope_race_role"]
+            .into_iter()
+            .map(|role| RoleSpec::new(role, vec![GrantPath::Admin]))
+            .collect(),
+    )
+    .expect("valid registry")
+});
+
+/// The grantor re-check the query-level suites accept and revoke under:
+/// [`AdmitAll`] over [`PERMISSIVE_ROLES`], so only the spine's own rules
+/// (a builtin needs a global `admin`, a grantor must be live) refuse.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub fn permissive_check<'a>(db: &'a ActionDb<'a>) -> OfferGrantorCheck<'a> {
+    OfferGrantorCheck {
+        authorize: &AdmitAll,
+        roles: &PERMISSIVE_ROLES,
+        db,
+    }
 }

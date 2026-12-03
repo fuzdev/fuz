@@ -263,6 +263,11 @@ pub fn build_actor_search_specs(
 /// and can't carry the allowlist), so it builds its spec directly while reusing
 /// the same context bridge.
 ///
+/// `authorize` and `roles` are the mounting's offer policy and role registry
+/// — the ones it hands [`build_auth_spec_set`]: a disable revokes through
+/// `query_revoke_role_grant`, which re-checks the caller's outgoing offers
+/// against the grants it keeps.
+///
 /// `self_service_role_set` carries `rate_limit: Account` (bounds audit-row
 /// churn from role flapping).
 ///
@@ -285,6 +290,8 @@ pub fn build_self_service_role_specs(
     audit: Arc<AuditEmitter>,
     connection_closer: Arc<dyn ConnectionCloser>,
     eligible_roles: Vec<String>,
+    authorize: Arc<dyn OfferCreateAuthorize>,
+    roles: Arc<RoleRegistry>,
 ) -> Vec<ActionSpec> {
     if let Err(error) = fuz_auth::validate_self_service_eligible_roles(&eligible_roles) {
         panic!("build_self_service_role_specs: invalid eligible_roles: {error}");
@@ -297,27 +304,27 @@ pub fn build_self_service_role_specs(
             let audit = Arc::clone(&audit);
             let connection_closer = Arc::clone(&connection_closer);
             let eligible = Arc::clone(&eligible);
+            let authorize = Arc::clone(&authorize);
+            let roles = Arc::clone(&roles);
             let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
                 let audit = Arc::clone(&audit);
                 let connection_closer = Arc::clone(&connection_closer);
                 let eligible = Arc::clone(&eligible);
+                let authorize = Arc::clone(&authorize);
+                let roles = Arc::clone(&roles);
                 Box::pin(async move {
                     let (inner_ctx, db) =
                         bridge_authenticated_context(ctx, &audit, &connection_closer)?;
-                    match db {
-                        ActionDb::Pool(c) => {
-                            SelfServiceRoleActionSpecs::dispatch(
-                                method, &params, &inner_ctx, c, &eligible,
-                            )
-                            .await
-                        }
-                        ActionDb::Tx(t) => {
-                            SelfServiceRoleActionSpecs::dispatch(
-                                method, &params, &inner_ctx, t, &eligible,
-                            )
-                            .await
-                        }
-                    }
+                    SelfServiceRoleActionSpecs::dispatch(
+                        method,
+                        &params,
+                        &inner_ctx,
+                        &db,
+                        &eligible,
+                        authorize.as_ref(),
+                        &roles,
+                    )
+                    .await
                 })
             });
             auth_family_spec(entry, handler)
@@ -611,7 +618,13 @@ mod tests {
         ));
         specs.extend(build_actor_lookup_specs(audit(), closer()));
         specs.extend(build_actor_search_specs(audit(), closer()));
-        specs.extend(build_self_service_role_specs(audit(), closer(), Vec::new()));
+        specs.extend(build_self_service_role_specs(
+            audit(),
+            closer(),
+            Vec::new(),
+            Arc::new(AdminOfferAuthorize),
+            Arc::new(RoleRegistry::default()),
+        ));
         specs
     }
 

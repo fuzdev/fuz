@@ -849,8 +849,8 @@ pub async fn query_account_lock_live_parties(
 
 /// Lock the account rows an offer accept is ordered by, in id order.
 ///
-/// The recipient's `FOR NO KEY UPDATE`, and — when the offer confers the
-/// global `admin` its grantor must still hold — the grantor's `FOR SHARE`.
+/// The recipient's `FOR NO KEY UPDATE`, and the grantor's `FOR SHARE`: every
+/// offer carries its grantor's authority, re-checked at accept.
 ///
 /// The recipient's lock is a credential mint's strength
 /// ([`query_account_lock_verified`]), so it conflicts with itself: two
@@ -866,13 +866,21 @@ pub async fn query_account_lock_live_parties(
 /// Cost: an accept waits behind the recipient's own logins and token mints,
 /// which take the same lock.
 ///
-/// The grantor's share lock is what the grantor's authority is read under (an
-/// unlocked read after this one): every write that ends a grantor's global
-/// `admin` takes the grantor's account row first — a revoke of the grant
-/// through [`query_account_lock_for_revoke`] (whether or not its last-admin
-/// guard ran), a delete through its write of the row, a purge through the
-/// last-admin guard and [`query_account_lock_for_purge`] — so it either commits
-/// before the read, which sees it, or waits for the accept to commit. A share
+/// The grantor's share lock is what the grantor's authority is re-checked
+/// under (unlocked reads after this one,
+/// [`crate::role_grant_offer_queries::query_offer_grantor_context`]): every
+/// write that ends a grantor's grant or removes the grantor takes the
+/// grantor's account row first — a revoke of a grant through
+/// [`query_account_lock_for_revoke`] (whether or not its last-admin guard
+/// ran), a delete through its write of the row, a purge through the last-admin
+/// guard and [`query_account_lock_for_purge`] — so it either commits before
+/// the read, which sees it, or waits for the accept to commit. One exception: a scope
+/// teardown ([`crate::role_grant_offer_queries::query_role_grant_revoke_for_scope`])
+/// revokes a grantor's grant at its scope without the account row, under the
+/// scope's lock exclusive; an accept of an offer at that scope holds the lock
+/// shared from its first statement, and the teardown supersedes every pending
+/// offer at its scope, so the two still take turns.
+/// A share
 /// lock on the account, not on the grant: every removal takes the account
 /// first, so it waits there holding nothing the accept needs.
 ///
@@ -894,12 +902,10 @@ pub async fn query_account_lock_live_parties(
 pub async fn query_account_lock_for_offer_accept(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     recipient_id: &uuid::Uuid,
-    grantor_id: Option<&uuid::Uuid>,
+    grantor_id: &uuid::Uuid,
 ) -> Result<bool, tokio_postgres::Error> {
     const GRANTOR_LOCK: &str = "SELECT id FROM account WHERE id = $1 FOR SHARE";
-    if let Some(grantor_id) = grantor_id
-        && grantor_id < recipient_id
-    {
+    if grantor_id < recipient_id {
         client.query_opt(GRANTOR_LOCK, &[grantor_id]).await?;
     }
     let recipient = client
@@ -908,9 +914,7 @@ pub async fn query_account_lock_for_offer_accept(
             &[recipient_id],
         )
         .await?;
-    if let Some(grantor_id) = grantor_id
-        && grantor_id > recipient_id
-    {
+    if grantor_id > recipient_id {
         client.query_opt(GRANTOR_LOCK, &[grantor_id]).await?;
     }
     Ok(recipient.is_some())

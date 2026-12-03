@@ -176,8 +176,10 @@ async fn toggle(
         "self_service_role_set",
         &json!({ "role": SELF_ROLE, "enabled": enabled }),
         &ctx,
-        tx,
+        &ActionDb::Tx(tx),
         &HashSet::from([SELF_ROLE.to_owned()]),
+        &AdminOfferAuthorize,
+        &RoleRegistry::default(),
     )
     .await
 }

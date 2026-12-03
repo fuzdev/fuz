@@ -32,9 +32,14 @@ use uuid::Uuid;
 
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
-use crate::account_queries::query_account_lock_live_parties;
-use crate::actor_queries::revoke_expired_role_grant_slot;
-use crate::role::{ROLE_ADMIN, ROLE_KEEPER, is_builtin_role};
+use crate::account_queries::{query_account_by_id, query_account_lock_live_parties};
+use crate::actor_queries::{
+    actor_row_columns, decode_actor_row, query_role_grant_find_active_for_actor,
+    revoke_expired_role_grant_slot,
+};
+use crate::request_context::RequestActorContext;
+use crate::role::{ROLE_KEEPER, is_builtin_role};
+use crate::role_grant_offer_action_specs::OfferGrantorCheck;
 
 /// Index-side token used in the `COALESCE(scope_kind, 'GLOBAL')`
 /// expression on the partial-unique index.
@@ -67,7 +72,7 @@ pub fn default_expiry_from_now() -> SystemTime {
 /// Timestamps are pre-formatted ISO-8601 strings
 /// so cross-process assertions on the wire payload diff byte-for-byte
 /// against the TS impl.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleGrantOffer {
     pub id: Uuid,
     pub from_actor_id: Uuid,
@@ -102,7 +107,7 @@ pub struct RoleGrantOffer {
 /// Lets the handler
 /// fan out `role_grant_offer_supersede` notifications without a
 /// second round-trip.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SupersededOffer {
     #[serde(flatten)]
     pub offer: RoleGrantOffer,
@@ -194,11 +199,6 @@ pub enum BuiltinOfferRefusal {
     /// The offer binds a builtin role to a scope; builtin roles are
     /// global-only.
     Scoped,
-    /// The grantor no longer holds an active **global** `admin` on an active
-    /// actor of an active account. Conferring a builtin role is global-admin
-    /// authority, so it is re-checked when the grant is minted, not only when
-    /// the offer was made.
-    GrantorNotAuthorized,
 }
 
 /// Errors surfaced by the offer query layer.
@@ -255,6 +255,23 @@ pub enum RoleGrantOfferError {
         /// Which builtin-role rule refused it.
         refusal: BuiltinOfferRefusal,
     },
+    /// The offer's grantor can no longer confer it: the re-check
+    /// ([`OfferGrantorCheck::admits`]) refused it against the grantor's
+    /// current grants — a grant revoked or expired since the offer was made,
+    /// the grantor's actor or account removed, or a role the registry no
+    /// longer admits. An offer carries its grantor's authority, so it is
+    /// re-checked when the grant is minted, not only when the offer was made.
+    ///
+    /// Carries the locked (still pending, untouched) offer so the caller can
+    /// audit the refusal.
+    #[error("offer {} is refused: its grantor can no longer confer it", .0.id)]
+    GrantorNotAuthorized(Box<RoleGrantOffer>),
+    /// The mounting's [`OfferCreateAuthorize::reauthorize`] failed hard (a
+    /// read inside it, say); the caller answers its error as it stands.
+    ///
+    /// [`OfferCreateAuthorize::reauthorize`]: crate::OfferCreateAuthorize::reauthorize
+    #[error("offer grantor check failed")]
+    GrantorCheck(#[source] fuz_http::JsonrpcError),
     /// Tx-level driver failure. Caller propagates as JSON-RPC 500, or
     /// 503 for a timed-out statement.
     #[error("query error: {0}")]
@@ -684,49 +701,60 @@ pub async fn query_role_grant_offer_create(
     Ok(decode_offer_row(&row))
 }
 
-/// Whether `grantor_actor_id` holds an active **global** `admin` on an active
-/// actor of an active account — the authority a builtin-role offer needs at
-/// the moment its grant is minted.
+/// The grantor's current authority, built from the database.
 ///
-/// An unlocked read, run after
+/// Its actor and account, both live, and the actor's active grants — the
+/// [`RequestActorContext`] an [`OfferGrantorCheck`] judges a pending offer
+/// against. `None` when the actor or its account is gone or tombstoned (a
+/// removed grantor confers nothing).
+///
+/// Unlocked reads. The accept runs them after
 /// [`crate::account_queries::query_account_lock_for_offer_accept`] has taken
-/// the grantor's account row `FOR SHARE` in the accept's transaction: every
-/// write that ends a grantor's global `admin` takes that row first — a revoke
-/// of the grant through [`crate::account_queries::query_account_lock_for_revoke`],
-/// a delete through its write of the row, a purge through its last-admin
-/// guard and [`crate::account_queries::query_account_lock_for_purge`] — so
-/// one that committed first is seen here (each statement reads afresh), and
-/// one that came later waits for the accept to commit. Twin of TS
-/// `query_grantor_holds_global_admin`.
-async fn grantor_holds_global_admin(
+/// the grantor's account row `FOR SHARE`, and a revoke after its
+/// [`crate::account_queries::query_account_lock_for_revoke`] of the same row:
+/// every write that ends a grantor's grant or removes the grantor takes that
+/// row first — a revoke through `query_account_lock_for_revoke`, a delete
+/// through its write of the row, a purge through
+/// [`crate::account_queries::query_account_lock_for_purge`] — so one that
+/// committed first is seen (each statement reads afresh), and one still to
+/// come waits. An expiry needs no lock: the active filter reads the clock.
+/// A scope teardown ([`query_role_grant_revoke_for_scope`]) revokes under the
+/// scope's lock exclusive instead of the account row: an accept at that scope
+/// holds the lock shared, and the teardown supersedes every pending offer at
+/// its scope, so it ends the offers its revokes would leave unauthorized.
+/// Twin of TS `query_offer_grantor_context`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_offer_grantor_context(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     grantor_actor_id: Uuid,
-) -> Result<bool, tokio_postgres::Error> {
+) -> Result<Option<RequestActorContext>, tokio_postgres::Error> {
     let sql = format!(
-        "SELECT 1 FROM role_grant rg
-         JOIN actor act ON act.id = rg.actor_id
-         JOIN account a ON a.id = act.account_id
-         WHERE rg.actor_id = $1
-           AND rg.role = $2
-           AND rg.scope_id IS NULL
-           AND {rg_active}
-           AND act.deleted_at IS NULL
-           AND a.deleted_at IS NULL
-         LIMIT 1",
-        rg_active = crate::role_grant_active_sql("rg"),
+        "SELECT {columns} FROM actor WHERE id = $1 AND deleted_at IS NULL",
+        columns = actor_row_columns(),
     );
-    let row = client
-        .query_opt(&sql, &[&grantor_actor_id, &ROLE_ADMIN])
-        .await?;
-    Ok(row.is_some())
+    let Some(actor_row) = client.query_opt(&sql, &[&grantor_actor_id]).await? else {
+        return Ok(None);
+    };
+    let actor = decode_actor_row(&actor_row);
+    let Some(account) = query_account_by_id(client, &actor.account_id).await? else {
+        return Ok(None);
+    };
+    let role_grants = query_role_grant_find_active_for_actor(client, &actor.id).await?;
+    Ok(Some(RequestActorContext {
+        account,
+        actor,
+        role_grants,
+    }))
 }
 
 /// Accept an offer atomically.
 ///
 /// Lock order — the scope, then accounts, then offers, then the grant: a
 /// scoped offer's scope lock shared ([`query_scope_lock_shared`]), the
-/// recipient's account row (and, for an unscoped `admin` offer, the grantor's)
-/// in id order, then the offer and the pending siblings it supersedes in one
+/// recipient's account row and the grantor's in id order, then the offer and the pending siblings it supersedes in one
 /// id-ordered claim, then the grant insert. The accounts first, as every
 /// removal of either account takes them first, so a removal and an accept
 /// never meet at the offers or the actor; two accepts by one recipient take
@@ -734,13 +762,16 @@ async fn grantor_holds_global_admin(
 /// offer rows locks them all first in one id-ordered statement (a delete, a
 /// purge, a revoke, the expiry sweep). The grantor's authority is read
 /// unlocked after the grantor's account lock — the invariant it rests on:
-/// every write that ends a grantor's global `admin` takes the grantor's
+/// every write that ends a grantor's grant takes the grantor's
 /// account row first (a revoke of the grant through
 /// [`crate::account_queries::query_account_lock_for_revoke`], whether or not
 /// its last-admin guard ran; a delete through its write of the row; a purge
 /// through its last-admin guard and
 /// [`crate::account_queries::query_account_lock_for_purge`]; the DB
-/// browser's delete, which takes none of them, excepted). The scope lock comes
+/// browser's delete, which takes none of them, excepted; a scope teardown,
+/// which revokes under the scope's lock exclusive and supersedes every offer
+/// at its scope, is ordered by the scope lock this accept takes shared
+/// instead). The scope lock comes
 /// first because the grant insert writes into the scope: taken there, after
 /// the claim, it would wait on a teardown that waits on the claimed offer (the
 /// TS twin's insert, `query_create_role_grant`, takes it). Taken first, a
@@ -753,9 +784,7 @@ async fn grantor_holds_global_admin(
 ///    written once with the offer, never updated; take a scoped offer's scope
 ///    lock shared; lock the accounts
 ///    ([`crate::account_queries::query_account_lock_for_offer_accept`]),
-///    refusing a recipient deleted since its credential was read; then, for
-///    an unscoped `admin` offer, read whether the grantor still holds a
-///    global `admin`.
+///    refusing a recipient deleted since its credential was read.
 /// 1. `SELECT ... FOR UPDATE` lock on the offer row and on every pending
 ///    sibling for its `(to_account, role, scope_id)`, in id order,
 ///    IDOR-guarded by `to_account_id`. Subsequent concurrent callers block on
@@ -770,9 +799,13 @@ async fn grantor_holds_global_admin(
 /// 4. Actor-targeted gate: when `offer.to_actor_id IS NOT NULL` and
 ///    differs from `actor_id`, surface [`RoleGrantOfferError::ActorMismatch`] even if the
 ///    actor belongs to `to_account_id`. A builtin-role offer that must not
-///    mint — `keeper` at all, a builtin bound to a scope, or one whose grantor
-///    no longer holds an active global `admin` (read in step 0) — surfaces
-///    [`RoleGrantOfferError::BuiltinRefused`].
+///    mint — `keeper` at all, or a builtin bound to a scope — surfaces
+///    [`RoleGrantOfferError::BuiltinRefused`]. Then the grantor is
+///    re-checked against its current grants (`check`,
+///    [`OfferGrantorCheck::admits`], under the grantor's account lock from
+///    step 0): an offer whose grantor can no longer confer it surfaces
+///    [`RoleGrantOfferError::GrantorNotAuthorized`] and stays pending — the
+///    refusal rolls the request back, so nothing is written.
 /// 5. Verify `actor_id` belongs to `to_account_id`
 ///    (defense-in-depth — handler passes a session-bound actor, but
 ///    the query enforces for direct callers).
@@ -804,12 +837,16 @@ async fn grantor_holds_global_admin(
 /// [`RoleGrantOfferError::ActorMismatch`] on the corresponding pre-checks.
 /// [`RoleGrantOfferError::BuiltinRefused`] when a builtin-role offer must not
 /// mint (see [`BuiltinOfferRefusal`]).
+/// [`RoleGrantOfferError::GrantorNotAuthorized`] when the grantor can no
+/// longer confer the offer; [`RoleGrantOfferError::GrantorCheck`] when the
+/// re-check fails hard.
 /// [`RoleGrantOfferError::Query`] on driver errors or invariant
 /// violations (e.g. accepting actor not on recipient account, which
 /// is unreachable under the FK invariant).
 pub async fn query_accept_offer(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     input: AcceptOfferInput,
+    check: &OfferGrantorCheck<'_>,
 ) -> Result<AcceptOfferResult, RoleGrantOfferError> {
     let AcceptOfferInput {
         offer_id,
@@ -833,7 +870,6 @@ pub async fn query_accept_offer(
     else {
         return Err(RoleGrantOfferError::NotFound(offer_id));
     };
-    let head_grantor: Uuid = head.get(0);
     let head_role: String = head.get(1);
     let head_scope_id: Option<Uuid> = head.get(2);
     let head_grantor_account: Uuid = head.get(3);
@@ -842,23 +878,17 @@ pub async fn query_accept_offer(
     if let Some(scope_id) = head_scope_id {
         query_scope_lock_shared(client, scope_id).await?;
     }
-    // An unscoped `admin` offer's grantor must still hold a global `admin`
-    // when the grant is minted.
-    let needs_grantor_admin = head_role == ROLE_ADMIN && head_scope_id.is_none();
+    // The grantor's account row, shared, beside the recipient's: the grantor
+    // is re-checked under it, after the claim.
     if !crate::account_queries::query_account_lock_for_offer_accept(
         client,
         &to_account_id,
-        needs_grantor_admin.then_some(&head_grantor_account),
+        &head_grantor_account,
     )
     .await?
     {
         return Err(RoleGrantOfferError::RecipientNotActive);
     }
-    let grantor_holds_admin = if needs_grantor_admin {
-        Some(grantor_holds_global_admin(client, head_grantor).await?)
-    } else {
-        None
-    };
 
     // Claim the offer and every pending sibling it may supersede — one
     // statement, in id order. A concurrent caller on any of these rows blocks
@@ -998,10 +1028,6 @@ pub async fn query_accept_offer(
         } else if locked.scope_id.is_some() {
             // Builtin roles are global-only.
             Some(BuiltinOfferRefusal::Scoped)
-        } else if grantor_holds_admin != Some(true) {
-            // read under the grantor's account lock before the claim, on the
-            // same immutable grantor the claimed row carries
-            Some(BuiltinOfferRefusal::GrantorNotAuthorized)
         } else {
             None
         };
@@ -1011,6 +1037,18 @@ pub async fn query_accept_offer(
                 refusal,
             });
         }
+    }
+
+    // An offer carries its grantor's authority: re-checked now, under the
+    // grantor's account lock from step 0, so a grant the grantor lost since
+    // the offer was made (revoked, expired) or a grantor removed since
+    // refuses it.
+    if !check
+        .admits(&locked)
+        .await
+        .map_err(RoleGrantOfferError::GrantorCheck)?
+    {
+        return Err(RoleGrantOfferError::GrantorNotAuthorized(Box::new(locked)));
     }
 
     // Defense-in-depth: verify the accepting actor belongs to
@@ -1452,8 +1490,9 @@ pub struct RevokeRoleGrantResult {
     pub scope_kind: Option<String>,
     pub scope_id: Option<Uuid>,
     /// The pending offers the revoke ended: the revokee account's incoming
-    /// offers of the revoked grant's `(role, scope)`, then every offer the
-    /// revokee's actor made. The caller emits a `role_grant_offer_supersede`
+    /// offers of the revoked grant's `(role, scope)`, then each offer the
+    /// revokee's actor made that its remaining grants no longer authorize
+    /// ([`OfferGrantorCheck::admits`]). The caller emits a `role_grant_offer_supersede`
     /// audit event per entry with `reason: 'role_grant_revoked'` +
     /// `cause_id: <revoked role_grant id>` and queues its notifications.
     pub superseded_offers: Vec<SupersededOffer>,
@@ -1468,10 +1507,16 @@ pub struct RevokeRoleGrantResult {
 ///
 /// Two sets of offers end with the grant, in the same transaction: the
 /// revokee account's pending offers of the grant's `(role, scope)` — an offer
-/// accepted after the revoke would hand the role straight back — and every
-/// pending offer the revokee's actor made, whatever its role — an offer
-/// records no authority, so one made under this grant would still confer on
-/// accept.
+/// accepted after the revoke would hand the role straight back — and each
+/// pending offer the revokee's actor made that the grants it keeps no longer
+/// authorize: after the grant's update, `check` ([`OfferGrantorCheck::admits`])
+/// re-runs the offer rules and the mounting's
+/// [`OfferCreateAuthorize::reauthorize`](crate::OfferCreateAuthorize::reauthorize)
+/// for each, and exactly the refused ones are superseded. An offer authorized
+/// by another grant the actor still holds stays pending; the accept re-checks
+/// it again before it mints anything. (Removing an account ends every offer
+/// its actors made instead:
+/// [`query_role_grant_offer_supersede_outgoing`].)
 ///
 /// Locks follow the class order (accounts, then offers, then grants): the
 /// revokee's account row
@@ -1481,8 +1526,10 @@ pub struct RevokeRoleGrantResult {
 /// ([`query_role_grant_offer_lock_for_revoke`]), then the grant's update — an
 /// accept claims its offers before it inserts its grant, and that insert waits
 /// on an uncommitted update of the same grant, so the grant first and the
-/// offers second would close a cycle. The two supersedes then write only rows
-/// the transaction holds. Mirrors TS `query_revoke_role_grant`.
+/// offers second would close a cycle. The re-check takes no lock (its reads
+/// are unlocked, and it runs without the scope lock — the trait method's doc
+/// has why that converges), and the two supersedes then write only rows the
+/// transaction holds. Mirrors TS `query_revoke_role_grant`.
 ///
 /// Returns `None` when the grant is missing, already revoked, or
 /// belongs to a different actor — the caller raises `NotFound` either
@@ -1490,14 +1537,16 @@ pub struct RevokeRoleGrantResult {
 ///
 /// # Errors
 ///
-/// Propagates `tokio_postgres::Error` from the underlying client.
+/// [`RoleGrantOfferError::Query`] from the underlying client;
+/// [`RoleGrantOfferError::GrantorCheck`] when the re-check fails hard.
 pub async fn query_revoke_role_grant(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    check: &OfferGrantorCheck<'_>,
     role_grant_id: Uuid,
     actor_id: Uuid,
     revoked_by: Option<Uuid>,
     reason: Option<&str>,
-) -> Result<Option<RevokeRoleGrantResult>, tokio_postgres::Error> {
+) -> Result<Option<RevokeRoleGrantResult>, RoleGrantOfferError> {
     crate::account_queries::query_account_lock_for_revoke(client, &actor_id).await?;
     // the role and scope name the offers to lock; written once with the grant
     let Some(target) = client
@@ -1564,7 +1613,55 @@ pub async fn query_revoke_role_grant(
         .await?;
     let mut superseded_offers: Vec<SupersededOffer> =
         supersede_rows.iter().map(decode_superseded_row).collect();
-    superseded_offers.extend(query_role_grant_offer_supersede_outgoing(client, &[actor_id]).await?);
+
+    // The actor's outgoing offers, re-checked against the grants it keeps —
+    // every row is held by the lock above, and the grant's update is visible
+    // to the re-check's reads in this transaction.
+    let outgoing_sql = format!(
+        "SELECT {columns} FROM role_grant_offer
+         WHERE from_actor_id = $1
+           AND {pending}
+         ORDER BY id",
+        columns = role_grant_offer_columns("role_grant_offer"),
+        pending = offer_pending_predicate("", PENDING_JOIN_WHERE),
+    );
+    let outgoing = client.query(&outgoing_sql, &[&actor_id]).await?;
+    let mut unauthorized: Vec<Uuid> = Vec::new();
+    if !outgoing.is_empty() {
+        // the revokee's authority as it stands now, read once for its offers
+        let grantor = query_offer_grantor_context(client, actor_id).await?;
+        for row in &outgoing {
+            let offer = decode_offer_row(row);
+            if !check
+                .admits_with(grantor.as_ref(), &offer)
+                .await
+                .map_err(RoleGrantOfferError::GrantorCheck)?
+            {
+                unauthorized.push(offer.id);
+            }
+        }
+    }
+    if !unauthorized.is_empty() {
+        let supersede_outgoing_sql = format!(
+            "WITH updated AS (
+                UPDATE role_grant_offer
+                SET superseded_at = NOW()
+                WHERE id = ANY($1::uuid[])
+                  AND {pending}
+                RETURNING *
+             )
+             {select}",
+            pending = offer_pending_predicate("", PENDING_JOIN_NESTED),
+            select = updated_offer_select(),
+        );
+        superseded_offers.extend(
+            client
+                .query(&supersede_outgoing_sql, &[&unauthorized])
+                .await?
+                .iter()
+                .map(decode_superseded_row),
+        );
+    }
 
     Ok(Some(RevokeRoleGrantResult {
         id: revoked_id,
@@ -1578,11 +1675,11 @@ pub async fn query_revoke_role_grant(
 /// Supersede every pending offer **made by** one of `from_actor_ids` — the
 /// grantor-side cascade.
 ///
-/// An offer carries no record of the authority it was made under, so one
-/// outliving that authority would still confer its role on accept. Revoking a
-/// grant ([`query_revoke_role_grant`], the revokee's actor) and removing an account
-/// (`account_delete` / `account_purge`, every actor of the account) end the
-/// grantor's outgoing pending offers in the same transaction. Each row carries
+/// Removing an account (`account_delete` / `account_purge`, every actor of the
+/// account) ends the grantor's outgoing pending offers in the same
+/// transaction: a removed grantor confers nothing. (A grant revoke ends only
+/// the offers its revokee's remaining grants no longer authorize —
+/// [`query_revoke_role_grant`].) Each row carries
 /// the grantor's `account_id`, as every supersede cascade's does. The caller
 /// emits a `role_grant_offer_supersede` audit per entry and queues its
 /// notifications (`queue_supersede_notifications`). The rows are taken in id
@@ -1704,7 +1801,8 @@ pub async fn query_role_grant_offer_lock_for_account_removal(
 /// one statement, in id order.
 ///
 /// Those are the revokee account's incoming offers of the revoked grant's role
-/// and scope, and every offer the revokee's actor made.
+/// and scope, and every offer the revokee's actor made — all of them, as any
+/// may fail the re-check that follows the grant's update.
 ///
 /// Taken after the revokee's account row
 /// ([`crate::account_queries::query_account_lock_for_revoke`]), which keeps any
@@ -1737,6 +1835,44 @@ pub async fn query_role_grant_offer_lock_for_revoke(
         pending = offer_pending_predicate("", PENDING_JOIN_WHERE),
     );
     client.query(&sql, &[actor_id, &role, &scope_id]).await?;
+    Ok(())
+}
+
+/// Lock every pending offer an admin revoke of a global anchor grant and its
+/// `revoked_with` cascade supersede, in one statement, in id order.
+///
+/// The anchor revoke ([`query_role_grant_offer_lock_for_revoke`]'s set) and
+/// each dependent revoke after it would otherwise lock their offers batch by
+/// batch, against the rule that a transaction writing several offer rows
+/// locks them all first: the revokee's outgoing offers, and the revokee
+/// account's incoming offers of the anchor (global) or of any of
+/// `dependent_roles` (any scope). Taken after the revokee's account row
+/// ([`crate::account_queries::query_account_lock_for_revoke`]) and before the
+/// anchor's grant update; each revoke's own lock then re-takes rows it holds.
+/// Twin of TS `query_role_grant_offer_lock_for_revoke_cascade`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_role_grant_offer_lock_for_revoke_cascade(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    actor_id: &Uuid,
+    anchor_role: &str,
+    dependent_roles: &[String],
+) -> Result<(), tokio_postgres::Error> {
+    let sql = format!(
+        "SELECT id FROM role_grant_offer
+         WHERE (from_actor_id = $1
+                OR (to_account_id = (SELECT account_id FROM actor WHERE id = $1)
+                    AND ((role = $2 AND scope_id IS NULL) OR role = ANY($3::text[]))))
+           AND {pending}
+         ORDER BY id
+         FOR UPDATE",
+        pending = offer_pending_predicate("", PENDING_JOIN_WHERE),
+    );
+    client
+        .query(&sql, &[actor_id, &anchor_role, &dependent_roles])
+        .await?;
     Ok(())
 }
 

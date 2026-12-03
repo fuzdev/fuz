@@ -62,12 +62,12 @@ const ACTOR_ROW_COLUMNS: [&str; 3] = ["id", "account_id", "name"];
 const ROLE_GRANT_ROW_COLUMNS: [&str; 4] = ["id", "actor_id", "role", "scope_id"];
 
 /// The [`ACTOR_ROW_COLUMNS`] projection on the bare table.
-fn actor_row_columns() -> String {
+pub(crate) fn actor_row_columns() -> String {
     qualify_columns(&ACTOR_ROW_COLUMNS, "actor", |_| None)
 }
 
 /// Decode the [`actor_row_columns`] projection positionally.
-fn decode_actor_row(row: &tokio_postgres::Row) -> ActorRow {
+pub(crate) fn decode_actor_row(row: &tokio_postgres::Row) -> ActorRow {
     ActorRow {
         id: row.get(col!(ACTOR_ROW_COLUMNS, "id")),
         account_id: row.get(col!(ACTOR_ROW_COLUMNS, "account_id")),
@@ -560,6 +560,102 @@ pub async fn query_account_has_active_global_role(
     );
     let row = client.query_one(&sql, &[account_id, &role]).await?;
     Ok(row.get(0))
+}
+
+/// Whether an admin's revoke of `account_id`'s global `role` still stands —
+/// the check that keeps the self-service toggle from re-granting what an
+/// admin took away (`self_service_role_set`).
+///
+/// True when some actor of the account had a global grant of `role` revoked
+/// by an actor **outside** the account, and no global grant of `role` was
+/// created on the account since that revoke by anyone outside it. Keyed by
+/// account, so a second actor can't sidestep an admin's revoke of the
+/// first's grant. Read as transitions, not the latest row: a self grant and
+/// self revoke after the admin's revoke clear nothing.
+///
+/// - An expiry (`revoked_by` null) never stands, nor a revoke by the
+///   account's own actor (a self-disable).
+/// - A revoker purged since leaves a dangling `revoked_by` that matches no
+///   actor of the account, so the revoke still stands — fail closed.
+/// - A later grant by an admin (`role_grant_assign`, an accepted offer)
+///   clears it, and so does one with no grantor (bootstrap, CLI, seed); a
+///   self grant doesn't. A grant made in the same instant as the revoke
+///   counts as later.
+///
+/// Reads the provenance stamps (`revoked_by`, `granted_by`) for an
+/// authorization decision — their one reader that authorizes. Unlocked: the
+/// toggle holds the account row
+/// ([`crate::account_queries::query_account_lock_live`]), which every writer
+/// that ends or re-confers the account's grants takes too. Twin of TS
+/// `query_account_global_role_revoke_stands`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_account_global_role_revoke_stands(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    account_id: &uuid::Uuid,
+    role: &str,
+) -> Result<bool, tokio_postgres::Error> {
+    let row = client
+        .query_one(
+            "SELECT EXISTS (
+                SELECT 1 FROM role_grant r
+                JOIN actor ra ON ra.id = r.actor_id
+                WHERE ra.account_id = $1
+                  AND r.role = $2
+                  AND r.scope_id IS NULL
+                  AND r.revoked_at IS NOT NULL
+                  AND r.revoked_by IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM actor own WHERE own.id = r.revoked_by AND own.account_id = $1)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM role_grant g
+                    JOIN actor ga ON ga.id = g.actor_id
+                    WHERE ga.account_id = $1
+                      AND g.role = $2
+                      AND g.scope_id IS NULL
+                      AND g.created_at >= r.revoked_at
+                      AND (g.granted_by IS NULL
+                           OR NOT EXISTS (SELECT 1 FROM actor own WHERE own.id = g.granted_by AND own.account_id = $1))
+                  )
+             ) AS revoked",
+            &[account_id, &role],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// The unrevoked grants of `actor_id` in any of `roles`, at any scope, in id
+/// order — what an admin's revoke of a
+/// [`RoleSpec::revoked_with`](crate::RoleSpec::revoked_with) anchor revokes
+/// with it.
+///
+/// Unlocked: the revoke holds the revokee's account row
+/// ([`crate::account_queries::query_account_lock_for_revoke`]), and each grant
+/// read here is then revoked through
+/// [`crate::role_grant_offer_queries::query_revoke_role_grant`], whose update
+/// re-checks it. Empty `roles` reads nothing. Twin of TS
+/// `query_role_grant_list_unrevoked_for_actor_roles`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_role_grant_list_unrevoked_for_actor_roles(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    actor_id: &uuid::Uuid,
+    roles: &[String],
+) -> Result<Vec<RoleGrantRow>, tokio_postgres::Error> {
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT {columns} FROM role_grant
+         WHERE actor_id = $1 AND role = ANY($2) AND revoked_at IS NULL
+         ORDER BY id",
+        columns = role_grant_row_columns(),
+    );
+    let rows = client.query(&sql, &[actor_id, &roles]).await?;
+    Ok(rows.iter().map(decode_role_grant_row).collect())
 }
 
 /// Count **active** accounts (`deleted_at IS NULL`) holding an active

@@ -16,6 +16,20 @@
 //! gate — so the [`AuthSpec`] is the plain `authenticated()` shape and the
 //! ineligible-role rejection happens in the handler.
 //!
+//! **An admin's revoke sticks.** Enabling a role refuses 403
+//! [`ERROR_ROLE_SELF_SERVICE_REVOKED`] while an admin's revoke of the
+//! account's global grant of it stands — no admin has granted it since
+//! ([`query_account_global_role_revoke_stands`]). An expiry or the account's
+//! own disable never sticks; an admin's `role_grant_assign` or an accepted
+//! admin offer clears it. Each refusal writes a `role_grant_create` failure
+//! row (`self_service: true`, the wire `reason`), routed through the pool so
+//! the refusal never waits on it; the verb's account rate limit bounds them.
+//!
+//! A disable revokes through the spine's `query_revoke_role_grant`, so it
+//! ends the caller's incoming offers of the role and every offer the caller's
+//! actor made that its remaining grants no longer authorize — which is why
+//! the mount takes the offer policy and the role registry.
+//!
 //! Audit metadata carries `self_service: true` on the `role_grant_create` /
 //! `role_grant_revoke` rows so reviewers can distinguish self-toggled grants
 //! from admin grants/offers. The shape boundary mirrors
@@ -30,7 +44,7 @@ use serde_json::Value;
 use crate::account_queries::query_account_lock_live;
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
-use crate::actor_queries::query_create_role_grant;
+use crate::actor_queries::{query_account_global_role_revoke_stands, query_create_role_grant};
 use crate::audit_emitter::AuditLogInput;
 use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
@@ -38,11 +52,13 @@ use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
 use crate::name_schema::is_valid_name;
 use crate::params_helpers::parse_role_param;
-use crate::role::{RoleRegistryError, is_builtin_role};
+use crate::role::{RoleRegistry, RoleRegistryError, is_builtin_role};
 use crate::role_grant_offer_action_specs::{
-    SupersedeAudience, SupersedeCause, emit_supersede_audits, queue_supersede_notifications,
+    OfferCreateAuthorize, OfferGrantorCheck, emit_supersede_audits,
+    queue_revoke_supersede_notifications,
 };
-use crate::role_grant_offer_queries::query_revoke_role_grant;
+use crate::role_grant_offer_queries::{RoleGrantOfferError, query_revoke_role_grant};
+use fuz_db::{ActionDb, action_db_dispatch};
 use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
     method_not_found, reject_unknown_keys, unauthenticated,
@@ -51,6 +67,11 @@ use fuz_http::{
 /// `data.reason` (403) when the caller asks to self-toggle a role outside the
 /// configured allowlist. Mirrors TS `ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE`.
 pub const ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE: &str = "role_not_self_service_eligible";
+
+/// `data.reason` (403) when the caller asks to self-enable a role an admin
+/// revoked from the account and no admin has granted since (module doc).
+/// Mirrors TS `ERROR_ROLE_SELF_SERVICE_REVOKED`.
+pub const ERROR_ROLE_SELF_SERVICE_REVOKED: &str = "role_self_service_revoked";
 
 /// Validate a deployment's self-service eligible-role allowlist at
 /// construction.
@@ -107,22 +128,34 @@ impl SelfServiceRoleActionSpecs {
     /// Dispatch a self-service-role action by method name.
     ///
     /// `eligible` is the per-deployment allowlist of self-service-eligible
-    /// role names, threaded in by `build_self_service_role_specs`.
+    /// role names; `authorize` and `roles` are the mounting's offer policy and
+    /// role registry, which a disable's revoke re-checks the caller's
+    /// outgoing offers with. All three are threaded in by
+    /// `build_self_service_role_specs`.
     ///
     /// # Errors
     ///
-    /// Returns a [`JsonrpcError`] on validation failure, an ineligible role
-    /// (403), a DB error, or serialization failure.
+    /// Returns a [`JsonrpcError`] on validation failure, an ineligible or
+    /// admin-revoked role (403), a DB error, or serialization failure.
     pub async fn dispatch(
         method: &str,
         params: &Value,
         ctx: &AuthenticatedActionContext<'_>,
-        db: &(impl deadpool_postgres::GenericClient + ?Sized),
+        db: &ActionDb<'_>,
         eligible: &HashSet<String>,
+        authorize: &dyn OfferCreateAuthorize,
+        roles: &RoleRegistry,
     ) -> Result<Value, JsonrpcError> {
         match method {
             "self_service_role_set" => {
-                handle_self_service_role_set(params, ctx, db, eligible).await
+                let check = OfferGrantorCheck {
+                    authorize,
+                    roles,
+                    db,
+                };
+                action_db_dispatch!(db, client => {
+                    handle_self_service_role_set(params, ctx, client, eligible, &check).await
+                })
             }
             _ => Err(method_not_found(method)),
         }
@@ -151,6 +184,7 @@ async fn handle_self_service_role_set(
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     eligible: &HashSet<String>,
+    check: &OfferGrantorCheck<'_>,
 ) -> Result<Value, JsonrpcError> {
     let (role, enabled) = parse_input(params)?;
 
@@ -197,6 +231,39 @@ async fn handle_self_service_role_set(
             return Ok(serde_json::json!({"ok": true, "enabled": true, "changed": false}));
         }
 
+        // An admin's revoke sticks: what an admin took away, the toggle doesn't
+        // hand back until an admin grants it again. Read under the account row
+        // the lock above holds, which every writer that ends or re-confers the
+        // account's grants takes too, so a revoke that committed first is seen.
+        // The refusal is audited like an offer refusal — a failure row the pool
+        // writes, which the refusal never waits on. Mirrors the TS twin.
+        if query_account_global_role_revoke_stands(db, &account_id, &role)
+            .await
+            .map_err(|e| internal_error_with_source("admin revoke check failed", &e))?
+        {
+            ctx.audit_emit(
+                db,
+                AuditLogInput::for_event(AuditEventType::RoleGrantCreate)
+                    .failure()
+                    .actor(actor_id)
+                    .account(account_id)
+                    .target_account(account_id)
+                    .target_actor(Some(actor_id))
+                    .ip(ctx.client_ip.clone())
+                    .metadata(serde_json::json!({
+                        "role": role,
+                        "scope_id": null,
+                        "self_service": true,
+                        "reason": ERROR_ROLE_SELF_SERVICE_REVOKED,
+                    })),
+            )
+            .await?;
+            return Err(forbidden(
+                "role was revoked by an admin",
+                Some(ERROR_ROLE_SELF_SERVICE_REVOKED),
+            ));
+        }
+
         // Self-service grants are global (scope `None`); `granted_by` is the
         // caller granting to themselves.
         let role_grant =
@@ -235,9 +302,12 @@ async fn handle_self_service_role_set(
 
     // `revoked_by = self`, no `reason` (mirrors the TS twin) — the
     // `self_service: true` metadata is the distinguishing marker.
-    let result = query_revoke_role_grant(db, target.id, actor_id, Some(actor_id), None)
+    let result = query_revoke_role_grant(db, check, target.id, actor_id, Some(actor_id), None)
         .await
-        .map_err(|e| internal_error_with_source("revoke role_grant query failed", &e))?;
+        .map_err(|e| match e {
+            RoleGrantOfferError::GrantorCheck(error) => error,
+            e => internal_error_with_source("revoke role_grant query failed", &e),
+        })?;
     let Some(result) = result else {
         // Raced with another closer — treat as already revoked.
         return Ok(serde_json::json!({"ok": true, "enabled": false, "changed": false}));
@@ -262,8 +332,8 @@ async fn handle_self_service_role_set(
 
     // Supersede cascade — the revoke ended the caller's pending offers of the
     // role (only a role both offerable and self-service-eligible has any) and
-    // every offer the caller's actor made, whatever its role, as the admin
-    // revoke ends them (`query_revoke_role_grant`). Each gets its forensic row,
+    // every offer the caller's actor made that its remaining grants no longer
+    // authorize, as the admin revoke ends them (`query_revoke_role_grant`). Each gets its forensic row,
     // and both parties of each are told, as the admin revoke tells them: the
     // caller is one party of every offer, but its answer lists none, so its
     // other connections learn of them here.
@@ -275,15 +345,11 @@ async fn handle_self_service_role_set(
         result.id,
     )
     .await?;
-    let revoked_grant = Some(SupersedeCause::Id(result.id));
-    queue_supersede_notifications(
-        ctx,
+    queue_revoke_supersede_notifications(
+        ctx.post_commit,
+        ctx.notification_sender,
         &result.superseded_offers,
-        "role_grant_revoked",
-        SupersedeAudience {
-            grantor: revoked_grant,
-            recipient: revoked_grant,
-        },
+        result.id,
     );
 
     Ok(serde_json::json!({"ok": true, "enabled": false, "changed": true}))

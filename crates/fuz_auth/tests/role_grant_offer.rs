@@ -17,8 +17,9 @@ use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AcceptOfferInput, AdminOfferAuthorize, AuditEmitter, AuthenticatedActionContext,
     BuiltinOfferRefusal, CreateRoleGrantOfferInput, OfferCreateAuthorize,
-    OfferCreateAuthorizeInput, ROLE_ADMIN, RoleGrantOfferActionSpecs, RoleGrantOfferError,
-    RoleRegistry, default_expiry_from_now, query_accept_offer, query_role_grant_offer_create,
+    OfferCreateAuthorizeInput, OfferGrantorCheck, ROLE_ADMIN, RoleGrantOfferActionSpecs,
+    RoleGrantOfferError, RoleRegistry, default_expiry_from_now, query_accept_offer,
+    query_role_grant_offer_create,
 };
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
@@ -26,8 +27,8 @@ use fuz_testing::{seed_account_actor, seed_extra_actor, until_lock_waiters};
 use serde_json::{Value, json};
 mod common;
 use common::{
-    build_audit, closer, ctx, fresh_db, fresh_postgres_db, seed_actor_context, seed_admin,
-    seed_role_grant_direct,
+    AdmitAll, build_audit, closer, ctx, fresh_db, fresh_postgres_db, permissive_check,
+    seed_actor_context, seed_admin, seed_role_grant_direct,
 };
 
 /// Dispatch an offer verb with the builtin registry and the default
@@ -71,21 +72,6 @@ fn with_grant(
         scope_id: scope,
     });
     auth
-}
-
-/// An offer-create predicate that admits everything — proves a refusal
-/// happens in the spine, ahead of any consumer authorizer.
-struct AdmitAll;
-
-impl OfferCreateAuthorize for AdmitAll {
-    fn authorize<'a>(
-        &'a self,
-        _auth: &'a RequestActorContext,
-        _input: &'a OfferCreateAuthorizeInput,
-        _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
-        Box::pin(async { Ok(true) })
-    }
 }
 
 /// A consumer registry with one admin-grantable app role, the shape a
@@ -702,6 +688,7 @@ async fn accept_offer_creates_role_grant_and_marks_offer_accepted() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("accept ok");
@@ -776,6 +763,7 @@ async fn accept_offer_over_expired_grant_mints_fresh_grant() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("accept ok");
@@ -837,6 +825,7 @@ async fn accept_offer_idempotent_on_second_call() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("first accept");
@@ -847,6 +836,7 @@ async fn accept_offer_idempotent_on_second_call() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("second accept idempotent");
@@ -895,6 +885,7 @@ async fn accept_offer_rejects_terminal_offer() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect_err("terminal offer must reject");
@@ -942,6 +933,7 @@ async fn accept_offer_rejects_expired_offer() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect_err("expired offer must reject");
@@ -984,6 +976,7 @@ async fn accept_offer_rejects_wrong_actor_on_actor_targeted_offer() {
             to_account_id: recipient_account,
             actor_id: secondary_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect_err("wrong actor must reject");
@@ -998,6 +991,7 @@ async fn accept_offer_rejects_wrong_actor_on_actor_targeted_offer() {
             to_account_id: recipient_account,
             actor_id: primary_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("named actor accepts");
@@ -1056,6 +1050,7 @@ async fn accept_offer_supersedes_sibling_pending_offers() {
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("accept offer a");
@@ -1231,6 +1226,7 @@ async fn retract_of_accepted_offer_reports_terminal() {
             to_account_id: recipient.account.id,
             actor_id: recipient.actor.id,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect("recipient accepts");
@@ -1941,6 +1937,7 @@ async fn accept_refuses_a_legacy_scoped_builtin_offer() {
             to_account_id: recipient.account.id,
             actor_id: recipient.actor.id,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect_err("the query refuses it");
@@ -2153,6 +2150,7 @@ async fn accept_refuses_a_keeper_offer_even_from_a_global_admin() {
             to_account_id: recipient.account.id,
             actor_id: recipient.actor.id,
         },
+        &permissive_check(&ActionDb::Pool(&client)),
     )
     .await
     .expect_err("the query refuses a keeper offer");
@@ -2192,7 +2190,7 @@ async fn accept_refuses_a_keeper_offer_even_from_a_global_admin() {
     );
 }
 
-/// Every branch of the grantor re-check refuses a builtin-role accept: a
+/// Every branch of the grantor re-check refuses an accept: a
 /// grantor whose global `admin` was revoked, has expired, sits on a
 /// tombstoned actor, or on a tombstoned account. Each offer stays pending.
 #[tokio::test]
@@ -2236,17 +2234,12 @@ async fn accept_rechecks_every_grantor_branch() {
                 to_account_id: recipient_account,
                 actor_id: recipient_actor,
             },
+            &permissive_check(&ActionDb::Pool(&client)),
         )
         .await
         .expect_err(label);
         assert!(
-            matches!(
-                err,
-                RoleGrantOfferError::BuiltinRefused {
-                    refusal: BuiltinOfferRefusal::GrantorNotAuthorized,
-                    ..
-                }
-            ),
+            matches!(err, RoleGrantOfferError::GrantorNotAuthorized(_)),
             "{label}: {err:?}"
         );
         assert!(
@@ -2261,32 +2254,127 @@ async fn accept_rechecks_every_grantor_branch() {
     }
 }
 
-/// The grantor re-check is builtin-only: an app-role offer from a grantor who
-/// holds no admin at all still accepts (its authority was the consumer
-/// predicate's call at create time).
+/// The grantor re-check covers app roles too: under the default admin-only
+/// policy, an app-role offer from a grantor who holds no admin is refused at
+/// accept and stays pending — `reauthorize` defaults to `authorize`.
 #[tokio::test]
-async fn accept_of_an_app_role_offer_needs_no_grantor_admin() {
+async fn accept_of_an_app_role_offer_rechecks_the_default_policy() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let (_, grantor_actor) = seed_account_actor(&pool, "teacher").await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "student").await;
     let offer_id = offer_directly(&client, grantor_actor, recipient_account, "student").await;
 
-    let result = query_accept_offer(
+    let db = ActionDb::Pool(&client);
+    let check = OfferGrantorCheck {
+        authorize: &AdminOfferAuthorize,
+        roles: &common::PERMISSIVE_ROLES,
+        db: &db,
+    };
+    let err = query_accept_offer(
         &client,
         AcceptOfferInput {
             offer_id,
             to_account_id: recipient_account,
             actor_id: recipient_actor,
         },
+        &check,
     )
     .await
-    .expect("an app-role offer accepts");
-    assert!(result.created);
+    .expect_err("the grantor holds no admin");
+    assert!(
+        matches!(err, RoleGrantOfferError::GrantorNotAuthorized(_)),
+        "{err:?}"
+    );
+    assert!(is_pending(&client, offer_id).await, "stays pending");
     assert_eq!(
         count_grants(&client, recipient_actor, "student", false).await,
-        1
+        0
     );
+}
+
+/// A predicate whose `reauthorize` admits what its `authorize` refuses — the
+/// shape of a consumer whose own verb mints offers its RPC policy wouldn't.
+struct ReauthorizeOnly;
+
+impl OfferCreateAuthorize for ReauthorizeOnly {
+    fn authorize<'a>(
+        &'a self,
+        _auth: &'a RequestActorContext,
+        _input: &'a OfferCreateAuthorizeInput,
+        _db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn reauthorize<'a>(
+        &'a self,
+        grantor: &'a RequestActorContext,
+        input: &'a OfferCreateAuthorizeInput,
+        _db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
+        // the grantor holds the offered role at the offer's scope
+        let admits = grantor.has_scoped_role(&input.role, input.scope_id);
+        Box::pin(async move { Ok(admits) })
+    }
+}
+
+/// The accept asks `reauthorize`, not `authorize`, and judges the grantor's
+/// grants as they stand at accept: an offer whose grantor holds the role
+/// accepts, and once that grant lapses the next offer is refused.
+#[tokio::test]
+async fn accept_asks_reauthorize_against_the_grantors_current_grants() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let (_, grantor_actor) = seed_account_actor(&pool, "lead").await;
+    let held = seed_role_grant_direct(&pool, grantor_actor, "student", None).await;
+    let (first_account, first_actor) = seed_account_actor(&pool, "first").await;
+    let (second_account, second_actor) = seed_account_actor(&pool, "second").await;
+    let first = offer_directly(&client, grantor_actor, first_account, "student").await;
+    let second = offer_directly(&client, grantor_actor, second_account, "student").await;
+
+    let db = ActionDb::Pool(&client);
+    let check = OfferGrantorCheck {
+        authorize: &ReauthorizeOnly,
+        roles: &common::PERMISSIVE_ROLES,
+        db: &db,
+    };
+    let accepted = query_accept_offer(
+        &client,
+        AcceptOfferInput {
+            offer_id: first,
+            to_account_id: first_account,
+            actor_id: first_actor,
+        },
+        &check,
+    )
+    .await
+    .expect("the grantor holds the role");
+    assert!(accepted.created);
+
+    client
+        .execute(
+            "UPDATE role_grant SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+            &[&held],
+        )
+        .await
+        .expect("lapse the grantor's grant");
+    let err = query_accept_offer(
+        &client,
+        AcceptOfferInput {
+            offer_id: second,
+            to_account_id: second_account,
+            actor_id: second_actor,
+        },
+        &check,
+    )
+    .await
+    .expect_err("an expired grant confers nothing");
+    assert!(
+        matches!(err, RoleGrantOfferError::GrantorNotAuthorized(_)),
+        "{err:?}"
+    );
+    assert!(is_pending(&client, second).await, "stays pending");
 }
 
 /// How many `audit_log` rows there are, of any event.
@@ -2562,11 +2650,10 @@ async fn offer_is_open(
         .get(0)
 }
 
-/// Revoking a grant supersedes every pending offer its actor made — an offer
-/// records no authority, so one made under the revoked grant would still
-/// confer on accept — each audited `role_grant_revoked` with the revoked
-/// grant as its cause. Another grantor's offer and the revokee's decided
-/// offers are untouched.
+/// Revoking the grant that authorized the revokee's offers supersedes them —
+/// the re-check refuses each against the grants it keeps — each audited
+/// `role_grant_revoked` with the revoked grant as its cause. Another
+/// grantor's offer and the revokee's decided offers are untouched.
 #[tokio::test]
 async fn role_grant_revoke_supersedes_the_revokees_outgoing_offers() {
     let pool = fresh_db().await;
@@ -2901,4 +2988,380 @@ async fn cross_revokes_of_the_last_two_admins_serialize() {
         .expect("active grants")
         .get(0);
     assert_eq!(active, 1, "one admin grant survives");
+}
+
+/// Stand up a pending offer of `role` at `scope_id` (kind `test_scope`) from
+/// `grantor_actor` to `to_account` by direct query.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper outside a `#[test]` fn panics on a failed setup or check"
+)]
+async fn offer_directly_at(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    grantor_actor: uuid::Uuid,
+    to_account: uuid::Uuid,
+    role: &str,
+    scope_id: uuid::Uuid,
+) -> uuid::Uuid {
+    query_role_grant_offer_create(
+        client,
+        CreateRoleGrantOfferInput {
+            from_actor_id: grantor_actor,
+            to_account_id: to_account,
+            to_actor_id: None,
+            role: role.to_owned(),
+            scope_kind: Some("test_scope".to_owned()),
+            scope_id: Some(scope_id),
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .expect("direct scoped offer")
+    .id
+}
+
+/// Seed a grant of `role` at `scope_id` (kind `test_scope`) on `actor_id`.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper outside a `#[test]` fn panics on a failed setup or check"
+)]
+async fn seed_scoped_grant(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    actor_id: uuid::Uuid,
+    role: &str,
+    scope_id: uuid::Uuid,
+) -> uuid::Uuid {
+    client
+        .query_one(
+            "INSERT INTO role_grant (actor_id, role, scope_kind, scope_id)
+             VALUES ($1, $2, 'test_scope', $3) RETURNING id",
+            &[&actor_id, &role, &scope_id],
+        )
+        .await
+        .expect("insert scoped role_grant")
+        .get(0)
+}
+
+/// `role_grant_revoke` by `ctx` under `authorize` and `roles`.
+async fn revoke_under(
+    authorize: &dyn OfferCreateAuthorize,
+    roles: &RoleRegistry,
+    ctx: &AuthenticatedActionContext<'_>,
+    client: &deadpool_postgres::Client,
+    actor_id: uuid::Uuid,
+    role_grant_id: uuid::Uuid,
+) -> Result<Value, JsonrpcError> {
+    RoleGrantOfferActionSpecs::dispatch(
+        "role_grant_revoke",
+        &json!({"actor_id": actor_id, "role_grant_id": role_grant_id}),
+        ctx,
+        &ActionDb::Pool(client),
+        authorize,
+        roles,
+    )
+    .await
+}
+
+/// A revoke re-checks the revokee's outgoing offers against the grants it
+/// keeps and ends exactly the refused ones: an admin's offers outlive the
+/// revoke of one of its app-role grants, and end with its `admin`.
+#[tokio::test]
+async fn role_grant_revoke_keeps_the_offers_the_revokees_other_grants_authorize() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let grantor = seed_actor_context(&pool, "two_grant_grantor").await;
+    let admin_grant = seed_role_grant_direct(&pool, grantor.actor.id, ROLE_ADMIN, None).await;
+    let teacher_grant = seed_role_grant_direct(&pool, grantor.actor.id, "teacher", None).await;
+    let (recipient, _) = seed_account_actor(&pool, "two_grant_recipient").await;
+    let offers = [
+        offer_directly(&client, grantor.actor.id, recipient, ROLE_ADMIN).await,
+        offer_directly(&client, grantor.actor.id, recipient, "teacher").await,
+    ];
+    let roles = app_registry();
+
+    revoke_under(
+        &AdminOfferAuthorize,
+        &roles,
+        &admin_ctx,
+        &client,
+        grantor.actor.id,
+        teacher_grant,
+    )
+    .await
+    .expect("revoke teacher");
+    for offer in offers {
+        assert!(
+            offer_is_open(&client, offer).await,
+            "the grantor still holds admin, which authorizes both offers"
+        );
+    }
+
+    revoke_under(
+        &AdminOfferAuthorize,
+        &roles,
+        &admin_ctx,
+        &client,
+        grantor.actor.id,
+        admin_grant,
+    )
+    .await
+    .expect("revoke admin");
+    for offer in offers {
+        assert!(
+            !offer_is_open(&client, offer).await,
+            "superseded with admin"
+        );
+        let metadata =
+            audit_row_metadata(&client, "role_grant_offer_supersede", "offer_id", offer).await;
+        assert_eq!(metadata["reason"], json!("role_grant_revoked"));
+        assert_eq!(metadata["cause_id"], json!(admin_grant.to_string()));
+    }
+}
+
+/// The revoke asks the mounting's `reauthorize`: under a policy whose offers
+/// stand on the grantor holding the role at the offer's scope, revoking the
+/// grant at one scope ends the offer there and leaves the one at another.
+#[tokio::test]
+async fn role_grant_revoke_asks_reauthorize_per_offer() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let grantor = seed_actor_context(&pool, "scoped_grantor").await;
+    let (scope_a, scope_b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let grant_a = seed_scoped_grant(&client, grantor.actor.id, "student", scope_a).await;
+    seed_scoped_grant(&client, grantor.actor.id, "student", scope_b).await;
+    let (recipient, _) = seed_account_actor(&pool, "scoped_recipient").await;
+    let at_a = offer_directly_at(&client, grantor.actor.id, recipient, "student", scope_a).await;
+    let at_b = offer_directly_at(&client, grantor.actor.id, recipient, "student", scope_b).await;
+
+    revoke_under(
+        &ReauthorizeOnly,
+        &common::PERMISSIVE_ROLES,
+        &admin_ctx,
+        &client,
+        grantor.actor.id,
+        grant_a,
+    )
+    .await
+    .expect("revoke at a");
+    assert!(!offer_is_open(&client, at_a).await, "the offer at a ends");
+    assert!(offer_is_open(&client, at_b).await, "the offer at b stands");
+}
+
+/// An admin's revoke of a global anchor grant takes the actor's grants of
+/// every role declared `revoked_with` it — global and at every scope — each
+/// stamped and audited as its own revoke with the anchor as `cause_id`, and
+/// the revokee told of each. The actor's other roles and another actor's
+/// dependents stand; a scoped anchor's revoke cascades nothing.
+#[tokio::test]
+async fn role_grant_revoke_of_an_anchor_revokes_its_dependents() {
+    use fuz_auth::ROLE_GRANT_REVOKED_WITH_REASON;
+    use fuz_auth::role::{GrantPath, RoleSpec};
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
+    let observed = Observed::new();
+    let admin_ctx = common::ctx_observed(
+        &admin,
+        &audit,
+        &closer,
+        &observed.post_commit,
+        &observed.as_sender,
+    );
+    let roles = RoleRegistry::new(vec![
+        RoleSpec::new("participant", vec![GrantPath::Admin]),
+        RoleSpec::new("participant_lead", vec![GrantPath::Admin]).revoked_with("participant"),
+        RoleSpec::new("other", vec![GrantPath::Admin]),
+    ])
+    .expect("valid registry");
+
+    let member = seed_actor_context(&pool, "anchor_member").await;
+    let anchor = seed_role_grant_direct(&pool, member.actor.id, "participant", None).await;
+    let (scope_a, scope_b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let dependents = [
+        seed_role_grant_direct(&pool, member.actor.id, "participant_lead", None).await,
+        seed_scoped_grant(&client, member.actor.id, "participant_lead", scope_a).await,
+        seed_scoped_grant(&client, member.actor.id, "participant_lead", scope_b).await,
+    ];
+    let other = seed_role_grant_direct(&pool, member.actor.id, "other", None).await;
+    let bystander = seed_actor_context(&pool, "anchor_bystander").await;
+    let bystander_lead =
+        seed_role_grant_direct(&pool, bystander.actor.id, "participant_lead", None).await;
+    // a scoped anchor: its revoke cascades nothing
+    let scoped_anchor =
+        seed_scoped_grant(&client, bystander.actor.id, "participant", scope_a).await;
+
+    revoke_under(
+        &AdminOfferAuthorize,
+        &roles,
+        &admin_ctx,
+        &client,
+        member.actor.id,
+        anchor,
+    )
+    .await
+    .expect("revoke the anchor");
+
+    for dependent in dependents {
+        let row = client
+            .query_one(
+                "SELECT revoked_at IS NOT NULL, revoked_by, revoked_reason FROM role_grant WHERE id = $1",
+                &[&dependent],
+            )
+            .await
+            .expect("dependent");
+        assert!(row.get::<_, bool>(0), "the dependent is revoked");
+        assert_eq!(row.get::<_, Option<uuid::Uuid>>(1), Some(admin.actor.id));
+        assert_eq!(
+            row.get::<_, Option<String>>(2).as_deref(),
+            Some(ROLE_GRANT_REVOKED_WITH_REASON)
+        );
+        let metadata =
+            audit_row_metadata(&client, "role_grant_revoke", "role_grant_id", dependent).await;
+        assert_eq!(metadata["reason"], json!(ROLE_GRANT_REVOKED_WITH_REASON));
+        assert_eq!(metadata["cause_id"], json!(anchor.to_string()));
+        assert_eq!(metadata["role"], json!("participant_lead"));
+    }
+    let anchor_metadata =
+        audit_row_metadata(&client, "role_grant_revoke", "role_grant_id", anchor).await;
+    assert!(
+        anchor_metadata.get("cause_id").is_none(),
+        "{anchor_metadata}"
+    );
+
+    let still_active = |grant: uuid::Uuid| {
+        let client = &client;
+        async move {
+            client
+                .query_one(
+                    "SELECT revoked_at IS NULL FROM role_grant WHERE id = $1",
+                    &[&grant],
+                )
+                .await
+                .expect("grant")
+                .get::<_, bool>(0)
+        }
+    };
+    assert!(still_active(other).await, "another role stands");
+    assert!(
+        still_active(bystander_lead).await,
+        "another actor's dependent stands"
+    );
+
+    // the revokee is told of the anchor and each dependent
+    let sent = observed.drained().await;
+    let revoked: Vec<&Value> = sent
+        .iter()
+        .filter(|(account, frame)| {
+            *account == member.account.id && frame["method"] == json!("role_grant_revoked")
+        })
+        .map(|(_, frame)| &frame["params"])
+        .collect();
+    assert_eq!(revoked.len(), 4, "{sent:?}");
+    assert_eq!(
+        revoked
+            .iter()
+            .filter(|params| params["reason"] == json!(ROLE_GRANT_REVOKED_WITH_REASON))
+            .count(),
+        3
+    );
+
+    revoke_under(
+        &AdminOfferAuthorize,
+        &roles,
+        &admin_ctx,
+        &client,
+        bystander.actor.id,
+        scoped_anchor,
+    )
+    .await
+    .expect("revoke the scoped anchor");
+    assert!(
+        still_active(bystander_lead).await,
+        "a scoped anchor's revoke cascades nothing"
+    );
+}
+
+/// A self-service disable of an anchor cascades nothing — the cascade is the
+/// admin verb's.
+#[tokio::test]
+async fn a_self_service_disable_of_an_anchor_cascades_nothing() {
+    use fuz_auth::SelfServiceRoleActionSpecs;
+    use fuz_auth::role::{GrantPath, RoleSpec};
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let member = seed_actor_context(&pool, "self_anchor").await;
+    seed_role_grant_direct(&pool, member.actor.id, "participant", Some(member.actor.id)).await;
+    let dependent = seed_role_grant_direct(&pool, member.actor.id, "participant_lead", None).await;
+    let member = with_grant(member, "participant", None);
+    let member_ctx = ctx(&member, &audit, &closer);
+    let roles = RoleRegistry::new(vec![
+        RoleSpec::new(
+            "participant",
+            vec![GrantPath::Admin, GrantPath::SelfService],
+        ),
+        RoleSpec::new("participant_lead", vec![GrantPath::Admin]).revoked_with("participant"),
+    ])
+    .expect("valid registry");
+
+    SelfServiceRoleActionSpecs::dispatch(
+        "self_service_role_set",
+        &json!({"role": "participant", "enabled": false}),
+        &member_ctx,
+        &ActionDb::Pool(&client),
+        &std::collections::HashSet::from(["participant".to_owned()]),
+        &AdminOfferAuthorize,
+        &roles,
+    )
+    .await
+    .expect("disable");
+    let active: bool = client
+        .query_one(
+            "SELECT revoked_at IS NULL FROM role_grant WHERE id = $1",
+            &[&dependent],
+        )
+        .await
+        .expect("dependent")
+        .get(0);
+    assert!(active, "the dependent stands");
+}
+
+/// What a handler sent once its post-commit effects drained.
+struct Observed {
+    sender: std::sync::Arc<common::RecordingNotificationSender>,
+    as_sender: std::sync::Arc<dyn fuz_auth::NotificationSender>,
+    post_commit: fuz_auth::CollectingAuditPostCommit,
+}
+
+impl Observed {
+    fn new() -> Self {
+        let sender = std::sync::Arc::new(common::RecordingNotificationSender::default());
+        let as_sender: std::sync::Arc<dyn fuz_auth::NotificationSender> =
+            std::sync::Arc::<common::RecordingNotificationSender>::clone(&sender);
+        Self {
+            as_sender,
+            sender,
+            post_commit: fuz_auth::CollectingAuditPostCommit::default(),
+        }
+    }
+
+    async fn drained(&self) -> Vec<(uuid::Uuid, Value)> {
+        self.post_commit.drain().await;
+        self.sender.take()
+    }
 }

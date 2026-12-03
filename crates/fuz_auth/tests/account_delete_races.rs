@@ -70,7 +70,10 @@ use fuz_testing::{
 use serde_json::{Value, json};
 
 mod common;
-use common::{fresh_db, fresh_postgres_db, seed_actor_context, seed_admin, seed_role_grant_direct};
+use common::{
+    fresh_db, fresh_postgres_db, permissive_check, seed_actor_context, seed_admin,
+    seed_role_grant_direct,
+};
 
 /// `auth` with an in-memory global `admin` grant — the handlers are called
 /// directly, so a context carries exactly what a test hands it.
@@ -920,7 +923,8 @@ async fn two_sibling_accepts_take_turns_at_the_recipient() {
         ],
         query: |tx| query_accept_offer(
             &tx,
-            AcceptOfferInput { offer_id: sent, to_account_id: r_account, actor_id: r_actor }
+            AcceptOfferInput { offer_id: sent, to_account_id: r_account, actor_id: r_actor },
+            &permissive_check(&ActionDb::Tx(&tx)),
         ),
         then: [format!("UPDATE role_grant_offer SET superseded_at = NOW() WHERE id = '{sent}'")]
     );
@@ -959,7 +963,8 @@ async fn an_admin_recipient_sorting_below_its_grantor_waits_on_the_guard_holding
         held: [format!("SELECT id FROM account WHERE id = '{}' FOR NO KEY UPDATE", r.0)],
         query: |tx| query_accept_offer(
             &tx,
-            AcceptOfferInput { offer_id, to_account_id: r.0, actor_id: r.1 }
+            AcceptOfferInput { offer_id, to_account_id: r.0, actor_id: r.1 },
+            &permissive_check(&ActionDb::Tx(&tx)),
         ),
         then: [
             "SELECT a.id FROM account a
@@ -1006,7 +1011,8 @@ async fn an_accept_across_a_purge_of_a_recipient_whose_actor_granted_the_grantor
         ],
         query: |tx| query_accept_offer(
             &tx,
-            AcceptOfferInput { offer_id, to_account_id: r.0, actor_id: r.1 }
+            AcceptOfferInput { offer_id, to_account_id: r.0, actor_id: r.1 },
+            &permissive_check(&ActionDb::Tx(&tx)),
         ),
         then: [format!("DELETE FROM account WHERE id = '{}'", r.0)]
     );
@@ -1089,7 +1095,7 @@ async fn a_revoke_locks_its_offers_before_its_grant() {
     let result = against_held!(
         &pool,
         held: [format!("SELECT id FROM role_grant_offer WHERE id = '{offer_id}' FOR UPDATE")],
-        query: |tx| query_revoke_role_grant(&tx, held_grant, r_actor, None, None),
+        query: |tx| query_revoke_role_grant(&tx, &permissive_check(&ActionDb::Tx(&tx)), held_grant, r_actor, None, None),
         then: [format!(
             "INSERT INTO role_grant (actor_id, role, granted_by, source_offer_id)
              VALUES ('{r_actor}', '{LOCK_ORDER_ROLE}', '{g}', '{offer_id}') ON CONFLICT DO NOTHING"
@@ -1159,7 +1165,7 @@ async fn a_revoke_takes_its_revokees_account_before_its_offers() {
         held: [format!(
             "SELECT id FROM account WHERE id IN ('{g_account}', '{r_account}') ORDER BY id FOR SHARE"
         )],
-        query: |tx| query_revoke_role_grant(&tx, held_grant, r_actor, None, None),
+        query: |tx| query_revoke_role_grant(&tx, &permissive_check(&ActionDb::Tx(&tx)), held_grant, r_actor, None, None),
         then: [format!(
             "INSERT INTO role_grant_offer (from_actor_id, to_account_id, role, expires_at)
              VALUES ('{g}', '{r_account}', '{LOCK_ORDER_ROLE}', NOW() + INTERVAL '2 days')
@@ -1311,6 +1317,7 @@ async fn an_admins_revoke_of_a_grant_they_granted_across_their_purge_both_commit
         first: purge(&pool, &keeper, admin.account.id).await,
         second: in_tx!(pool, |tx| query_revoke_role_grant(
             &tx,
+            &permissive_check(&ActionDb::Tx(&tx)),
             granted,
             grantee,
             Some(admin.actor.id),

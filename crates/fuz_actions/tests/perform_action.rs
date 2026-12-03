@@ -108,6 +108,8 @@ fn build_self_service(eligible_roles: &[&str]) -> Vec<ActionSpec> {
         Arc::new(fuz_auth::AuditEmitter::new(pool, Arc::default())),
         Arc::new(fuz_auth::NoopConnectionCloser),
         eligible_roles.iter().map(|r| (*r).to_owned()).collect(),
+        Arc::new(fuz_auth::AdminOfferAuthorize),
+        Arc::new(fuz_auth::RoleRegistry::default()),
     )
 }
 

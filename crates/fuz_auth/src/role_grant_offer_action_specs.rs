@@ -22,30 +22,36 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::account_queries::query_account_lock_live_parties;
+use crate::account_queries::{query_account_lock_for_revoke, query_account_lock_live_parties};
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
     query_account_has_active_global_role, query_account_has_global_role,
     query_count_active_accounts_with_global_role_locked, query_create_role_grant,
+    query_role_grant_list_unrevoked_for_actor_roles,
 };
-use crate::audit_emitter::AuditLogInput;
+use crate::audit_emitter::{AuditLogInput, AuditPostCommit};
 use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
 use crate::id_access::{IdAccess, IdAccessAdminGate, IdAccessGrain};
 use crate::name_schema::is_valid_name;
+use crate::notification_sender::NotificationSender;
 use crate::params_helpers::{parse_pagination_params, parse_role_param, require_text_len};
 use crate::request_context::RequestActorContext;
-use crate::role::{ROLE_ADMIN, ROLE_KEEPER, RoleRegistry, is_builtin_role};
+use crate::role::{
+    ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_KEEPER, RoleRegistry, is_builtin_role,
+};
 use crate::role_grant_offer_queries::{
     AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,
     RevokeRoleGrantResult, RoleGrantOffer, RoleGrantOfferError, SupersededOffer,
-    default_expiry_from_now, query_accept_offer, query_revoke_role_grant,
-    query_role_grant_find_active_role_for_actor, query_role_grant_offer_create,
-    query_role_grant_offer_decline, query_role_grant_offer_history_for_account,
-    query_role_grant_offer_list, query_role_grant_offer_retract, query_scope_lock_shared,
+    default_expiry_from_now, query_accept_offer, query_offer_grantor_context,
+    query_revoke_role_grant, query_role_grant_find_active_role_for_actor,
+    query_role_grant_offer_create, query_role_grant_offer_decline,
+    query_role_grant_offer_history_for_account, query_role_grant_offer_list,
+    query_role_grant_offer_lock_for_revoke_cascade, query_role_grant_offer_retract,
+    query_scope_lock_shared,
 };
 use futures::future::BoxFuture;
 use fuz_db::{ActionDb, action_db_dispatch};
@@ -224,13 +230,144 @@ pub struct OfferCreateAuthorizeInput {
 /// [`crate::role_grant_offer_queries::query_scope_lock_exclusive`] first; one
 /// that removes the row first leaves the window open, and one that locks the
 /// row first deadlocks with a predicate that locks it.
+///
+/// **An offer carries its grantor's authority**: [`Self::reauthorize`]
+/// re-checks it against the grantor's current grants when the offer is
+/// accepted and after any revoke of one of the grantor's grants
+/// ([`OfferGrantorCheck`]).
 pub trait OfferCreateAuthorize: Send + Sync {
+    /// Decide an offer or an assign the caller is making now. `auth` is the
+    /// request's caller.
     fn authorize<'a>(
         &'a self,
         auth: &'a RequestActorContext,
         input: &'a OfferCreateAuthorizeInput,
         db: &'a ActionDb<'a>,
     ) -> BoxFuture<'a, Result<bool, JsonrpcError>>;
+
+    /// Decide whether a pending offer's grantor may still confer it. `grantor`
+    /// is built from the database — the grantor's live actor and account and
+    /// its active grants, read in the transaction — not from a request, and
+    /// `input` is the offer's own `role`, `scope_kind`, `scope_id` and
+    /// `to_account_id`. Defaults to [`Self::authorize`]; override it when some
+    /// offers are made outside `role_grant_offer_create` under an authority
+    /// `authorize` doesn't admit (an offer a consumer verb mints directly
+    /// through
+    /// [`crate::role_grant_offer_queries::query_role_grant_offer_create`]),
+    /// or every such offer is refused at accept and cancelled by the
+    /// grantor's next revoke. Twin of the TS hook's `reauthorize`.
+    ///
+    /// Runs in two places, both read-only:
+    ///
+    /// - **accept** ([`crate::role_grant_offer_queries::query_accept_offer`]),
+    ///   after the offer's claim, under the scoped offer's scope lock and the
+    ///   grantor's account row (shared) — so a revoke or a removal of the
+    ///   grantor that committed first is seen and one still to come waits;
+    /// - **revoke** ([`crate::role_grant_offer_queries::query_revoke_role_grant`]),
+    ///   for each of the revokee's outgoing pending offers, against the grants
+    ///   it keeps. This call runs **without the scope lock**: the revoke holds
+    ///   the offer rows by then, and a scope lock taken after them would
+    ///   deadlock with a teardown (which takes the scope lock, then the
+    ///   offers). The answer still converges: a teardown that committed first
+    ///   left no pending offer at its scope to judge, and one in flight waits
+    ///   on the offer rows this revoke holds, then supersedes whatever this
+    ///   revoke left pending at its scope.
+    fn reauthorize<'a>(
+        &'a self,
+        grantor: &'a RequestActorContext,
+        input: &'a OfferCreateAuthorizeInput,
+        db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
+        self.authorize(grantor, input, db)
+    }
+}
+
+/// What re-checks a pending offer's grantor.
+///
+/// The mounting's [`OfferCreateAuthorize`], its [`RoleRegistry`], and the
+/// request's transaction. The accept and every grant revoke take one
+/// ([`crate::role_grant_offer_queries::query_accept_offer`],
+/// [`crate::role_grant_offer_queries::query_revoke_role_grant`]).
+#[derive(Clone, Copy)]
+pub struct OfferGrantorCheck<'a> {
+    /// The mounting's offer policy; its [`OfferCreateAuthorize::reauthorize`]
+    /// decides app roles.
+    pub authorize: &'a dyn OfferCreateAuthorize,
+    /// The role registry the offer verbs gate on.
+    pub roles: &'a RoleRegistry,
+    /// The request's transaction (the hook reads through it).
+    pub db: &'a ActionDb<'a>,
+}
+
+impl std::fmt::Debug for OfferGrantorCheck<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfferGrantorCheck")
+            .field("roles", self.roles)
+            .field("db", self.db)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OfferGrantorCheck<'_> {
+    /// Whether `offer`'s grantor may still confer it — the spine's offer
+    /// rules re-run against the grantor's current state, in create's order:
+    /// a role no longer admin-grantable fails, and so does a scoped builtin;
+    /// a grantor whose actor or account is gone fails; a builtin role passes
+    /// only on a global `admin` (the spine decides builtins itself, as
+    /// create does); any other role is the mounting's
+    /// [`OfferCreateAuthorize::reauthorize`].
+    ///
+    /// # Errors
+    ///
+    /// A [`JsonrpcError`] on a failed read or a hook's hard error.
+    pub async fn admits(&self, offer: &RoleGrantOffer) -> Result<bool, JsonrpcError> {
+        if !self.admits_shape(offer) {
+            return Ok(false);
+        }
+        let grantor = action_db_dispatch!(self.db, client => {
+            query_offer_grantor_context(client, offer.from_actor_id).await
+        })
+        .map_err(|e| internal_error_with_source("offer grantor context read failed", &e))?;
+        self.admits_with(grantor.as_ref(), offer).await
+    }
+
+    /// [`Self::admits`] against a grantor context the caller read
+    /// ([`query_offer_grantor_context`] of `offer.from_actor_id`; `None` for a
+    /// removed grantor) — for a caller judging several of one grantor's offers
+    /// on one read, as a revoke does.
+    ///
+    /// # Errors
+    ///
+    /// A [`JsonrpcError`] on a hook's hard error.
+    pub async fn admits_with(
+        &self,
+        grantor: Option<&RequestActorContext>,
+        offer: &RoleGrantOffer,
+    ) -> Result<bool, JsonrpcError> {
+        if !self.admits_shape(offer) {
+            return Ok(false);
+        }
+        let Some(grantor) = grantor else {
+            return Ok(false);
+        };
+        if is_builtin_role(&offer.role) {
+            return Ok(AdminOfferAuthorize::admits(grantor));
+        }
+        let input = OfferCreateAuthorizeInput {
+            role: offer.role.clone(),
+            scope_kind: offer.scope_kind.clone(),
+            scope_id: offer.scope_id,
+            to_account_id: offer.to_account_id,
+        };
+        self.authorize.reauthorize(grantor, &input, self.db).await
+    }
+
+    /// The rules that need no grantor: the role is still admin-grantable, and
+    /// no builtin is bound to a scope.
+    fn admits_shape(&self, offer: &RoleGrantOffer) -> bool {
+        self.roles.is_admin_grantable(&offer.role)
+            && !is_scoped_builtin(&offer.role, offer.scope_id)
+    }
 }
 
 /// Default offer-create authorization — the v1 **admin-only** check.
@@ -425,7 +562,8 @@ impl RoleGrantOfferActionSpecs {
 
 /// [`RoleGrantOfferActionSpecs::dispatch`] over the concrete client: `db` is
 /// `action_db`'s client, and `action_db` itself goes only to the verbs that ask
-/// the [`OfferCreateAuthorize`].
+/// the [`OfferCreateAuthorize`] (create and assign directly, accept and revoke
+/// through an [`OfferGrantorCheck`]).
 async fn dispatch_method(
     method: &str,
     params: &Value,
@@ -439,12 +577,26 @@ async fn dispatch_method(
         "role_grant_offer_create" => {
             handle_role_grant_offer_create(params, ctx, db, action_db, authorize, roles).await
         }
-        "role_grant_offer_accept" => handle_role_grant_offer_accept(params, ctx, db).await,
+        "role_grant_offer_accept" => {
+            let check = OfferGrantorCheck {
+                authorize,
+                roles,
+                db: action_db,
+            };
+            handle_role_grant_offer_accept(params, ctx, db, &check).await
+        }
         "role_grant_offer_decline" => handle_role_grant_offer_decline(params, ctx, db).await,
         "role_grant_offer_retract" => handle_role_grant_offer_retract(params, ctx, db).await,
         "role_grant_offer_list" => handle_role_grant_offer_list(params, ctx, db).await,
         "role_grant_offer_history" => handle_role_grant_offer_history(params, ctx, db).await,
-        "role_grant_revoke" => handle_role_grant_revoke(params, ctx, db, roles).await,
+        "role_grant_revoke" => {
+            let check = OfferGrantorCheck {
+                authorize,
+                roles,
+                db: action_db,
+            };
+            handle_role_grant_revoke(params, ctx, db, &check).await
+        }
         "role_grant_assign" => {
             handle_role_grant_assign(params, ctx, db, action_db, authorize, roles).await
         }
@@ -463,18 +615,97 @@ fn queue_offer_notification(
     method: &'static str,
     params: &Value,
 ) {
+    queue_notification(
+        ctx.post_commit,
+        ctx.notification_sender,
+        recipient,
+        method,
+        params,
+    );
+}
+
+/// [`queue_offer_notification`] over the two capabilities it uses, for a
+/// caller holding them outside an [`AuthenticatedActionContext`].
+fn queue_notification(
+    post_commit: &dyn AuditPostCommit,
+    notification_sender: &std::sync::Arc<dyn NotificationSender>,
+    recipient: uuid::Uuid,
+    method: &'static str,
+    params: &Value,
+) {
     let message = serde_json::json!({
         "jsonrpc": "2.0",
         "method": method,
         "params": params,
     })
     .to_string();
-    let sender = std::sync::Arc::clone(ctx.notification_sender);
-    ctx.post_commit.queue_notify(Box::new(move || {
+    let sender = std::sync::Arc::clone(notification_sender);
+    post_commit.queue_notify(Box::new(move || {
         Box::pin(async move {
             sender.send_to_account(recipient, &message);
         })
     }));
+}
+
+/// Tell both parties of each offer a grant revoke superseded.
+///
+/// As the spine's own revokes do: a `role_grant_offer_supersede` frame with `reason`
+/// `role_grant_revoked` and the revoked grant as `cause_id`, queued on the
+/// post-commit drain.
+///
+/// For a consumer verb that revokes through
+/// [`crate::role_grant_offer_queries::query_revoke_role_grant`] on an action
+/// context of its own (the `post_commit` and `notification_sender` it
+/// holds). Pair it with one `role_grant_offer_supersede` audit row per offer.
+pub fn queue_revoke_supersede_notifications(
+    post_commit: &dyn AuditPostCommit,
+    notification_sender: &std::sync::Arc<dyn NotificationSender>,
+    superseded: &[SupersededOffer],
+    revoked_grant_id: uuid::Uuid,
+) {
+    let revoked_grant = Some(SupersedeCause::Id(revoked_grant_id));
+    queue_supersede_frames(
+        post_commit,
+        notification_sender,
+        superseded,
+        "role_grant_revoked",
+        SupersedeAudience {
+            grantor: revoked_grant,
+            recipient: revoked_grant,
+        },
+    );
+}
+
+/// The supersede fan-out over the two capabilities it uses: the one builder
+/// of `role_grant_offer_supersede` frames, behind both
+/// [`queue_supersede_notifications`] and
+/// [`queue_revoke_supersede_notifications`].
+fn queue_supersede_frames(
+    post_commit: &dyn AuditPostCommit,
+    notification_sender: &std::sync::Arc<dyn NotificationSender>,
+    superseded: &[SupersededOffer],
+    reason: &'static str,
+    audience: SupersedeAudience,
+) {
+    for offer in superseded {
+        for (party, cause) in [
+            (offer.from_account_id, audience.grantor),
+            (offer.offer.to_account_id, audience.recipient),
+        ] {
+            let Some(cause) = cause else { continue };
+            queue_notification(
+                post_commit,
+                notification_sender,
+                party,
+                ROLE_GRANT_OFFER_SUPERSEDE_METHOD,
+                &serde_json::json!({
+                    "offer": &offer.offer,
+                    "reason": reason,
+                    "cause_id": cause.cause_id(offer),
+                }),
+            );
+        }
+    }
 }
 
 /// The `cause_id` a party of a superseded offer is sent: an id the cascade
@@ -531,31 +762,20 @@ pub(crate) fn queue_supersede_notifications(
     reason: &'static str,
     audience: SupersedeAudience,
 ) {
-    for offer in superseded {
-        for (party, cause) in [
-            (offer.from_account_id, audience.grantor),
-            (offer.offer.to_account_id, audience.recipient),
-        ] {
-            let Some(cause) = cause else { continue };
-            queue_offer_notification(
-                ctx,
-                party,
-                ROLE_GRANT_OFFER_SUPERSEDE_METHOD,
-                &serde_json::json!({
-                    "offer": &offer.offer,
-                    "reason": reason,
-                    "cause_id": cause.cause_id(offer),
-                }),
-            );
-        }
-    }
+    queue_supersede_frames(
+        ctx.post_commit,
+        ctx.notification_sender,
+        superseded,
+        reason,
+        audience,
+    );
 }
 
 /// Emit one `role_grant_offer_supersede` audit row per pending offer a
 /// cascade invalidated — the accept path (`reason: "sibling_accepted"`),
 /// the admin `role_grant_revoke` path and the self-service revoke path (the
-/// revokee's incoming siblings and its own outgoing offers, all
-/// `"role_grant_revoked"`), and account removal (`"account_deleted"`).
+/// revokee's incoming siblings and the outgoing offers its remaining grants
+/// no longer authorize, all `"role_grant_revoked"`), and account removal (`"account_deleted"`).
 /// `cause_id` is the accepted offer id, the revoked `role_grant` id, or the
 /// removed account id respectively.
 ///
@@ -581,19 +801,119 @@ pub(crate) async fn emit_supersede_audits(
     for entry in superseded {
         ctx.audit_emit(
             db,
-            AuditLogInput::for_event(AuditEventType::RoleGrantOfferSupersede)
-                .actor(ctx.auth.actor.id)
-                .account(ctx.auth.account.id)
-                .target_account(entry.offer.to_account_id)
-                .target_actor(entry.offer.to_actor_id)
-                .ip(ctx.client_ip.clone())
-                .metadata(serde_json::json!({
-                    "offer_id": entry.offer.id.to_string(),
-                    "role": entry.offer.role,
-                    "scope_id": entry.offer.scope_id.map(|u| u.to_string()),
-                    "reason": reason,
-                    "cause_id": cause_id.to_string(),
-                })),
+            supersede_audit_input(ctx.auth, ctx.client_ip.clone(), entry, reason, cause_id),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The one `role_grant_offer_supersede` row shape: the caller acts, the
+/// offer's recipient is the target, and the metadata names the offer, the
+/// cascade's `reason` and its `cause_id`.
+fn supersede_audit_input(
+    caller: &RequestActorContext,
+    client_ip: Option<String>,
+    entry: &SupersededOffer,
+    reason: &'static str,
+    cause_id: uuid::Uuid,
+) -> AuditLogInput {
+    AuditLogInput::for_event(AuditEventType::RoleGrantOfferSupersede)
+        .actor(caller.actor.id)
+        .account(caller.account.id)
+        .target_account(entry.offer.to_account_id)
+        .target_actor(entry.offer.to_actor_id)
+        .ip(client_ip)
+        .metadata(serde_json::json!({
+            "offer_id": entry.offer.id.to_string(),
+            "role": entry.offer.role,
+            "scope_id": entry.offer.scope_id.map(|u| u.to_string()),
+            "reason": reason,
+            "cause_id": cause_id.to_string(),
+        }))
+}
+
+/// The audit half of [`queue_revoke_supersede_notifications`].
+///
+/// One `role_grant_offer_supersede` row per offer a grant revoke superseded
+/// (`reason` `role_grant_revoked`, the revoked grant as `cause_id`), the row
+/// the spine's own revokes write, routed as every audit emit is
+/// ([`crate::route_audit_emit`]).
+///
+/// For a consumer verb that revokes through
+/// [`crate::role_grant_offer_queries::query_revoke_role_grant`] on an action
+/// context of its own; `caller` is the acting identity.
+///
+/// # Errors
+///
+/// A [`JsonrpcError`] when an in-transaction audit insert fails.
+pub async fn emit_revoke_supersede_audits(
+    audit: &std::sync::Arc<crate::AuditEmitter>,
+    post_commit: &dyn AuditPostCommit,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    caller: &RequestActorContext,
+    client_ip: Option<String>,
+    superseded: &[SupersededOffer],
+    revoked_grant_id: uuid::Uuid,
+) -> Result<(), JsonrpcError> {
+    emit_supersede_rows(
+        audit,
+        post_commit,
+        db,
+        caller,
+        client_ip,
+        superseded,
+        ("role_grant_revoked", revoked_grant_id),
+    )
+    .await
+}
+
+/// [`emit_revoke_supersede_audits`] for a scope teardown.
+///
+/// The teardown is
+/// [`crate::role_grant_offer_queries::query_role_grant_revoke_for_scope`]:
+/// `reason` `scope_destroyed`, the destroyed scope as `cause_id`.
+///
+/// # Errors
+///
+/// A [`JsonrpcError`] when an in-transaction audit insert fails.
+pub async fn emit_scope_teardown_supersede_audits(
+    audit: &std::sync::Arc<crate::AuditEmitter>,
+    post_commit: &dyn AuditPostCommit,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    caller: &RequestActorContext,
+    client_ip: Option<String>,
+    superseded: &[SupersededOffer],
+    scope_id: uuid::Uuid,
+) -> Result<(), JsonrpcError> {
+    emit_supersede_rows(
+        audit,
+        post_commit,
+        db,
+        caller,
+        client_ip,
+        superseded,
+        ("scope_destroyed", scope_id),
+    )
+    .await
+}
+
+/// One [`supersede_audit_input`] row per offer, each routed.
+async fn emit_supersede_rows(
+    audit: &std::sync::Arc<crate::AuditEmitter>,
+    post_commit: &dyn AuditPostCommit,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    caller: &RequestActorContext,
+    client_ip: Option<String>,
+    superseded: &[SupersededOffer],
+    (reason, cause_id): (&'static str, uuid::Uuid),
+) -> Result<(), JsonrpcError> {
+    for entry in superseded {
+        crate::route_audit_emit(
+            audit,
+            post_commit,
+            db,
+            supersede_audit_input(caller, client_ip.clone(), entry, reason, cause_id),
         )
         .await?;
     }
@@ -920,6 +1240,7 @@ async fn handle_role_grant_offer_accept(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    check: &OfferGrantorCheck<'_>,
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::OFFER_ACCEPT)?;
     let offer_id = parse_uuid_param(params, "offer_id")?;
@@ -933,18 +1254,23 @@ async fn handle_role_grant_offer_accept(
             to_account_id: caller_account_id,
             actor_id: caller_actor_id,
         },
+        check,
     )
     .await
     {
         Ok(result) => result,
         Err(RoleGrantOfferError::BuiltinRefused { offer, refusal }) => {
-            return Err(refuse_builtin_accept(ctx, db, &offer, refusal).await?);
+            return Err(refuse_accept(ctx, db, &offer, AcceptRefusal::Builtin(refusal)).await?);
+        }
+        Err(RoleGrantOfferError::GrantorNotAuthorized(offer)) => {
+            return Err(refuse_accept(ctx, db, &offer, AcceptRefusal::GrantorNotAuthorized).await?);
         }
         // The caller's own account was deleted while the request was in
         // flight: refused as the dead credential it now is, as offer-create
         // refuses a grantor deleted in flight, with no audit row from an
         // account that is gone.
         Err(RoleGrantOfferError::RecipientNotActive) => return Err(unauthenticated()),
+        Err(RoleGrantOfferError::GrantorCheck(error)) => return Err(error),
         Err(err) => return Err(map_offer_transition_error(err, "role_grant_offer_accept")),
     };
 
@@ -968,32 +1294,43 @@ async fn handle_role_grant_offer_accept(
     })
 }
 
-/// Answer (and audit) an accept the query refused as a builtin-role offer that
-/// must not mint.
+/// Why the accept query refused to mint an offer's grant.
+#[derive(Debug, Clone, Copy)]
+enum AcceptRefusal {
+    /// A builtin-role offer that must not mint.
+    Builtin(BuiltinOfferRefusal),
+    /// The grantor can no longer confer the offer.
+    GrantorNotAuthorized,
+}
+
+/// Answer (and audit) an accept the query refused: a builtin-role offer that
+/// must not mint, or an offer whose grantor can no longer confer it.
 ///
-/// The refusal is a forensic event — someone holds an offer of a builtin role
-/// the spine won't confer — so it is audited as a `role_grant_offer_accept`
-/// **failure**, the way offer-create refusals are. Failure outcomes route
-/// through the pool, so the row survives the request's rollback. Metadata is
-/// the success row's shape minus `role_grant_id` (no grant was minted), plus
-/// the wire `reason`.
+/// The refusal is a forensic event — someone holds an offer the spine won't
+/// confer — so it is audited as a `role_grant_offer_accept` **failure**, the
+/// way offer-create refusals are. Failure outcomes route through the pool, so
+/// the row survives the request's rollback (and the offer, which the rollback
+/// leaves pending, keeps refusing). Metadata is the success row's shape minus
+/// `role_grant_id` (no grant was minted), plus the wire `reason`.
 ///
 /// Returns the error the verb answers; `Err` only on an audit-emit failure.
-async fn refuse_builtin_accept(
+async fn refuse_accept(
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     offer: &RoleGrantOffer,
-    refusal: BuiltinOfferRefusal,
+    refusal: AcceptRefusal,
 ) -> Result<JsonrpcError, JsonrpcError> {
     let error = match refusal {
         // `keeper`'s grant path is bootstrap-only — the offer-create answer for
         // a role no offer may confer.
-        BuiltinOfferRefusal::BootstrapOnly => forbidden(
+        AcceptRefusal::Builtin(BuiltinOfferRefusal::BootstrapOnly) => forbidden(
             "role not grantable",
             Some(ERROR_ROLE_GRANT_OFFER_ROLE_NOT_GRANTABLE),
         ),
-        BuiltinOfferRefusal::Scoped => invalid_request(Some(ERROR_ROLE_GRANT_BUILTIN_SCOPED)),
-        BuiltinOfferRefusal::GrantorNotAuthorized => forbidden(
+        AcceptRefusal::Builtin(BuiltinOfferRefusal::Scoped) => {
+            invalid_request(Some(ERROR_ROLE_GRANT_BUILTIN_SCOPED))
+        }
+        AcceptRefusal::GrantorNotAuthorized => forbidden(
             "the offer's grantor can no longer confer this role",
             Some(ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED),
         ),
@@ -1299,8 +1636,9 @@ async fn handle_role_grant_revoke(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
-    roles: &RoleRegistry,
+    check: &OfferGrantorCheck<'_>,
 ) -> Result<Value, JsonrpcError> {
+    let roles = check.roles;
     reject_unknown_keys(params, keys::ROLE_GRANT_REVOKE)?;
     let actor_id = parse_uuid_param(params, "actor_id")?;
     let role_grant_id = parse_uuid_param(params, "role_grant_id")?;
@@ -1391,19 +1729,45 @@ async fn handle_role_grant_revoke(
         }
     }
 
+    // A global anchor with `revoked_with` dependents: lock every offer the
+    // anchor's revoke and its cascade supersede in one id-ordered statement
+    // first, under the revokee's account row, so the cascade never locks
+    // offers batch by batch (a scope teardown locking offers at one of the
+    // dependents' scopes would meet it in the opposite order).
+    let dependent_roles = if active.scope_id.is_none() {
+        roles.list_roles_revoked_with(&active.role)
+    } else {
+        Vec::new()
+    };
+    if !dependent_roles.is_empty() {
+        query_account_lock_for_revoke(db, &actor_id)
+            .await
+            .map_err(|e| internal_error_with_source("revoke account lock failed", &e))?;
+        query_role_grant_offer_lock_for_revoke_cascade(
+            db,
+            &actor_id,
+            &active.role,
+            &dependent_roles,
+        )
+        .await
+        .map_err(|e| internal_error_with_source("revoke cascade offer lock failed", &e))?;
+    }
+
     // The revoke ends the revokee's incoming siblings and every offer its actor
-    // made, taking the revokee's account row and then those offers before the
-    // grant (`query_revoke_role_grant` has the order). After the guard, which
-    // holds an admin revokee's row already.
+    // made that its remaining grants no longer authorize, taking the revokee's
+    // account row and then those offers before the grant
+    // (`query_revoke_role_grant` has the order). After the guard, which holds
+    // an admin revokee's row already.
     let result = query_revoke_role_grant(
         db,
+        check,
         role_grant_id,
         actor_id,
         Some(admin_actor_id),
         reason.as_deref(),
     )
     .await
-    .map_err(|e| internal_error_with_source("revoke_role_grant query failed", &e))?;
+    .map_err(map_revoke_error)?;
     let Some(result) = result else {
         // Raced with another closer or the grant was revoked between
         // the IDOR check and the UPDATE.
@@ -1419,15 +1783,70 @@ async fn handle_role_grant_revoke(
         target_account_id,
         target_actor_id,
         reason.as_deref(),
+        None,
     )
     .await?;
+
+    // A global grant's revoke takes the actor's grants of every role declared
+    // `revoked_with` its role (`RoleSpec::revoked_with`), in this transaction,
+    // each reported as its own revoke caused by this one. Under the revokee's
+    // account row, which the anchor's revoke took, so a dependent granted by a
+    // request in flight committed first (read here) or waits for this revoke.
+    // Twin of the TS revoke handler's cascade.
+    if !dependent_roles.is_empty() {
+        let dependents =
+            query_role_grant_list_unrevoked_for_actor_roles(db, &target_actor_id, &dependent_roles)
+                .await
+                .map_err(|e| {
+                    internal_error_with_source("revoked_with dependents read failed", &e)
+                })?;
+        for dependent in dependents {
+            let Some(dependent_result) = query_revoke_role_grant(
+                db,
+                check,
+                dependent.id,
+                target_actor_id,
+                Some(admin_actor_id),
+                Some(ROLE_GRANT_REVOKED_WITH_REASON),
+            )
+            .await
+            .map_err(map_revoke_error)?
+            else {
+                continue;
+            };
+            emit_revoke_audits(
+                ctx,
+                db,
+                &dependent_result,
+                admin_actor_id,
+                admin_account_id,
+                target_account_id,
+                target_actor_id,
+                Some(ROLE_GRANT_REVOKED_WITH_REASON),
+                Some(result.id),
+            )
+            .await?;
+        }
+    }
 
     Ok(serde_json::json!({ "ok": true, "revoked": true }))
 }
 
+/// A revoke's query error as the verb answers it: the grantor re-check's own
+/// error as it stands, anything else a 500 (503 when the database was
+/// unavailable).
+fn map_revoke_error(error: RoleGrantOfferError) -> JsonrpcError {
+    match error {
+        RoleGrantOfferError::GrantorCheck(error) => error,
+        error => internal_error_with_source("revoke_role_grant query failed", &error),
+    }
+}
+
+/// Write a revoke's audit rows and queue its notifications. `cause_id` is the
+/// anchor grant when a `revoked_with` cascade caused this revoke.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the audit rows need both sides' account and actor ids, the revoke result, and the reason"
+    reason = "the audit rows need both sides' account and actor ids, the revoke result, the reason and the cause"
 )]
 async fn emit_revoke_audits(
     ctx: &AuthenticatedActionContext<'_>,
@@ -1438,7 +1857,19 @@ async fn emit_revoke_audits(
     target_account_id: uuid::Uuid,
     target_actor_id: uuid::Uuid,
     reason: Option<&str>,
+    cause_id: Option<uuid::Uuid>,
 ) -> Result<(), JsonrpcError> {
+    let mut metadata = with_optional_reason(
+        serde_json::json!({
+            "role": result.role,
+            "role_grant_id": result.id.to_string(),
+            "scope_id": result.scope_id.map(|u| u.to_string()),
+        }),
+        reason,
+    );
+    if let (Some(cause_id), Value::Object(map)) = (cause_id, &mut metadata) {
+        map.insert("cause_id".to_owned(), Value::String(cause_id.to_string()));
+    }
     // `role_grant_revoke` — actor-bound subject. `target_actor_id` is
     // the role-grant's grantee; `target_account_id` is its hosting
     // account.
@@ -1450,14 +1881,7 @@ async fn emit_revoke_audits(
             .target_account(target_account_id)
             .target_actor(Some(target_actor_id))
             .ip(ctx.client_ip.clone())
-            .metadata(with_optional_reason(
-                serde_json::json!({
-                    "role": result.role,
-                    "role_grant_id": result.id.to_string(),
-                    "scope_id": result.scope_id.map(|u| u.to_string()),
-                }),
-                reason,
-            )),
+            .metadata(metadata),
     )
     .await?;
 
@@ -1497,15 +1921,11 @@ async fn emit_revoke_audits(
             "reason": reason,
         }),
     );
-    let revoked_grant = Some(SupersedeCause::Id(result.id));
-    queue_supersede_notifications(
-        ctx,
+    queue_revoke_supersede_notifications(
+        ctx.post_commit,
+        ctx.notification_sender,
         &result.superseded_offers,
-        "role_grant_revoked",
-        SupersedeAudience {
-            grantor: revoked_grant,
-            recipient: revoked_grant,
-        },
+        result.id,
     );
     Ok(())
 }
@@ -1555,7 +1975,9 @@ fn map_offer_error(err: RoleGrantOfferError, ctx_label: &'static str) -> Jsonrpc
         | RoleGrantOfferError::AlreadyTerminal(_)
         | RoleGrantOfferError::Expired(_)
         | RoleGrantOfferError::ActorMismatch(_)
-        | RoleGrantOfferError::BuiltinRefused { .. }) => {
+        | RoleGrantOfferError::BuiltinRefused { .. }
+        | RoleGrantOfferError::GrantorNotAuthorized(_)
+        | RoleGrantOfferError::GrantorCheck(_)) => {
             unreachable!("{ctx_label}: variant {e:?} must be handled inline at the callsite")
         }
     }

@@ -59,6 +59,10 @@ pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
 /// default ([`BaseServerEnv::from_vars`] refuses).
 const TESTING_TRUSTED_PROXIES: &str = "127.0.0.1,::1";
 
+/// The self-service role the off-surface `self_service_role_set` toggles —
+/// TS `SPINE_SELF_SERVICE_ROLE`, a cross-language test contract.
+const SELF_SERVICE_ROLE: &str = "volunteer";
+
 /// A var lookup over `get` that fills in [`TESTING_TRUSTED_PROXIES`].
 fn testing_vars(get: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> {
     move |key| {
@@ -713,22 +717,31 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // -- Action registry: protocol + auth families + cell + the seams ------
     // Role registry mirrors the TS spine's `spine_roles`: the builtins, the
     // `cell_editor` role (no grant path — role-shaped cell grants name it),
-    // and the admin-grantable `participant` the role-gated-participation cross
+    // the admin-grantable `participant` the role-gated-participation cross
     // suite exercises (offer / `role_grant_assign` grantability + admin-only
-    // conferral). The auth surface and the cell grants read this one registry.
-    // A cross-language test contract — must match the TS `create_role_registry`.
+    // conferral), `participant_lead` (admin-grantable, revoked with
+    // `participant`) and `volunteer` (admin and self-service, the role the
+    // off-surface `self_service_role_set` below toggles) — the last two for
+    // the self-service-role cross suite. The auth surface and the cell grants
+    // read this one registry. A cross-language test contract — must match the
+    // TS `create_role_registry`.
     let role_registry = Arc::new(
         fuz_auth::RoleRegistry::new(vec![
             fuz_auth::RoleSpec::new("cell_editor", vec![]),
             fuz_auth::RoleSpec::new("participant", vec![fuz_auth::GrantPath::Admin]),
+            fuz_auth::RoleSpec::new("participant_lead", vec![fuz_auth::GrantPath::Admin])
+                .revoked_with("participant"),
+            fuz_auth::RoleSpec::new(
+                SELF_SERVICE_ROLE,
+                vec![fuz_auth::GrantPath::Admin, fuz_auth::GrantPath::SelfService],
+            ),
         ])
         .map_err(|e| StartupError::Config(format!("role registry: {e}")))?,
     );
+    let offer_authorize: Arc<dyn fuz_auth::OfferCreateAuthorize> =
+        Arc::new(fuz_auth::AdminOfferAuthorize);
     let mut specs: Vec<fuz_actions::ActionSpec> = fuz_actions::PROTOCOL_ACTION_SPECS();
-    specs.extend(backend.auth_spec_set(
-        Arc::new(fuz_auth::AdminOfferAuthorize),
-        Arc::clone(&role_registry),
-    ));
+    specs.extend(backend.auth_spec_set(Arc::clone(&offer_authorize), Arc::clone(&role_registry)));
     // `actor_lookup` — opt-in batched id → label resolver. Mounted
     // separately from the auth spec set (mirrors TS keeping it out of
     // `create_standard_rpc_actions`); off the declared surface, exercised by
@@ -743,6 +756,16 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     specs.extend(fuz_actions::auth_adapter::build_actor_search_specs(
         Arc::clone(&backend.audit_emitter),
         backend.connection_closer(),
+    ));
+    // `self_service_role_set` — the opt-in toggle over `volunteer`. Mounted
+    // separately like `actor_lookup`; off the declared surface, exercised by
+    // the self-service-role cross suite (an admin's revoke sticks).
+    specs.extend(fuz_actions::auth_adapter::build_self_service_role_specs(
+        Arc::clone(&backend.audit_emitter),
+        backend.connection_closer(),
+        vec![SELF_SERVICE_ROLE.to_owned()],
+        offer_authorize,
+        Arc::clone(&role_registry),
     ));
     // Cell CRUD — the domain layer under cross-backend test. Role-shaped
     // `cell_grant`s validate against the role registry above, as the TS side's

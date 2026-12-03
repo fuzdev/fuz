@@ -349,8 +349,10 @@ async fn a_self_service_disable_tells_both_parties_of_each_offer_it_ends() {
         "self_service_role_set",
         &json!({ "role": "teacher", "enabled": false }),
         &ctx,
-        &client,
+        &ActionDb::Pool(&client),
         &eligible,
+        &AdminOfferAuthorize,
+        &RoleRegistry::default(),
     )
     .await
     .expect("self-service disable");

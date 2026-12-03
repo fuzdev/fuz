@@ -90,8 +90,41 @@ async fn toggle(
         "self_service_role_set",
         &json!({ "role": ROLE, "enabled": enabled }),
         &ctx,
-        tx,
+        &ActionDb::Tx(tx),
         &eligible(),
+        &AdminOfferAuthorize,
+        &role_registry(),
+    )
+    .await
+}
+
+/// [`ROLE`], self-service and admin-grantable, so an admin can revoke it.
+fn role_registry() -> RoleRegistry {
+    RoleRegistry::new(vec![fuz_auth::RoleSpec::new(
+        ROLE,
+        vec![fuz_auth::GrantPath::Admin, fuz_auth::GrantPath::SelfService],
+    )])
+    .unwrap()
+}
+
+/// `admin`'s `role_grant_revoke` of `grant` on `actor_id`, on `tx`.
+async fn admin_revoke(
+    pool: &Pool,
+    admin: &RequestActorContext,
+    actor_id: uuid::Uuid,
+    grant: uuid::Uuid,
+    tx: &deadpool_postgres::Transaction<'_>,
+) -> Result<Value, JsonrpcError> {
+    let audit = common::build_audit(pool.clone());
+    let closer = common::closer();
+    let ctx = common::ctx(admin, &audit, &closer);
+    RoleGrantOfferActionSpecs::dispatch(
+        "role_grant_revoke",
+        &json!({ "actor_id": actor_id, "role_grant_id": grant }),
+        &ctx,
+        &ActionDb::Tx(tx),
+        &AdminOfferAuthorize,
+        &role_registry(),
     )
     .await
 }
@@ -477,4 +510,91 @@ async fn an_admins_enable_and_an_accept_of_the_admin_offer_it_made_commit_in_eit
     assert_ok(&accepted, "the accept");
     assert!(waited, "the enable waits on the accept's share lock");
     assert_ok(&toggled, "the enable");
+}
+
+// -- an admin's revoke sticks ---------------------------------------------------
+
+/// The account's second actor and its context.
+async fn second_actor(pool: &Pool, first: &RequestActorContext) -> RequestActorContext {
+    let id = fuz_testing::seed_extra_actor(pool, first.account.id, "second").await;
+    let mut second = first.clone();
+    second.actor.id = id;
+    "second".clone_into(&mut second.actor.name);
+    second.role_grants.clear();
+    second
+}
+
+/// An enable waits on an admin's uncommitted revoke of the account's other
+/// actor's grant — the revoke holds the account row — and is refused once it
+/// commits: the revoke sticks for the whole account.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn an_enable_waiting_on_an_admin_revoke_of_another_actors_grant_is_refused() {
+    let pool = fresh_postgres_db().await;
+    let admin = seed_admin_actor(&pool, "stick_admin").await;
+    let first = seed_actor_context(&pool, "stick_first").await;
+    let grant = seed_role_grant_direct(&pool, first.actor.id, ROLE, None).await;
+    let second = second_actor(&pool, &first).await;
+    let (revoked, toggled, waited) = race!(
+        &pool,
+        first: |held| admin_revoke(&pool, &admin, first.actor.id, grant, &held),
+        second: in_tx!(pool, |tx| toggle(&pool, &second, true, &tx))
+    );
+    assert_ok(&revoked, "the revoke");
+    assert!(waited, "the enable waits on the account row");
+    let error = toggled.expect_err("the enable after the revoke");
+    assert_eq!(
+        error.data,
+        Some(json!({"reason": fuz_auth::ERROR_ROLE_SELF_SERVICE_REVOKED}))
+    );
+    assert_eq!(active_grants(&pool, &second).await, 0, "no grant");
+}
+
+/// An admin's revoke waits on an uncommitted enable by the account's other
+/// actor, then commits; the enable's grant stands, and the revoke sticks for
+/// the enable after that grant's own disable.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn an_admin_revoke_waiting_on_an_enable_commits_after_it_and_sticks() {
+    let pool = fresh_postgres_db().await;
+    let admin = seed_admin_actor(&pool, "wait_admin").await;
+    let first = seed_actor_context(&pool, "wait_first").await;
+    let grant = seed_role_grant_direct(&pool, first.actor.id, ROLE, None).await;
+    let second = second_actor(&pool, &first).await;
+    let (toggled, revoked, waited) = race!(
+        &pool,
+        first: |held| toggle(&pool, &second, true, &held),
+        second: in_tx!(pool, |tx| admin_revoke(&pool, &admin, first.actor.id, grant, &tx))
+    );
+    assert_ok(&toggled, "the enable");
+    assert!(waited, "the revoke waits on the account row");
+    assert_ok(&revoked, "the revoke");
+    assert_eq!(
+        active_grants(&pool, &second).await,
+        1,
+        "the enable's grant stands"
+    );
+
+    let held = {
+        let client = pool.get().await.unwrap();
+        client
+            .query_one(
+                "SELECT id FROM role_grant WHERE actor_id = $1 AND role = $2 AND revoked_at IS NULL",
+                &[&second.actor.id, &ROLE],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let second_holding = with_grant(second.clone(), ROLE, held);
+    assert_ok(
+        &in_tx!(pool, |tx| toggle(&pool, &second_holding, false, &tx)),
+        "the disable",
+    );
+    let error = in_tx!(pool, |tx| toggle(&pool, &second, true, &tx))
+        .expect_err("the enable after the disable");
+    assert_eq!(
+        error.data,
+        Some(json!({"reason": fuz_auth::ERROR_ROLE_SELF_SERVICE_REVOKED}))
+    );
 }

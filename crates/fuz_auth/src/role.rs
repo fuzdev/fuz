@@ -37,10 +37,17 @@ pub enum GrantPath {
     Bootstrap,
 }
 
-/// One role's metadata: its name and the surfaces it may be conferred through.
+/// The `revoked_reason`, audit `reason` and notification `reason` of a grant
+/// revoked because its role's [`RoleSpec::revoked_with`] anchor was revoked.
+/// Mirrors TS `ROLE_GRANT_REVOKED_WITH_REASON`.
+pub const ROLE_GRANT_REVOKED_WITH_REASON: &str = "role_grant_revoked_with";
+
+/// One role's metadata: its name, the surfaces it may be conferred through,
+/// and the role it is revoked with.
 ///
-/// The right-sized Rust port of TS `RoleSpec` — `name` + `grant_paths` only;
-/// the inert `applicable_scope_kinds` / `required_credential_types` are omitted.
+/// The right-sized Rust port of TS `RoleSpec` — `name`, `grant_paths` and
+/// `revoked_with`; the inert `applicable_scope_kinds` /
+/// `required_credential_types` are omitted.
 #[derive(Debug, Clone)]
 pub struct RoleSpec {
     /// Unique role name. Must satisfy [`is_valid_name`], the shared name
@@ -48,6 +55,21 @@ pub struct RoleSpec {
     pub name: String,
     /// Surfaces through which this role may be conferred.
     pub grant_paths: Vec<GrantPath>,
+    /// The role this one is revoked with: when an admin's `role_grant_revoke`
+    /// ends an actor's **global** grant of that role, the same transaction
+    /// revokes every grant of this role the actor holds, at any scope — each
+    /// audited as its own `role_grant_revoke` with the anchor grant as
+    /// `cause_id` and reason [`ROLE_GRANT_REVOKED_WITH_REASON`], and the
+    /// revokee told of each.
+    ///
+    /// Fires on the admin verb only: a self-service disable of the anchor, a
+    /// scoped anchor grant's revoke, and a consumer's direct
+    /// `query_revoke_role_grant` cascade nothing, and a grant of this role
+    /// made without the anchor is never touched by it. The anchor must be a
+    /// registered role other than this one and must not itself declare one
+    /// (no chains) — [`RoleRegistry::new`] refuses otherwise. Set with
+    /// [`RoleSpec::revoked_with`]. Mirrors TS `RoleSpec.revoked_with`.
+    pub revoked_with: Option<String>,
 }
 
 impl RoleSpec {
@@ -57,7 +79,16 @@ impl RoleSpec {
         Self {
             name: name.into(),
             grant_paths,
+            revoked_with: None,
         }
+    }
+
+    /// Declare the role this one is revoked with ([`RoleSpec::revoked_with`]
+    /// the field).
+    #[must_use]
+    pub fn revoked_with(mut self, anchor: impl Into<String>) -> Self {
+        self.revoked_with = Some(anchor.into());
+        self
     }
 }
 
@@ -66,7 +97,7 @@ impl RoleSpec {
 /// The consumer `.expect()`s at boot, so a bad role config fails loud
 /// immediately rather than at first grant. Mirrors TS `create_role_registry`'s
 /// throws.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum RoleRegistryError {
     /// An app role reused a builtin name (`keeper` / `admin`).
     #[error("app role \"{0}\" collides with a builtin role")]
@@ -81,6 +112,27 @@ pub enum RoleRegistryError {
         max = NAME_LENGTH_MAX
     )]
     InvalidName(String),
+    /// A role declared itself as its [`RoleSpec::revoked_with`].
+    #[error("role \"{0}\" is revoked with itself")]
+    RevokedWithSelf(String),
+    /// A role's [`RoleSpec::revoked_with`] names no registered role.
+    #[error("role \"{role}\" is revoked with unregistered role \"{anchor}\"")]
+    UnknownRevokedWith {
+        /// The declaring role.
+        role: String,
+        /// The unregistered anchor it named.
+        anchor: String,
+    },
+    /// A role's [`RoleSpec::revoked_with`] anchor declares one of its own.
+    #[error(
+        "role \"{role}\" is revoked with \"{anchor}\", which is itself revoked with another role"
+    )]
+    RevokedWithChain {
+        /// The declaring role.
+        role: String,
+        /// The anchor that declares its own.
+        anchor: String,
+    },
 }
 
 /// The app's role vocabulary: the builtins (`keeper`, `admin`) plus any
@@ -121,12 +173,21 @@ impl RoleRegistry {
     ///
     /// Construction-time guards (fail-loud at boot, mirroring TS
     /// `create_role_registry`): each name is valid ([`is_valid_name`]), none
-    /// collides with a builtin, and no two app roles share a name.
+    /// collides with a builtin, no two app roles share a name, and each
+    /// [`RoleSpec::revoked_with`] names a registered role (a builtin included)
+    /// other than the role itself that declares none of its own.
     ///
     /// # Errors
-    /// [`RoleRegistryError`] on an invalid, builtin-colliding, or duplicate name.
+    /// [`RoleRegistryError`] on an invalid, builtin-colliding, or duplicate
+    /// name, or a bad `revoked_with`.
     pub fn new(consumer_roles: Vec<RoleSpec>) -> Result<Self, RoleRegistryError> {
         let mut registry = Self::default();
+        // the consumer roles in declaration order, so a bad `revoked_with` is
+        // reported deterministically (the twin's order)
+        let declared: Vec<String> = consumer_roles
+            .iter()
+            .map(|spec| spec.name.clone())
+            .collect();
         for spec in consumer_roles {
             if !is_valid_name(&spec.name) {
                 return Err(RoleRegistryError::InvalidName(spec.name));
@@ -141,7 +202,42 @@ impl RoleRegistry {
             }
             registry.specs.insert(spec.name.clone(), spec);
         }
+        for spec in declared.iter().filter_map(|name| registry.specs.get(name)) {
+            let Some(anchor) = spec.revoked_with.as_deref() else {
+                continue;
+            };
+            if anchor == spec.name {
+                return Err(RoleRegistryError::RevokedWithSelf(spec.name.clone()));
+            }
+            let Some(anchor_spec) = registry.specs.get(anchor) else {
+                return Err(RoleRegistryError::UnknownRevokedWith {
+                    role: spec.name.clone(),
+                    anchor: anchor.to_owned(),
+                });
+            };
+            if anchor_spec.revoked_with.is_some() {
+                return Err(RoleRegistryError::RevokedWithChain {
+                    role: spec.name.clone(),
+                    anchor: anchor.to_owned(),
+                });
+            }
+        }
         Ok(registry)
+    }
+
+    /// The roles that declare `anchor` as their [`RoleSpec::revoked_with`],
+    /// sorted — what an admin's revoke of a global `anchor` grant revokes with
+    /// it. Mirrors TS `list_roles_revoked_with`.
+    #[must_use]
+    pub fn list_roles_revoked_with(&self, anchor: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .specs
+            .values()
+            .filter(|spec| spec.revoked_with.as_deref() == Some(anchor))
+            .map(|spec| spec.name.clone())
+            .collect();
+        out.sort();
+        out
     }
 
     /// Whether `role` may be conferred admin-side — i.e. its `grant_paths`
@@ -334,6 +430,64 @@ mod tests {
         assert_eq!(
             RoleRegistry::new(vec![role(&over_max, vec![GrantPath::Admin])]).unwrap_err(),
             RoleRegistryError::InvalidName(over_max)
+        );
+    }
+
+    #[test]
+    fn revoked_with_lists_its_dependents() {
+        let registry = RoleRegistry::new(vec![
+            role("participant", vec![GrantPath::Admin]),
+            role("participant_lead", vec![GrantPath::Admin]).revoked_with("participant"),
+            role("helper", vec![GrantPath::Admin]).revoked_with("participant"),
+            role("admin_aide", vec![GrantPath::Admin]).revoked_with("admin"),
+        ])
+        .expect("valid registry");
+        assert_eq!(
+            registry.list_roles_revoked_with("participant"),
+            vec!["helper".to_owned(), "participant_lead".to_owned()]
+        );
+        // a builtin may anchor
+        assert_eq!(
+            registry.list_roles_revoked_with("admin"),
+            vec!["admin_aide".to_owned()]
+        );
+        assert!(registry.list_roles_revoked_with("helper").is_empty());
+    }
+
+    #[test]
+    fn a_bad_revoked_with_is_refused_at_boot() {
+        let error = RoleRegistry::new(vec![
+            role("lead", vec![GrantPath::Admin]).revoked_with("lead"),
+        ])
+        .unwrap_err();
+        assert_eq!(error, RoleRegistryError::RevokedWithSelf("lead".to_owned()));
+        assert_eq!(error.to_string(), "role \"lead\" is revoked with itself");
+
+        let error = RoleRegistry::new(vec![
+            role("lead", vec![GrantPath::Admin]).revoked_with("ghost"),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "role \"lead\" is revoked with unregistered role \"ghost\""
+        );
+
+        let error = RoleRegistry::new(vec![
+            role("base", vec![GrantPath::Admin]),
+            role("middle", vec![GrantPath::Admin]).revoked_with("base"),
+            role("lead", vec![GrantPath::Admin]).revoked_with("middle"),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            error,
+            RoleRegistryError::RevokedWithChain {
+                role: "lead".to_owned(),
+                anchor: "middle".to_owned(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "role \"lead\" is revoked with \"middle\", which is itself revoked with another role"
         );
     }
 

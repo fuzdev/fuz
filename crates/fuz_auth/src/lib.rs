@@ -295,10 +295,13 @@ pub use resolve::{
 };
 pub use revocation_guard::register_revocation_guard;
 pub use role::{
-    GrantPath, ROLE_ADMIN, ROLE_KEEPER, RoleRegistry, RoleRegistryError, RoleSpec, is_builtin_role,
+    GrantPath, ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_KEEPER, RoleRegistry,
+    RoleRegistryError, RoleSpec, is_builtin_role,
 };
 pub use role_grant_offer_action_specs::{
-    AdminOfferAuthorize, OfferCreateAuthorize, OfferCreateAuthorizeInput, RoleGrantOfferActionSpecs,
+    AdminOfferAuthorize, OfferCreateAuthorize, OfferCreateAuthorizeInput, OfferGrantorCheck,
+    RoleGrantOfferActionSpecs, emit_revoke_supersede_audits, emit_scope_teardown_supersede_audits,
+    queue_revoke_supersede_notifications,
 };
 pub use role_grant_offer_queries::{
     AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,
@@ -307,15 +310,15 @@ pub use role_grant_offer_queries::{
     RoleGrantOffer, RoleGrantOfferError, SCOPE_ADVISORY_LOCK_CLASS, SupersededOffer,
     default_expiry_from_now, query_accept_offer, query_role_grant_offer_create,
     query_role_grant_offer_lock_for_account_removal, query_role_grant_offer_lock_for_revoke,
-    query_role_grant_offer_supersede_incoming, query_role_grant_offer_supersede_outgoing,
-    query_role_grant_revoke_for_scope, query_scope_lock_exclusive, query_scope_lock_shared,
-    scope_advisory_lock_key,
+    query_role_grant_offer_lock_for_revoke_cascade, query_role_grant_offer_supersede_incoming,
+    query_role_grant_offer_supersede_outgoing, query_role_grant_revoke_for_scope,
+    query_scope_lock_exclusive, query_scope_lock_shared, scope_advisory_lock_key,
 };
 pub use role_grant_schema::{RoleGrantRow, role_grant_active_sql};
 pub use route_response::{credential_type_required_response, token_scope_surface_denied_response};
 pub use self_service_role_action_specs::{
-    ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE, SelfServiceRoleActionSpecs,
-    validate_self_service_eligible_roles,
+    ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE, ERROR_ROLE_SELF_SERVICE_REVOKED,
+    SelfServiceRoleActionSpecs, validate_self_service_eligible_roles,
 };
 pub use session_cookie::{
     HOST_COOKIE_PREFIX, SESSION_AGE_MAX, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME,

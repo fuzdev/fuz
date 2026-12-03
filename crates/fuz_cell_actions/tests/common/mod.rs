@@ -65,6 +65,8 @@ pub fn spine_specs(
         audit,
         closer,
         vec!["cell_editor".to_owned()],
+        Arc::new(AdminOfferAuthorize),
+        Arc::clone(&roles),
     ));
     specs.extend(build_cell_spec_set(CellSpecSetOptions {
         roles,
