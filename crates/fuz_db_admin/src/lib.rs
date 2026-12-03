@@ -112,7 +112,7 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 /// Tables the row-`DELETE` refuses to act on, whatever their key shape
 /// (mirrors TS `NON_DELETABLE_TABLES`).
 ///
-/// Two kinds, one rule — a generic storage endpoint has no business deleting
+/// One rule — a generic storage endpoint has no business deleting
 /// a row whose meaning lives in the domain layer:
 ///
 /// - `audit_log` — the trail and the tamper path would otherwise be the same
@@ -125,6 +125,10 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 ///   (logged as an error), so a database that has not bootstrapped never can
 ///   until the row is restored.
 /// - `app_settings` — deleting the singleton breaks every settings read.
+/// - `actor` and `role_grant` — authority. A row delete removes a persona or
+///   a role past the keeper and last-admin guards of `role_grant_revoke` and
+///   `account_delete`, and writes none of their audit events, so the
+///   revocation guard closes no live connection. Revoke through those verbs.
 /// - `schema_version` — the migration tracker. Already refused by the
 ///   single-column-primary-key rule (its key is `(namespace, name)`), but
 ///   that is incidental: naming it here keeps the protection if the key
@@ -136,6 +140,8 @@ pub const NON_DELETABLE_TABLES: &[&str] = &[
     "audit_log",
     "bootstrap_lock",
     "app_settings",
+    "actor",
+    "role_grant",
     "schema_version",
 ];
 
@@ -1682,6 +1688,65 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
         assert_eq!(count, 1, "the policy refusal must delete NOTHING");
+    }
+
+    /// A consumer listing an authority table (forge lists both) still can't
+    /// delete from it: a row delete would skip the keeper and last-admin
+    /// guards and write no revocation event.
+    #[tokio::test]
+    async fn authority_rows_are_refused_and_survive() {
+        let pool = DB.open().await;
+        let mut client = pool.get().await.unwrap();
+        let actor_id: String = client
+            .query_one(
+                "WITH a AS (INSERT INTO account (username, password_hash) VALUES ('u', 'h') \
+                 RETURNING id) INSERT INTO actor (account_id, name) SELECT id, 'u' FROM a \
+                 RETURNING id::text",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let grant_id: String = client
+            .query_one(
+                "INSERT INTO role_grant (actor_id, role) VALUES ($1::text::uuid, 'admin') \
+                 RETURNING id::text",
+                &[&actor_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
+        let (audit, account_id) = test_audit(&pool);
+        let browsable: &[&str] = &["actor", "role_grant"];
+        for (table, id) in [("role_grant", &grant_id), ("actor", &actor_id)] {
+            let resp = perform_row_delete(
+                &mut client,
+                &audit,
+                RowDeleteOptions {
+                    browsable_tables: browsable,
+                    ..delete_options(table, id, &[], account_id)
+                },
+            )
+            .await
+            .expect_err("an authority table must be refused");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{table}");
+            assert_eq!(error_code(resp).await, "table_not_deletable", "{table}");
+        }
+
+        let counts = client
+            .query_one(
+                "SELECT (SELECT COUNT(*) FROM actor)::bigint, \
+                 (SELECT COUNT(*) FROM role_grant)::bigint",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (counts.get::<_, i64>(0), counts.get::<_, i64>(1)),
+            (1, 1),
+            "the policy refusal must delete NOTHING"
+        );
     }
 
     #[tokio::test]
