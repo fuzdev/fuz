@@ -129,6 +129,7 @@ pub mod bootstrap_token_store;
 pub mod signup;
 
 // === rate limiting ===
+pub mod account_rate_keys;
 pub mod rate_limiter;
 
 // === timing primitives (constant-time floor for auth-denial paths) ===

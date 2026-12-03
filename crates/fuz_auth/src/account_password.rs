@@ -37,6 +37,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::account_queries::{query_account_lock_live, query_update_account_password};
+use crate::account_rate_keys::password_rate_key;
 use crate::account_route_state::AccountRouteState;
 use crate::api_token_queries::query_revoke_all_api_tokens_for_account;
 use crate::audit_emitter::{
@@ -177,7 +178,9 @@ async fn password_inner(
     }
 
     let account_id = resolved.account.id;
-    let account_rate_key = account_id.to_string();
+    // a key space apart from login's, so failed logins against the username
+    // don't block its owner here
+    let account_rate_key = password_rate_key(account_id);
 
     let mut account_reservation = reserve_optional(
         state.login_account_rate_limiter.as_deref(),

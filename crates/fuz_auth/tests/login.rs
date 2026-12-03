@@ -55,6 +55,7 @@ use axum::http::{
 use axum::response::Response;
 use futures::future::{BoxFuture, FutureExt};
 use fuz_auth::account_login::{DEFAULT_LOGIN_FAIL_FLOOR_MS, DEFAULT_LOGIN_FAIL_JITTER_MS};
+use fuz_auth::account_rate_keys::login_account_rate_key;
 use fuz_auth::{
     AccountRouteState, AuditEmitter, ConnectionCloseTarget, ConnectionCloser,
     DEFAULT_LOGIN_SUCCESS_RATE_LIMIT, DEFAULT_MAX_SESSIONS, HashedPassword, NoopConnectionCloser,
@@ -622,14 +623,49 @@ async fn login_failure_records_rate_limit() {
         ),
         "IP bucket must record the failed attempt"
     );
-    // Existing account ⇒ the per-account key is the account id string.
+    // Existing account ⇒ the per-account key is the account's.
     assert!(
         matches!(
-            account_limiter.check(&alice_id.to_string()),
+            account_limiter.check(&login_account_rate_key(alice_id)),
             RateLimitResult::Limited { .. }
         ),
         "per-account bucket must record the failed attempt"
     );
+}
+
+#[tokio::test]
+async fn login_misses_naming_an_account_id_leave_its_bucket_alone() {
+    // A miss is keyed by the submitted string and a hit by the account, in
+    // separate key spaces: misses that submit alice's id as a username spend
+    // nothing of alice's.
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let account_limiter = Arc::new(RateLimiter::new(RateLimiterOptions {
+        max_attempts: 1,
+        window_ms: 60_000,
+        max_keys: None,
+    }));
+    let state = build_state(
+        pool.clone(),
+        hasher,
+        audit,
+        None,
+        Some(Arc::clone(&account_limiter)),
+    );
+
+    let miss = call_login(
+        &state,
+        Some("10.0.0.5"),
+        &alice_id.to_string(),
+        "wrong-password",
+    )
+    .await;
+    assert_eq!(miss.status(), StatusCode::UNAUTHORIZED);
+
+    let hit = call_login(&state, Some("10.0.0.5"), "alice", "wrong-password").await;
+    assert_eq!(hit.status(), StatusCode::UNAUTHORIZED, "not 429");
 }
 
 #[tokio::test]
@@ -651,7 +687,7 @@ async fn login_success_resets_rate_limit() {
         window_ms: 60_000,
         max_keys: None,
     }));
-    let account_key = alice_id.to_string();
+    let account_key = login_account_rate_key(alice_id);
     account_limiter.record(&account_key);
     account_limiter.record(&account_key);
     let state = build_state(
@@ -1399,7 +1435,9 @@ async fn login_wrong_password_against_a_full_success_bucket_is_a_429() {
     assert!(response.headers().get(RETRY_AFTER).is_some());
     assert!(verify_hashes.lock().unwrap().is_empty());
     assert!(
-        account_limiter.check(&key).is_allowed(),
+        account_limiter
+            .check(&login_account_rate_key(alice_id))
+            .is_allowed(),
         "the 429 charges no failure bucket"
     );
     assert_eq!(login_audit_row_count(&pool).await, 0);
@@ -1485,7 +1523,9 @@ async fn login_success_429_gives_back_the_ip_and_account_reservations() {
         "the IP slot is back"
     );
     assert!(
-        account_limiter.check(&key).is_allowed(),
+        account_limiter
+            .check(&login_account_rate_key(alice_id))
+            .is_allowed(),
         "the account slot is back"
     );
 }
@@ -1499,8 +1539,8 @@ async fn login_success_charges_the_success_bucket_alone_and_resets_the_account_b
     let account_limiter = limiter_of(3);
     let success_limiter = limiter_of(1);
     let key = alice_id.to_string();
-    account_limiter.record(&key);
-    account_limiter.record(&key);
+    account_limiter.record(&login_account_rate_key(alice_id));
+    account_limiter.record(&login_account_rate_key(alice_id));
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     let state = AccountRouteState {
         login_success_rate_limiter: Some(Arc::clone(&success_limiter)),
@@ -1523,10 +1563,12 @@ async fn login_success_charges_the_success_bucket_alone_and_resets_the_account_b
         ip_limiter.check("10.0.0.45").is_allowed(),
         "the IP bucket is not"
     );
-    account_limiter.record(&key);
-    account_limiter.record(&key);
+    account_limiter.record(&login_account_rate_key(alice_id));
+    account_limiter.record(&login_account_rate_key(alice_id));
     assert!(
-        account_limiter.check(&key).is_allowed(),
+        account_limiter
+            .check(&login_account_rate_key(alice_id))
+            .is_allowed(),
         "the account bucket was reset (else 2 pre + 2 post >= 3)"
     );
 }
@@ -1671,7 +1713,11 @@ async fn login_burst_gets_at_most_the_account_cap_past_the_limiter() {
     );
 
     assert_eq!(burst_of_wrong_logins(&state, 3).await, (3, 3));
-    assert!(!account_limiter.check(&alice_id.to_string()).is_allowed());
+    assert!(
+        !account_limiter
+            .check(&login_account_rate_key(alice_id))
+            .is_allowed()
+    );
 }
 
 // -- Denial timing floor ----------------------------------------------------

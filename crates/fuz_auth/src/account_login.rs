@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::account_queries::{query_account_lock_verified, query_account_with_password_hash};
+use crate::account_rate_keys::{login_account_rate_key, login_name_rate_key};
 use crate::account_route_state::AccountRouteState;
 use crate::account_schema::AccountWithPasswordHash;
 use crate::audit_emitter::{
@@ -219,9 +220,10 @@ async fn login_inner(
     };
 
     let resolved_account_id: Option<uuid::Uuid> = account_with_hash.as_ref().map(|r| r.id);
-    let account_rate_key = account_with_hash
-        .as_ref()
-        .map_or_else(|| canonical_username.clone(), |row| row.id.to_string());
+    let account_rate_key = account_with_hash.as_ref().map_or_else(
+        || login_name_rate_key(&canonical_username),
+        |row| login_account_rate_key(row.id),
+    );
     let mut account_reservation = reserve_optional(
         state.login_account_rate_limiter.as_deref(),
         &account_rate_key,

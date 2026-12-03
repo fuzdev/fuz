@@ -47,6 +47,7 @@ use axum::response::Response;
 use futures::future::{BoxFuture, FutureExt};
 use fuz_auth::account_action_specs::DEFAULT_MAX_TOKENS;
 use fuz_auth::account_queries::{query_account_lock_verified, query_account_soft_delete};
+use fuz_auth::account_rate_keys::password_rate_key;
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::ROLE_ADMIN;
 use fuz_auth::role_grant_schema::RoleGrantRow;
@@ -679,7 +680,7 @@ async fn a_password_change_outlived_by_another_after_its_credential_is_read(sent
     assert!(
         charged_once(
             state.login_account_rate_limiter.as_ref(),
-            &account_id.to_string()
+            &password_rate_key(account_id)
         ),
         "charged to the account"
     );
@@ -751,7 +752,7 @@ async fn a_password_change_whose_account_is_purged_after_its_credential_is_read_
     assert!(
         charged_once(
             state.login_account_rate_limiter.as_ref(),
-            &account_id.to_string()
+            &password_rate_key(account_id)
         ),
         "charged to the account"
     );

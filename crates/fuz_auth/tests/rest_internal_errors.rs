@@ -62,6 +62,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
 use deadpool_postgres::{ClientWrapper, Hook, HookError, Manager, Runtime};
 use futures::future::{BoxFuture, FutureExt};
+use fuz_auth::account_rate_keys::{login_account_rate_key, password_rate_key};
 use fuz_auth::bootstrap_routes::bootstrap_router;
 use fuz_auth::signup_routes::signup_router;
 use fuz_auth::{
@@ -2141,13 +2142,14 @@ impl Limited {
         account_router(state)
     }
 
-    /// The attempts held on the IP bucket and on `account_id`'s bucket. No
+    /// The attempts held on the IP bucket and on the account bucket under
+    /// `account_key` (`password_rate_key` or `login_account_rate_key`). No
     /// request here carries a resolved client IP, so the IP key is the shared
     /// unresolved one.
-    fn attempts(&self, account_id: Uuid) -> (u32, u32) {
+    fn attempts(&self, account_key: &str) -> (u32, u32) {
         (
             attempts(&self.ip, fuz_http::UNRESOLVED_CLIENT_IP),
-            attempts(&self.account, &account_id.to_string()),
+            attempts(&self.account, account_key),
         )
     }
 }
@@ -2162,7 +2164,23 @@ async fn password_refused_current_password_costs_an_attempt_on_each_bucket() {
     let reply = post_password(limited.routes(&pool, StubHasher::refusing()), &cookie).await;
 
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
-    assert_eq!(limited.attempts(account_id), (1, 1));
+    assert_eq!(limited.attempts(&password_rate_key(account_id)), (1, 1));
+}
+
+/// An account whose login bucket is spent (anyone who knows the username can
+/// spend it) can still change its password: the two are separate key spaces.
+#[tokio::test]
+async fn password_change_is_open_while_the_login_bucket_is_spent() {
+    let pool = fresh_db().await;
+    let (account_id, cookie) = seed_credentials(&pool, "password_login_spent").await;
+    let limited = Limited::new();
+    for _ in 0..ATTEMPTS_MAX {
+        limited.account.record(&login_account_rate_key(account_id));
+    }
+
+    let reply = post_password(limited.routes(&pool, StubHasher::accepting()), &cookie).await;
+
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 }
 
 /// A change that goes through clears the account's bucket and leaves the IP
@@ -2178,7 +2196,7 @@ async fn password_change_clears_the_account_bucket_and_not_the_ip_bucket() {
     let reply = post_password(limited.routes(&pool, StubHasher::accepting()), &cookie).await;
 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(limited.attempts(account_id), (1, 0));
+    assert_eq!(limited.attempts(&password_rate_key(account_id)), (1, 0));
 }
 
 /// A change whose new-password hash fails keeps the account's failure
@@ -2204,7 +2222,7 @@ async fn password_change_that_fails_to_hash_keeps_the_account_bucket() {
         "{}",
         reply.body
     );
-    assert_eq!(limited.attempts(account_id), (1, 1));
+    assert_eq!(limited.attempts(&password_rate_key(account_id)), (1, 1));
 }
 
 /// A concurrent burst of refused changes gets at most the cap past the
@@ -2232,7 +2250,10 @@ async fn password_burst_of_refused_changes_spends_at_most_the_cap() {
         .count();
     assert_eq!(refused, ATTEMPTS_MAX as usize, "{replies:?}");
     assert_eq!(limited_replies, ATTEMPTS_MAX as usize, "{replies:?}");
-    assert_eq!(limited.attempts(account_id), (ATTEMPTS_MAX, ATTEMPTS_MAX));
+    assert_eq!(
+        limited.attempts(&password_rate_key(account_id)),
+        (ATTEMPTS_MAX, ATTEMPTS_MAX)
+    );
 }
 
 /// A superseded change is a failed attempt: the settled UPDATE cleared the
@@ -2252,7 +2273,7 @@ async fn password_superseded_change_costs_an_attempt_on_each_bucket() {
     let reply = post_password(limited.routes(&pool, superseding), &cookie).await;
 
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
-    assert_eq!(limited.attempts(account_id), (2, 1));
+    assert_eq!(limited.attempts(&password_rate_key(account_id)), (2, 1));
 }
 
 /// A [`PasswordHasher`] whose `verify` and `hash` never finish, signalling
@@ -2325,7 +2346,10 @@ async fn login_dropped_mid_verify_costs_an_attempt_on_each_bucket() {
     let parked = drop_once_parked(&started, post_login(router, "login_dropped_mid_verify")).await;
 
     assert!(parked, "the login finished before its verify started");
-    assert_eq!(limited.attempts(account_id), (1, 1));
+    assert_eq!(
+        limited.attempts(&login_account_rate_key(account_id)),
+        (1, 1)
+    );
 }
 
 /// A password change dropped mid-verify of the current password costs an
@@ -2341,7 +2365,7 @@ async fn password_dropped_mid_verify_costs_an_attempt_on_each_bucket() {
     let parked = drop_once_parked(&started, post_password(router, &cookie)).await;
 
     assert!(parked, "the change finished before its verify started");
-    assert_eq!(limited.attempts(account_id), (1, 1));
+    assert_eq!(limited.attempts(&password_rate_key(account_id)), (1, 1));
 }
 
 // -- A refused success row fails the request ----------------------------------
