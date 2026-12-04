@@ -15,6 +15,7 @@ use uuid::Uuid;
 use serde_json::Value;
 
 use crate::cell_proposal_schema::{CellProposalRow, CellProposalState};
+use crate::cell_view_sql::{CellViewer, caller_role_grants_cte};
 use crate::error::CellError;
 
 /// The `cell_proposal` table's columns, in projection order. Twin of
@@ -220,12 +221,16 @@ pub async fn query_cell_proposal_end<C: GenericClient + ?Sized>(
 }
 
 /// The `cell_proposal_list` read.
-#[derive(Debug, Clone, Copy)]
-pub struct CellProposalListParams {
-    /// The acting actor — sees its own proposals.
-    pub actor_id: Uuid,
-    /// A global admin sees every proposal.
-    pub is_admin: bool,
+#[derive(Debug)]
+pub struct CellProposalListParams<'a> {
+    /// The caller ([`CellViewer::new`]): its own proposals (`actor_id`), and
+    /// every one under a root it owns or moderates, are listed; `is_admin`
+    /// lists all. Its role grants feed the moderator arm.
+    pub viewer: CellViewer<'a>,
+    /// The registry's [`RoleRegistry::moderator_roles`](fuz_auth::RoleRegistry::moderator_roles)
+    /// — a caller holding one of them scoped to a root lists the proposals
+    /// under it. Empty admits no moderator.
+    pub moderator_roles: &'a [String],
     pub cell_id: Option<Uuid>,
     pub root_id: Option<Uuid>,
     pub state: CellProposalState,
@@ -236,44 +241,55 @@ pub struct CellProposalListParams {
 /// A page of the proposals the caller may see, oldest first.
 ///
 /// Visible: the caller's own (`created_by`), every proposal under a live
-/// root the caller owns (its reviewer — `can_manage_cell` on the root), and
-/// every proposal for a global admin. A proposal whose cell is soft-deleted
-/// never lists.
+/// root the caller reviews (`root_reviewer`: it owns the root's
+/// `created_by`, or holds one of `moderator_roles` scoped to the root — a
+/// global grant never matches), and every proposal for a global admin. A
+/// proposal whose cell is soft-deleted never lists.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure.
 pub async fn query_cell_proposal_list<C: GenericClient + ?Sized>(
     client: &C,
-    params: CellProposalListParams,
+    params: &CellProposalListParams<'_>,
 ) -> Result<Vec<CellProposalRow>, CellError> {
     let sql = format!(
-        "SELECT {cols} FROM cell_proposal p
+        "WITH {caller_role_grants}
+         SELECT {cols} FROM cell_proposal p
          JOIN cell c ON c.id = p.cell_id AND c.deleted_at IS NULL
          WHERE p.state = $2
            AND ($3::uuid IS NULL OR p.cell_id = $3)
            AND ($4::uuid IS NULL OR p.root_id = $4)
            AND ($5::bool
-             OR p.created_by = $1
+             OR p.created_by = $1::uuid
              OR EXISTS (
                SELECT 1 FROM cell r
-               WHERE r.id = p.root_id AND r.deleted_at IS NULL AND r.created_by = $1
+               WHERE r.id = p.root_id AND r.deleted_at IS NULL
+                 AND (r.created_by = $1::uuid OR EXISTS (
+                   SELECT 1 FROM caller_role_grants m
+                   WHERE m.role = ANY($10::text[]) AND m.scope_id = r.id
+                 ))
              ))
          ORDER BY p.created_at ASC, p.id ASC
          LIMIT $6 OFFSET $7",
+        caller_role_grants = caller_role_grants_cte("$8", "$9"),
         cols = proposal_columns("p"),
     );
+    let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.viewer.sql_params();
     let rows = client
         .query(
             &sql,
             &[
-                &params.actor_id,
+                actor_id,
                 &params.state.as_str(),
                 &params.cell_id,
                 &params.root_id,
-                &params.is_admin,
+                is_admin,
                 &params.limit,
                 &params.offset,
+                role_grant_roles,
+                role_grant_scope_ids,
+                &params.moderator_roles,
             ],
         )
         .await?;

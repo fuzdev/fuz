@@ -8,7 +8,11 @@
 //! and admin arms don't consult it. The general predicate's steward arm (the
 //! SQL twin of `can_steward_cell`) admits the owner of a live governing root
 //! to the pending and rejected contributions under it — the review queue
-//! — and the `shared_with` semi-join has no steward arm.
+//! — and the `shared_with` semi-join has no steward arm. A moderator of the
+//! root — one of the registry's `moderator_roles` among the viewer's role
+//! grants, scoped to the root — is admitted alike, and the arm agrees with
+//! `can_steward_cell` cell for cell over the same grants. Mirrors the TS
+//! `src/test/db/cell_queries.review.db.test.ts`.
 
 #![expect(
     clippy::expect_used,
@@ -20,15 +24,19 @@ mod common;
 use std::collections::HashSet;
 
 use common::{fresh_db, seed_actor};
+use fuz_auth::{
+    AccountRow, ActorRow, GrantPath, RequestActorContext, RoleGrantRow, RoleRegistry, RoleSpec,
+    ScopeAuthority, ScopeKindRegistry, ScopeKindSpec,
+};
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{
-    CellListParams, query_cell_create, query_cell_delete, query_cell_list,
+    CellListParams, query_cell_create, query_cell_delete, query_cell_get, query_cell_list,
 };
 use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{
-    CellVisibility, cell_review_admits_audience, cell_review_admits_editor,
-    cell_review_is_stewardable,
+    CellScopeExists, CellVisibility, can_steward_cell, can_view_cell, cell_review_admits_audience,
+    cell_review_admits_editor, cell_review_is_stewardable,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -384,6 +392,170 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
         posts.len(),
         "the author still reads their own posts"
     );
+}
+
+const MODERATOR_ROLE: &str = "moderator";
+
+/// A caller of the moderator agreement table: its label, its grants as
+/// `(role, scope_id)` pairs, and how many of the cells the arm admits.
+type Caller<'a> = (&'a str, Vec<(&'a str, Option<Uuid>)>, usize);
+
+/// An actor holding `grants` as `(role, scope_id)` pairs — what the request's
+/// loader would have read (active grants only).
+fn ctx_with(actor_id: Uuid, grants: &[(&str, Option<Uuid>)]) -> RequestActorContext {
+    let account_id = Uuid::new_v4();
+    RequestActorContext {
+        account: AccountRow {
+            id: account_id,
+            username: "moderator".to_owned(),
+        },
+        actor: ActorRow {
+            id: actor_id,
+            account_id,
+            name: "moderator".to_owned(),
+        },
+        role_grants: grants
+            .iter()
+            .map(|(role, scope_id)| RoleGrantRow {
+                id: Uuid::new_v4(),
+                actor_id,
+                role: (*role).to_owned(),
+                scope_id: *scope_id,
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn list_steward_arm_admits_a_moderator_as_can_steward_cell_does() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let roles = RoleRegistry::with_scope_kinds(
+        vec![
+            RoleSpec::new(ROLE, vec![GrantPath::Admin]).applicable_scope_kinds(["space"]),
+            RoleSpec::new(MODERATOR_ROLE, vec![GrantPath::Admin])
+                .applicable_scope_kinds(["space"])
+                .scope_authority(ScopeAuthority::Moderator),
+        ],
+        ScopeKindRegistry::new(vec![ScopeKindSpec::new(
+            "space",
+            CellScopeExists::new("forum"),
+        )])
+        .expect("valid kinds"),
+    )
+    .expect("valid registry");
+    let root_owner = seed_actor(&pool, "mst_root_owner").await;
+    let author = seed_actor(&pool, "mst_author").await;
+    let moderator = seed_actor(&pool, "mst_moderator").await;
+
+    let root_a = create_in_tree(&client, root_owner, "forum", None, None).await;
+    let root_b = create_in_tree(&client, root_owner, "forum", None, None).await;
+    // a root with no owner is moderatable
+    let root_system = query_cell_create(
+        &client,
+        &json!({}),
+        Some("forum"),
+        Some(CellVisibility::Private),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create")
+    .id;
+    let mut cells = Vec::new();
+    let mut a_stewardable = HashSet::new();
+    for root in [root_a, root_b, root_system] {
+        for review_state in MODERATIONS {
+            let id =
+                create_in_tree(&client, author, "post", Some((root, root)), review_state).await;
+            if root == root_a && cell_review_is_stewardable(review_state) {
+                a_stewardable.insert(id);
+            }
+            cells.push(id);
+        }
+    }
+
+    let callers: [Caller<'_>; 6] = [
+        ("moderator of A", vec![(MODERATOR_ROLE, Some(root_a))], 2),
+        (
+            "moderator of the ownerless root",
+            vec![(MODERATOR_ROLE, Some(root_system))],
+            2,
+        ),
+        ("moderator of B", vec![(MODERATOR_ROLE, Some(root_b))], 2),
+        ("a global grant row", vec![(MODERATOR_ROLE, None)], 0),
+        (
+            "a role with no scope authority",
+            vec![(ROLE, Some(root_a))],
+            0,
+        ),
+        ("no grant", vec![], 0),
+    ];
+    for (label, grants, count) in callers {
+        let auth = ctx_with(moderator, &grants);
+        let listed = list_ids(
+            &client,
+            &CellListParams {
+                ids: Some(&cells),
+                viewer: CellViewer::new(Some(&auth)),
+                moderator_roles: roles.moderator_roles(),
+                limit: 500,
+                ..Default::default()
+            },
+        )
+        .await;
+        let mut admitted = HashSet::new();
+        for id in &cells {
+            let row = query_cell_get(&client, *id)
+                .await
+                .expect("get")
+                .expect("live");
+            let root = query_cell_get(&client, row.root_id.expect("a contribution"))
+                .await
+                .expect("get root")
+                .expect("live root");
+            if can_view_cell(Some(&auth), &row, Some(&[]))
+                || can_steward_cell(Some(&auth), &row, &root, &roles)
+            {
+                admitted.insert(*id);
+            }
+        }
+        assert_eq!(
+            listed, admitted,
+            "{label}: the SQL arm agrees with the predicate"
+        );
+        assert_eq!(listed.len(), count, "{label}");
+    }
+
+    let auth = ctx_with(moderator, &[(MODERATOR_ROLE, Some(root_a))]);
+    let by_a = list_ids(
+        &client,
+        &CellListParams {
+            ids: Some(&cells),
+            viewer: CellViewer::new(Some(&auth)),
+            moderator_roles: roles.moderator_roles(),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(by_a, a_stewardable, "A's pending and rejected posts");
+    // without the registry's moderator roles the arm admits no moderator
+    let none = list_ids(
+        &client,
+        &CellListParams {
+            ids: Some(&cells),
+            viewer: CellViewer::new(Some(&auth)),
+            limit: 500,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(none.is_empty(), "no moderator roles");
 }
 
 /// The `cell_review_state_known` CHECK: a marker outside the three (the

@@ -359,6 +359,29 @@ pub async fn query_actor_undelete(
     Ok(row.is_some())
 }
 
+/// Whether actor `actor_id` belongs to account `account_id`. A soft-deleted
+/// actor still belongs to its account: what this answers is authorship, which
+/// outlives the actor's removal.
+///
+/// Mirrors TS `query_actor_on_account`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_actor_on_account(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    actor_id: &uuid::Uuid,
+    account_id: &uuid::Uuid,
+) -> Result<bool, tokio_postgres::Error> {
+    let row = client
+        .query_opt(
+            "SELECT 1 FROM actor WHERE id = $1 AND account_id = $2",
+            &[actor_id, account_id],
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Look up active (non-revoked, non-expired) role grants for an actor.
 ///
 /// Oldest first; grants of one instant (bootstrap's keeper and admin) by role,

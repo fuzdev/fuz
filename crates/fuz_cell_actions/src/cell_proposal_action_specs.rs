@@ -13,8 +13,10 @@
 //!
 //! **The verbs.** `cell_proposal_list` (the caller's own, every one under a
 //! root it reviews, all for an admin), `cell_proposal_withdraw` (its author
-//! only), `cell_proposal_review` (the governing root's reviewer — the
-//! authority `cell_review` takes — admits or rejects; the review outcome over
+//! only), `cell_proposal_review` (the governing root's reviewer — its
+//! manager or a moderator of it, the authority `cell_review` takes — admits
+//! or rejects, a moderator never on a proposal or contribution its account
+//! authored; the review outcome over
 //! the proposal's decisions applies it, rejects it, or leaves it open), and
 //! `cell_review_list` (a cell's decisions with their reasons).
 //!
@@ -38,9 +40,9 @@ use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::role_grant_offer_queries::query_offer_grantor_context;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, IdAccessGrain, ROLE_ADMIN, RateLimitClass,
-    RequestActorContext,
+    RequestActorContext, RoleRegistry,
 };
-use fuz_cell::cell_authz::{can_edit_cell, can_manage_cell};
+use fuz_cell::cell_authz::{RootReviewer, can_edit_cell, can_manage_cell};
 use fuz_cell::cell_field_queries::{query_cell_field_delete, query_cell_field_set};
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_item_queries::{
@@ -77,11 +79,11 @@ use uuid::Uuid;
 
 use crate::cell_action_specs::{
     CellContributionAuthorize, CellDataValidator, CellReviewOutcomeInput, CellReviewTarget,
-    ERROR_CELL_REVIEW_FORBIDDEN, admit_viewable_or_stewarded_cell, cell_if_readable,
-    cell_not_found, decision_to_value, dispatch_db, emit_cell_audit, load_governing_root,
-    load_grants_if_authed, map_cell_error, reject_kind_in_data, require_viewable_cell,
-    resolve_cell_review_outcome, review_reason, reviews_under_root, validate_list_limit,
-    validate_list_offset,
+    ERROR_CELL_REVIEW_FORBIDDEN, admit_viewable_or_stewarded_cell, authored_by_caller_account,
+    cell_if_readable, cell_not_found, cell_review_own_contribution, decision_to_value, dispatch_db,
+    emit_cell_audit, load_governing_root, load_grants_if_authed, map_cell_error,
+    reject_kind_in_data, require_viewable_cell, resolve_cell_review_outcome, review_reason,
+    reviews_under_root, validate_list_limit, validate_list_offset,
 };
 use crate::cell_field_action_specs::validate_field_name;
 use crate::cell_item_action_specs::{map_item_write_error, validate_position};
@@ -423,33 +425,48 @@ async fn apply_proposal<C: GenericClient + ?Sized>(
 
 // -- Gates ------------------------------------------------------------------
 
-/// Load a proposal and the gate state around it: the proposal and its live
-/// root (`None` when soft-deleted). A missing proposal, a soft-deleted cell,
-/// and a caller who is neither its author nor a reviewer under its root
-/// ([`reviews_under_root`], the check `cell_review` takes) are the 404 mask.
+/// A proposal a caller may see, and the gate state around it.
+struct VisibleProposal {
+    proposal: CellProposalRow,
+    /// The proposal's live cell.
+    cell: CellRow,
+    /// The live governing root (`None` when soft-deleted).
+    root: Option<CellRow>,
+    /// How the caller reviews under the root ([`reviews_under_root`]).
+    reviewer: Option<RootReviewer>,
+}
+
+/// Load a proposal and the gate state around it. A missing proposal, a
+/// soft-deleted cell, and a caller who is neither its author nor a reviewer
+/// under its root ([`reviews_under_root`], the check `cell_review` takes) are
+/// the 404 mask.
 async fn load_visible_proposal<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     proposal_id: Uuid,
-) -> Result<(CellProposalRow, Option<CellRow>), JsonrpcError> {
+    roles: &RoleRegistry,
+) -> Result<VisibleProposal, JsonrpcError> {
     let proposal = query_cell_proposal_get(client, proposal_id)
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(proposal_not_found)?;
-    let cell_live = query_cell_get(client, proposal.cell_id)
+    let cell = query_cell_get(client, proposal.cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?
-        .is_some();
-    if !cell_live {
-        return Err(proposal_not_found());
-    }
+        .ok_or_else(proposal_not_found)?;
     let root = query_cell_get(client, proposal.root_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    if proposal.created_by != auth.actor.id && !reviews_under_root(auth, root.as_ref()) {
+    let reviewer = reviews_under_root(auth, root.as_ref(), roles);
+    if proposal.created_by != auth.actor.id && reviewer.is_none() {
         return Err(proposal_not_found());
     }
-    Ok((proposal, root))
+    Ok(VisibleProposal {
+        proposal,
+        cell,
+        root,
+        reviewer,
+    })
 }
 
 // -- Handlers ---------------------------------------------------------------
@@ -458,12 +475,13 @@ async fn handle_proposal_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     input: CellProposalListInput,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     let rows = query_cell_proposal_list(
         client,
-        CellProposalListParams {
-            actor_id: auth.actor.id,
-            is_admin: auth.has_scoped_role(ROLE_ADMIN, None),
+        &CellProposalListParams {
+            viewer: CellViewer::new(Some(auth)),
+            moderator_roles: roles.moderator_roles(),
             cell_id: input.cell_id,
             root_id: input.root_id,
             state: input.state.unwrap_or(CellProposalState::Open),
@@ -552,14 +570,29 @@ async fn handle_proposal_review<C: GenericClient + ?Sized>(
     input: CellProposalReviewInput,
     validator: Option<&CellDataValidator>,
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     let reason = review_reason(input.reason.as_deref())?;
-    let (proposal, root) = load_visible_proposal(client, auth, input.proposal_id).await?;
-    if !reviews_under_root(auth, root.as_ref()) {
+    let VisibleProposal {
+        proposal,
+        cell: seen_cell,
+        root,
+        reviewer,
+    } = load_visible_proposal(client, auth, input.proposal_id, roles).await?;
+    let Some(reviewer) = reviewer else {
         return Err(fuz_http::forbidden(
             "cell_proposal_review requires review authority over the governing root",
             Some(ERROR_CELL_REVIEW_FORBIDDEN),
         ));
+    };
+    // a moderator decides nothing changing their own post: neither a proposal
+    // their account authored nor one on a contribution it authored. Before
+    // the locks, so the lock order and the revision binding are untouched
+    if reviewer == RootReviewer::Moderator
+        && (authored_by_caller_account(client, auth, Some(proposal.created_by)).await?
+            || authored_by_caller_account(client, auth, seen_cell.created_by).await?)
+    {
+        return Err(cell_review_own_contribution());
     }
     let cell = query_cell_lock_for_write(client, proposal.cell_id)
         .await
@@ -661,7 +694,7 @@ async fn handle_proposal_review<C: GenericClient + ?Sized>(
     .await?;
     let mut output = serde_json::Map::new();
     output.insert("proposal".to_owned(), proposal_to_value(&proposal)?);
-    if let Some(cell) = cell_if_readable(client, auth, &cell).await? {
+    if let Some(cell) = cell_if_readable(client, auth, &cell, roles).await? {
         output.insert("cell".to_owned(), cell);
     }
     Ok(Value::Object(output))
@@ -681,16 +714,18 @@ async fn handle_review_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     input: CellReviewListInput,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     let cell = query_cell_get(client, input.cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
     let root = load_governing_root(client, &cell).await?;
-    let reviewer = reviews_under_root(auth, root.as_ref());
+    let reviewer = reviews_under_root(auth, root.as_ref(), roles).is_some();
     if !reviewer {
         let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-        admit_viewable_or_stewarded_cell(client, Some(auth), &cell, grants.as_deref()).await?;
+        admit_viewable_or_stewarded_cell(client, Some(auth), &cell, grants.as_deref(), roles)
+            .await?;
     }
     let reads_all = reviewer || can_manage_cell(Some(auth), &cell);
     let author_id = (!reads_all).then_some(auth.actor.id);
@@ -724,12 +759,14 @@ async fn handle_review_list<C: GenericClient + ?Sized>(
 /// (`cell_proposal_list` / `_withdraw` / `_review`, `cell_review_list`).
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`, which hands
-/// over its data validator and contribution authorizer — the apply runs the
-/// one, the review outcome asks the other.
+/// over its data validator, contribution authorizer and role registry — the
+/// apply runs the validator, the review outcome asks the authorizer, and the
+/// review authority reads the registry's moderator roles.
 #[must_use]
 pub fn build_cell_proposal_spec_set(
     validator: Option<&CellDataValidator>,
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
+    roles: Arc<RoleRegistry>,
 ) -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
@@ -737,7 +774,9 @@ pub fn build_cell_proposal_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let roles = Arc::clone(&roles);
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellProposalListInput = parse_strict_params(params)?;
                         validate_list_limit(
@@ -747,7 +786,7 @@ pub fn build_cell_proposal_spec_set(
                         )?;
                         validate_list_offset(input.offset, "cell_proposal_list")?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_proposal_list(auth, input))
+                        dispatch_db!(ctx, handle_proposal_list(auth, input, &roles))
                     })
                 });
                 handler
@@ -781,9 +820,11 @@ pub fn build_cell_proposal_spec_set(
             {
                 let validator = validator.cloned();
                 let authorizer = authorizer.cloned();
+                let roles = Arc::clone(&roles);
                 let handler: ActionHandler = Arc::new(move |params, ctx| {
                     let validator = validator.clone();
                     let authorizer = authorizer.clone();
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellProposalReviewInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
@@ -794,7 +835,8 @@ pub fn build_cell_proposal_spec_set(
                                 auth,
                                 input,
                                 validator.as_ref(),
-                                authorizer.as_ref()
+                                authorizer.as_ref(),
+                                &roles
                             )
                         )
                     })
@@ -811,7 +853,8 @@ pub fn build_cell_proposal_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellReviewListInput = parse_strict_params(params)?;
                         validate_list_limit(
@@ -821,7 +864,7 @@ pub fn build_cell_proposal_spec_set(
                         )?;
                         validate_list_offset(input.offset, "cell_review_list")?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_review_list(auth, input))
+                        dispatch_db!(ctx, handle_review_list(auth, input, &roles))
                     })
                 });
                 handler

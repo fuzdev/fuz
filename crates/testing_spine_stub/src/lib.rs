@@ -966,6 +966,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         gate,
         facts_dir: config.spine_stub_dir.join("facts"),
         x_accel: None,
+        roles: Arc::clone(&role_registry),
     });
 
     // `/ready` — the column-presence schema-drift probe over the SAME

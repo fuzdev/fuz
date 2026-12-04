@@ -254,6 +254,9 @@ pub enum RoleRegistryError {
 pub struct RoleRegistry {
     specs: HashMap<String, RoleSpec>,
     scope_kinds: ScopeKindRegistry,
+    /// The roles declaring [`ScopeAuthority::Moderator`], sorted — computed
+    /// once at build, read per review check ([`Self::moderator_roles`]).
+    moderator_roles: Vec<String>,
 }
 
 impl Default for RoleRegistry {
@@ -271,6 +274,7 @@ impl Default for RoleRegistry {
         Self {
             specs,
             scope_kinds: ScopeKindRegistry::default(),
+            moderator_roles: Vec::new(),
         }
     }
 }
@@ -377,6 +381,14 @@ impl RoleRegistry {
                 });
             }
         }
+        let mut moderator_roles: Vec<String> = registry
+            .specs
+            .values()
+            .filter(|spec| spec.scope_authority == Some(ScopeAuthority::Moderator))
+            .map(|spec| spec.name.clone())
+            .collect();
+        moderator_roles.sort();
+        registry.moderator_roles = moderator_roles;
         Ok(registry)
     }
 
@@ -461,6 +473,16 @@ impl RoleRegistry {
     #[must_use]
     pub fn spec(&self, role: &str) -> Option<&RoleSpec> {
         self.specs.get(role)
+    }
+
+    /// The roles declaring [`ScopeAuthority::Moderator`], sorted — the roles
+    /// whose active grant at a root makes its holder a moderator of the cells
+    /// under it (`fuz_cell`'s `root_reviewer`, and the review queues' SQL
+    /// arm). Empty for the default registry. Mirrors TS
+    /// `RoleRegistry.moderator_roles`.
+    #[must_use]
+    pub fn moderator_roles(&self) -> &[String] {
+        &self.moderator_roles
     }
 
     /// The scope kinds the roles apply at — empty for a registry built by

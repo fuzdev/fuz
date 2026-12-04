@@ -45,7 +45,10 @@ use crate::cell_grant_action_specs::{
 };
 use crate::cell_proposal_action_specs::{proposal_to_value, stage_proposal_op, with_proposal_id};
 use crate::cell_ref_admission::require_new_refs_held;
-use fuz_cell::cell_authz::{can_edit_cell, can_manage_cell, can_view_cell};
+use fuz_auth::actor_queries::query_actor_on_account;
+use fuz_cell::cell_authz::{
+    RootReviewer, can_edit_cell, can_manage_cell, can_view_cell, root_reviewer,
+};
 use fuz_cell::cell_field_queries::{query_cell_field_list_for_source, query_cell_field_set};
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
@@ -374,13 +377,25 @@ pub const ERROR_CELL_KIND_EMPTY: &str = "cell_kind_empty";
 pub const ERROR_CELL_CREATE_FORBIDDEN: &str = "cell_create_forbidden";
 
 /// `cell_review` caller can view the contribution but lacks review
-/// authority over its governing root (not admin / not the root's manager).
+/// authority over its governing root (not admin, not the root's owner, not a
+/// moderator of the root).
 ///
 /// A **403** `forbidden`. The author can view their own pending contribution,
 /// so they reach this gate — and are denied here, which is the anti-self-
 /// admission guard (`review_state` is not author-writable). `cell_proposal_review`
 /// answers it too, to a proposal's author.
 pub const ERROR_CELL_REVIEW_FORBIDDEN: &str = "cell_review_forbidden";
+
+/// A moderator of the governing root ([`RootReviewer::Moderator`]) deciding a
+/// contribution or proposal one of their own account's actors authored.
+///
+/// A **403** `forbidden`, on `cell_review` (the contribution's `created_by`)
+/// and `cell_proposal_review` (the proposal's `created_by`, or the
+/// contribution's — a moderator decides nothing changing their own post).
+/// Accounts are compared, so a moderator's second actor is no way around it;
+/// a NULL author is no one's. A manager (a global admin or the root's owner)
+/// is not refused. Mirrors TS `ERROR_CELL_REVIEW_OWN_CONTRIBUTION`.
+pub const ERROR_CELL_REVIEW_OWN_CONTRIBUTION: &str = "cell_review_own_contribution";
 
 /// A non-admin write's `data` introduces a fact ref the acting actor does not
 /// hold.
@@ -686,7 +701,7 @@ pub(crate) async fn require_viewable_cell_optional_auth<
 }
 
 /// Gate a loaded cell on [`can_view_cell`] or, when that denies, the steward
-/// arm ([`cell_steward_admits`] — the governing root's manager reading a
+/// arm ([`cell_steward_admits`] — a reviewer of the governing root reading a
 /// pending or rejected contribution), 404-masking a denial.
 ///
 /// The read gate of the surfaces a reviewer works from: `cell_get` and
@@ -702,8 +717,9 @@ pub(crate) async fn admit_viewable_or_stewarded_cell<
     auth: Option<&RequestActorContext>,
     row: &CellRow,
     grants: Option<&[CellGrantRow]>,
+    roles: &RoleRegistry,
 ) -> Result<(), JsonrpcError> {
-    if reads_viewable_or_stewarded_cell(client, auth, row, grants).await? {
+    if reads_viewable_or_stewarded_cell(client, auth, row, grants, roles).await? {
         Ok(())
     } else {
         Err(cell_not_found())
@@ -721,11 +737,12 @@ pub(crate) async fn reads_viewable_or_stewarded_cell<
     auth: Option<&RequestActorContext>,
     row: &CellRow,
     grants: Option<&[CellGrantRow]>,
+    roles: &RoleRegistry,
 ) -> Result<bool, JsonrpcError> {
     if can_view_cell(auth, row, grants) {
         return Ok(true);
     }
-    cell_steward_admits(client, auth, row)
+    cell_steward_admits(client, auth, row, roles)
         .await
         .map_err(|e| map_cell_error(e, false))
 }
@@ -1186,6 +1203,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     input: CellGetInput,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     // The `path` lookup key takes the same `CellPath` grammar a `path` write
     // does — the twin declares one branded type for both, so an off-grammar
@@ -1215,10 +1233,10 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         .await
         .map_err(|e| map_cell_error(e, false))?;
     // 404 covers miss + unauthorized so private-cell existence doesn't leak.
-    // The governing root's manager also reads a pending or rejected
+    // A reviewer of the governing root also reads a pending or rejected
     // contribution here (the steward arm); the `can_edit` / `can_grant` flags
     // stay on the base predicates, so a steward reads `false` / `false`.
-    admit_viewable_or_stewarded_cell(client, auth, &row, Some(&grants)).await?;
+    admit_viewable_or_stewarded_cell(client, auth, &row, Some(&grants), roles).await?;
     let can_edit = can_edit_cell(auth, &row, Some(&grants));
     let can_grant = can_manage_cell(auth, &row);
     // Bundle the forward fields + items, one over the cap so truncation is
@@ -1472,6 +1490,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     input: CellListInput,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     if let Some(ref_hash) = &input.ref_hash {
         validate_cell_list_ref(ref_hash)?;
@@ -1562,6 +1581,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         root_id: input.root_id,
         review_state: input.review_state.map(CellReviewState::as_str),
         viewer,
+        moderator_roles: roles.moderator_roles(),
         shared_with_caller_only,
         order_by: if input.order_by.as_deref() == Some("updated_at") {
             CellListOrderBy::UpdatedAt
@@ -1843,12 +1863,14 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
 /// to the revision reviewed and recorded as a `cell_review_decision`.
 ///
 /// The gate is [`require_review_authority`], the one root-authority check
-/// the proposal verbs share: a reviewer under the governing root reaches any
-/// contribution there (an admitted one its author narrowed to private
-/// included, for the takedown); anyone else gets the 404 mask unless they
-/// view or steward the cell, then **403** `cell_review_forbidden` (this is
-/// where the author — who *can* view their own pending cell — is denied, the
-/// anti-self-admission guard).
+/// the proposal verbs share: a reviewer under the governing root (its
+/// manager, or a moderator of it) reaches any contribution there (an admitted
+/// one its author narrowed to private included, for the takedown); anyone
+/// else gets the 404 mask unless they view or steward the cell, then **403**
+/// `cell_review_forbidden` (this is where the author — who *can* view their
+/// own pending cell — is denied, the anti-self-admission guard). A moderator
+/// whose account authored the contribution is refused **403**
+/// `cell_review_own_contribution`, before the lock.
 ///
 /// Under the cell's row lock: a verdict the marker doesn't take (admitting a
 /// contribution that is not pending, rejecting one already rejected or never
@@ -1868,9 +1890,18 @@ async fn handle_review<C: deadpool_postgres::GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: CellReviewInput,
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     let reason = review_reason(input.reason.as_deref())?;
-    let (_, root) = require_review_authority(client, auth, input.cell_id).await?;
+    let (reviewed, root, reviewer) =
+        require_review_authority(client, auth, input.cell_id, roles).await?;
+    // a moderator decides no contribution their own account authored; before
+    // the lock, so the lock order and the revision binding are untouched
+    if reviewer == RootReviewer::Moderator
+        && authored_by_caller_account(client, auth, reviewed.created_by).await?
+    {
+        return Err(cell_review_own_contribution());
+    }
     let root_id = root.id;
     // Decide on the row under its lock, so a concurrent content write or
     // decision takes turns with this one: the transition first, then the
@@ -1945,7 +1976,7 @@ async fn handle_review<C: deadpool_postgres::GenericClient + ?Sized>(
         Value::Object(meta),
     )
     .await?;
-    Ok(cell_if_readable(client, auth, &updated)
+    Ok(cell_if_readable(client, auth, &updated, roles)
         .await?
         .map_or_else(|| json!({}), |cell| json!({ "cell": cell })))
 }
@@ -1961,21 +1992,50 @@ pub(crate) async fn cell_if_readable<C: deadpool_postgres::GenericClient + ?Size
     client: &C,
     auth: &RequestActorContext,
     cell: &CellRow,
+    roles: &RoleRegistry,
 ) -> Result<Option<Value>, JsonrpcError> {
     let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-    if reads_viewable_or_stewarded_cell(client, Some(auth), cell, grants.as_deref()).await? {
+    if reads_viewable_or_stewarded_cell(client, Some(auth), cell, grants.as_deref(), roles).await? {
         cell_to_value(cell).map(Some)
     } else {
         Ok(None)
     }
 }
 
-/// Whether `auth` reviews under `root` — the governing root, live
+/// Whether, and how, `auth` reviews under `root` — the governing root, live
 /// (`None` when missing or soft-deleted, which no one reviews under) — by
-/// [`can_manage_cell`]: a global admin or the root's owner. The one
-/// root-authority rule `cell_review` and the proposal verbs share.
-pub(crate) fn reviews_under_root(auth: &RequestActorContext, root: Option<&CellRow>) -> bool {
-    root.is_some_and(|root| can_manage_cell(Some(auth), root))
+/// [`root_reviewer`]: a global admin or the root's owner (a manager), or a
+/// moderator of the root. The one root-authority rule `cell_review` and the
+/// proposal verbs share.
+pub(crate) fn reviews_under_root(
+    auth: &RequestActorContext,
+    root: Option<&CellRow>,
+    roles: &RoleRegistry,
+) -> Option<RootReviewer> {
+    root.and_then(|root| root_reviewer(Some(auth), root, roles))
+}
+
+/// Whether one of the caller's account's actors is `author` — the self-review
+/// test a moderator's decision takes. A NULL author is no one's.
+pub(crate) async fn authored_by_caller_account<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    author: Option<Uuid>,
+) -> Result<bool, JsonrpcError> {
+    let Some(author) = author else {
+        return Ok(false);
+    };
+    query_actor_on_account(client, &author, &auth.account.id)
+        .await
+        .map_err(|e| fuz_http::internal_error_with_source("actor account lookup failed", &e))
+}
+
+/// The refusal of a moderator deciding their own account's contribution.
+pub(crate) fn cell_review_own_contribution() -> JsonrpcError {
+    fuz_http::forbidden(
+        "a moderator does not decide their own contribution",
+        Some(ERROR_CELL_REVIEW_OWN_CONTRIBUTION),
+    )
 }
 
 /// The live governing root of `cell` (`None` for a root, or a missing or
@@ -1994,7 +2054,7 @@ pub(crate) async fn load_governing_root<C: deadpool_postgres::GenericClient + ?S
 
 /// `cell_review`'s gate: load the live cell at `cell_id` and its governing
 /// root, and require review authority over that root
-/// ([`reviews_under_root`]). Returns `(cell, root)`.
+/// ([`reviews_under_root`]). Returns `(cell, root, reviewer)`.
 ///
 /// A reviewer under the root passes whatever the cell's visibility or
 /// marker — the takedown of an admitted contribution its author narrowed to
@@ -2007,19 +2067,20 @@ pub(crate) async fn require_review_authority<C: deadpool_postgres::GenericClient
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<(CellRow, CellRow), JsonrpcError> {
+    roles: &RoleRegistry,
+) -> Result<(CellRow, CellRow, RootReviewer), JsonrpcError> {
     let cell = query_cell_get(client, cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
     let root = load_governing_root(client, &cell).await?;
-    if reviews_under_root(auth, root.as_ref())
+    if let Some(reviewer) = reviews_under_root(auth, root.as_ref(), roles)
         && let Some(root) = root
     {
-        return Ok((cell, root));
+        return Ok((cell, root, reviewer));
     }
     let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-    admit_viewable_or_stewarded_cell(client, Some(auth), &cell, grants.as_deref()).await?;
+    admit_viewable_or_stewarded_cell(client, Some(auth), &cell, grants.as_deref(), roles).await?;
     if cell.root_id.is_none() {
         return Err(fuz_http::invalid_params(
             "cell is not a contribution (no governing root to review under)",
@@ -2242,10 +2303,12 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let roles = Arc::clone(&roles);
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellGetInput = parse_strict_params(params)?;
-                        dispatch_db!(ctx, handle_get(ctx.auth.actor(), input))
+                        dispatch_db!(ctx, handle_get(ctx.auth.actor(), input, &roles))
                     })
                 });
                 handler
@@ -2308,14 +2371,16 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let roles = Arc::clone(&roles);
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         // The wire schema is `with_default_fn(..., () => ({}))`, and
                         // `parse_strict_params` maps absent params (and a direct
                         // `Value::Null` caller) to `{}`, so this decodes to an
                         // empty filter.
                         let input: CellListInput = parse_strict_params(params)?;
-                        dispatch_db!(ctx, handle_list(ctx.auth.actor(), input))
+                        dispatch_db!(ctx, handle_list(ctx.auth.actor(), input, &roles))
                     })
                 });
                 handler
@@ -2365,19 +2430,24 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             InputShape::Object,
             {
                 let authorizer = authorizer.clone();
+                let roles = Arc::clone(&roles);
                 let handler: ActionHandler = Arc::new(move |params, ctx| {
                     let authorizer = authorizer.clone();
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellReviewInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_review(&ctx, auth, input, authorizer.as_ref()))
+                        dispatch_db!(
+                            ctx,
+                            handle_review(&ctx, auth, input, authorizer.as_ref(), &roles)
+                        )
                     })
                 });
                 handler
             },
         )
         .with_rate_limit(RateLimitClass::Account)
-        // `view` on the input cell; `manage` on the root derived from it
+        // `view` on the input cell; review authority on the root derived from it
         .with_id_access(&[("cell_id", IdAccess::View)]),
         ActionSpec::with_side_effects(
             "cell_policy_set",
@@ -2406,7 +2476,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
     ];
     // Grant / field / item / audit verbs concatenate their own spec sets.
     specs.extend(crate::cell_grant_action_specs::build_cell_grant_spec_set(
-        roles,
+        Arc::clone(&roles),
         grant_create_authorizer,
         grant_revoke_authorizer,
     ));
@@ -2416,11 +2486,14 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
     specs.extend(crate::cell_item_action_specs::build_cell_item_spec_set(
         authorizer.as_ref(),
     ));
-    specs.extend(crate::cell_audit_action_specs::build_cell_audit_spec_set());
+    specs.extend(crate::cell_audit_action_specs::build_cell_audit_spec_set(
+        Arc::clone(&roles),
+    ));
     specs.extend(
         crate::cell_proposal_action_specs::build_cell_proposal_spec_set(
             validator.as_ref(),
             authorizer.as_ref(),
+            roles,
         ),
     );
     specs

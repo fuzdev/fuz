@@ -34,8 +34,8 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 use crate::account_queries::{query_account_by_id, query_account_lock_live_parties};
 use crate::actor_queries::{
-    actor_row_columns, decode_actor_row, query_role_grant_find_active_for_actor,
-    revoke_expired_role_grant_slot,
+    actor_row_columns, decode_actor_row, query_actor_on_account,
+    query_role_grant_find_active_for_actor, revoke_expired_role_grant_slot,
 };
 use crate::request_context::RequestActorContext;
 use crate::role::{ROLE_KEEPER, is_builtin_role};
@@ -1076,13 +1076,7 @@ pub async fn query_accept_offer(
     // session-bound `auth.actor.id`, but enforcing here protects
     // direct callers from cross-account binding bugs that would
     // silently grant a role to the wrong actor.
-    let actor_check_row = client
-        .query_opt(
-            "SELECT id FROM actor WHERE id = $1 AND account_id = $2",
-            &[&actor_id, &to_account_id],
-        )
-        .await?;
-    if actor_check_row.is_none() {
+    if !query_actor_on_account(client, &actor_id, &to_account_id).await? {
         // Unreachable under the FK invariant + handler discipline.
         // Logged at error level for forensics; surfaced as
         // `NotFound` so the wire shape mirrors the IDOR 404 the rest

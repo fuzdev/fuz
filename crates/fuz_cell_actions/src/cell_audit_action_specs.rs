@@ -19,8 +19,10 @@
 //! reveals who-touched-the-cell, so it is gated above `can_view_cell` —
 //! viewers and editors get the IDOR-mask 404, same shape as `cell_get`.
 //! A `cell_review` / `cell_proposal_review` row's `actor_id` is `null` unless
-//! the caller reviews under the cell's governing root or is a global admin:
-//! the owner reads the verdicts on the timeline, not who gave them.
+//! the caller reviews under the cell's governing root (a manager or a
+//! moderator of it) or is a global admin: the owner reads the verdicts on the
+//! timeline, not who gave them. A moderator's review authority unmasks
+//! reviewers but grants no access: the gate stays manage-tier.
 
 use std::sync::Arc;
 
@@ -29,7 +31,7 @@ use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN, RateLimitClass,
-    RequestActorContext,
+    RequestActorContext, RoleRegistry,
 };
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
@@ -61,6 +63,7 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     input: CellAuditListInput,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     // Manage-tier gate (admin / owner). Viewers + editors fall through to
     // the IDOR-mask 404 — the timeline is more sensitive than the content.
@@ -73,7 +76,9 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
     // admin among them): the owner managing the cell reads the verdict on
     // the timeline, not who gave it — `cell_review_list`'s rule.
     let root = load_governing_root(client, &cell).await?;
-    if !reviews_under_root(auth, root.as_ref()) && !auth.has_scoped_role(ROLE_ADMIN, None) {
+    if reviews_under_root(auth, root.as_ref(), roles).is_none()
+        && !auth.has_scoped_role(ROLE_ADMIN, None)
+    {
         for row in &mut rows {
             if is_review_event(&row.event_type) {
                 row.actor_id = None;
@@ -100,16 +105,19 @@ fn is_review_event(event_type: &str) -> bool {
 /// Concatenated into the cell spec set by `build_cell_spec_set`. Read-only;
 /// requires an authenticated actor (manage-tier authz runs per-cell in the
 /// handler) and carries [`RateLimitClass::Account`], bounding how fast one
-/// account walks timelines page by page.
+/// account walks timelines page by page. `roles` is the registry
+/// [`CellSpecSetOptions::roles`](crate::CellSpecSetOptions::roles) takes, for
+/// the reviewer unmasking's moderator roles.
 #[must_use]
-pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
+pub fn build_cell_audit_spec_set(roles: Arc<RoleRegistry>) -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
             "cell_audit_list",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellAuditListInput = parse_strict_params(params)?;
                         // the twin's schema step: bounds refuse ahead of every
@@ -121,7 +129,7 @@ pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
                         )?;
                         validate_seq_before(input.seq_before)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_audit_list(auth, input))
+                        dispatch_db!(ctx, handle_audit_list(auth, input, &roles))
                     })
                 });
                 handler

@@ -63,16 +63,17 @@ impl RequestActorContext {
     }
 
     /// Check if this context has an active role grant for any of `roles` at
-    /// exactly `scope` (`None` = global). Empty `roles` admits no-one.
+    /// exactly `scope` (`None` = global). Empty `roles` admits no-one. Takes
+    /// any string slice, so a registry's owned role names need no copy.
     ///
     /// Mirrors TS `has_any_scoped_role`. The dispatcher's role gate calls it
     /// with `None`: a spec's `roles` names no scope, so only a global grant
     /// satisfies it.
     #[must_use]
-    pub fn has_any_scoped_role(&self, roles: &[&str], scope: Option<Uuid>) -> bool {
+    pub fn has_any_scoped_role<S: AsRef<str>>(&self, roles: &[S], scope: Option<Uuid>) -> bool {
         self.role_grants
             .iter()
-            .any(|g| g.scope_id == scope && roles.contains(&g.role.as_str()))
+            .any(|g| g.scope_id == scope && roles.iter().any(|r| r.as_ref() == g.role))
     }
 }
 

@@ -26,7 +26,7 @@
 //!
 //! **Stewardship** — [`cell_review_is_stewardable`] and
 //! [`cell_review_is_stewardable_sql`]: exactly `pending` or `rejected`,
-//! the states in which the governing root's manager reads a contribution its
+//! the states in which a reviewer of the governing root reads a contribution its
 //! audience can't ([`crate::can_steward_cell`]). An unknown marker is neither
 //! admitted nor stewardable, so only its owner and admins read it.
 //!
@@ -87,7 +87,7 @@ pub fn cell_review_admits_editor_sql(alias: &str) -> String {
     )
 }
 
-/// Whether a cell's `review_state` marker is one its governing root's manager
+/// Whether a cell's `review_state` marker is one its governing root's reviewer
 /// stewards — exactly `pending` or `rejected`.
 #[must_use]
 pub fn cell_review_is_stewardable(review_state: Option<&str>) -> bool {

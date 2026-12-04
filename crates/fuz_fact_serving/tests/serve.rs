@@ -106,6 +106,7 @@ fn state_with_daemon_token(
         },
         facts_dir: PathBuf::from("/nonexistent-facts-dir"),
         x_accel,
+        roles: Arc::new(fuz_auth::RoleRegistry::default()),
     }
 }
 
@@ -1439,5 +1440,73 @@ async fn cell_fact_pending_contribution_serves_its_steward_only() {
         status(Some(&root_owner_cookie)).await,
         StatusCode::NOT_FOUND,
         "steward of a deleted root"
+    );
+}
+
+#[tokio::test]
+async fn cell_fact_pending_contribution_serves_its_moderator() {
+    // A moderator of the governing root — an active grant of a
+    // `ScopeAuthority::Moderator` role scoped to it, read through the state's
+    // `roles` — reads a pending post's fact through the steward arm; a
+    // moderator of another root does not, and neither does the same grant under
+    // a registry that names no moderator role.
+    let pool = DB.open().await;
+    let keyring = keyring();
+    let hash = hash_of(b"moderated-bytes");
+    let (_, root_owner) = seed_account_actor(&pool, "root_owner").await;
+    let (_, author) = seed_account_actor(&pool, "author").await;
+    let (moderator_account, moderator) = seed_account_actor(&pool, "moderator").await;
+    let (elsewhere_account, elsewhere) = seed_account_actor(&pool, "elsewhere").await;
+    seed_embedded_fact(&pool, &hash, b"moderated-bytes", "text/plain").await;
+    let root = seed_cell(&pool, "public", &[], Some(root_owner)).await;
+    let other_root = seed_cell(&pool, "public", &[], Some(root_owner)).await;
+    let post = seed_contribution(
+        &pool,
+        root,
+        "private",
+        "pending",
+        &[&hash.to_prefixed()],
+        author,
+    )
+    .await;
+    grant_scoped_role(&pool, moderator, "moderator", "space", root).await;
+    grant_scoped_role(&pool, elsewhere, "moderator", "space", other_root).await;
+    let roles = fuz_auth::RoleRegistry::with_scope_kinds(
+        vec![
+            fuz_auth::RoleSpec::new("moderator", vec![fuz_auth::GrantPath::Admin])
+                .applicable_scope_kinds(["space"])
+                .scope_authority(fuz_auth::ScopeAuthority::Moderator),
+        ],
+        fuz_auth::ScopeKindRegistry::new(vec![fuz_auth::ScopeKindSpec::new(
+            "space",
+            fuz_cell::CellScopeExists::new("forum"),
+        )])
+        .expect("valid kinds"),
+    )
+    .expect("valid registry");
+    let moderator_cookie = mint_session_cookie(&pool, &keyring, moderator_account).await;
+    let elsewhere_cookie = mint_session_cookie(&pool, &keyring, elsewhere_account).await;
+    let uri = format!("/api/cells/{post}/facts/{}", hash.to_prefixed());
+
+    let router = cell_fact_router(FactServingRouteState {
+        roles: Arc::new(roles),
+        ..state(pool.clone(), Arc::clone(&keyring), None)
+    });
+    let served = get(router.clone(), &uri, Some(&moderator_cookie)).await;
+    assert_eq!(served.status(), StatusCode::OK, "moderator");
+    assert_eq!(body_string(served).await, "moderated-bytes");
+    assert_eq!(
+        get(router, &uri, Some(&elsewhere_cookie)).await.status(),
+        StatusCode::NOT_FOUND,
+        "another root's moderator"
+    );
+
+    let no_moderators = cell_fact_router(state(pool.clone(), keyring, None));
+    assert_eq!(
+        get(no_moderators, &uri, Some(&moderator_cookie))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a registry naming no moderator role"
     );
 }

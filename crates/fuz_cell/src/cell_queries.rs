@@ -673,8 +673,10 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
 /// when admin, owner, or — while the cell's `review_state` admits an audience
 /// ([`crate::cell_review`]) — `public` or a `cell_grant` admits the
 /// caller (actor- or role-shaped), or — while it admits an editor (`pending`
-/// too) — an `editor` grant does; or when the caller owns the live governing
-/// root of a pending or rejected contribution (the steward arm — the global
+/// too) — an `editor` grant does; or when the caller owns or moderates the
+/// live governing root of a pending or rejected contribution (the steward arm
+/// — a moderator holds one of `moderator_roles` among the viewer's role
+/// grants, scoped to the root, a global grant never matching; the global
 /// admin is already admitted). `shared_with_caller_only` switches to a
 /// grant-driven semi-join returning only cells the caller has a grant on,
 /// under the same review admission and without the steward arm.
@@ -692,13 +694,19 @@ pub struct CellListParams<'a> {
     ///
     /// The visibility predicate still applies, so `{root_id, review_state:
     /// "pending"}` is the queue for the callers who review it — a global
-    /// admin, and the governing root's owner through the steward arm — while
-    /// each author sees only their own entries.
+    /// admin, and the governing root's owner and moderators through the
+    /// steward arm — while each author sees only their own entries.
     pub review_state: Option<&'a str>,
     /// The caller the visibility predicate binds — one value for the owner,
     /// admin, grant and steward arms, so visibility and grant admission can't
     /// be read for two different callers. The default is anonymous.
     pub viewer: CellViewer<'a>,
+    /// The registry's [`RoleRegistry::moderator_roles`](fuz_auth::RoleRegistry::moderator_roles)
+    /// — the steward arm admits a caller holding one of them scoped to the
+    /// governing root (`root_reviewer`'s moderator arm), read from the
+    /// viewer's role grants. Empty (the default) admits no moderator, so a
+    /// direct caller passes `roles.moderator_roles()` to match `root_reviewer`.
+    pub moderator_roles: &'a [String],
     /// Restrict the result to cells the caller has a grant on
     /// (`shared_with: 'me'`). Switches to the grant-driven semi-join; the
     /// admin bypass is intentionally not consulted.
@@ -746,8 +754,10 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
         // probe `cell` by id. `$7` (admin bypass) is intentionally not
         // consulted — "what's shared with me" is the caller's grant
         // footprint, not every cell — but is referenced as `IS NOT NULL` to
-        // keep the shared 12-param layout valid. `created_by IS DISTINCT
-        // FROM $8` excludes the caller's own cells (owner ≠ sharee). A grant
+        // keep the shared param layout valid, as is `$15` (the moderator
+        // roles: the steward arm doesn't apply to a grant footprint).
+        // `created_by IS DISTINCT FROM $8` excludes the caller's own cells
+        // (owner ≠ sharee). A grant
         // admits only while the cell's review admits an audience — or, an
         // `editor` grant, an editor (`pending` too) — as in `can_view_cell`.
         format!(
@@ -770,13 +780,16 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                    AND ({audience_admitted} OR (g.level = 'editor' AND {editor_admitted}))
                )
                AND $7::bool IS NOT NULL
+               AND $15::text[] IS NOT NULL
              ORDER BY c.{order_column} {order_direction} NULLS LAST
              LIMIT $9 OFFSET $10"
         )
     } else {
         // The `can_view_cell` arms, then the steward arm (`can_steward_cell`):
-        // the caller owns the live governing root of a pending or rejected
-        // contribution. A global admin is already in through `$7`.
+        // the caller owns or moderates the live governing root of a pending or
+        // rejected contribution — a moderator holding one of the `$15` roles at
+        // the root's id in `caller_role_grants`. A global admin is already in
+        // through `$7`.
         format!(
             "WITH {caller_role_grants}
              SELECT {cols} FROM cell c
@@ -794,7 +807,11 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                  OR ($8::uuid IS NOT NULL AND c.root_id IS NOT NULL AND {stewardable}
                      AND EXISTS (
                        SELECT 1 FROM cell r
-                       WHERE r.id = c.root_id AND r.deleted_at IS NULL AND r.created_by = $8
+                       WHERE r.id = c.root_id AND r.deleted_at IS NULL
+                         AND (r.created_by = $8 OR EXISTS (
+                           SELECT 1 FROM caller_role_grants m
+                           WHERE m.role = ANY($15::text[]) AND m.scope_id = r.id
+                         ))
                      ))
                )
              ORDER BY c.{order_column} {order_direction} NULLS LAST
@@ -820,6 +837,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                 role_grant_scope_ids,
                 &params.root_id,
                 &params.review_state,
+                &params.moderator_roles,
             ],
         )
         .await?;

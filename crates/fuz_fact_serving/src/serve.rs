@@ -6,8 +6,9 @@
 //! - `GET /api/cells/{cell_id}/facts/{hash}` — the **per-reference read**. The
 //!   request names the referencing cell; authz is scoped to that one edge:
 //!   `(can_view_cell(caller, cell) OR the steward arm) AND cell.refs includes
-//!   hash` — the steward arm being the governing root's manager reading a
-//!   pending or rejected contribution (`fuz_cell::cell_steward`). This is the
+//!   hash` — the steward arm being a reviewer of the governing root (its
+//!   manager, or a moderator of it, by [`FactServingRouteState::roles`])
+//!   reading a pending or rejected contribution (`fuz_cell::cell_steward`). This is the
 //!   path non-admin callers use, and the only path for confidential content.
 //! - `GET /api/facts/{hash}` — the **bare-hash read**, admin-only.
 //!
@@ -179,6 +180,7 @@
 )]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -188,7 +190,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use deadpool_postgres::GenericClient;
 use fuz_auth::route_helpers::require_acting_actor;
-use fuz_auth::{AuthGate, ROLE_ADMIN, parse_acting_query};
+use fuz_auth::{AuthGate, ROLE_ADMIN, RoleRegistry, parse_acting_query};
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{can_view_cell, cell_steward_admits};
@@ -221,6 +223,13 @@ pub struct FactServingRouteState {
     /// its nginx location is `internal;` and carries the fact hardening headers,
     /// so enabling X-Accel here structurally requires the fail-loud boot check.
     pub x_accel: Option<crate::nginx::XAccelConfig>,
+    /// The mounting's role registry — the instance
+    /// `fuz_cell_actions::CellSpecSetOptions::roles` takes. The cell-scoped
+    /// route's steward arm reads its moderator roles
+    /// ([`RoleRegistry::moderator_roles`]): a moderator of the governing root
+    /// reads a pending or rejected contribution's facts. Mirrors the TS
+    /// `CreateServeCellFactRouteSpecOptions.roles`.
+    pub roles: Arc<RoleRegistry>,
 }
 
 impl std::fmt::Debug for FactServingRouteState {
@@ -343,11 +352,11 @@ async fn cell_fact_handler(
     } else {
         None
     };
-    // The governing root's manager also reads a pending or rejected
-    // contribution's facts (the steward arm, `fuz_cell::cell_steward`), checked
-    // only once the view check denies.
+    // A reviewer of the governing root (its manager or a moderator) also
+    // reads a pending or rejected contribution's facts (the steward arm,
+    // `fuz_cell::cell_steward`), checked only once the view check denies.
     if !can_view_cell(req_ctx.as_ref(), &cell, grants.as_deref()) {
-        match cell_steward_admits(&client, req_ctx.as_ref(), &cell).await {
+        match cell_steward_admits(&client, req_ctx.as_ref(), &cell, &state.roles).await {
             Ok(true) => {}
             // 404 (not 403) so an unviewable cell→fact edge doesn't leak.
             Ok(false) => return StatusCode::NOT_FOUND.into_response(),
@@ -642,6 +651,7 @@ mod tests {
             gate: fuz_testing::testing_auth_gate(fuz_testing::unreachable_pool()),
             facts_dir: PathBuf::from("/nonexistent-facts-dir"),
             x_accel: None,
+            roles: std::sync::Arc::new(fuz_auth::RoleRegistry::default()),
         }
     }
 

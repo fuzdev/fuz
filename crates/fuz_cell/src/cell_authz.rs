@@ -19,10 +19,15 @@
 //! - [`can_manage_cell`] — admin / owner only. Not delegable, not a grant
 //!   level. Gates `visibility` writes + all grant management. Grants are
 //!   not consulted.
-//! - [`can_steward_cell`] — the governing root's manager reading a pending or
-//!   rejected contribution under it. A separate read arm beside
-//!   [`can_view_cell`], composed only at the surfaces a reviewer works from
-//!   ([`crate::cell_steward`] names them).
+//! - [`root_reviewer`] — whether `auth` reviews the contributions under a
+//!   root: [`RootReviewer::Manager`] ([`can_manage_cell`] on the root) or
+//!   [`RootReviewer::Moderator`] (an active grant of a
+//!   [`ScopeAuthority::Moderator`](fuz_auth::ScopeAuthority::Moderator) role
+//!   scoped to the live root). A moderator reviews but never manages.
+//! - [`can_steward_cell`] — a reviewer of the governing root
+//!   ([`root_reviewer`]) reading a pending or rejected contribution under it.
+//!   A separate read arm beside [`can_view_cell`], composed only at the
+//!   surfaces a reviewer works from ([`crate::cell_steward`] names them).
 //!
 //! The admin bypass on every tier is the **global** `admin` grant
 //! (`has_scoped_role(ROLE_ADMIN, None)`): a scoped `admin` row — which no
@@ -45,7 +50,7 @@
 //! grant arm of [`can_edit_cell`] follows editor admission; the owner, admin,
 //! and manage arms don't consult review.
 
-use fuz_auth::{ROLE_ADMIN, RequestActorContext};
+use fuz_auth::{ROLE_ADMIN, RequestActorContext, RoleRegistry};
 
 use crate::cell_grant_schema::{CellGrantLevel, CellGrantRow};
 use crate::cell_review::{
@@ -165,32 +170,77 @@ pub fn can_edit_cell(
             && grant_admits(auth, grants, CellGrantLevel::Editor))
 }
 
-/// Steward authorization: whether `auth` manages `root` — the governing root
-/// of `cell` — and `cell` is a pending or rejected contribution under it.
+/// How a caller reviews the contributions under a root — what
+/// [`root_reviewer`] answers. Mirrors TS `RootReviewer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootReviewer {
+    /// Manages the root ([`can_manage_cell`]): a global admin or its owner.
+    /// TS `'manager'`.
+    Manager,
+    /// Holds review authority alone, never the manage tier. TS `'moderator'`.
+    Moderator,
+}
+
+/// Whether, and how, `auth` reviews the contributions under `root`.
+///
+/// - [`RootReviewer::Manager`] when [`can_manage_cell`] admits `auth` on
+///   `root` (a global admin or the root's owner).
+/// - [`RootReviewer::Moderator`] when `root` is live and `auth` holds an
+///   active grant of a [`RoleRegistry::moderator_roles`] role scoped to
+///   `root.id`. Only a scoped grant counts: a global grant row of a moderator
+///   role (which the grant verbs refuse, but a lower writer may leave) confers
+///   authority over no root. The arm doesn't go through the owner check, so a
+///   root with a NULL `created_by` is moderatable.
+/// - `None` otherwise, unauthenticated callers included.
+///
+/// Mirrors TS `root_reviewer`.
+#[must_use]
+pub fn root_reviewer(
+    auth: Option<&RequestActorContext>,
+    root: &CellRow,
+    roles: &RoleRegistry,
+) -> Option<RootReviewer> {
+    let auth = auth?;
+    if can_manage_cell(Some(auth), root) {
+        return Some(RootReviewer::Manager);
+    }
+    if root.deleted_at.is_none() && auth.has_any_scoped_role(roles.moderator_roles(), Some(root.id))
+    {
+        return Some(RootReviewer::Moderator);
+    }
+    None
+}
+
+/// Steward authorization: whether `auth` reviews under `root` — the
+/// governing root of `cell` — and `cell` is a pending or rejected
+/// contribution under it.
 ///
 /// The reviewer's read of a contribution its audience can't see: true when
 /// `cell.root_id` is `root`, `cell.review_state` is exactly `pending` or
 /// `rejected` ([`cell_review_is_stewardable`]), `root` is not soft-deleted,
-/// and [`can_manage_cell`] admits `auth` on `root` (global admin or the
-/// root's owner — no grant tier confers manage). Unauthenticated callers are
-/// never stewards. An admitted contribution later narrowed to private is not
+/// and [`root_reviewer`] admits `auth` on `root` (a global admin, the root's
+/// owner, or a moderator of the root). Unauthenticated callers are never
+/// stewards. An admitted contribution later narrowed to private is not
 /// stewarded — it reads like any cell its author narrowed.
 ///
 /// Not part of [`can_view_cell`]: the steward arm admits only where a
 /// reviewer works ([`crate::cell_steward`] names the sites), so the relation
 /// gates, clone, contribution parents, and the grant paths keep the narrower
-/// predicate.
+/// predicate. The review queues' SQL steward arm
+/// ([`crate::cell_queries::query_cell_list`],
+/// [`crate::cell_proposal_queries::query_cell_proposal_list`]) is its twin.
 #[must_use]
 pub fn can_steward_cell(
     auth: Option<&RequestActorContext>,
     cell: &CellRow,
     root: &CellRow,
+    roles: &RoleRegistry,
 ) -> bool {
     auth.is_some()
         && cell.root_id == Some(root.id)
         && cell_review_is_stewardable(cell.review_state.as_deref())
         && root.deleted_at.is_none()
-        && can_manage_cell(auth, root)
+        && root_reviewer(auth, root, roles).is_some()
 }
 
 /// Manage authorization: admin or owner. Gates `visibility` writes, all
@@ -211,9 +261,17 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::{can_edit_cell, can_manage_cell, can_steward_cell, can_view_cell};
+    use fuz_auth::{
+        GrantPath, RoleRegistry, RoleSpec, ScopeAuthority, ScopeKindRegistry, ScopeKindSpec,
+    };
+
+    use super::{
+        RootReviewer, can_edit_cell, can_manage_cell, can_steward_cell, can_view_cell,
+        root_reviewer,
+    };
     use crate::cell_grant_schema::{CellGrantLevel, CellGrantRow};
     use crate::cell_schema::{CellRow, CellVisibility};
+    use crate::cell_scope::CellScopeExists;
 
     /// Build a `RequestActorContext` with the given actor id and global
     /// (unscoped) role grants.
@@ -581,10 +639,13 @@ mod tests {
             let grants = [actor_grant(c.id, holder.actor.id, CellGrantLevel::Viewer)];
             let label = format!("{review_state:?}");
 
-            assert!(!can_steward_cell(None, &c, &root), "anon {label}");
+            assert!(
+                !can_steward_cell(None, &c, &root, &RoleRegistry::default()),
+                "anon {label}"
+            );
             assert!(!can_view_cell(None, &c, None), "anon view {label}");
             assert_eq!(
-                can_steward_cell(Some(&root_owner_ctx), &c, &root),
+                can_steward_cell(Some(&root_owner_ctx), &c, &root, &RoleRegistry::default()),
                 stewardable,
                 "root owner {label}"
             );
@@ -593,7 +654,7 @@ mod tests {
                 "the root owner gains no view arm {label}"
             );
             assert_eq!(
-                can_steward_cell(Some(&admin), &c, &root),
+                can_steward_cell(Some(&admin), &c, &root, &RoleRegistry::default()),
                 stewardable,
                 "admin {label}"
             );
@@ -601,7 +662,7 @@ mod tests {
             // The author owns the contribution, not the root: they read it
             // through the owner arm, never the steward arm.
             assert!(
-                !can_steward_cell(Some(&author_ctx), &c, &root),
+                !can_steward_cell(Some(&author_ctx), &c, &root, &RoleRegistry::default()),
                 "author {label}"
             );
             assert!(
@@ -609,7 +670,7 @@ mod tests {
                 "author views {label}"
             );
             assert!(
-                !can_steward_cell(Some(&stranger), &c, &root),
+                !can_steward_cell(Some(&stranger), &c, &root, &RoleRegistry::default()),
                 "stranger {label}"
             );
             assert!(
@@ -617,7 +678,7 @@ mod tests {
                 "stranger view {label}"
             );
             assert!(
-                !can_steward_cell(Some(&holder), &c, &root),
+                !can_steward_cell(Some(&holder), &c, &root, &RoleRegistry::default()),
                 "grant holder {label}"
             );
             assert_eq!(
@@ -636,27 +697,169 @@ mod tests {
         let mut c = cell(CellVisibility::Private, Some(Uuid::new_v4()));
         c.root_id = Some(root.id);
         c.review_state = Some("pending".to_owned());
-        assert!(can_steward_cell(Some(&root_owner), &c, &root), "control");
+        assert!(
+            can_steward_cell(Some(&root_owner), &c, &root, &RoleRegistry::default()),
+            "control"
+        );
 
         let mut deleted = root.clone();
         deleted.deleted_at = Some("2026-01-02T00:00:00Z".to_owned());
         assert!(
-            !can_steward_cell(Some(&root_owner), &c, &deleted),
+            !can_steward_cell(Some(&root_owner), &c, &deleted, &RoleRegistry::default()),
             "a tombstoned root"
         );
 
         let other_root = cell(CellVisibility::Public, Some(root_owner.actor.id));
         assert!(
-            !can_steward_cell(Some(&root_owner), &c, &other_root),
+            !can_steward_cell(Some(&root_owner), &c, &other_root, &RoleRegistry::default()),
             "a root the cell doesn't belong to"
         );
 
         let mut parentless = c;
         parentless.root_id = None;
         assert!(
-            !can_steward_cell(Some(&root_owner), &parentless, &root),
+            !can_steward_cell(
+                Some(&root_owner),
+                &parentless,
+                &root,
+                &RoleRegistry::default()
+            ),
             "a root itself"
         );
+    }
+
+    const MODERATOR_ROLE: &str = "moderator";
+
+    /// A registry with one moderator role at the cell-backed `space` kind,
+    /// and a scoped role with no scope authority.
+    fn moderated_roles() -> RoleRegistry {
+        let kinds = ScopeKindRegistry::new(vec![ScopeKindSpec::new(
+            "space",
+            CellScopeExists::new("forum"),
+        )])
+        .expect("valid kinds");
+        RoleRegistry::with_scope_kinds(
+            vec![
+                RoleSpec::new(MODERATOR_ROLE, vec![GrantPath::Admin])
+                    .applicable_scope_kinds(["space"])
+                    .scope_authority(ScopeAuthority::Moderator),
+                RoleSpec::new("member", vec![GrantPath::Admin]).applicable_scope_kinds(["space"]),
+            ],
+            kinds,
+        )
+        .expect("valid registry")
+    }
+
+    /// An actor holding one grant of `role` at `scope_id`.
+    fn scoped_ctx(actor_id: Uuid, role: &str, scope_id: Option<Uuid>) -> RequestActorContext {
+        let mut ctx = actor_ctx(actor_id, &[]);
+        ctx.role_grants.push(fuz_auth::RoleGrantRow {
+            id: Uuid::new_v4(),
+            actor_id,
+            role: role.to_owned(),
+            scope_id,
+        });
+        ctx
+    }
+
+    /// `root_reviewer`: a manager is the root's owner or a global admin; a
+    /// moderator holds a moderator-role grant scoped to the live root, an
+    /// ownerless root included; another root's grant, a global grant row, and
+    /// a role with no scope authority confer nothing. (Revoked and expired
+    /// grants never reach a `RequestActorContext`: its loader reads active
+    /// grants only.)
+    #[test]
+    fn root_reviewer_admits_managers_and_scoped_moderators() {
+        let roles = moderated_roles();
+        let root_owner = Uuid::new_v4();
+        let root = cell(CellVisibility::Public, Some(root_owner));
+        let moderator = scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, Some(root.id));
+
+        assert_eq!(
+            root_reviewer(Some(&actor_ctx(root_owner, &[])), &root, &roles),
+            Some(RootReviewer::Manager)
+        );
+        assert_eq!(
+            root_reviewer(
+                Some(&actor_ctx(Uuid::new_v4(), &[fuz_auth::ROLE_ADMIN])),
+                &root,
+                &roles
+            ),
+            Some(RootReviewer::Manager)
+        );
+        assert_eq!(
+            root_reviewer(Some(&moderator), &root, &roles),
+            Some(RootReviewer::Moderator)
+        );
+        assert!(
+            !can_manage_cell(Some(&moderator), &root),
+            "a moderator never manages"
+        );
+        assert_eq!(root_reviewer(None, &root, &roles), None, "anon");
+        assert_eq!(
+            root_reviewer(Some(&moderator), &root, &RoleRegistry::default()),
+            None,
+            "a registry with no moderator role"
+        );
+
+        let mut system_root = root.clone();
+        system_root.created_by = None;
+        let system_moderator = scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, Some(system_root.id));
+        assert_eq!(
+            root_reviewer(Some(&system_moderator), &system_root, &roles),
+            Some(RootReviewer::Moderator),
+            "an ownerless root is moderatable"
+        );
+
+        let mut deleted = root.clone();
+        deleted.deleted_at = Some("2026-01-02T00:00:00Z".to_owned());
+        assert_eq!(
+            root_reviewer(Some(&moderator), &deleted, &roles),
+            None,
+            "a tombstoned root"
+        );
+
+        for (label, ctx) in [
+            (
+                "another root",
+                scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, Some(Uuid::new_v4())),
+            ),
+            (
+                "a global grant row",
+                scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, None),
+            ),
+            (
+                "a role with no scope authority",
+                scoped_ctx(Uuid::new_v4(), "member", Some(root.id)),
+            ),
+        ] {
+            assert_eq!(root_reviewer(Some(&ctx), &root, &roles), None, "{label}");
+        }
+    }
+
+    /// The steward arm admits a moderator of the root to its pending and
+    /// rejected contributions alone, and another root's moderator to none.
+    #[test]
+    fn steward_arm_admits_a_moderator_on_pending_and_rejected_only() {
+        let roles = moderated_roles();
+        let root = cell(CellVisibility::Public, Some(Uuid::new_v4()));
+        let moderator = scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, Some(root.id));
+        let elsewhere = scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, Some(Uuid::new_v4()));
+        for review_state in MODERATIONS {
+            let mut c = cell(CellVisibility::Private, Some(Uuid::new_v4()));
+            c.root_id = Some(root.id);
+            c.parent_id = Some(root.id);
+            c.review_state = review_state.map(str::to_owned);
+            assert_eq!(
+                can_steward_cell(Some(&moderator), &c, &root, &roles),
+                matches!(review_state, Some("pending" | "rejected")),
+                "moderator {review_state:?}"
+            );
+            assert!(
+                !can_steward_cell(Some(&elsewhere), &c, &root, &roles),
+                "another root's moderator {review_state:?}"
+            );
+        }
     }
 
     #[test]

@@ -72,7 +72,9 @@ pub mod migrations;
 pub use cell_audit_schema::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditEventRow,
 };
-pub use cell_authz::{can_edit_cell, can_manage_cell, can_steward_cell, can_view_cell};
+pub use cell_authz::{
+    RootReviewer, can_edit_cell, can_manage_cell, can_steward_cell, can_view_cell, root_reviewer,
+};
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
 pub use cell_item_schema::CellItemRow;

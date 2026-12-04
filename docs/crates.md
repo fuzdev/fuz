@@ -748,7 +748,9 @@ rules a change must keep:
   `role_grant_offer_create` and `role_grant_assign` refuse a global grant or
   offer of the role `role_grant_scope_kind_not_applicable`, and an accept
   refuses a pending global one `role_grant_offer_not_authorized`. A direct
-  query call is unchecked.
+  query call is unchecked. `RoleRegistry::moderator_roles` lists the
+  `ScopeAuthority::Moderator` roles, precomputed at build, for
+  `fuz_cell::root_reviewer`.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
 - `AuditEventType` is the spine-wide closed registry (auth and cell events);
@@ -914,8 +916,13 @@ can see, before `LIMIT`. Slot verbs act by slot: `cell_item_move` reaches
 only the slots forward `cell_item_list` shows (a hidden or soft-deleted
 child's slot answers as an empty one), while item and field deletes and
 `cell_item_position_taken` reveal occupancy, never the child.
-`can_steward_cell` is a separate reviewer read arm, composed only at the
-surfaces `cell_steward`'s rustdoc names. `fuz_cell` ⊥ `fuz_actions`
+`root_reviewer` answers how a caller reviews under a root: `Manager`
+(`can_manage_cell`) or `Moderator` (a live root and an active grant of one of
+`RoleRegistry::moderator_roles` scoped to its id; a global grant row counts
+for nothing). `can_steward_cell` is a separate reviewer read arm over it,
+composed only at the surfaces `cell_steward`'s rustdoc names, and the review
+queues' SQL steward arms (`query_cell_list`, `query_cell_proposal_list`) are
+its twin over the viewer's grants and the moderator roles. `fuz_cell` ⊥ `fuz_actions`
 **(audited)**, so a serving-only consumer composes `can_view_cell` without the
 verbs.
 
@@ -933,14 +940,16 @@ current revision (by default the latest verdict;
 `CellContributionAuthorize::review_outcome` overrides it — a rule counts
 distinct accounts, at the current revision).
 A content write on an `admitted` cell that `cell_edit_needs_review` flags
-(admin, root manager, or no authorizer → no; else the authorizer with
+(admin, root owner, or no authorizer → no; else the authorizer with
 `op: Edit`) never touches the cell: it is staged into its author's one open
 `cell_proposal` (a `visibility` in the same `cell_update` applies at once),
 which the root's reviewer admits (only while the author still edits the cell;
 the ops replayed as the author under the cell's row lock, one revision bump,
 any failing op rolling it all back) or rejects, and its author may withdraw.
 `cell_review` and the proposal verbs share one root-authority check that
-reaches any contribution under a managed root; read paths keep the steward
+reaches any contribution under a root the caller manages or moderates; a
+moderator manages nothing and decides nothing its own account authored (`403
+cell_review_own_contribution`, before any lock). Read paths keep the steward
 rule, and a review verb returns no cell its caller can't view or steward (a
 takedown leaves the cell `rejected`, which the steward rule then reads, as
 any rejected contribution). Reviewers are pseudonymous to the cell's owner and authors: a
@@ -994,7 +1003,8 @@ fuz_actions}` **(audited)**), so bytes reach a client only through
   addresses.
 
 `fuz_fact_serving` is its **sole authz'd reader**: the cell-gated route
-(authz on the `(cell, hash)` edge through `can_view_cell`) and the admin-only
+(authz on the `(cell, hash)` edge through `can_view_cell`, or the steward arm
+over `FactServingRouteState::roles`) and the admin-only
 bare route, byte-for-byte with the TS twin. `XAccelConfig` makes un-validated
 X-Accel unconstructible: it parses the nginx config and refuses any facts
 location that isn't a server-level `location ^~ … { internal; }` carrying the
