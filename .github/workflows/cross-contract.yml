@@ -13,6 +13,10 @@
 # other — re-run both sides locally to find which. The fuz_app ref is `main`, so
 # a change that spans both repos lands in fuz_app first.
 #
+# A fuz or fuz_app release needs a green run at both heads: the run's summary names
+# the fuz and fuz_app commits it tested, and both must be the `main` being
+# released against (dispatch a run by hand when the latest run's are stale).
+#
 # Run it by hand from the Actions tab with `workflow_dispatch`.
 
 name: cross-contract
@@ -81,6 +85,16 @@ jobs:
           ref: main
           path: fuz_app
           persist-credentials: false
+
+      # The commits this run tested, for the release precondition (header).
+      - name: Record the tested heads
+        run: |
+          {
+            echo "### Tested heads"
+            echo "- fuz: \`$(git -C fuz rev-parse HEAD)\`"
+            echo "- fuz_app: \`$(git -C fuz_app rev-parse HEAD)\`"
+            echo "- pglet: \`$(git -C pglet rev-parse HEAD)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Installs the toolchain pinned in rust-toolchain.toml (see `check.yml`).
       - name: Install Rust

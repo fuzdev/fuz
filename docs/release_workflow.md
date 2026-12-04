@@ -20,7 +20,8 @@ or beside it to trust both.
 
 ## Cutting a release
 
-1. **Prepare** — a clean tree with the CI gates green (./testing.md § CI).
+1. **Prepare** — a clean tree with the CI gates green and a green
+   `cross-contract` run at fuz's and fuz_app's current `main` (./testing.md § CI).
 2. **Bump** `version` in the workspace `Cargo.toml`.
 3. **Build** — `fuz artifact build` then `fuz artifact verify`, creating
    `~/.fuz/artifacts/v1-<hash>/` (./artifacts.md).

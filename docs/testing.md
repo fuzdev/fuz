@@ -46,7 +46,11 @@ never on a push: it checks out fuz_app's `main` beside this checkout, builds
 `test:cross:timing` against a `postgres:18` service (§ Cross-backend suite); one
 red suite doesn't stop the ones after it. A red run means fuz
 or fuz_app `main` drifted from the other; a change spanning both repos lands
-in fuz_app first.
+in fuz_app first. Its summary names the fuz, fuz_app and pglet commits it
+tested. **A fuz or fuz_app release needs a green run at both heads** — the
+fuz and fuz_app commits its summary names must be both repos' current `main` —
+since these suites run nowhere on a push; dispatch one by hand when the latest
+is stale.
 
 `fuz_eval`'s `#[ignore]` real-gro suites run in no CI job: they need a
 `gro` snapshot build, which CI has no way to get yet. Locally:
