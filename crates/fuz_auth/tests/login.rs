@@ -1258,7 +1258,8 @@ async fn enforce_limit_returns_exactly_the_evicted_session_ids() {
             .expect("seed session");
     }
 
-    let mut evicted = query_session_enforce_limit(&client, &alice_id, 2)
+    // alice's newest stands in for the session the login just made
+    let mut evicted = query_session_enforce_limit(&client, &alice_id, "session_3", 2)
         .await
         .expect("enforce limit");
     evicted.sort();
@@ -1268,7 +1269,7 @@ async fn enforce_limit_returns_exactly_the_evicted_session_ids() {
         "the two oldest of four, and only them"
     );
 
-    let again = query_session_enforce_limit(&client, &alice_id, 2)
+    let again = query_session_enforce_limit(&client, &alice_id, "session_3", 2)
         .await
         .expect("enforce limit again");
     assert!(
@@ -1284,6 +1285,122 @@ async fn enforce_limit_returns_exactly_the_evicted_session_ids() {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(surviving, ["session_2", "session_3", "session_bob"]);
+}
+
+/// **A login at the default cap answers a live session.** Sessions created an
+/// hour ahead stand in for logins whose transactions began after this one's
+/// but took the account lock before it: newest-first ordering alone would
+/// evict the session this login answers with.
+#[tokio::test]
+async fn a_login_at_the_cap_answers_a_live_session() {
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let client = pool.get().await.expect("pool.get");
+    let mut seeded = Vec::new();
+    for i in 0..DEFAULT_MAX_SESSIONS {
+        let id = format!("ahead_{i:02}");
+        let seconds_ahead = 3600 + i32::try_from(i).unwrap();
+        client
+            .execute(
+                "INSERT INTO auth_session (id, account_id, created_at, expires_at)
+                 VALUES ($1, $2, NOW() + make_interval(secs => $3), NOW() + INTERVAL '1 day')",
+                &[&id, &alice_id, &f64::from(seconds_ahead)],
+            )
+            .await
+            .expect("seed session");
+        seeded.push(id);
+    }
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let state = build_state(pool.clone(), hasher, audit, None, None);
+
+    let response = call_login(&state, None, "alice", "correct-password").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let set_cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("set-cookie");
+    let pair = set_cookie.split(';').next().expect("cookie pair");
+    let mut request_headers = HeaderMap::new();
+    request_headers.insert(axum::http::header::COOKIE, pair.parse().unwrap());
+    let fuz_auth::SessionCookieRead::Valid(cookie) = fuz_auth::parse_session_from_cookies(
+        &request_headers,
+        &state.gate.keyring,
+        state.gate.session_cookie_name,
+    ) else {
+        panic!("the login's cookie must verify");
+    };
+    let minted = fuz_auth::hash_session_token(&cookie.token);
+
+    let surviving: Vec<String> = client
+        .query(
+            "SELECT id FROM auth_session WHERE account_id = $1",
+            &[&alice_id],
+        )
+        .await
+        .expect("survivors")
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        surviving.len(),
+        usize::try_from(DEFAULT_MAX_SESSIONS).unwrap()
+    );
+    assert!(
+        surviving.iter().any(|id| id == minted.as_str()),
+        "the minted session survives"
+    );
+    assert!(
+        !surviving.contains(&seeded[0]),
+        "the oldest seeded session is evicted"
+    );
+}
+
+/// **The session cap never evicts the session just minted.** `created_at` is
+/// the transaction's start, so a login whose transaction began before others'
+/// but took the account lock after them carries the oldest timestamp;
+/// newest-first ordering alone would evict the session it answers with.
+#[tokio::test]
+async fn enforce_limit_never_evicts_the_minted_session() {
+    let pool = fresh_db().await;
+    let alice_id = seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let client = pool.get().await.expect("pool.get");
+
+    // the minted session is the oldest; three committed since
+    for (id, minutes_ago) in [
+        ("minted", 10_i32),
+        ("older", 9),
+        ("newer", 8),
+        ("newest", 7),
+    ] {
+        client
+            .execute(
+                "INSERT INTO auth_session (id, account_id, created_at, expires_at)
+                 VALUES ($1, $2, NOW() - make_interval(mins => $3), NOW() + INTERVAL '1 day')",
+                &[&id, &alice_id, &minutes_ago],
+            )
+            .await
+            .expect("seed session");
+    }
+
+    let evicted = query_session_enforce_limit(&client, &alice_id, "minted", 3)
+        .await
+        .expect("enforce limit");
+    assert_eq!(
+        evicted,
+        ["older"],
+        "the oldest of the others, not the minted session"
+    );
+
+    let surviving: Vec<String> = client
+        .query("SELECT id FROM auth_session ORDER BY created_at DESC", &[])
+        .await
+        .expect("survivors")
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(surviving, ["newest", "newer", "minted"]);
 }
 
 // -- Rate-limit fast path ---------------------------------------------------

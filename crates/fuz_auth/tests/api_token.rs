@@ -282,7 +282,8 @@ async fn enforce_limit_returns_exactly_the_evicted_token_ids() {
         ids.push(token.id);
     }
 
-    let mut evicted = query_api_token_enforce_limit(&client, &account_id, 2)
+    // the account's newest stands in for the token the mint just made
+    let mut evicted = query_api_token_enforce_limit(&client, &account_id, &ids[3], 2)
         .await
         .expect("enforce limit");
     evicted.sort();
@@ -290,7 +291,7 @@ async fn enforce_limit_returns_exactly_the_evicted_token_ids() {
     expected.sort();
     assert_eq!(evicted, expected, "the two oldest of four, and only them");
 
-    let again = query_api_token_enforce_limit(&client, &account_id, 2)
+    let again = query_api_token_enforce_limit(&client, &account_id, &ids[3], 2)
         .await
         .expect("enforce limit again");
     assert!(
@@ -307,6 +308,144 @@ async fn enforce_limit_returns_exactly_the_evicted_token_ids() {
         .expect("survivor count")
         .get(0);
     assert_eq!(surviving, 3, "the newest two and the bystander's survive");
+}
+
+/// **A token create at the default cap answers a live token.** Tokens created
+/// an hour ahead stand in for mints whose transactions began after this one's
+/// but took the account lock before it: newest-first ordering alone would
+/// evict the token this create answers with.
+#[tokio::test]
+async fn a_token_create_at_the_cap_answers_a_live_token() {
+    let pool = common::fresh_db().await;
+    let auth = seed_request_context(&pool, "token_cap_ahead").await;
+    let client = pool.get().await.expect("pool.get");
+    let mut seeded = Vec::new();
+    for i in 0..fuz_auth::account_action_specs::DEFAULT_MAX_TOKENS {
+        let token = generate_api_token();
+        query_create_api_token(
+            &client,
+            &token.id,
+            &auth.account.id,
+            "ahead",
+            &token.token_hash,
+            &full_scope_json(),
+            None,
+        )
+        .await
+        .expect("mint token");
+        let seconds_ahead = 3600 + i32::try_from(i).unwrap();
+        client
+            .execute(
+                "UPDATE api_token SET created_at = NOW() + make_interval(secs => $2)
+                 WHERE id = $1",
+                &[&token.id, &f64::from(seconds_ahead)],
+            )
+            .await
+            .expect("date token ahead");
+        seeded.push(token.id);
+    }
+
+    let result = dispatch_token_create(
+        &pool,
+        &auth,
+        &json!({
+            "name": "minted",
+            "scope": {"kind": "full"},
+            "lifetime": {"kind": "eternal"},
+        }),
+    )
+    .await
+    .expect("mint dispatches");
+    let token = result.get("token").and_then(Value::as_str).expect("token");
+    let id = result.get("id").and_then(Value::as_str).expect("token id");
+
+    let resolved = query_validate_api_token(&client, &fuz_auth::hash_api_token(token))
+        .await
+        .expect("validate query");
+    assert!(
+        resolved.is_some_and(|t| t.id == id),
+        "the minted token authenticates"
+    );
+    let surviving: Vec<String> = client
+        .query(
+            "SELECT id FROM api_token WHERE account_id = $1",
+            &[&auth.account.id],
+        )
+        .await
+        .expect("survivors")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        surviving.len(),
+        usize::try_from(fuz_auth::account_action_specs::DEFAULT_MAX_TOKENS).unwrap()
+    );
+    assert!(
+        !surviving.contains(&seeded[0]),
+        "the oldest seeded token is evicted"
+    );
+}
+
+/// **The token cap never evicts the token just minted.** `created_at` is the
+/// transaction's start, so a mint whose transaction began before others' but
+/// took the account lock after them carries the oldest timestamp;
+/// newest-first ordering alone would evict the row it answers with.
+#[tokio::test]
+async fn enforce_limit_never_evicts_the_minted_token() {
+    let pool = common::fresh_db().await;
+    let account_id = common::seed_account(&pool, "token_cap_minted", None).await;
+    let client = pool.get().await.expect("pool.get");
+
+    // minted first in age order: the minted token, then three committed since
+    let mut ids = Vec::new();
+    for minutes_ago in [10_i32, 9, 8, 7] {
+        let token = generate_api_token();
+        query_create_api_token(
+            &client,
+            &token.id,
+            &account_id,
+            "capped",
+            &token.token_hash,
+            &full_scope_json(),
+            None,
+        )
+        .await
+        .expect("mint token");
+        client
+            .execute(
+                "UPDATE api_token SET created_at = NOW() - make_interval(mins => $2)
+                 WHERE id = $1",
+                &[&token.id, &minutes_ago],
+            )
+            .await
+            .expect("backdate token");
+        ids.push(token.id);
+    }
+    let minted = &ids[0];
+
+    let evicted = query_api_token_enforce_limit(&client, &account_id, minted, 3)
+        .await
+        .expect("enforce limit");
+    assert_eq!(
+        evicted,
+        vec![ids[1].clone()],
+        "the oldest of the others, not the minted token"
+    );
+
+    let surviving: Vec<String> = client
+        .query(
+            "SELECT id FROM api_token WHERE account_id = $1 ORDER BY created_at DESC",
+            &[&account_id],
+        )
+        .await
+        .expect("survivors")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        surviving,
+        vec![ids[3].clone(), ids[2].clone(), minted.clone()]
+    );
 }
 
 /// The compact JSON of a `methods` document over `methods`, in the order

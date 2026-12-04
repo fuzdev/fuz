@@ -317,12 +317,20 @@ pub async fn query_api_token_list_for_account(
     Ok(rows.iter().map(decode_api_token_list_row).collect())
 }
 
-/// Evict the oldest tokens past `max_tokens` for an account, returning the
-/// evicted tokens' public ids.
+/// Evict the oldest tokens past `max_tokens` for an account, never the one
+/// just minted, returning the evicted tokens' public ids.
 ///
 /// Mirrors `fuz_app`'s `query_api_token_enforce_limit` (whose
 /// `DELETE … RETURNING id` it shares). Caller must wrap this + the preceding
 /// INSERT in one transaction.
+///
+/// `keep_id` is the minted token, excluded from the eviction candidates: the
+/// cap keeps it and the newest `max_tokens - 1` others. Excluding it by id
+/// rather than trusting the order matters because `created_at` defaults to
+/// `NOW()`, the transaction's start: a mint whose transaction began before
+/// another's but took the account lock after it carries the older timestamp,
+/// and newest-first ordering alone could evict the row it is about to answer
+/// with. A `max_tokens` below 1 keeps `keep_id` alone.
 ///
 /// The ids are what
 /// [`ConnectionCloseTarget::Token`](crate::ConnectionCloseTarget::Token) keys on:
@@ -330,12 +338,12 @@ pub async fn query_api_token_list_for_account(
 /// caller closes each evicted token's connections once the transaction
 /// commits (`account_token_create` queues them on the post-commit queue).
 ///
-/// Ordering carries the same `id DESC` stability tie-breaker, with the same
-/// caveat, as the session twin — see
+/// Among the others, ordering carries the same `id DESC` stability
+/// tie-breaker as the session twin — see
 /// [`query_session_enforce_limit`](crate::session_queries::query_session_enforce_limit)
-/// for what it does and does not buy, and for why the transaction is
-/// necessary but not sufficient against concurrent creators: the handler
-/// serializes them first, taking the account row `FOR NO KEY UPDATE`
+/// for what it does, and for why the transaction is necessary but not
+/// sufficient against concurrent creators: the handler serializes them
+/// first, taking the account row `FOR NO KEY UPDATE`
 /// ([`query_account_lock_live`](crate::account_queries::query_account_lock_live)).
 /// The victims are locked in id order before the delete, as the revoke-all
 /// ([`query_revoke_all_api_tokens_for_account`]) locks its rows.
@@ -346,8 +354,11 @@ pub async fn query_api_token_list_for_account(
 pub async fn query_api_token_enforce_limit(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     account_id: &uuid::Uuid,
+    keep_id: &str,
     max_tokens: i64,
 ) -> Result<Vec<String>, tokio_postgres::Error> {
+    // the others kept beside `keep_id`
+    let kept_others = max_tokens.saturating_sub(1).max(0);
     let rows = client
         .query(
             "DELETE FROM api_token
@@ -355,15 +366,15 @@ pub async fn query_api_token_enforce_limit(
                SELECT id FROM api_token
                WHERE id IN (
                  SELECT id FROM api_token
-                 WHERE account_id = $1
+                 WHERE account_id = $1 AND id <> $2
                  ORDER BY created_at DESC, id DESC
-                 OFFSET $2
+                 OFFSET $3
                )
                ORDER BY id
                FOR UPDATE
              )
              RETURNING id",
-            &[account_id, &max_tokens],
+            &[account_id, &keep_id, &kept_others],
         )
         .await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())

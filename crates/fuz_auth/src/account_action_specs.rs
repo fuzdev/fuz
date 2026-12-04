@@ -42,7 +42,8 @@ use fuz_http::{
     reject_unknown_keys, serialize_result, unauthenticated,
 };
 
-/// Max API tokens per account before the oldest are evicted on create.
+/// Max API tokens per account; past it, a create evicts the oldest others,
+/// never the token it mints.
 /// Matches `fuz_app`'s `DEFAULT_MAX_TOKENS`.
 pub const DEFAULT_MAX_TOKENS: i64 = 10;
 
@@ -568,7 +569,7 @@ async fn handle_account_token_create(
     .await
     .map_err(|e| internal_error_with_source("token create query failed", &e))?;
 
-    let evicted = query_api_token_enforce_limit(db, &account_id, DEFAULT_MAX_TOKENS)
+    let evicted = query_api_token_enforce_limit(db, &account_id, &generated.id, DEFAULT_MAX_TOKENS)
         .await
         .map_err(|e| internal_error_with_source("token enforce_limit query failed", &e))?;
     // The cap deleted the evicted rows; their connections end only when closed,

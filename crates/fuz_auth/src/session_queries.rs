@@ -306,7 +306,13 @@ pub async fn create_capped_session(
     let token = generate_session_token();
     let token_hash = hash_session_token(&token);
     query_create_session(client, token_hash.as_str(), account_id).await?;
-    let evicted = query_session_enforce_limit(client, account_id, DEFAULT_MAX_SESSIONS).await?;
+    let evicted = query_session_enforce_limit(
+        client,
+        account_id,
+        token_hash.as_str(),
+        DEFAULT_MAX_SESSIONS,
+    )
+    .await?;
     Ok(CappedSession { token, evicted })
 }
 
@@ -346,7 +352,12 @@ async fn query_create_session(
     Ok(())
 }
 
-/// Evict the oldest sessions past `max_sessions` for an account.
+/// Evict the oldest sessions past `max_sessions` for an account, never the
+/// one just minted.
+///
+/// `keep_id` is the minted session (its token hash), excluded from the
+/// eviction candidates: the cap keeps it and the newest `max_sessions - 1`
+/// others. A `max_sessions` below 1 keeps `keep_id` alone.
 ///
 /// Returns the evicted sessions' ids — the token hashes their live connections
 /// are registered under, so the caller can close them once the transaction
@@ -354,14 +365,16 @@ async fn query_create_session(
 /// `query_session_enforce_limit` (whose `DELETE … RETURNING id` it shares),
 /// and is the session twin of [`query_api_token_enforce_limit`].
 ///
-/// Ordering is `created_at DESC, id DESC`. The `id` leg is a **stability**
-/// tie-breaker, not a recency one: `created_at` defaults to `NOW()`, which is
-/// the *transaction* timestamp, so two sessions born in one transaction — or
-/// in two transactions that started in the same microsecond — tie, and an
-/// untied `OFFSET` may keep a different set on two evaluations of the same
-/// rows. `id` is the blake3 token hash, so the tie-break is arbitrary but
-/// deterministic; it makes the survivors reproducible, it does not make the
-/// row you just inserted a guaranteed survivor.
+/// Among the others, ordering is `created_at DESC, id DESC`. The `id` leg is
+/// a **stability** tie-breaker, not a recency one: `created_at` defaults to
+/// `NOW()`, which is the *transaction* timestamp, so two sessions born in one
+/// transaction — or in two transactions that started in the same microsecond
+/// — tie, and an untied `OFFSET` may keep a different set on two evaluations
+/// of the same rows. `id` is the blake3 token hash, so the tie-break is
+/// arbitrary but deterministic. Neither the ordering nor the account lock
+/// makes the row just inserted a survivor: a login whose transaction began
+/// before another's but took the account lock after it carries the older
+/// timestamp. The `keep_id` exclusion does.
 ///
 /// Expired-but-unreaped rows count toward the cap (the predicate is
 /// `account_id` alone), matching the TS twin.
@@ -396,8 +409,11 @@ async fn query_create_session(
 pub async fn query_session_enforce_limit(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     account_id: &uuid::Uuid,
+    keep_id: &str,
     max_sessions: i64,
 ) -> Result<Vec<String>, tokio_postgres::Error> {
+    // the others kept beside `keep_id`
+    let kept_others = max_sessions.saturating_sub(1).max(0);
     let rows = client
         .query(
             "DELETE FROM auth_session
@@ -405,15 +421,15 @@ pub async fn query_session_enforce_limit(
                SELECT id FROM auth_session
                WHERE id IN (
                  SELECT id FROM auth_session
-                 WHERE account_id = $1
+                 WHERE account_id = $1 AND id <> $2
                  ORDER BY created_at DESC, id DESC
-                 OFFSET $2
+                 OFFSET $3
                )
                ORDER BY id
                FOR UPDATE
              )
              RETURNING id",
-            &[account_id, &max_sessions],
+            &[account_id, &keep_id, &kept_others],
         )
         .await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
