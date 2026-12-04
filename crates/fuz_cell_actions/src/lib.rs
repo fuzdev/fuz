@@ -33,12 +33,10 @@
 //! specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
 //!     /* audit, closer, authorize, */ Arc::clone(&roles), /* login_account_rate_limiter */
 //! ));
-//! // No validator + no authorizers = open create and open grant.
+//! // No validator + no authorizers = open create and open grant; the
+//! // contribution authorizer is named even when it is `None`.
 //! specs.extend(fuz_cell_actions::build_cell_spec_set(
-//!     fuz_cell_actions::CellSpecSetOptions {
-//!         roles,
-//!         ..Default::default()
-//!     },
+//!     fuz_cell_actions::CellSpecSetOptions::new(roles, None),
 //! ));
 //! let registry = fuz_actions::ActionRegistry::compile(specs)?;
 //! ```
@@ -47,11 +45,19 @@
 //!
 //! The verbs span these families: the core verbs (`cell_create` / `cell_get` /
 //! `cell_update` / `cell_delete` / `cell_list` / `cell_clone` /
-//! `cell_moderate` / `cell_policy_set`), the `cell_grant_*` ACL verbs
+//! `cell_review` / `cell_policy_set`), the `cell_grant_*` ACL verbs
 //! (`create` / `revoke` / `list`), the `cell_field_*` named-relation verbs
 //! (`set` / `delete` / `list`), the `cell_item_*` ordered-child verbs
-//! (`insert` / `move` / `delete` / `list`), and `cell_audit_list` (the
-//! per-cell timeline).
+//! (`insert` / `move` / `delete` / `list`), `cell_audit_list` (the
+//! per-cell timeline), and the review record — `cell_proposal_list` /
+//! `cell_proposal_withdraw` / `cell_proposal_review` and `cell_review_list`
+//! ([`cell_proposal_action_specs`]).
+//!
+//! **Review.** A gated contribution is born `pending` and admitted or
+//! rejected by `cell_review`, bound to the `revision` the reviewer read; every
+//! decision is a `cell_review_decision` row. A content write to an `admitted`
+//! contribution that needs review is staged as a proposal rather than
+//! written, and reaches the audience only when a reviewer admits it.
 //!
 //! Authz consults the `cell_grant` branch (actor- and role-shaped admits),
 //! and `cell_list` honors it too — grant-admitted cells appear, and
@@ -85,17 +91,20 @@ pub mod cell_audit_action_specs;
 pub mod cell_field_action_specs;
 pub mod cell_grant_action_specs;
 pub mod cell_item_action_specs;
+pub mod cell_proposal_action_specs;
 mod cell_ref_admission;
 
 pub use cell_action_specs::{
-    CELL_RELATIONS_BUNDLE_LIMIT, CellCreateAuthorize, CellCreateAuthorizeInput, CellDataValidator,
-    CellSpecSetOptions, ERROR_CELL_CREATE_FORBIDDEN, ERROR_CELL_GET_REQUIRES_ID_OR_PATH,
-    ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA, ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH,
-    ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_MODERATE_FORBIDDEN,
+    CELL_RELATIONS_BUNDLE_LIMIT, CellContributionAuthorize, CellContributionAuthorizeInput,
+    CellContributionOp, CellContributionVerdict, CellDataValidator, CellReviewOutcomeInput,
+    CellReviewTarget, CellSpecSetOptions, ERROR_CELL_CREATE_FORBIDDEN,
+    ERROR_CELL_GET_REQUIRES_ID_OR_PATH, ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA,
+    ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH, ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH,
     ERROR_CELL_NOT_A_CONTRIBUTION, ERROR_CELL_NOT_FOUND, ERROR_CELL_NOT_PENDING,
     ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN, ERROR_CELL_POLICY_INVALID,
     ERROR_CELL_POLICY_MANAGE_ONLY, ERROR_CELL_POLICY_ROOT_ONLY, ERROR_CELL_POLICY_UNSUPPORTED,
-    ERROR_CELL_REF_NOT_HELD, ERROR_CELL_VISIBILITY_MANAGE_ONLY, Verdict, build_cell_spec_set,
+    ERROR_CELL_REF_NOT_HELD, ERROR_CELL_REVIEW_FORBIDDEN, ERROR_CELL_REVIEW_STALE,
+    ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
 pub use cell_field_action_specs::{
@@ -104,10 +113,15 @@ pub use cell_field_action_specs::{
 pub use cell_grant_action_specs::{
     CellGrantCreateAuthorize, CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize,
     CellGrantRevokeAuthorizeInput, ERROR_CELL_GRANT_NOT_AUTHORIZED, ERROR_CELL_GRANT_NOT_FOUND,
-    ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER, ERROR_CELL_GRANT_UNAPPROVED,
+    ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER, ERROR_CELL_GRANT_UNADMITTED,
     ERROR_CELL_GRANT_UNKNOWN_ROLE, build_cell_grant_spec_set,
 };
 pub use cell_item_action_specs::{
     ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD, ERROR_CELL_ITEM_POSITION_TAKEN,
     build_cell_item_spec_set,
+};
+pub use cell_proposal_action_specs::{
+    ERROR_CELL_PROPOSAL_AUTHOR_FORBIDDEN, ERROR_CELL_PROPOSAL_BASE_STALE,
+    ERROR_CELL_PROPOSAL_CONFLICT, ERROR_CELL_PROPOSAL_NOT_FOUND, ERROR_CELL_PROPOSAL_NOT_OPEN,
+    ERROR_CELL_PROPOSAL_OPS_LIMIT, ERROR_CELL_PROPOSAL_STALE, build_cell_proposal_spec_set,
 };

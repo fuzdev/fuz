@@ -26,6 +26,13 @@
 //! tier's denial alike. `set` / `delete` emit `cell_field_set` /
 //! `cell_field_delete` audit events in-tx with the mutation. Mirrors the TS
 //! `cell_field_actions.ts`.
+//!
+//! A field is its source's content: a `set`, and a `delete` that removes a
+//! field, move the source's `revision` — or, on an `admitted` source whose
+//! write needs review (`cell_edit_needs_review`), are staged in the caller's
+//! proposal instead (the source untouched; the answer carries `proposal` in
+//! place of `field`, a staged delete `deleted: false`), the audit row naming
+//! the `proposal_id`.
 
 use std::sync::Arc;
 
@@ -40,16 +47,21 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, dispatch_db, emit_cell_audit,
+    CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, CellContributionAuthorize,
+    ContentWrite, begin_content_write, bump_cell_revision, dispatch_db, emit_cell_audit,
     map_cell_error, require_editable_cell, require_viewable_cell,
     require_viewable_cell_optional_auth, validate_list_limit,
 };
+use crate::cell_proposal_action_specs::{proposal_to_value, stage_proposal_op, with_proposal_id};
 use fuz_cell::cell_field_queries::{
     query_cell_field_delete, query_cell_field_list_for_source, query_cell_field_list_for_target,
     query_cell_field_set,
 };
 use fuz_cell::cell_field_schema::{
     CellFieldDeleteInput, CellFieldListInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
+};
+use fuz_cell::cell_proposal_schema::{
+    CellProposalFieldDeleteOp, CellProposalFieldSetOp, CellProposalOp,
 };
 use fuz_cell::cell_view_sql::CellViewer;
 
@@ -64,7 +76,7 @@ pub const ERROR_CELL_FIELD_LIST_REQUIRES_SOURCE_OR_TARGET: &str =
 /// Reject a field name outside the `snake_case` grammar (mirrors the TS
 /// `CellFieldName` brand). Validated before any fetch so a bad name can't
 /// probe cell existence.
-fn validate_field_name(name: &str) -> Result<(), JsonrpcError> {
+pub(crate) fn validate_field_name(name: &str) -> Result<(), JsonrpcError> {
     if is_valid_field_name(name) {
         return Ok(());
     }
@@ -87,6 +99,7 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: CellFieldSetInput,
+    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
     // Source must be editable.
@@ -94,17 +107,38 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     // Target must be view-admitted — otherwise a caller could probe for the
     // existence of private cells by pointing a field at them.
     require_viewable_cell(client, auth, input.target_id).await?;
+    let metadata =
+        json!({ "source_id": input.source_id, "name": input.name, "target_id": input.target_id });
+    // A field is the source's content: written directly (moving the source's
+    // revision), or staged for review on an admitted source.
+    if let ContentWrite::Stage(source) =
+        begin_content_write(client, &ctx.db, auth, input.source_id, None, authorizer).await?
+    {
+        let proposal = stage_proposal_op(
+            client,
+            auth,
+            &source,
+            CellProposalOp::CellFieldSet(CellProposalFieldSetOp {
+                name: input.name,
+                target_id: input.target_id,
+            }),
+        )
+        .await?;
+        emit_cell_audit(
+            ctx,
+            client,
+            auth,
+            AuditEventType::CellFieldSet,
+            with_proposal_id(metadata, &proposal),
+        )
+        .await?;
+        return Ok(json!({ "proposal": proposal_to_value(&proposal)? }));
+    }
     let row = query_cell_field_set(client, input.source_id, &input.name, input.target_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    emit_cell_audit(
-        ctx,
-        client,
-        auth,
-        AuditEventType::CellFieldSet,
-        json!({ "source_id": row.source_id, "name": row.name, "target_id": row.target_id }),
-    )
-    .await?;
+    bump_cell_revision(client, input.source_id).await?;
+    emit_cell_audit(ctx, client, auth, AuditEventType::CellFieldSet, metadata).await?;
     Ok(json!({ "field": field_to_value(&row)? }))
 }
 
@@ -113,13 +147,43 @@ async fn handle_field_delete<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: CellFieldDeleteInput,
+    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
     require_editable_cell(client, auth, input.source_id).await?;
+    if let ContentWrite::Stage(source) =
+        begin_content_write(client, &ctx.db, auth, input.source_id, None, authorizer).await?
+    {
+        // staged as asked: whether a row is there is the replay's question
+        let name = input.name.clone();
+        let proposal = stage_proposal_op(
+            client,
+            auth,
+            &source,
+            CellProposalOp::CellFieldDelete(CellProposalFieldDeleteOp { name: input.name }),
+        )
+        .await?;
+        emit_cell_audit(
+            ctx,
+            client,
+            auth,
+            AuditEventType::CellFieldDelete,
+            with_proposal_id(
+                json!({ "source_id": input.source_id, "name": name }),
+                &proposal,
+            ),
+        )
+        .await?;
+        return Ok(
+            json!({ "ok": true, "deleted": false, "proposal": proposal_to_value(&proposal)? }),
+        );
+    }
     let deleted = query_cell_field_delete(client, input.source_id, &input.name)
         .await
         .map_err(|e| map_cell_error(e, false))?;
+    // Only a delete that removed a field changed the source's content.
     if let Some(row) = &deleted {
+        bump_cell_revision(client, input.source_id).await?;
         emit_cell_audit(
             ctx,
             client,
@@ -202,19 +266,29 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
 /// Concatenated into the cell spec set by `build_cell_spec_set`. `set` /
 /// `delete` carry side effects and require an authenticated actor; `list`
 /// is a public read (the view predicate filters each page in SQL).
+/// `authorizer` is the [`CellContributionAuthorize`] the cell set mounts — a
+/// field write is a content write on its source, so it decides whether the
+/// write on an admitted source is staged for review.
 #[must_use]
-pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
+pub fn build_cell_field_spec_set(
+    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
+) -> Vec<ActionSpec> {
     vec![
         ActionSpec::with_side_effects(
             "cell_field_set",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let authorizer = authorizer.cloned();
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellFieldSetInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_field_set(&ctx, auth, input))
+                        dispatch_db!(
+                            ctx,
+                            handle_field_set(&ctx, auth, input, authorizer.as_ref())
+                        )
                     })
                 });
                 handler
@@ -227,11 +301,16 @@ pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let authorizer = authorizer.cloned();
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellFieldDeleteInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_field_delete(&ctx, auth, input))
+                        dispatch_db!(
+                            ctx,
+                            handle_field_delete(&ctx, auth, input, authorizer.as_ref())
+                        )
                     })
                 });
                 handler

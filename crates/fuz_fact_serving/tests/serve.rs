@@ -1356,15 +1356,15 @@ async fn cell_fact_failed_caller_reads_answer_the_flat_500_body() {
     );
 }
 
-// -- Moderation: the read gate and the steward arm --------------------------
+// -- Review: the read gate and the steward arm --------------------------
 
-/// Seed a contribution under `root` with the given visibility and moderation,
+/// Seed a contribution under `root` with the given visibility and review,
 /// referencing `refs`. Returns the cell id.
 async fn seed_contribution(
     pool: &Pool,
     root: Uuid,
     visibility: &str,
-    moderation: &str,
+    review_state: &str,
     refs: &[&str],
     created_by: Uuid,
 ) -> Uuid {
@@ -1372,9 +1372,9 @@ async fn seed_contribution(
     let client = pool.get().await.unwrap();
     client
         .query_one(
-            "INSERT INTO cell (data, visibility, refs, parent_id, root_id, moderation, created_by)
+            "INSERT INTO cell (data, visibility, refs, parent_id, root_id, review_state, created_by)
              VALUES ('{}'::jsonb, $1::text::cell_visibility, $2::text[], $3, $3, $4, $5) RETURNING id",
-            &[&visibility, &refs_vec, &root, &moderation, &created_by],
+            &[&visibility, &refs_vec, &root, &review_state, &created_by],
         )
         .await
         .unwrap()

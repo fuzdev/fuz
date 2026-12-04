@@ -58,8 +58,8 @@
 //! the TS `build_public_request_context`:
 //!
 //! - **unauthenticated** → `None` (anonymous): admitted only by a
-//!   `visibility = 'public'` cell whose `moderation` admits an audience
-//!   (unmoderated or `approved`).
+//!   `visibility = 'public'` cell whose `review_state` admits an audience
+//!   (unreviewed or `admitted`).
 //! - **single-actor account** → resolve that actor + its `role_grants`.
 //! - **multi-actor account** → `None` (anonymous): a public route has no
 //!   `acting` slot to disambiguate, so a multi-actor caller is treated as

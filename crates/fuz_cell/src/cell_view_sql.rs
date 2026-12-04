@@ -13,7 +13,7 @@ use fuz_auth::{ROLE_ADMIN, RequestActorContext};
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
-use crate::cell_moderation::cell_moderation_admits_audience_sql;
+use crate::cell_review::{cell_review_admits_audience_sql, cell_review_admits_editor_sql};
 
 /// The caller a view predicate binds — what
 /// [`crate::cell_authz::can_view_cell`] reads off the request context.
@@ -141,9 +141,11 @@ pub fn cell_grant_admits_caller_sql(g: &str, actor_id: &str) -> String {
     )
 }
 
-/// [`crate::cell_authz::can_view_cell`] over the cell alias `c`: admin, the
-/// owner, or — while the cell's `moderation` admits an audience — `public`
-/// or a `cell_grant` admitting the caller.
+/// [`crate::cell_authz::can_view_cell`] over the cell alias `c`.
+///
+/// Admin, the owner, or — while the cell's `review_state` admits an audience —
+/// `public` or a `cell_grant` admitting the caller, or — while it admits an
+/// editor (`pending` too) — an `editor` grant admitting the caller.
 ///
 /// Reads the caller at `params`; the grant arm needs the
 /// [`caller_role_grants_cte`] in scope. Liveness (`deleted_at IS NULL`) is
@@ -151,7 +153,8 @@ pub fn cell_grant_admits_caller_sql(g: &str, actor_id: &str) -> String {
 #[must_use]
 pub fn can_view_cell_sql(c: &str, params: CellViewerSqlParams<'_>) -> String {
     let CellViewerSqlParams { is_admin, actor_id } = params;
-    let audience_admitted = cell_moderation_admits_audience_sql(c);
+    let audience_admitted = cell_review_admits_audience_sql(c);
+    let editor_admitted = cell_review_admits_editor_sql(c);
     let grant_admits = cell_grant_admits_caller_sql("g", actor_id);
     format!(
         "({is_admin}::bool
@@ -161,6 +164,10 @@ pub fn can_view_cell_sql(c: &str, params: CellViewerSqlParams<'_>) -> String {
                        OR ({actor_id}::uuid IS NOT NULL AND EXISTS (
                              SELECT 1 FROM cell_grant g WHERE g.cell_id = {c}.id AND {grant_admits}
                            ))
+                     ))
+                 OR ({editor_admitted} AND {actor_id}::uuid IS NOT NULL AND EXISTS (
+                       SELECT 1 FROM cell_grant g
+                       WHERE g.cell_id = {c}.id AND g.level = 'editor' AND {grant_admits}
                      )))"
     )
 }

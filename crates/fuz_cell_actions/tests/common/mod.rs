@@ -69,10 +69,7 @@ pub fn spine_specs(
         Arc::new(AdminOfferAuthorize),
         Arc::clone(&roles),
     ));
-    specs.extend(build_cell_spec_set(CellSpecSetOptions {
-        roles,
-        ..Default::default()
-    }));
+    specs.extend(build_cell_spec_set(CellSpecSetOptions::new(roles, None)));
     specs.extend(
         build_room_spec_set(RoomSpecSetOptions {
             registry: Arc::new(RoomRegistry::new(

@@ -533,9 +533,15 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
         ("cell_delete", json!({"cell_id": id})),
         ("cell_clone", json!({"source_id": id})),
         (
-            "cell_moderate",
-            json!({"cell_id": id, "moderation": "approved"}),
+            "cell_review",
+            json!({"cell_id": id, "verdict": "admit", "expected_revision": 0}),
         ),
+        ("cell_proposal_withdraw", json!({"proposal_id": id})),
+        (
+            "cell_proposal_review",
+            json!({"proposal_id": id, "verdict": "admit", "expected_revision": 0}),
+        ),
+        ("cell_review_list", json!({"cell_id": id})),
         ("cell_policy_set", json!({"cell_id": id, "policy": null})),
         (
             "cell_grant_create",

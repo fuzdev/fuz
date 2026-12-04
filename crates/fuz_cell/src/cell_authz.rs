@@ -9,18 +9,19 @@
 //! admit).
 //!
 //! - [`can_view_cell`] — admin / owner / public / any `viewer`+ grant, the
-//!   public and grant arms only while the cell's `moderation` admits an
-//!   audience ([`crate::cell_moderation`]: unmoderated or `approved`).
+//!   public and grant arms only while the cell's `review_state` admits an
+//!   audience ([`crate::cell_review`]: unreviewed or `admitted`), and an
+//!   `editor` grant on a `pending` cell too (editor admission).
 //! - [`can_edit_cell`] — admin / owner / `editor` grant, the grant arm only
-//!   while the cell's `moderation` admits an audience. NULL `created_by`
-//!   is admin-only (system-origin defense-in-depth) — grants do NOT bypass
-//!   that guard.
+//!   while the cell's `review_state` admits an editor (any marker but
+//!   `rejected`). NULL `created_by` is admin-only (system-origin
+//!   defense-in-depth) — grants do NOT bypass that guard.
 //! - [`can_manage_cell`] — admin / owner only. Not delegable, not a grant
 //!   level. Gates `visibility` writes + all grant management. Grants are
 //!   not consulted.
 //! - [`can_steward_cell`] — the governing root's manager reading a pending or
 //!   rejected contribution under it. A separate read arm beside
-//!   [`can_view_cell`], composed only at the surfaces a moderator works from
+//!   [`can_view_cell`], composed only at the surfaces a reviewer works from
 //!   ([`crate::cell_steward`] names them).
 //!
 //! The admin bypass on every tier is the **global** `admin` grant
@@ -36,17 +37,20 @@
 //! Unauthenticated callers pass `None` for `auth`; only the `public`
 //! branch admits them (view) — edit / manage are always denied.
 //!
-//! Moderation gates the audience: a cell's effective audience is its
+//! Review gates the audience: a cell's effective audience is its
 //! visibility or grants **and** its admission, so a pending, rejected, or
 //! unknown-marker contribution is readable through [`can_view_cell`] by its
-//! owner and a global admin alone, whatever its `visibility` or grants say.
-//! The `editor` grant arm of [`can_edit_cell`] follows the same admission;
-//! the owner, admin, and manage arms don't consult it.
+//! owner, a global admin, and — while `pending` — its `editor` grant holders
+//! alone, whatever its `visibility` or `viewer` grants say. The `editor`
+//! grant arm of [`can_edit_cell`] follows editor admission; the owner, admin,
+//! and manage arms don't consult review.
 
 use fuz_auth::{ROLE_ADMIN, RequestActorContext};
 
 use crate::cell_grant_schema::{CellGrantLevel, CellGrantRow};
-use crate::cell_moderation::{cell_moderation_admits_audience, cell_moderation_is_stewardable};
+use crate::cell_review::{
+    cell_review_admits_audience, cell_review_admits_editor, cell_review_is_stewardable,
+};
 use crate::cell_schema::{CellRow, CellViewFacts, CellVisibility};
 
 /// Whether `auth` owns `cell` — the implicit manage tier below admin.
@@ -97,10 +101,12 @@ fn grant_admits(
 /// View authorization: admin, the owner, a `public` cell (incl.
 /// unauthenticated callers), or any `viewer`+ grant.
 ///
-/// The public and grant arms also require the cell's `moderation` to admit
-/// an audience ([`cell_moderation_admits_audience`]) — a pending or rejected
+/// The public and grant arms also require the cell's `review_state` to admit
+/// an audience ([`cell_review_admits_audience`]) — a pending or rejected
 /// contribution stays with its owner and admins even when public or
-/// granted. The admin and owner arms don't consult it.
+/// granted — except that an `editor` grant reads a `pending` cell too
+/// ([`cell_review_admits_editor`]), as it may edit one. The admin and
+/// owner arms don't consult review.
 ///
 /// Reads only the [`CellViewFacts`], so a full [`CellRow`] and the narrow
 /// [`crate::cell_schema::CellViewRow`] both answer it.
@@ -118,25 +124,27 @@ pub fn can_view_cell<T: CellViewFacts + ?Sized>(
     if auth.is_some_and(|auth| is_owner(auth, cell)) {
         return true;
     }
-    if !cell_moderation_admits_audience(cell.moderation()) {
-        return false;
-    }
-    if cell.visibility() == CellVisibility::Public {
-        return true;
+    let review_state = cell.review_state();
+    if cell_review_admits_audience(review_state) {
+        if cell.visibility() == CellVisibility::Public {
+            return true;
+        }
+        let Some(auth) = auth else { return false };
+        return grant_admits(auth, grants, CellGrantLevel::Viewer);
     }
     let Some(auth) = auth else { return false };
-    grant_admits(auth, grants, CellGrantLevel::Viewer)
+    cell_review_admits_editor(review_state) && grant_admits(auth, grants, CellGrantLevel::Editor)
 }
 
 /// Edit authorization: admin, owner, or an `editor` grant. Unauthenticated
 /// callers can never edit. NULL `created_by` is admin-only — `editor`
 /// grants do NOT bypass that guard.
 ///
-/// The grant arm requires the cell's `moderation` to admit an audience
-/// ([`cell_moderation_admits_audience`]), as in [`can_view_cell`]: a grant
-/// made while a contribution was approved stops admitting once it is
-/// rejected, for writes as for reads (every write verb echoes or reveals the
-/// row it touched).
+/// The grant arm requires the cell's `review_state` to admit an editor
+/// ([`cell_review_admits_editor`] — unreviewed, `admitted`, or
+/// `pending`): it edits a contribution awaiting review as one admitted, and
+/// stops admitting once it is rejected, for writes as for reads (every write
+/// verb echoes or reveals the row it touched).
 #[must_use]
 pub fn can_edit_cell(
     auth: Option<&RequestActorContext>,
@@ -153,23 +161,23 @@ pub fn can_edit_cell(
         return false;
     }
     is_owner(auth, cell)
-        || (cell_moderation_admits_audience(cell.moderation.as_deref())
+        || (cell_review_admits_editor(cell.review_state.as_deref())
             && grant_admits(auth, grants, CellGrantLevel::Editor))
 }
 
 /// Steward authorization: whether `auth` manages `root` — the governing root
 /// of `cell` — and `cell` is a pending or rejected contribution under it.
 ///
-/// The moderator's read of a contribution its audience can't see: true when
-/// `cell.root_id` is `root`, `cell.moderation` is exactly `pending` or
-/// `rejected` ([`cell_moderation_is_stewardable`]), `root` is not soft-deleted,
+/// The reviewer's read of a contribution its audience can't see: true when
+/// `cell.root_id` is `root`, `cell.review_state` is exactly `pending` or
+/// `rejected` ([`cell_review_is_stewardable`]), `root` is not soft-deleted,
 /// and [`can_manage_cell`] admits `auth` on `root` (global admin or the
 /// root's owner — no grant tier confers manage). Unauthenticated callers are
-/// never stewards. An approved contribution later narrowed to private is not
+/// never stewards. An admitted contribution later narrowed to private is not
 /// stewarded — it reads like any cell its author narrowed.
 ///
 /// Not part of [`can_view_cell`]: the steward arm admits only where a
-/// moderator works ([`crate::cell_steward`] names the sites), so the relation
+/// reviewer works ([`crate::cell_steward`] names the sites), so the relation
 /// gates, clone, contribution parents, and the grant paths keep the narrower
 /// predicate.
 #[must_use]
@@ -180,7 +188,7 @@ pub fn can_steward_cell(
 ) -> bool {
     auth.is_some()
         && cell.root_id == Some(root.id)
-        && cell_moderation_is_stewardable(cell.moderation.as_deref())
+        && cell_review_is_stewardable(cell.review_state.as_deref())
         && root.deleted_at.is_none()
         && can_manage_cell(auth, root)
 }
@@ -276,7 +284,8 @@ mod tests {
             refs: None,
             parent_id: None,
             root_id: None,
-            moderation: None,
+            review_state: None,
+            revision: 0,
             policy: None,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: None,
@@ -463,26 +472,31 @@ mod tests {
         assert!(!can_view_cell(Some(&scoped), &c, Some(&unheld)));
     }
 
-    /// The moderation states the read arms are tabled over: `None`
-    /// (unmoderated), the three literals, and a marker no rule names.
+    /// The review states the read arms are tabled over: `None`
+    /// (unreviewed), the three literals, and a marker no rule names.
     const MODERATIONS: [Option<&str>; 5] = [
         None,
-        Some("approved"),
+        Some("admitted"),
         Some("pending"),
         Some("rejected"),
         Some("unknown"),
     ];
 
-    fn admits_audience(moderation: Option<&str>) -> bool {
-        matches!(moderation, None | Some("approved"))
+    fn admits_audience(review_state: Option<&str>) -> bool {
+        matches!(review_state, None | Some("admitted"))
+    }
+
+    fn admits_editor(review_state: Option<&str>) -> bool {
+        matches!(review_state, None | Some("admitted" | "pending"))
     }
 
     /// The read invariant: a cell's effective audience is its visibility or
-    /// grants **and** its moderation admission. Public and grant arms are
-    /// gated on admission (an allowlist — an unknown marker admits nothing);
-    /// the owner and global-admin arms are not.
+    /// grants **and** its review admission. Public and `viewer` grant arms
+    /// are gated on audience admission (an allowlist — an unknown marker
+    /// admits nothing), an `editor` grant on editor admission (`pending` too,
+    /// for reads and writes alike); the owner and global-admin arms are not.
     #[test]
-    fn moderation_gates_the_public_and_grant_read_arms() {
+    fn review_gates_the_public_and_grant_read_arms() {
         let owner = Uuid::new_v4();
         let owner_ctx = actor_ctx(owner, &[]);
         let admin = actor_ctx(Uuid::new_v4(), &[fuz_auth::ROLE_ADMIN]);
@@ -495,17 +509,18 @@ mod tests {
             role: "member".to_owned(),
             scope_id: None,
         });
-        for moderation in MODERATIONS {
-            let admitted = admits_audience(moderation);
+        for review_state in MODERATIONS {
+            let admitted = admits_audience(review_state);
+            let editor_admitted = admits_editor(review_state);
             for visibility in [CellVisibility::Public, CellVisibility::Private] {
                 let mut c = cell(visibility, Some(owner));
-                c.moderation = moderation.map(str::to_owned);
+                c.review_state = review_state.map(str::to_owned);
                 let grants = [
                     actor_grant(c.id, holder.actor.id, CellGrantLevel::Viewer),
                     role_grant_row(c.id, "member", None, CellGrantLevel::Editor),
                 ];
                 let public = visibility == CellVisibility::Public;
-                let label = format!("{moderation:?} {visibility:?}");
+                let label = format!("{review_state:?} {visibility:?}");
                 assert_eq!(
                     can_view_cell(None, &c, None),
                     public && admitted,
@@ -523,14 +538,15 @@ mod tests {
                     admitted,
                     "actor grant holder {label}"
                 );
+                // the role grant is editor-level: it reads and edits a pending cell
                 assert_eq!(
                     can_view_cell(Some(&role_holder), &c, Some(&grants)),
-                    admitted,
-                    "role grant holder {label}"
+                    admitted || editor_admitted,
+                    "role editor grant holder {label}"
                 );
                 assert_eq!(
                     can_edit_cell(Some(&role_holder), &c, Some(&grants)),
-                    admitted,
+                    editor_admitted,
                     "role editor grant holder edits {label}"
                 );
                 assert!(
@@ -544,7 +560,7 @@ mod tests {
     /// The steward arm: the governing root's manager (global admin or the
     /// root's owner) reads a pending or rejected contribution under that root,
     /// and nobody else gains anything from it. Tabled beside `can_view_cell`
-    /// over every moderation state and viewer.
+    /// over every review state and viewer.
     #[test]
     fn steward_arm_admits_the_root_manager_on_pending_and_rejected_only() {
         let author = Uuid::new_v4();
@@ -555,15 +571,15 @@ mod tests {
         let stranger = actor_ctx(Uuid::new_v4(), &[]);
         let holder = actor_ctx(Uuid::new_v4(), &[]);
         let root = cell(CellVisibility::Public, Some(root_owner));
-        for moderation in MODERATIONS {
-            let stewardable = matches!(moderation, Some("pending" | "rejected"));
-            let admitted = admits_audience(moderation);
+        for review_state in MODERATIONS {
+            let stewardable = matches!(review_state, Some("pending" | "rejected"));
+            let admitted = admits_audience(review_state);
             let mut c = cell(CellVisibility::Private, Some(author));
             c.root_id = Some(root.id);
             c.parent_id = Some(root.id);
-            c.moderation = moderation.map(str::to_owned);
+            c.review_state = review_state.map(str::to_owned);
             let grants = [actor_grant(c.id, holder.actor.id, CellGrantLevel::Viewer)];
-            let label = format!("{moderation:?}");
+            let label = format!("{review_state:?}");
 
             assert!(!can_steward_cell(None, &c, &root), "anon {label}");
             assert!(!can_view_cell(None, &c, None), "anon view {label}");
@@ -619,7 +635,7 @@ mod tests {
         let root = cell(CellVisibility::Public, Some(root_owner.actor.id));
         let mut c = cell(CellVisibility::Private, Some(Uuid::new_v4()));
         c.root_id = Some(root.id);
-        c.moderation = Some("pending".to_owned());
+        c.review_state = Some("pending".to_owned());
         assert!(can_steward_cell(Some(&root_owner), &c, &root), "control");
 
         let mut deleted = root.clone();

@@ -103,6 +103,7 @@ async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
                 None,
                 None,
                 Some(owner),
+                true,
             )
             .await;
             let result = match result {

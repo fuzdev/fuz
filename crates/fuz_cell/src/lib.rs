@@ -37,7 +37,10 @@
 //! `cell_grant` / `cell_field` / `cell_item` siblings), CRUD + relation +
 //! audit queries, the `can_view` / `can_edit` predicates (admin ‖ owner ‖
 //! grant-admit [scope-matched], + public reads for view) and `can_manage`
-//! (admin ‖ owner), the view predicate's SQL form
+//! (admin ‖ owner), the review lifecycle over a content `revision` (a
+//! decision names the revision it read; a reviewed edit of an admitted
+//! contribution is staged as a `cell_proposal`, and every decision is a
+//! `cell_review_decision` row), the view predicate's SQL form
 //! ([`cell_view_sql`], which the relation lists and `cell_list` apply before
 //! their limit), and [`filter_visible_targets`] (the strict relation-read
 //! filter the `cell_get` bundle and the clone walk compose). The RPC verbs
@@ -52,9 +55,13 @@ pub mod cell_grant_queries;
 pub mod cell_grant_schema;
 pub mod cell_item_queries;
 pub mod cell_item_schema;
-pub mod cell_moderation;
+pub mod cell_proposal_queries;
+pub mod cell_proposal_schema;
 pub mod cell_queries;
 pub mod cell_relation_visibility;
+pub mod cell_review;
+pub mod cell_review_queries;
+pub mod cell_review_schema;
 pub mod cell_schema;
 pub mod cell_scope;
 pub mod cell_steward;
@@ -69,13 +76,19 @@ pub use cell_authz::{can_edit_cell, can_manage_cell, can_steward_cell, can_view_
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
 pub use cell_item_schema::CellItemRow;
-pub use cell_moderation::{
-    CELL_MODERATION_APPROVED, CELL_MODERATION_PENDING, CELL_MODERATION_REJECTED,
-    cell_moderation_admits_audience, cell_moderation_is_stewardable,
+pub use cell_proposal_schema::{
+    CELL_PROPOSAL_OPS_MAX, CellProposalOp, CellProposalRow, CellProposalState,
 };
 pub use cell_relation_visibility::filter_visible_targets;
+pub use cell_review::{
+    CELL_REVIEW_ADMITTED, CELL_REVIEW_PENDING, CELL_REVIEW_REJECTED, cell_review_admits_audience,
+    cell_review_admits_editor, cell_review_is_decidable, cell_review_is_stewardable,
+    cell_review_outcome,
+};
+pub use cell_review_schema::CellReviewDecisionRow;
 pub use cell_schema::{
-    CellData, CellDataError, CellModeration, CellPolicy, CellPolicyError, CellRow, CellVisibility,
+    CellData, CellDataError, CellPolicy, CellPolicyError, CellReviewState, CellReviewVerdict,
+    CellRow, CellVisibility,
 };
 pub use cell_scope::CellScopeExists;
 pub use cell_steward::cell_steward_admits;

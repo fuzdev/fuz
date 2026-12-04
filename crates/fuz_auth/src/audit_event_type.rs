@@ -51,7 +51,7 @@ use crate::name_schema::NAME_LENGTH_MAX;
 /// Declares [`AuditEventType`] together with its wire strings and the
 /// complete [`AuditEventType::ALL`] listing — one declaration, three
 /// artifacts, so none can drift from the others. The hand-maintained test
-/// lists this replaces are exactly how `CellModerate` went missing from two
+/// lists this replaces are exactly how `CellReview` went missing from two
 /// of them: nothing forced a new variant into a list the compiler never saw.
 macro_rules! audit_event_types {
     ( $( $(#[$meta:meta])* $variant:ident => $wire:literal, )+ ) => {
@@ -215,9 +215,16 @@ audit_event_types! {
     CellDelete => "cell_delete",
     /// Cell cloned (shallow or deep depth-1).
     CellClone => "cell_clone",
-    /// Gated contribution moderated (`pending → approved | rejected`, or the
-    /// `approved → rejected` takedown) by an authority over the governing root.
-    CellModerate => "cell_moderate",
+    /// Gated contribution reviewed (`pending → admitted | rejected`, or the
+    /// `admitted → rejected` takedown) by an authority over the governing
+    /// root, bound to the revision reviewed; names its `decision_id`.
+    CellReview => "cell_review",
+    /// A proposal (a reviewed edit staged against an admitted contribution)
+    /// decided by an authority over the governing root — applied, rejected,
+    /// or left open by the review outcome; names its `decision_id`.
+    CellProposalReview => "cell_proposal_review",
+    /// A proposal withdrawn by its author.
+    CellProposalWithdraw => "cell_proposal_withdraw",
     /// A root's contribution policy set or cleared (`cell_policy_set`) by its
     /// manager.
     CellPolicySet => "cell_policy_set",
@@ -597,7 +604,19 @@ pub static AUDIT_EVENT_SPECS: &[AuditEventSpec] = &[
         revocation_scope: RevocationScope::None,
     },
     AuditEventSpec {
-        event_type: AuditEventType::CellModerate,
+        event_type: AuditEventType::CellReview,
+        success_routing: AuditRouting::InTx,
+        failure_routing: AuditRouting::Pool,
+        revocation_scope: RevocationScope::None,
+    },
+    AuditEventSpec {
+        event_type: AuditEventType::CellProposalReview,
+        success_routing: AuditRouting::InTx,
+        failure_routing: AuditRouting::Pool,
+        revocation_scope: RevocationScope::None,
+    },
+    AuditEventSpec {
+        event_type: AuditEventType::CellProposalWithdraw,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
@@ -1022,7 +1041,12 @@ mod tests {
             (AuditEventType::CellUpdate, "cell_update"),
             (AuditEventType::CellDelete, "cell_delete"),
             (AuditEventType::CellClone, "cell_clone"),
-            (AuditEventType::CellModerate, "cell_moderate"),
+            (AuditEventType::CellReview, "cell_review"),
+            (AuditEventType::CellProposalReview, "cell_proposal_review"),
+            (
+                AuditEventType::CellProposalWithdraw,
+                "cell_proposal_withdraw",
+            ),
             (AuditEventType::CellPolicySet, "cell_policy_set"),
             (AuditEventType::CellGrantCreate, "cell_grant_create"),
             (AuditEventType::CellGrantRevoke, "cell_grant_revoke"),

@@ -3,9 +3,10 @@
 //! The relation lists and `cell_list` filter in SQL, before their limit, with
 //! the predicate `cell_view_sql` builds; the verb gates and the `cell_get`
 //! bundle run `can_view_cell` in memory. The two must admit exactly the same
-//! cells, so this seeds a matrix — every moderation marker (unset, approved,
-//! pending, rejected, an unknown one) × visibility × grant (none, actor-shaped,
-//! role-shaped) × owner (an actor, system) — links each cell into all four
+//! cells, so this seeds a matrix — every review marker (unset, admitted,
+//! pending, rejected) × visibility × grant (none, actor-shaped, role-shaped,
+//! each at `viewer` and `editor`) × owner (an actor, system) — links each
+//! cell into all four
 //! relation lists, and checks, for every caller kind (anonymous, owner, actor
 //! grant holder, role grant holder, stranger, admin), that each list and
 //! `cell_list` return exactly the cells `can_view_cell` admits. A tombstoned
@@ -80,7 +81,7 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
     let admin = seed_caller(&pool, "admin", &[ROLE_ADMIN]).await;
     let client = pool.get().await.unwrap();
 
-    let create = async |visibility, moderation: Option<&str>, created_by| {
+    let create = async |visibility, review_state: Option<&str>, created_by| {
         query_cell_create(
             &client,
             &json!({}),
@@ -89,7 +90,7 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
             None,
             None,
             None,
-            moderation,
+            review_state,
             None,
             created_by,
         )
@@ -98,7 +99,7 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
         .id
     };
 
-    // The hubs every matrix cell links to and from — public, unmoderated,
+    // The hubs every matrix cell links to and from — public, unreviewed,
     // ownerless, so each caller passes the gate the verbs put on them.
     let source = create(CellVisibility::Public, None, None).await;
     let target = create(CellVisibility::Public, None, None).await;
@@ -106,17 +107,18 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
     let child = create(CellVisibility::Public, None, None).await;
 
     let mut matrix: Vec<Uuid> = Vec::new();
-    for moderation in [
-        None,
-        Some("approved"),
-        Some("pending"),
-        Some("rejected"),
-        Some("Approved"),
-    ] {
+    // (an unknown marker is unrepresentable: the `cell_review_state_known` CHECK)
+    for review_state in [None, Some("admitted"), Some("pending"), Some("rejected")] {
         for visibility in [CellVisibility::Public, CellVisibility::Private] {
-            for grant in [Grant::None, Grant::Actor, Grant::Role] {
+            for (grant, level) in [
+                (Grant::None, CellGrantLevel::Viewer),
+                (Grant::Actor, CellGrantLevel::Viewer),
+                (Grant::Role, CellGrantLevel::Viewer),
+                (Grant::Actor, CellGrantLevel::Editor),
+                (Grant::Role, CellGrantLevel::Editor),
+            ] {
                 for created_by in [Some(owner.actor.id), None] {
-                    let cell = create(visibility, moderation, created_by).await;
+                    let cell = create(visibility, review_state, created_by).await;
                     let principal = match grant {
                         Grant::None => None,
                         Grant::Actor => Some(CellGrantPrincipalInput::Actor {
@@ -131,7 +133,7 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
                         query_cell_grant_create(
                             &client,
                             cell,
-                            CellGrantLevel::Viewer,
+                            level,
                             &principal,
                             Some(owner.actor.id),
                         )
@@ -367,7 +369,7 @@ async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
     )
     .await;
     let client = pool.get().await.unwrap();
-    let create = async |visibility, moderation: Option<&str>| {
+    let create = async |visibility, review_state: Option<&str>| {
         query_cell_create(
             &client,
             &json!({}),
@@ -376,7 +378,7 @@ async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
             None,
             None,
             None,
-            moderation,
+            review_state,
             None,
             Some(owner.actor.id),
         )
@@ -426,11 +428,11 @@ async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
         ),
     ];
     let mut matrix: Vec<Uuid> = Vec::new();
-    for moderation in [None, Some("approved"), Some("")] {
+    for review_state in [None, Some("admitted"), Some("pending")] {
         // no grant
-        matrix.push(create(CellVisibility::Private, moderation).await);
+        matrix.push(create(CellVisibility::Private, review_state).await);
         for (level, principal) in &principals {
-            let cell = create(CellVisibility::Private, moderation).await;
+            let cell = create(CellVisibility::Private, review_state).await;
             query_cell_grant_create(&client, cell, *level, principal, Some(owner.actor.id))
                 .await
                 .expect("grant");

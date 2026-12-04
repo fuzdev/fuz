@@ -141,6 +141,12 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 ///   grant or offer racing it at that cell-backed scope is not serialized
 ///   against it, and it writes no `cell_delete` or `cell_grant_revoke` row.
 ///   Delete through `cell_delete` and `cell_grant_revoke`.
+/// - `cell_proposal` and `cell_review_decision` — the review record. A row
+///   delete erases a decision (and with a proposal, every decision on it)
+///   that the cached `review_state` and an applied proposal's content rest
+///   on, or drops a staged edit unseen, and writes no
+///   `cell_proposal_withdraw` row. Withdraw through `cell_proposal_withdraw`;
+///   decisions are append-only.
 /// - `schema_version` — the migration tracker. Already refused by the
 ///   single-column-primary-key rule (its key is `(namespace, name)`), but
 ///   that is incidental: naming it here keeps the protection if the key
@@ -158,6 +164,8 @@ pub const NON_DELETABLE_TABLES: &[&str] = &[
     "invite",
     "cell",
     "cell_grant",
+    "cell_proposal",
+    "cell_review_decision",
     "schema_version",
 ];
 
@@ -1858,8 +1866,10 @@ mod row_delete_pg_tests {
         );
     }
 
-    /// Cell content: a row delete would hard-delete past `cell_delete`'s
-    /// scope lock and write no `cell_delete` or `cell_grant_revoke` row.
+    /// Cell content and its review record: a row delete would hard-delete
+    /// past `cell_delete`'s scope lock, write no `cell_delete` /
+    /// `cell_grant_revoke` / `cell_proposal_withdraw` row, or erase an
+    /// append-only decision.
     #[tokio::test]
     async fn cell_rows_are_refused_and_survive() {
         let pool = DB.open().await;
@@ -1882,9 +1892,53 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
 
+        // the review tables: a proposal (its author an actor of a fresh
+        // account) and a decision on it
+        let actor_id: String = client
+            .query_one(
+                "WITH a AS (INSERT INTO account (username, password_hash) \
+                   VALUES ('cell_author', 'x') RETURNING id) \
+                 INSERT INTO actor (account_id, name) SELECT id, 'cell_author' FROM a \
+                 RETURNING id::text",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let proposal_id: String = client
+            .query_one(
+                "INSERT INTO cell_proposal (cell_id, root_id, created_by, base_revision, ops, state) \
+                 VALUES ($1::text::uuid, $1::text::uuid, $2::text::uuid, 0, '[]'::jsonb, 'open') \
+                 RETURNING id::text",
+                &[&cell_id, &actor_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let decision_id: String = client
+            .query_one(
+                "INSERT INTO cell_review_decision (cell_id, proposal_id, decided_by, verdict, decided_revision) \
+                 VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, 'reject', 0) \
+                 RETURNING id::text",
+                &[&cell_id, &proposal_id, &actor_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
         let (audit, account_id) = test_audit(&pool);
-        let browsable: &[&str] = &["cell", "cell_grant"];
-        for (table, id) in [("cell_grant", &grant_id), ("cell", &cell_id)] {
+        let browsable: &[&str] = &[
+            "cell",
+            "cell_grant",
+            "cell_proposal",
+            "cell_review_decision",
+        ];
+        for (table, id) in [
+            ("cell_review_decision", &decision_id),
+            ("cell_proposal", &proposal_id),
+            ("cell_grant", &grant_id),
+            ("cell", &cell_id),
+        ] {
             let resp = perform_row_delete(
                 &mut client,
                 &audit,
@@ -1902,14 +1956,21 @@ mod row_delete_pg_tests {
         let counts = client
             .query_one(
                 "SELECT (SELECT COUNT(*) FROM cell)::bigint, \
-                 (SELECT COUNT(*) FROM cell_grant)::bigint",
+                 (SELECT COUNT(*) FROM cell_grant)::bigint, \
+                 (SELECT COUNT(*) FROM cell_proposal)::bigint, \
+                 (SELECT COUNT(*) FROM cell_review_decision)::bigint",
                 &[],
             )
             .await
             .unwrap();
         assert_eq!(
-            (counts.get::<_, i64>(0), counts.get::<_, i64>(1)),
-            (1, 1),
+            (
+                counts.get::<_, i64>(0),
+                counts.get::<_, i64>(1),
+                counts.get::<_, i64>(2),
+                counts.get::<_, i64>(3),
+            ),
+            (1, 1, 1, 1),
             "the policy refusal must delete NOTHING"
         );
     }

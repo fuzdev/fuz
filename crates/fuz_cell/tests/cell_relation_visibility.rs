@@ -216,13 +216,13 @@ async fn mixed_set_returns_only_the_viewable_subset_and_dedups() {
 }
 
 #[tokio::test]
-async fn moderation_gates_the_public_and_grant_arms() {
+async fn review_gates_the_public_and_grant_arms() {
     // A pending public target and a rejected granted one admit only their
-    // owner — the filter runs `can_view_cell`, moderation admission included.
+    // owner — the filter runs `can_view_cell`, review admission included.
     let pool = fresh_db().await;
     let owner = seed_caller(&pool, "owner", &[]).await;
     let grantee = seed_caller(&pool, "grantee", &[]).await;
-    let seed_moderated = async |visibility, moderation| {
+    let seed_reviewed = async |visibility, review_state| {
         let client = pool.get().await.unwrap();
         query_cell_create(
             &client,
@@ -232,16 +232,16 @@ async fn moderation_gates_the_public_and_grant_arms() {
             None,
             None,
             None,
-            Some(moderation),
+            Some(review_state),
             None,
             Some(owner.actor.id),
         )
         .await
-        .expect("create moderated cell")
+        .expect("create reviewed cell")
         .id
     };
-    let pending_public = seed_moderated(CellVisibility::Public, "pending").await;
-    let rejected_granted = seed_moderated(CellVisibility::Private, "rejected").await;
+    let pending_public = seed_reviewed(CellVisibility::Public, "pending").await;
+    let rejected_granted = seed_reviewed(CellVisibility::Private, "rejected").await;
     {
         let client = pool.get().await.unwrap();
         query_cell_grant_create(

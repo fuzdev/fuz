@@ -106,6 +106,7 @@ async fn update_partial_keeps_then_clears_path() {
         None,
         None,
         Some(actor),
+        true,
     )
     .await
     .expect("update")
@@ -122,10 +123,18 @@ async fn update_partial_keeps_then_clears_path() {
     assert!(updated.updated_at.is_some());
 
     // tri-state clear: Some(None) nulls the path.
-    let cleared = query_cell_update(&client, created.id, None, None, Some(None), Some(actor))
-        .await
-        .expect("clear path")
-        .expect("present");
+    let cleared = query_cell_update(
+        &client,
+        created.id,
+        None,
+        None,
+        Some(None),
+        Some(actor),
+        true,
+    )
+    .await
+    .expect("clear path")
+    .expect("present");
     assert_eq!(cleared.path, None);
     // data untouched by the clear.
     assert_eq!(cleared.data, new_data);
@@ -462,7 +471,7 @@ async fn policy_is_a_roots_json_object() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let actor = seed_actor(&pool, "owner").await;
-    let policy = json!({"post": {"moderation_required": true}});
+    let policy = json!({"post": {"review_required": true}});
 
     let root = query_cell_create(
         &client,
@@ -519,7 +528,7 @@ async fn policy_is_a_roots_json_object() {
     }
 
     // The dedicated write moves a root and refuses a contribution.
-    let open = json!({"post": {"moderation_required": false}});
+    let open = json!({"post": {"review_required": false}});
     let set = query_cell_set_policy(&client, root.id, Some(&open), Some(actor))
         .await
         .expect("set")
@@ -542,6 +551,7 @@ async fn policy_is_a_roots_json_object() {
         None,
         None,
         Some(actor),
+        true,
     )
     .await
     .expect("update")
@@ -570,9 +580,9 @@ async fn policy_is_a_roots_json_object() {
 async fn policy_set_reads_the_previous_policy_under_its_lock() {
     let pool = fresh_postgres_db().await;
     let actor = seed_actor(&pool, "owner").await;
-    let first_policy = json!({"post": {"moderation_required": true}});
-    let second_policy = json!({"post": {"moderation_required": false}});
-    let third_policy = json!({"comment": {"moderation_required": true}});
+    let first_policy = json!({"post": {"review_required": true}});
+    let second_policy = json!({"post": {"review_required": false}});
+    let third_policy = json!({"comment": {"review_required": true}});
     let root = {
         let client = pool.get().await.expect("pool.get");
         query_cell_create(

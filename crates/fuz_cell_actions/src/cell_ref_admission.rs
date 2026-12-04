@@ -44,7 +44,7 @@ use crate::cell_action_specs::ERROR_CELL_REF_NOT_HELD;
 /// checked first, since naming a missing table would abort the transaction.
 ///
 /// Runs as the last gate before the row is written: after the 404 masks, the
-/// per-kind validator, and the create authorizer.
+/// per-kind validator, and the contribution authorizer.
 pub async fn require_new_refs_held<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,

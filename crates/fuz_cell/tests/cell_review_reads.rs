@@ -1,12 +1,13 @@
-//! PG-backed tests for how `cell.moderation` gates the `query_cell_list`
-//! read arms — the SQL twin of `can_view_cell`'s moderation rule.
+//! PG-backed tests for how `cell.review_state` gates the `query_cell_list`
+//! read arms — the SQL twin of `can_view_cell`'s review rule.
 //!
 //! A cell's effective audience is its visibility or grants **and** its
-//! moderation admission (unmoderated or `approved`): the public and grant
-//! arms of the general predicate and the `shared_with` semi-join require it,
-//! the owner and admin arms don't. The general predicate's steward arm (the
+//! review admission (unreviewed or `admitted`): the public and `viewer`
+//! grant arms of the general predicate and the `shared_with` semi-join
+//! require it, an `editor` grant admits a `pending` cell too, and the owner
+//! and admin arms don't consult it. The general predicate's steward arm (the
 //! SQL twin of `can_steward_cell`) admits the owner of a live governing root
-//! to the pending and rejected contributions under it — the moderation queue
+//! to the pending and rejected contributions under it — the review queue
 //! — and the `shared_with` semi-join has no steward arm.
 
 #![expect(
@@ -25,19 +26,16 @@ use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_list,
 };
 use fuz_cell::cell_view_sql::CellViewer;
-use fuz_cell::{CellVisibility, cell_moderation_admits_audience, cell_moderation_is_stewardable};
+use fuz_cell::{
+    CellVisibility, cell_review_admits_audience, cell_review_admits_editor,
+    cell_review_is_stewardable,
+};
 use serde_json::json;
 use uuid::Uuid;
 
-/// The moderation states tabled: unmoderated, the three literals, and a
-/// marker no rule names (the column has no CHECK).
-const MODERATIONS: [Option<&str>; 5] = [
-    None,
-    Some("approved"),
-    Some("pending"),
-    Some("rejected"),
-    Some("unknown"),
-];
+/// The review states tabled: unreviewed and the three markers (the
+/// `cell_review_state_known` CHECK refuses any other).
+const MODERATIONS: [Option<&str>; 4] = [None, Some("admitted"), Some("pending"), Some("rejected")];
 
 const ROLE: &str = "member";
 
@@ -53,19 +51,22 @@ async fn list_ids(
         .collect()
 }
 
-/// One moderation state's three cells, all owned by the same author.
+/// One review state's four cells, all owned by the same author: a public
+/// one, and private ones under a `viewer` actor grant, a `viewer` role grant,
+/// and an `editor` actor grant.
 struct Cells {
-    moderation: Option<&'static str>,
+    review_state: Option<&'static str>,
     public: Uuid,
     actor_granted: Uuid,
     role_granted: Uuid,
+    editor_granted: Uuid,
 }
 
 async fn seed_cells(
     client: &deadpool_postgres::Object,
     owner: Uuid,
     holder: Uuid,
-    moderation: Option<&'static str>,
+    review_state: Option<&'static str>,
 ) -> Cells {
     let create = async |visibility| {
         query_cell_create(
@@ -76,7 +77,7 @@ async fn seed_cells(
             None,
             None,
             None,
-            moderation,
+            review_state,
             None,
             Some(owner),
         )
@@ -87,6 +88,16 @@ async fn seed_cells(
     let public = create(CellVisibility::Public).await;
     let actor_granted = create(CellVisibility::Private).await;
     let role_granted = create(CellVisibility::Private).await;
+    let editor_granted = create(CellVisibility::Private).await;
+    query_cell_grant_create(
+        client,
+        editor_granted,
+        CellGrantLevel::Editor,
+        &CellGrantPrincipalInput::Actor { actor_id: holder },
+        Some(owner),
+    )
+    .await
+    .expect("editor grant");
     query_cell_grant_create(
         client,
         actor_granted,
@@ -109,15 +120,16 @@ async fn seed_cells(
     .await
     .expect("role grant");
     Cells {
-        moderation,
+        review_state,
         public,
         actor_granted,
         role_granted,
+        editor_granted,
     }
 }
 
 #[tokio::test]
-async fn list_gates_the_public_and_grant_arms_on_moderation() {
+async fn list_gates_the_public_and_grant_arms_on_review() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -126,8 +138,8 @@ async fn list_gates_the_public_and_grant_arms_on_moderation() {
     let role_holder = seed_actor(&pool, "role_holder").await;
 
     let mut all = Vec::new();
-    for moderation in MODERATIONS {
-        all.push(seed_cells(&client, owner, holder, moderation).await);
+    for review_state in MODERATIONS {
+        all.push(seed_cells(&client, owner, holder, review_state).await);
     }
 
     let viewer = |actor: Option<Uuid>| CellListParams {
@@ -175,8 +187,9 @@ async fn list_gates_the_public_and_grant_arms_on_moderation() {
     .await;
 
     for cells in &all {
-        let admitted = cell_moderation_admits_audience(cells.moderation);
-        let m = cells.moderation;
+        let admitted = cell_review_admits_audience(cells.review_state);
+        let editor_admitted = cell_review_admits_editor(cells.review_state);
+        let m = cells.review_state;
         assert_eq!(anon.contains(&cells.public), admitted, "anon public {m:?}");
         assert_eq!(
             strangers.contains(&cells.public),
@@ -207,7 +220,26 @@ async fn list_gates_the_public_and_grant_arms_on_moderation() {
             admitted,
             "shared_with role grant {m:?}"
         );
-        for id in [cells.public, cells.actor_granted, cells.role_granted] {
+        assert_eq!(
+            holders.contains(&cells.editor_granted),
+            editor_admitted,
+            "editor grant holder {m:?}"
+        );
+        assert_eq!(
+            shared_with_holder.contains(&cells.editor_granted),
+            editor_admitted,
+            "shared_with editor grant {m:?}"
+        );
+        assert!(
+            !strangers.contains(&cells.editor_granted),
+            "stranger editor-granted {m:?}"
+        );
+        for id in [
+            cells.public,
+            cells.actor_granted,
+            cells.role_granted,
+            cells.editor_granted,
+        ] {
             assert!(owners.contains(&id), "owner reads own {m:?}");
             assert!(admins.contains(&id), "admin reads {m:?}");
         }
@@ -220,7 +252,7 @@ async fn create_in_tree(
     owner: Uuid,
     kind: &str,
     tree: Option<(Uuid, Uuid)>,
-    moderation: Option<&str>,
+    review_state: Option<&str>,
 ) -> Uuid {
     query_cell_create(
         client,
@@ -230,7 +262,7 @@ async fn create_in_tree(
         None,
         tree.map(|(parent, _)| parent),
         tree.map(|(_, root)| root),
-        moderation,
+        review_state,
         None,
         Some(owner),
     )
@@ -252,9 +284,9 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
     let root = create_in_tree(&client, root_owner, "forum", None, None).await;
     create_in_tree(&client, other_root_owner, "forum", None, None).await;
     let mut posts = Vec::new();
-    for moderation in MODERATIONS {
-        let post = create_in_tree(&client, author, "post", Some((root, root)), moderation).await;
-        posts.push((moderation, post));
+    for review_state in MODERATIONS {
+        let post = create_in_tree(&client, author, "post", Some((root, root)), review_state).await;
+        posts.push((review_state, post));
     }
     let pending_post = posts
         .iter()
@@ -280,13 +312,13 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
         ..Default::default()
     };
     let root_owners = list_ids(&client, &viewer(root_owner)).await;
-    for (moderation, post) in &posts {
-        // An approved or unmoderated contribution narrowed to private is not
+    for (review_state, post) in &posts {
+        // An admitted or unreviewed contribution narrowed to private is not
         // stewarded — it reads like any cell its author narrowed.
         assert_eq!(
             root_owners.contains(post),
-            cell_moderation_is_stewardable(*moderation),
-            "root owner {moderation:?}"
+            cell_review_is_stewardable(*review_state),
+            "root owner {review_state:?}"
         );
     }
     assert!(
@@ -317,7 +349,7 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
     let queue = list_ids(
         &client,
         &CellListParams {
-            moderation: Some("pending"),
+            review_state: Some("pending"),
             ..viewer(root_owner)
         },
     )
@@ -325,7 +357,7 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
     assert_eq!(
         queue,
         HashSet::from([pending_post, comment]),
-        "the moderation queue"
+        "the review_state queue"
     );
     let shared = list_ids(
         &client,
@@ -352,4 +384,114 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
         posts.len(),
         "the author still reads their own posts"
     );
+}
+
+/// The `cell_review_state_known` CHECK: a marker outside the three (the
+/// retired `approved` included) is refused; each of the three and `NULL`
+/// write.
+#[tokio::test]
+async fn the_review_state_check_refuses_an_unknown_marker() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let owner = seed_actor(&pool, "owner").await;
+    let cell = create_in_tree(&client, owner, "post", None, Some("admitted")).await;
+    let set = async |sql: &str| {
+        client
+            .execute(&format!("UPDATE cell SET {sql} WHERE id = $1"), &[&cell])
+            .await
+    };
+    for sql in [
+        "review_state = 'approved'",
+        "review_state = ''",
+        "review_state = 'Admitted'",
+    ] {
+        let error = set(sql).await.expect_err(sql);
+        let db_error = error.as_db_error().expect(sql);
+        assert_eq!(
+            db_error.constraint(),
+            Some("cell_review_state_known"),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "review_state = 'pending'",
+        "review_state = 'rejected'",
+        "review_state = 'admitted'",
+        "review_state = NULL",
+    ] {
+        set(sql).await.expect(sql);
+    }
+}
+
+/// The review record's own CHECKs: no negative revision on a cell, a
+/// proposal or a decision, a proposal's `ops` is a JSON array, and a
+/// decision's `reason` is at most 2000 characters.
+#[tokio::test]
+async fn the_review_record_checks_refuse_malformed_rows() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let owner = seed_actor(&pool, "owner").await;
+    let root = create_in_tree(&client, owner, "forum", None, None).await;
+    let cell = create_in_tree(&client, owner, "post", Some((root, root)), Some("admitted")).await;
+    let refused = async |sql: &str, constraint: &str| {
+        let error = client
+            .execute(sql, &[&cell, &root, &owner])
+            .await
+            .expect_err(sql);
+        assert_eq!(
+            error.as_db_error().expect(sql).constraint(),
+            Some(constraint),
+            "{sql}"
+        );
+    };
+    refused(
+        "UPDATE cell SET revision = -1 WHERE id = $1 AND $2::uuid IS NOT NULL AND $3::uuid IS NOT NULL",
+        "cell_revision_nonnegative",
+    )
+    .await;
+    let proposal = |base: &str, revision: &str, ops: &str| {
+        format!(
+            "INSERT INTO cell_proposal (cell_id, root_id, created_by, base_revision, revision, ops, state)
+             VALUES ($1, $2, $3, {base}, {revision}, '{ops}'::jsonb, 'open')"
+        )
+    };
+    refused(
+        &proposal("-1", "0", "[]"),
+        "cell_proposal_base_revision_nonnegative",
+    )
+    .await;
+    refused(
+        &proposal("0", "-1", "[]"),
+        "cell_proposal_revision_nonnegative",
+    )
+    .await;
+    refused(&proposal("0", "0", "{}"), "cell_proposal_ops_array").await;
+    refused(&proposal("0", "0", "1"), "cell_proposal_ops_array").await;
+    let decision = |revision: &str, reason: &str| {
+        format!(
+            "INSERT INTO cell_review_decision (cell_id, decided_by, verdict, reason, decided_revision)
+             SELECT $1, $3, 'admit', {reason}, {revision} WHERE $2::uuid IS NOT NULL"
+        )
+    };
+    refused(
+        &decision("-1", "NULL"),
+        "cell_review_decision_revision_nonnegative",
+    )
+    .await;
+    refused(
+        &decision("0", &format!("'{}'", "x".repeat(2001))),
+        "cell_review_decision_reason_length",
+    )
+    .await;
+    client
+        .execute(
+            &decision("0", &format!("'{}'", "é".repeat(2000))),
+            &[&cell, &root, &owner],
+        )
+        .await
+        .expect("a reason at the bound writes");
+    client
+        .execute(&proposal("0", "0", "[]"), &[&cell, &root, &owner])
+        .await
+        .expect("an empty op list writes");
 }

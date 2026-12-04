@@ -85,10 +85,7 @@ fn options(pool: &Pool, exists: impl ScopeExists + 'static) -> PerformActionOpti
     );
     dispatch_options(
         pool,
-        build_cell_spec_set(CellSpecSetOptions {
-            roles,
-            ..Default::default()
-        }),
+        build_cell_spec_set(CellSpecSetOptions::new(roles, None)),
     )
 }
 

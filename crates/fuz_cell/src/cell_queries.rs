@@ -19,11 +19,12 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::cell_moderation::{
-    CELL_MODERATION_APPROVED, CELL_MODERATION_PENDING, CELL_MODERATION_REJECTED,
-    cell_moderation_admits_audience_sql, cell_moderation_is_stewardable_sql,
+use crate::cell_review::{
+    cell_review_admits_audience_sql, cell_review_admits_editor_sql, cell_review_is_stewardable_sql,
 };
-use crate::cell_schema::{CellListOrderBy, CellListOrderDir, CellRow, CellViewRow, CellVisibility};
+use crate::cell_schema::{
+    CellListOrderBy, CellListOrderDir, CellReviewState, CellRow, CellViewRow, CellVisibility,
+};
 use crate::cell_view_sql::{
     CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
     cell_grant_admits_caller_sql,
@@ -84,14 +85,15 @@ pub fn extract_refs(data: &Value) -> Option<Vec<String>> {
 /// `cell_columns` projects them in this order and `decode_row` reads them
 /// positionally (the derived `grant_count` is appended after the last
 /// column). `kind` is the top-level capability-tag column projected right
-/// after `data`; `parent_id` / `root_id` / `moderation` / `policy` (the
-/// directory tree, the lifecycle marker, and a root's contribution policy)
+/// after `data`; `parent_id` / `root_id` / `review_state` / `revision` /
+/// `policy` (the directory tree, the review lifecycle and the content
+/// version, and a root's contribution policy)
 /// project right after `refs`.
 ///
 /// Twin of `fuz_app`'s `CELL_COLUMNS`. The PG-gated `columns` integration
 /// test asserts this names every live column, so a column added to the DDL
 /// but not here fails loud instead of silently vanishing from every read.
-pub const CELL_COLUMNS: [&str; 15] = [
+pub const CELL_COLUMNS: [&str; 16] = [
     "id",
     "data",
     "kind",
@@ -100,7 +102,8 @@ pub const CELL_COLUMNS: [&str; 15] = [
     "refs",
     "parent_id",
     "root_id",
-    "moderation",
+    "review_state",
+    "revision",
     "policy",
     "created_at",
     "updated_at",
@@ -157,7 +160,8 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
         refs: row.get(col!(CELL_COLUMNS, "refs")),
         parent_id: row.get(col!(CELL_COLUMNS, "parent_id")),
         root_id: row.get(col!(CELL_COLUMNS, "root_id")),
-        moderation: row.get(col!(CELL_COLUMNS, "moderation")),
+        review_state: row.get(col!(CELL_COLUMNS, "review_state")),
+        revision: row.get(col!(CELL_COLUMNS, "revision")),
         policy,
         created_at: row.get(col!(CELL_COLUMNS, "created_at")),
         updated_at: row.get(col!(CELL_COLUMNS, "updated_at")),
@@ -170,9 +174,9 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
 
 /// Insert a cell, deriving `refs` from `data`.
 ///
-/// `policy` is a root's contribution policy (the table CHECK refuses one on a
-/// cell with a parent, or one that isn't a JSON object). `updated_by` is left
-/// NULL (meaningful only after a real edit). `path`
+/// Born at `revision = 0`. `policy` is a root's contribution policy (the
+/// table CHECK refuses one on a cell with a parent, or one that isn't a JSON
+/// object). `updated_by` is left NULL (meaningful only after a real edit). `path`
 /// collisions surface as the `tokio_postgres` unique-violation error for
 /// the handler to translate.
 ///
@@ -192,7 +196,7 @@ pub async fn query_cell_create<C: GenericClient + ?Sized>(
     path: Option<&str>,
     parent_id: Option<Uuid>,
     root_id: Option<Uuid>,
-    moderation: Option<&str>,
+    review_state: Option<&str>,
     policy: Option<&Value>,
     created_by: Option<Uuid>,
 ) -> Result<CellRow, CellError> {
@@ -201,7 +205,7 @@ pub async fn query_cell_create<C: GenericClient + ?Sized>(
     let policy_text = policy.map(Value::to_string);
     let visibility = visibility.map(CellVisibility::as_str);
     let sql = format!(
-        "INSERT INTO cell (data, kind, visibility, path, refs, parent_id, root_id, moderation, policy, created_by)
+        "INSERT INTO cell (data, kind, visibility, path, refs, parent_id, root_id, review_state, policy, created_by)
          VALUES ($1::text::jsonb, $2, COALESCE($3::text::cell_visibility, 'private'::cell_visibility), $4, $5::text[], $6, $7, $8, $9::text::jsonb, $10)
          RETURNING {cols}",
         cols = cell_columns("cell"),
@@ -217,7 +221,7 @@ pub async fn query_cell_create<C: GenericClient + ?Sized>(
                 &refs,
                 &parent_id,
                 &root_id,
-                &moderation,
+                &review_state,
                 &policy_text,
                 &created_by,
             ],
@@ -310,7 +314,7 @@ pub async fn query_cell_load_many<C: GenericClient + ?Sized>(
 /// The columns a view check reads ([`CellViewRow`]) — a subset of
 /// [`CELL_COLUMNS`], pinned to it by a unit test, so the base const's drift
 /// guard covers it. Twin of `fuz_app`'s `CELL_VIEW_COLUMNS`.
-pub const CELL_VIEW_COLUMNS: [&str; 4] = ["id", "visibility", "moderation", "created_by"];
+pub const CELL_VIEW_COLUMNS: [&str; 4] = ["id", "visibility", "review_state", "created_by"];
 
 /// Decode the [`CELL_VIEW_COLUMNS`] projection (`visibility` read as text).
 fn decode_view_row(row: &tokio_postgres::Row) -> Result<CellViewRow, CellError> {
@@ -320,7 +324,7 @@ fn decode_view_row(row: &tokio_postgres::Row) -> Result<CellViewRow, CellError> 
     Ok(CellViewRow {
         id: row.get(col!(CELL_VIEW_COLUMNS, "id")),
         visibility,
-        moderation: row.get(col!(CELL_VIEW_COLUMNS, "moderation")),
+        review_state: row.get(col!(CELL_VIEW_COLUMNS, "review_state")),
         created_by: row.get(col!(CELL_VIEW_COLUMNS, "created_by")),
     })
 }
@@ -352,12 +356,48 @@ pub async fn query_cell_view_load_many<C: GenericClient + ?Sized>(
     rows.iter().map(decode_view_row).collect()
 }
 
+/// Lock a live cell's row for a content write and read it under the lock.
+///
+/// What a content verb decides on (`review_state`, `revision`): a direct
+/// write, or a staged proposal. Returns `None` when no live row matched.
+///
+/// `FOR NO KEY UPDATE`, the strength of the write's own `UPDATE`: a
+/// `cell_review` decision and a concurrent content write take turns on it, so
+/// a decision never covers content it didn't read and a write never lands
+/// unreviewed on a cell admitted under it; the `FOR KEY SHARE` a `cell_field`
+/// / `cell_item` insert takes on the cells it references is left unblocked.
+/// The first lock a content write takes on the cell row; a proposal row comes
+/// after it. Twin of `fuz_app`'s `query_cell_lock_for_write`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure.
+pub async fn query_cell_lock_for_write<C: GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+) -> Result<Option<CellRow>, CellError> {
+    let sql = format!(
+        "SELECT {cols} FROM cell
+         WHERE id = $1 AND deleted_at IS NULL
+         FOR NO KEY UPDATE",
+        cols = cell_columns("cell"),
+    );
+    let row = client.query_opt(&sql, &[&id]).await?;
+    row.as_ref().map(decode_row).transpose()
+}
+
 /// Partial update via per-field `CASE WHEN provided`. `refs` is re-derived
 /// when `data` is provided; `updated_at` always bumps. Returns `None`
 /// when no active row matched (deleted or never existed).
 ///
 /// `path` is tri-state: `None` keeps it, `Some(None)` clears it,
 /// `Some(Some(v))` sets it. `updated_by` is always stamped.
+///
+/// A patch carrying `data` or `path` is a content write: `revision` moves on
+/// by one in the same statement, unless `bump_revision` is `false` (a
+/// proposal's replay, which moves it once for the whole apply through
+/// [`query_cell_bump_revision`]). A visibility-only (or empty) patch moves no
+/// revision.
 ///
 /// # Errors
 ///
@@ -369,6 +409,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     visibility: Option<CellVisibility>,
     path: Option<Option<&str>>,
     updated_by: Option<Uuid>,
+    bump_revision: bool,
 ) -> Result<Option<CellRow>, CellError> {
     let data_provided = data.is_some();
     let refs = data.and_then(extract_refs);
@@ -377,6 +418,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     let path_value = path.flatten();
     let visibility_provided = visibility.is_some();
     let visibility = visibility.map(CellVisibility::as_str);
+    let bump = bump_revision && (data_provided || path_provided);
     let sql = format!(
         "UPDATE cell SET
            data       = CASE WHEN $2::bool THEN $3::text::jsonb ELSE data END,
@@ -384,6 +426,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
            path       = CASE WHEN $5::bool THEN $6 ELSE path END,
            updated_by = $7,
            visibility = CASE WHEN $8::bool THEN $9::text::cell_visibility ELSE visibility END,
+           revision   = CASE WHEN $10::bool THEN revision + 1 ELSE revision END,
            updated_at = NOW()
          WHERE id = $1 AND deleted_at IS NULL
          RETURNING {cols}",
@@ -402,59 +445,87 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
                 &updated_by,
                 &visibility_provided,
                 &visibility,
+                &bump,
             ],
         )
         .await?;
     row.as_ref().map(decode_row).transpose()
 }
 
-/// Transition a contribution's `moderation` marker (the `cell_moderate`
-/// verb's write).
+/// Move a live cell's `revision` on by one.
 ///
-/// The `WHERE` carries the allowed from-states: an approval moves only a
-/// `pending` row, and a rejection a `pending` or `approved` one (the
-/// moderator's takedown). A rejected or unmoderated cell never moves, and
-/// nothing already approved is approved again — without the from-state an
-/// approval would force any cell its caller can reach public. On
-/// `set_visibility_public` (an approval) it also flips `visibility` to
-/// `public` so the approved contribution goes live; a rejection leaves
-/// visibility untouched — a pending post stays as its author set it, and a
-/// taken-down one keeps its visibility, hidden by the marker alone.
-/// `updated_at` / `updated_by` are stamped. Returns `None` when no active row
-/// in an allowed from-state matched (a raced delete or decision, or a refused
-/// transition).
+/// A content write made through a sibling table (a `cell_field` row whose source is the cell, a `cell_item`
+/// row whose parent is), or a proposal's whole replay. A direct sibling
+/// write passes `updated_by: None` and stamps neither `updated_at` nor
+/// `updated_by` (the cell's own columns didn't change); a proposal's apply
+/// passes its author, stamping `updated_by` and `updated_at` whatever its
+/// ops touched. Returns the new revision, `None` when no live cell has the
+/// id.
 ///
-/// `moderation` is **not** writable through [`query_cell_update`] — gating the
-/// transition on a dedicated query (with the manage-tier authority check in the
-/// handler) is what stops an author self-approving their own pending cell.
+/// # Errors
+///
+/// [`CellError::Db`] on driver failure.
+pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+    updated_by: Option<Uuid>,
+) -> Result<Option<i32>, CellError> {
+    let row =
+        match updated_by {
+            None => {
+                client
+                    .query_opt(
+                        "UPDATE cell SET revision = revision + 1
+                     WHERE id = $1 AND deleted_at IS NULL
+                     RETURNING revision",
+                        &[&id],
+                    )
+                    .await?
+            }
+            Some(updated_by) => client
+                .query_opt(
+                    "UPDATE cell SET revision = revision + 1, updated_by = $2, updated_at = NOW()
+                     WHERE id = $1 AND deleted_at IS NULL
+                     RETURNING revision",
+                    &[&id, &updated_by],
+                )
+                .await?,
+        };
+    Ok(row.map(|row| row.get(0)))
+}
+
+/// Write a contribution's `review_state`.
+///
+/// The review outcome `cell_review` computed over its decisions. `updated_at`
+/// is stamped, `updated_by` is not (below); `visibility` is untouched (the marker alone hides a contribution).
+/// Returns `None` when no live row matched.
+///
+/// The caller holds the row's lock ([`query_cell_lock_for_write`]) and has
+/// checked the transition ([`crate::cell_review::cell_review_is_decidable`])
+/// and the revision reviewed against the locked row. `review_state` is
+/// **not** writable through [`query_cell_update`] — gating it on this
+/// dedicated query, behind the handler's authority check over the governing
+/// root, is what stops an author admitting their own pending cell.
+///
+/// `updated_by` is left as it was: the marker is not content, and stamping
+/// the reviewer there would name them to every reader of the cell.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure.
-pub async fn query_cell_set_moderation<C: GenericClient + ?Sized>(
+pub async fn query_cell_set_review_state<C: GenericClient + ?Sized>(
     client: &C,
     id: Uuid,
-    moderation: &str,
-    set_visibility_public: bool,
-    updated_by: Option<Uuid>,
+    review_state: CellReviewState,
 ) -> Result<Option<CellRow>, CellError> {
     let sql = format!(
-        "UPDATE cell SET
-           moderation = $2,
-           visibility = CASE WHEN $3::bool THEN 'public'::cell_visibility ELSE visibility END,
-           updated_by = $4,
-           updated_at = NOW()
+        "UPDATE cell SET review_state = $2, updated_at = NOW()
          WHERE id = $1 AND deleted_at IS NULL
-           AND (moderation = '{CELL_MODERATION_PENDING}'
-             OR ($2::text = '{CELL_MODERATION_REJECTED}' AND moderation = '{CELL_MODERATION_APPROVED}'))
          RETURNING {cols}",
         cols = cell_columns("cell"),
     );
     let row = client
-        .query_opt(
-            &sql,
-            &[&id, &moderation, &set_visibility_public, &updated_by],
-        )
+        .query_opt(&sql, &[&id, &review_state.as_str()])
         .await?;
     row.as_ref().map(decode_row).transpose()
 }
@@ -599,13 +670,14 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
 /// Filter + visibility params for [`query_cell_list`].
 ///
 /// The general predicate mirrors `can_view_cell || can_steward_cell`: admit
-/// when admin, owner, or — while the cell's `moderation` admits an audience
-/// ([`crate::cell_moderation`]) — `public` or a `cell_grant` admits the
-/// caller (actor- or role-shaped); or when the caller owns the live governing
+/// when admin, owner, or — while the cell's `review_state` admits an audience
+/// ([`crate::cell_review`]) — `public` or a `cell_grant` admits the
+/// caller (actor- or role-shaped), or — while it admits an editor (`pending`
+/// too) — an `editor` grant does; or when the caller owns the live governing
 /// root of a pending or rejected contribution (the steward arm — the global
 /// admin is already admitted). `shared_with_caller_only` switches to a
 /// grant-driven semi-join returning only cells the caller has a grant on,
-/// under the same moderation admission and without the steward arm.
+/// under the same review admission and without the steward arm.
 #[derive(Debug, Default)]
 pub struct CellListParams<'a> {
     pub ids: Option<&'a [Uuid]>,
@@ -616,13 +688,13 @@ pub struct CellListParams<'a> {
     pub path_prefix: Option<&'a str>,
     /// Scope to a directory subtree by governing root (feed + mod-queue key).
     pub root_id: Option<Uuid>,
-    /// Filter by moderation lifecycle marker (`pending` = the mod queue).
+    /// Filter by review lifecycle marker (`pending` = the mod queue).
     ///
-    /// The visibility predicate still applies, so `{root_id, moderation:
-    /// "pending"}` is the queue for the callers who moderate it — a global
+    /// The visibility predicate still applies, so `{root_id, review_state:
+    /// "pending"}` is the queue for the callers who review it — a global
     /// admin, and the governing root's owner through the steward arm — while
     /// each author sees only their own entries.
-    pub moderation: Option<&'a str>,
+    pub review_state: Option<&'a str>,
     /// The caller the visibility predicate binds — one value for the owner,
     /// admin, grant and steward arms, so visibility and grant admission can't
     /// be read for two different callers. The default is anonymous.
@@ -661,8 +733,9 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
             actor_id: "$8",
         },
     );
-    let audience_admitted = cell_moderation_admits_audience_sql("c");
-    let stewardable = cell_moderation_is_stewardable_sql("c");
+    let audience_admitted = cell_review_admits_audience_sql("c");
+    let editor_admitted = cell_review_admits_editor_sql("c");
+    let stewardable = cell_review_is_stewardable_sql("c");
     // The caller's `(role, scope_id)` pairs materialize once via a CTE so
     // the role-grant predicate doesn't re-scan `unnest()` per outer row.
     // `starts_with(path, $5)` (not `LIKE`) so caller wildcards match
@@ -675,8 +748,8 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
         // footprint, not every cell — but is referenced as `IS NOT NULL` to
         // keep the shared 12-param layout valid. `created_by IS DISTINCT
         // FROM $8` excludes the caller's own cells (owner ≠ sharee). A grant
-        // admits only while the cell's moderation admits an audience, as in
-        // `can_view_cell`.
+        // admits only while the cell's review admits an audience — or, an
+        // `editor` grant, an editor (`pending` too) — as in `can_view_cell`.
         format!(
             "WITH {caller_role_grants}
              SELECT {cols} FROM cell c
@@ -688,11 +761,14 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                AND ($5::text IS NULL OR starts_with(c.path, $5))
                AND ($6::uuid[] IS NULL OR c.id = ANY($6))
                AND ($13::uuid IS NULL OR c.root_id = $13)
-               AND ($14::text IS NULL OR c.moderation = $14::text)
+               AND ($14::text IS NULL OR c.review_state = $14::text)
                AND $8::uuid IS NOT NULL
                AND c.created_by IS DISTINCT FROM $8
-               AND {audience_admitted}
-               AND c.id IN (SELECT g.cell_id FROM cell_grant g WHERE {grant_admits})
+               AND c.id IN (
+                 SELECT g.cell_id FROM cell_grant g
+                 WHERE {grant_admits}
+                   AND ({audience_admitted} OR (g.level = 'editor' AND {editor_admitted}))
+               )
                AND $7::bool IS NOT NULL
              ORDER BY c.{order_column} {order_direction} NULLS LAST
              LIMIT $9 OFFSET $10"
@@ -712,7 +788,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                AND ($5::text IS NULL OR starts_with(c.path, $5))
                AND ($6::uuid[] IS NULL OR c.id = ANY($6))
                AND ($13::uuid IS NULL OR c.root_id = $13)
-               AND ($14::text IS NULL OR c.moderation = $14::text)
+               AND ($14::text IS NULL OR c.review_state = $14::text)
                AND (
                  {can_view}
                  OR ($8::uuid IS NOT NULL AND c.root_id IS NOT NULL AND {stewardable}
@@ -743,7 +819,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                 role_grant_roles,
                 role_grant_scope_ids,
                 &params.root_id,
-                &params.moderation,
+                &params.review_state,
             ],
         )
         .await?;

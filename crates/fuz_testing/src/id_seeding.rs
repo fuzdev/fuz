@@ -927,6 +927,39 @@ fn cell_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld>
     })
 }
 
+/// [`cell_world`] plus an open proposal its owner authored on the child (the
+/// owner is also the root's reviewer) and a decision on the child's create
+/// review, both written direct: the spine's own specs mount no contribution
+/// authorizer, so no write stages and no contribution is reviewable through
+/// the verbs. The proposal is at `rows.proposal_id`.
+fn cell_proposal_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld> {
+    Box::pin(async move {
+        let mut world = cell_world(ctx).await;
+        let child_id: Uuid = world.row("child_id").parse().expect("child id");
+        let root_id: Uuid = world.row("root_id").parse().expect("root id");
+        let client = ctx.pool().get().await.expect("pool.get");
+        let proposal_id: Uuid = client
+            .query_one(
+                "INSERT INTO cell_proposal (cell_id, root_id, created_by, base_revision, ops, state)
+                 VALUES ($1, $2, $3, 0, '[]'::jsonb, 'open') RETURNING id",
+                &[&child_id, &root_id, &world.owner.actor_id],
+            )
+            .await
+            .expect("seed proposal")
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO cell_review_decision (cell_id, decided_by, verdict, decided_revision)
+                 VALUES ($1, $2, 'admit', 0)",
+                &[&child_id, &world.owner.actor_id],
+            )
+            .await
+            .expect("seed decision");
+        world.rows.insert("proposal_id", proposal_id.to_string());
+        world
+    })
+}
+
 /// The role the `actor_search` world grants in its scope: `fuz_app`'s
 /// `SPINE_PARTICIPANT_ROLE`. Written direct, so a consumer's registry needn't
 /// hold it; a consumer whose `actor_search` reads only its own roles
@@ -1067,8 +1100,10 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         cell_seeder!(|w| vec![json!({"source_id": w.row("root_id")})]),
     ),
     (
-        "cell_moderate",
-        cell_seeder!(|w| vec![json!({"cell_id": w.row("child_id"), "moderation": "approved"})]),
+        "cell_review",
+        cell_seeder!(|w| vec![
+            json!({"cell_id": w.row("child_id"), "verdict": "admit", "expected_revision": 0})
+        ]),
     ),
     (
         "cell_policy_set",
@@ -1087,6 +1122,35 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     (
         "cell_grant_list",
         cell_seeder!(|w| vec![json!({"cell_id": w.row("root_id")})]),
+    ),
+    (
+        "cell_proposal_list",
+        IdSeeder::new(cell_proposal_world, |w| {
+            vec![
+                json!({"cell_id": w.row("child_id")}),
+                json!({"root_id": w.row("root_id")}),
+            ]
+        }),
+    ),
+    (
+        "cell_proposal_withdraw",
+        IdSeeder::new(cell_proposal_world, |w| {
+            vec![json!({"proposal_id": w.row("proposal_id")})]
+        }),
+    ),
+    (
+        "cell_proposal_review",
+        IdSeeder::new(cell_proposal_world, |w| {
+            vec![
+                json!({"proposal_id": w.row("proposal_id"), "verdict": "reject", "expected_revision": 0}),
+            ]
+        }),
+    ),
+    (
+        "cell_review_list",
+        IdSeeder::new(cell_proposal_world, |w| {
+            vec![json!({"cell_id": w.row("child_id")})]
+        }),
     ),
     (
         "cell_audit_list",
