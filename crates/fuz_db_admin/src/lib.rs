@@ -135,6 +135,12 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 ///   deleting an accepted offer erases the provenance of the grant it made
 ///   (`role_grant.source_offer_id` goes null). Retract or delete through
 ///   `role_grant_offer_retract` and `invite_delete`.
+/// - `cell` and `cell_grant` — content whose delete is a domain verb. A row
+///   delete hard-deletes the cell (cascading its grants, fields and items)
+///   where `cell_delete` soft-deletes it under the cell's scope lock, so a
+///   grant or offer racing it at that cell-backed scope is not serialized
+///   against it, and it writes no `cell_delete` or `cell_grant_revoke` row.
+///   Delete through `cell_delete` and `cell_grant_revoke`.
 /// - `schema_version` — the migration tracker. Already refused by the
 ///   single-column-primary-key rule (its key is `(namespace, name)`), but
 ///   that is incidental: naming it here keeps the protection if the key
@@ -150,6 +156,8 @@ pub const NON_DELETABLE_TABLES: &[&str] = &[
     "role_grant",
     "role_grant_offer",
     "invite",
+    "cell",
+    "cell_grant",
     "schema_version",
 ];
 
@@ -1198,8 +1206,8 @@ mod row_delete_pg_tests {
     use fuz_db::Pool;
     use fuz_testing::{TestEngine, TestingDbOptions};
 
-    /// This suite's database: the real `fuz_auth::AUTH_MIGRATIONS`
-    /// (single-sourced spine DDL — a hand-copied
+    /// This suite's database: the real `fuz_auth::AUTH_MIGRATIONS` and
+    /// `fuz_cell::CELL_MIGRATIONS` (single-sourced spine DDL — a hand-copied
     /// `audit_log`/`schema_version` snippet could drift silently; this also
     /// creates the credential-floor tables, so the masking tests exercise the
     /// real names), then one single-PK + one composite-PK + one bytea scratch
@@ -1211,7 +1219,7 @@ mod row_delete_pg_tests {
     /// `id`) and a RESTRICT-FK pair for the 409 path.
     const DB: TestingDbOptions<'static> = TestingDbOptions {
         suite: "fuz_db_admin",
-        migrations: &[fuz_auth::AUTH_MIGRATIONS],
+        migrations: &[fuz_auth::AUTH_MIGRATIONS, fuz_cell::CELL_MIGRATIONS],
         setup_sql: Some(
             "CREATE TABLE scratch_single (id text PRIMARY KEY, label text); \
              CREATE TABLE scratch_composite \
@@ -1847,6 +1855,62 @@ mod row_delete_pg_tests {
             ),
             (1, 1, 1),
             "the policy refusal must delete NOTHING, the grant's provenance included"
+        );
+    }
+
+    /// Cell content: a row delete would hard-delete past `cell_delete`'s
+    /// scope lock and write no `cell_delete` or `cell_grant_revoke` row.
+    #[tokio::test]
+    async fn cell_rows_are_refused_and_survive() {
+        let pool = DB.open().await;
+        let mut client = pool.get().await.unwrap();
+        let cell_id: String = client
+            .query_one(
+                "INSERT INTO cell (data) VALUES ('{}'::jsonb) RETURNING id::text",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let grant_id: String = client
+            .query_one(
+                "INSERT INTO cell_grant (cell_id, level, role) \
+                 VALUES ($1::text::uuid, 'viewer', 'admin') RETURNING id::text",
+                &[&cell_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+
+        let (audit, account_id) = test_audit(&pool);
+        let browsable: &[&str] = &["cell", "cell_grant"];
+        for (table, id) in [("cell_grant", &grant_id), ("cell", &cell_id)] {
+            let resp = perform_row_delete(
+                &mut client,
+                &audit,
+                RowDeleteOptions {
+                    browsable_tables: browsable,
+                    ..delete_options(table, id, &[], account_id)
+                },
+            )
+            .await
+            .expect_err("a cell table must be refused");
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{table}");
+            assert_eq!(error_code(resp).await, "table_not_deletable", "{table}");
+        }
+
+        let counts = client
+            .query_one(
+                "SELECT (SELECT COUNT(*) FROM cell)::bigint, \
+                 (SELECT COUNT(*) FROM cell_grant)::bigint",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (counts.get::<_, i64>(0), counts.get::<_, i64>(1)),
+            (1, 1),
+            "the policy refusal must delete NOTHING"
         );
     }
 

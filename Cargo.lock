@@ -954,6 +954,7 @@ dependencies = [
  "axum",
  "deadpool-postgres",
  "fuz_auth",
+ "fuz_cell",
  "fuz_db",
  "fuz_http",
  "fuz_testing",

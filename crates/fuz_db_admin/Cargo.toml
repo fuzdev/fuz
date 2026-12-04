@@ -21,6 +21,8 @@ tokio-postgres.workspace = true
 [dev-dependencies]
 # Dev-only: the shared test-database harness (`fuz_testing::fresh_test_db`).
 fuz_testing.workspace = true
+# Dev-only: the cell tables, for the delete-floor cases whose subject they are.
+fuz_cell.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
