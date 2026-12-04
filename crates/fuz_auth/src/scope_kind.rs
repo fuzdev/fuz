@@ -49,7 +49,8 @@ use crate::role::RoleRegistry;
 /// lock (create, assign, accept) a teardown that committed first is seen and
 /// one still to come waits — given a teardown that ends the scope's grants
 /// ([`crate::query_role_grant_revoke_for_scope`]) or takes
-/// [`crate::query_scope_lock_exclusive`] before it removes the scope's row.
+/// [`crate::query_scope_lock_exclusive`] before it removes the scope's row, as
+/// `cell_delete` does for a cell-backed kind (`fuz_cell::CellScopeExists`).
 /// An `Err` aborts the request: the verb answers it, and a revoke whose
 /// re-check errs revokes nothing.
 ///

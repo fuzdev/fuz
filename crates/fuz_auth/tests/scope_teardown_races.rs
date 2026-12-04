@@ -61,8 +61,9 @@ use fuz_auth::role_grant_offer_action_specs::{
 use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     CreateRoleGrantOfferInput, OfferCreateAuthorize, OfferCreateAuthorizeInput,
-    RevokeForScopeResult, RoleGrantOfferActionSpecs, RoleRegistry, default_expiry_from_now,
-    query_role_grant_offer_create, query_role_grant_revoke_for_scope, query_scope_lock_exclusive,
+    RevokeForScopeResult, RoleGrantOfferActionSpecs, RoleRegistry, ScopeKindRegistry,
+    ScopeKindSpec, default_expiry_from_now, query_role_grant_offer_create,
+    query_role_grant_revoke_for_scope, query_scope_lock_exclusive,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
@@ -71,7 +72,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 mod common;
-use common::{fresh_postgres_db, seed_actor_context, seed_admin, seed_role_grant_direct};
+use common::{AnyScope, fresh_postgres_db, seed_actor_context, seed_admin, seed_role_grant_direct};
 
 /// The admin-grantable role every scoped write here confers.
 const ROLE: &str = "scope_race_role";
@@ -79,8 +80,18 @@ const ROLE: &str = "scope_race_role";
 /// The scope kind every scoped write here names.
 const SCOPE_KIND: &str = "race_scope";
 
+/// [`SCOPE_KIND`], whose resolver admits every scope: the predicate's read of
+/// the scope table is the existence check these races are about.
+fn scope_kinds() -> ScopeKindRegistry {
+    ScopeKindRegistry::new(vec![ScopeKindSpec::new(SCOPE_KIND, AnyScope)]).unwrap()
+}
+
 fn registry() -> RoleRegistry {
-    RoleRegistry::new(vec![RoleSpec::new(ROLE, vec![GrantPath::Admin])]).unwrap()
+    RoleRegistry::with_scope_kinds(
+        vec![RoleSpec::new(ROLE, vec![GrantPath::Admin]).applicable_scope_kinds([SCOPE_KIND])],
+        scope_kinds(),
+    )
+    .unwrap()
 }
 
 /// A consumer's scope-existence check: a scoped input is admitted only while
@@ -845,10 +856,15 @@ async fn the_scope_lock_lands_in_pg_locks_as_the_two_int4_form_the_folded_key() 
 const ANCHOR: &str = "scope_race_anchor";
 
 fn cascade_registry() -> RoleRegistry {
-    RoleRegistry::new(vec![
-        RoleSpec::new(ANCHOR, vec![GrantPath::Admin]),
-        RoleSpec::new(ROLE, vec![GrantPath::Admin]).revoked_with(ANCHOR),
-    ])
+    RoleRegistry::with_scope_kinds(
+        vec![
+            RoleSpec::new(ANCHOR, vec![GrantPath::Admin]),
+            RoleSpec::new(ROLE, vec![GrantPath::Admin])
+                .revoked_with(ANCHOR)
+                .applicable_scope_kinds([SCOPE_KIND]),
+        ],
+        scope_kinds(),
+    )
     .unwrap()
 }
 

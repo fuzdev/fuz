@@ -10,8 +10,9 @@
 //! - **a pending offer is held to both again** — the accept refuses an offer
 //!   whose scope is gone (404, audited, left pending) or whose kind the role
 //!   no longer lists (403, as a grantor that can't confer it), and a grant
-//!   revoke supersedes the revokee's outgoing offers at a dead scope; a
-//!   resolver that errs aborts the revoke.
+//!   revoke supersedes the revokee's outgoing offers at a dead scope, the
+//!   self-service disable's revoke included; a resolver that errs aborts the
+//!   revoke.
 //!
 //! Twin of TS `role_grant_offer_actions.scope_rules.db.test.ts`.
 
@@ -35,7 +36,8 @@ use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AdminOfferAuthorize, CreateRoleGrantOfferInput, OfferCreateAuthorize,
     OfferCreateAuthorizeInput, ROLE_ADMIN, RoleGrantOfferActionSpecs, RoleRegistry, ScopeExists,
-    ScopeKindRegistry, ScopeKindSpec, default_expiry_from_now, query_role_grant_offer_create,
+    ScopeKindRegistry, ScopeKindSpec, SelfServiceRoleActionSpecs, default_expiry_from_now,
+    query_role_grant_offer_create,
 };
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode, internal_error};
@@ -43,12 +45,14 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 mod common;
 use common::{
-    build_audit, closer, ctx, fresh_db, seed_actor_context, seed_admin, seed_role_grant_direct,
+    AnyScope, build_audit, closer, ctx, fresh_db, seed_actor_context, seed_admin,
+    seed_role_grant_direct,
 };
 
 /// Applies at `space`.
 const SCOPED_ROLE: &str = "member";
-/// Global-only: lists no scope kind.
+/// Global-only: lists no scope kind. Self-service too, for the disable's
+/// re-check.
 const GLOBAL_ROLE: &str = "helper";
 
 /// The `space` kind's scopes: the ids in `live`. Counts its runs; `fail`
@@ -91,31 +95,19 @@ impl ScopeExists for Shared {
     }
 }
 
-/// Every `room` scope exists.
-struct AnyScope;
-
-impl ScopeExists for AnyScope {
-    fn exists<'a>(
-        &'a self,
-        _scope_id: Uuid,
-        _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
-        Box::pin(async { Ok(true) })
-    }
-}
-
 /// `member` at `space`, `helper` global-only; a `room` kind no role lists.
 fn world() -> (Arc<LiveScopes>, RoleRegistry) {
     let scopes = Arc::new(LiveScopes::default());
     let kinds = ScopeKindRegistry::new(vec![
         ScopeKindSpec::new("space", Shared(Arc::clone(&scopes))),
+        // every `room` scope exists
         ScopeKindSpec::new("room", AnyScope),
     ])
     .expect("valid kinds");
     let roles = RoleRegistry::with_scope_kinds(
         vec![
             RoleSpec::new(SCOPED_ROLE, vec![GrantPath::Admin]).applicable_scope_kinds(["space"]),
-            RoleSpec::new(GLOBAL_ROLE, vec![GrantPath::Admin]),
+            RoleSpec::new(GLOBAL_ROLE, vec![GrantPath::Admin, GrantPath::SelfService]),
         ],
         kinds,
     )
@@ -554,6 +546,77 @@ async fn a_revoke_rechecks_the_scopes_of_the_revokees_offers() {
         }
         scopes.fail.store(false, Ordering::SeqCst);
     }
+}
+
+/// A self-service disable is a revoke too: it supersedes the caller's
+/// outgoing offers at a dead scope and leaves the live one pending, the
+/// caller keeping its admin authority.
+#[tokio::test]
+async fn a_self_service_disable_rechecks_the_scopes_of_the_callers_offers() {
+    let pool = fresh_db().await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let recipient = seed_actor_context(&pool, "scope_recipient").await;
+    let (scopes, roles) = world();
+    let grantor = seed_actor_context(&pool, "grantor_self").await;
+    let admin_grant = seed_role_grant_direct(&pool, grantor.actor.id, ROLE_ADMIN, None).await;
+    let helper = seed_role_grant_direct(&pool, grantor.actor.id, GLOBAL_ROLE, None).await;
+    let mut grantor = grantor;
+    for (id, role) in [(admin_grant, ROLE_ADMIN), (helper, GLOBAL_ROLE)] {
+        grantor.role_grants.push(RoleGrantRow {
+            id,
+            actor_id: grantor.actor.id,
+            role: role.to_owned(),
+            scope_id: None,
+        });
+    }
+    let mut client = pool.get().await.expect("pool.get");
+    let dead = Uuid::new_v4();
+    let alive = Uuid::new_v4();
+    scopes.add(alive);
+    let at_dead = write_offer(
+        &client,
+        grantor.actor.id,
+        recipient.account.id,
+        SCOPED_ROLE,
+        "space",
+        dead,
+    )
+    .await;
+    let at_alive = write_offer(
+        &client,
+        grantor.actor.id,
+        recipient.account.id,
+        SCOPED_ROLE,
+        "space",
+        alive,
+    )
+    .await;
+
+    let tx = client.transaction().await.expect("tx");
+    let result = SelfServiceRoleActionSpecs::dispatch(
+        "self_service_role_set",
+        &json!({"role": GLOBAL_ROLE, "enabled": false}),
+        &ctx(&grantor, &audit, &closer),
+        &ActionDb::Tx(&tx),
+        &HashSet::from([GLOBAL_ROLE.to_owned()]),
+        &AdminOfferAuthorize,
+        &roles,
+    )
+    .await
+    .expect("disabled");
+    tx.commit().await.expect("commit");
+    assert_eq!(result["changed"], json!(true));
+    assert_eq!(
+        offer_state(&client, at_dead).await,
+        (false, true),
+        "the dead scope ends"
+    );
+    assert_eq!(
+        offer_state(&client, at_alive).await,
+        (false, false),
+        "the live scope stays pending"
+    );
 }
 
 /// The registry refuses a role listing a kind it doesn't hold — always, for

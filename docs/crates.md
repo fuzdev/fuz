@@ -719,7 +719,8 @@ rules a change must keep:
   and then brings something into the scope takes
   `query_scope_lock_shared` first; a consumer teardown calls the cascade
   before it touches its scope row, or takes `query_scope_lock_exclusive`
-  first.
+  first. `cell_delete` takes it exclusive before it soft-deletes a cell,
+  since a cell may be a scope (`CellScopeExists`); it revokes nothing.
 - **An offer carries its grantor's authority.** An accept re-checks the
   grantor against its current grants (`OfferGrantorCheck`: the registry's
   grant path, a builtin's global `admin`, else the mounting's

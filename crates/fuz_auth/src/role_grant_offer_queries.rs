@@ -554,12 +554,13 @@ pub async fn query_scope_lock_shared(
 /// scoped write ([`query_scope_lock_shared`]) waits until then, and this waits
 /// for every one in flight.
 ///
-/// [`query_role_grant_revoke_for_scope`] takes it as its first statement. A
-/// consumer's teardown that must hold the lock before that — to read or lock
-/// its own scope row first — takes it here, holding no row, then calls the
-/// cascade (which takes it again, free) — never after taking it shared in the
-/// same transaction: two shared holders that both upgrade deadlock. Twin of
-/// `fuz_app`'s `query_scope_lock_exclusive`.
+/// [`query_role_grant_revoke_for_scope`] takes it as its first statement, and
+/// `cell_delete` before it soft-deletes a cell (any cell may be a scope,
+/// `fuz_cell::CellScopeExists`). A consumer's teardown that must hold the lock
+/// before that — to read or lock its own scope row first — takes it here,
+/// holding no row, then calls the cascade (which takes it again, free) — never
+/// after taking it shared in the same transaction: two shared holders that both
+/// upgrade deadlock. Twin of `fuz_app`'s `query_scope_lock_exclusive`.
 ///
 /// # Errors
 ///

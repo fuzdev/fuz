@@ -27,7 +27,7 @@ use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN, RateLimitClass,
-    RequestActorContext, RoleRegistry, is_valid_fact_hash,
+    RequestActorContext, RoleRegistry, is_valid_fact_hash, query_scope_lock_exclusive,
 };
 use fuz_db::ActionDb;
 use fuz_db::is_pg_unique_violation;
@@ -1081,6 +1081,13 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     input: CellDeleteInput,
 ) -> Result<Value, JsonrpcError> {
     let existing = require_editable_cell(client, auth, input.cell_id).await?;
+    // The cell may be a scope (`CellScopeExists`): take its scope lock
+    // exclusive before the row, so a grant, an assign or an accept at it either
+    // commits first or waits and reads it deleted. After the gate, so a
+    // refused caller holds no lock; the read above locks no row.
+    query_scope_lock_exclusive(client, input.cell_id)
+        .await
+        .map_err(|e| map_cell_error(e.into(), false))?;
     let deleted = query_cell_delete(client, input.cell_id, Some(auth.actor.id))
         .await
         .map_err(|e| map_cell_error(e, false))?;

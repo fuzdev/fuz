@@ -5,11 +5,13 @@
 //! soft-deleted) and of the kind's `cell.kind`, so another kind's cell id is no
 //! scope of it. Twin of TS `create_cell_scope_exists`.
 //!
-//! The scope lock orders the read against a teardown only when the teardown
-//! takes [`fuz_auth::query_scope_lock_exclusive`] or runs
-//! [`fuz_auth::query_role_grant_revoke_for_scope`] before it deletes the cell;
-//! a bare `cell_delete` takes neither, so a grant racing it can land at the
-//! cell it deletes.
+//! The `cell_delete` action takes the cell's scope lock exclusive
+//! ([`fuz_auth::query_scope_lock_exclusive`]) before its row
+//! ([`query_cell_delete`](crate::cell_queries::query_cell_delete) alone takes
+//! none), so a grant, an assign or an accept racing it either commits first
+//! or reads the cell deleted. The delete revokes nothing: what landed before
+//! it stays at the dead scope until a teardown ends it
+//! ([`fuz_auth::query_role_grant_revoke_for_scope`]).
 
 use std::future::Future;
 use std::pin::Pin;

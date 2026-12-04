@@ -533,6 +533,11 @@ pub async fn query_cell_set_policy<C: GenericClient + ?Sized>(
 /// Soft-delete a cell. Returns `true` when an active row was tombstoned,
 /// `false` when none matched (already deleted / never existed).
 ///
+/// Takes no scope lock. A caller deleting a cell that may be a role-grant
+/// scope ([`CellScopeExists`](crate::cell_scope::CellScopeExists)) takes
+/// `fuz_auth::query_scope_lock_exclusive` first, holding no row, as the
+/// `cell_delete` action does.
+///
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
