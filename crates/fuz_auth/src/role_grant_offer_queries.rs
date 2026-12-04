@@ -1223,8 +1223,9 @@ enum OfferParty {
 }
 
 /// Distinguish "not found / different owner" from "already terminal", and,
-/// for a recipient, a pending offer targeted to another of its actors
-/// ([`RoleGrantOfferError::ActorMismatch`]) — matches TS
+/// for a recipient's decision, a pending offer past `expires_at`
+/// ([`RoleGrantOfferError::Expired`]) and then one targeted to another of its
+/// actors ([`RoleGrantOfferError::ActorMismatch`]) — matches TS
 /// `resolve_terminal_or_missing`. Called from `_decline` and
 /// `_retract` after the conditional UPDATE returned no row, so it only
 /// ever produces the error the caller returns.
@@ -1249,8 +1250,8 @@ async fn classify_missed_transition(
         OfferParty::Grantor(id) => ("from_actor_id", id, None),
     };
     let sql = format!(
-        "SELECT NOT ({pending}) AS terminal, to_actor_id FROM role_grant_offer WHERE id = $1 \
-         AND {owner_column} = $2",
+        "SELECT NOT ({pending}) AS terminal, to_actor_id, expires_at > NOW() AS still_valid \
+         FROM role_grant_offer WHERE id = $1 AND {owner_column} = $2",
         pending = offer_pending_predicate("", PENDING_JOIN_INLINE),
     );
     let row = match client.query_opt(&sql, &[&offer_id, &owner_id]).await {
@@ -1264,8 +1265,14 @@ async fn classify_missed_transition(
     if terminal {
         return RoleGrantOfferError::AlreadyTerminal(offer_id);
     }
+    // a recipient's decision on a pending offer past `expires_at` — accept's
+    // order: terminal, expired, then the mismatch
+    let still_valid: bool = row.get(2);
+    if recipient_actor_id.is_some() && !still_valid {
+        return RoleGrantOfferError::Expired(offer_id);
+    }
     // a pending offer the recipient account owns, targeted to another of its
-    // actors — after terminal
+    // actors
     let to_actor_id: Option<Uuid> = row.get(1);
     if let (Some(caller), Some(target)) = (recipient_actor_id, to_actor_id)
         && caller != target
@@ -1297,7 +1304,9 @@ pub struct DeclineOfferInput<'a> {
 ///
 /// IDOR-guarded by `to_account_id`. An actor-targeted offer declined by
 /// another actor on the account is refused as accept refuses it, the offer
-/// left pending; a terminal one answers terminal before the mismatch. CTE joins `actor` so the returned row carries the grantor's
+/// left pending. A pending offer past `expires_at` is refused as expired, as
+/// accept refuses it. The order is accept's: terminal, then expired, then the
+/// mismatch. CTE joins `actor` so the returned row carries the grantor's
 /// `account_id` for audit-envelope population (decline is *to* the grantor)
 /// without a second round-trip. Mirrors TS `query_role_grant_offer_decline`.
 ///
@@ -1306,7 +1315,8 @@ pub struct DeclineOfferInput<'a> {
 /// [`RoleGrantOfferError::NotFound`] when the offer id is missing or
 /// belongs to a different recipient. [`RoleGrantOfferError::AlreadyTerminal`]
 /// when the offer exists for the caller but is already in a terminal
-/// state. [`RoleGrantOfferError::ActorMismatch`] when it is pending and
+/// state. [`RoleGrantOfferError::Expired`] when it is pending but past
+/// `expires_at`. [`RoleGrantOfferError::ActorMismatch`] when it is pending and
 /// targeted to another actor. [`RoleGrantOfferError::Query`] on driver errors.
 pub async fn query_role_grant_offer_decline(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
@@ -1325,6 +1335,7 @@ pub async fn query_role_grant_offer_decline(
             WHERE id = $1
               AND to_account_id = $2
               AND (to_actor_id IS NULL OR to_actor_id = $4)
+              AND expires_at > NOW()
               AND {pending}
             RETURNING *
          )

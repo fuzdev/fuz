@@ -9,9 +9,10 @@ use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::role_grant_offer_action_specs::{
     ERROR_ROLE_GRANT_BUILTIN_SCOPED, ERROR_ROLE_GRANT_OFFER_ACTOR_ACCOUNT_MISMATCH,
-    ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED, ERROR_ROLE_GRANT_OFFER_NOT_FOUND,
-    ERROR_ROLE_GRANT_OFFER_ROLE_NOT_GRANTABLE, ERROR_ROLE_GRANT_OFFER_SELF_TARGET,
-    ERROR_ROLE_GRANT_OFFER_TERMINAL, ERROR_ROLE_NOT_WEB_GRANTABLE,
+    ERROR_ROLE_GRANT_OFFER_EXPIRED, ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED,
+    ERROR_ROLE_GRANT_OFFER_NOT_FOUND, ERROR_ROLE_GRANT_OFFER_ROLE_NOT_GRANTABLE,
+    ERROR_ROLE_GRANT_OFFER_SELF_TARGET, ERROR_ROLE_GRANT_OFFER_TERMINAL,
+    ERROR_ROLE_NOT_WEB_GRANTABLE,
 };
 use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
@@ -1054,6 +1055,42 @@ async fn decline_offer_rejects_wrong_actor_on_actor_targeted_offer() {
         .await
         .expect_err("a declined offer is terminal");
     assert!(matches!(err, RoleGrantOfferError::AlreadyTerminal(id) if id == offer.id));
+
+    // expired answers before mismatch, as on accept
+    let expiring = query_role_grant_offer_create(
+        &client,
+        CreateRoleGrantOfferInput {
+            from_actor_id: grantor_actor,
+            to_account_id: recipient_account,
+            to_actor_id: Some(primary_actor),
+            role: "admin".to_owned(),
+            scope_kind: None,
+            scope_id: None,
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .expect("second actor-targeted offer create");
+    client
+        .execute(
+            "UPDATE role_grant_offer SET expires_at = NOW() - interval '1 minute' WHERE id = $1",
+            &[&expiring.id],
+        )
+        .await
+        .expect("expire the offer");
+    let err = query_role_grant_offer_decline(
+        &client,
+        DeclineOfferInput {
+            offer_id: expiring.id,
+            to_account_id: recipient_account,
+            actor_id: secondary_actor,
+            reason: None,
+        },
+    )
+    .await
+    .expect_err("an expired offer refuses a sibling as expired");
+    assert!(matches!(err, RoleGrantOfferError::Expired(id) if id == expiring.id));
 }
 
 #[tokio::test]
@@ -1191,6 +1228,65 @@ async fn decline_of_already_declined_offer_reports_terminal() {
         err.data,
         Some(json!({ "reason": ERROR_ROLE_GRANT_OFFER_TERMINAL }))
     );
+}
+
+/// A pending offer past `expires_at` refuses its decline as accept refuses it:
+/// 400 `role_grant_offer_expired`, the offer left undeclined.
+#[tokio::test]
+async fn decline_of_an_expired_offer_reports_expired() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let grantor = seed_actor_context(&pool, "grantor").await;
+    let recipient = seed_actor_context(&pool, "recipient").await;
+    let recipient_ctx = ctx(&recipient, &audit, &closer);
+
+    let offer = query_role_grant_offer_create(
+        &client,
+        CreateRoleGrantOfferInput {
+            from_actor_id: grantor.actor.id,
+            to_account_id: recipient.account.id,
+            to_actor_id: None,
+            role: "admin".to_owned(),
+            scope_kind: None,
+            scope_id: None,
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .expect("offer create");
+    client
+        .execute(
+            "UPDATE role_grant_offer SET expires_at = NOW() - interval '1 minute' WHERE id = $1",
+            &[&offer.id],
+        )
+        .await
+        .expect("expire the offer");
+
+    let err = offer_dispatch(
+        "role_grant_offer_decline",
+        &json!({ "offer_id": offer.id }),
+        &recipient_ctx,
+        ActionDb::Pool(&client),
+    )
+    .await
+    .expect_err("an expired offer refuses its decline");
+    assert_eq!(err.code, JsonrpcErrorCode::InvalidRequest);
+    assert_eq!(
+        err.data,
+        Some(json!({ "reason": ERROR_ROLE_GRANT_OFFER_EXPIRED }))
+    );
+    let undeclined: bool = client
+        .query_one(
+            "SELECT declined_at IS NULL FROM role_grant_offer WHERE id = $1",
+            &[&offer.id],
+        )
+        .await
+        .expect("read offer")
+        .get(0);
+    assert!(undeclined, "the refused decline left the offer undeclined");
 }
 
 #[tokio::test]
