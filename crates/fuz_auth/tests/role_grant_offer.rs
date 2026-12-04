@@ -999,6 +999,64 @@ async fn accept_offer_rejects_wrong_actor_on_actor_targeted_offer() {
 }
 
 #[tokio::test]
+async fn decline_offer_rejects_wrong_actor_on_actor_targeted_offer() {
+    use fuz_auth::role_grant_offer_queries::{DeclineOfferInput, query_role_grant_offer_decline};
+
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let (recipient_account, primary_actor) = seed_account_actor(&pool, "primary").await;
+    let secondary_actor = seed_extra_actor(&pool, recipient_account, "secondary").await;
+
+    let offer = query_role_grant_offer_create(
+        &client,
+        CreateRoleGrantOfferInput {
+            from_actor_id: grantor_actor,
+            to_account_id: recipient_account,
+            to_actor_id: Some(primary_actor),
+            role: "admin".to_owned(),
+            scope_kind: None,
+            scope_id: None,
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .expect("actor-targeted offer create");
+    let decline_as = |actor_id| DeclineOfferInput {
+        offer_id: offer.id,
+        to_account_id: recipient_account,
+        actor_id,
+        reason: None,
+    };
+
+    let err = query_role_grant_offer_decline(&client, decline_as(secondary_actor))
+        .await
+        .expect_err("wrong actor must reject");
+    assert!(matches!(err, RoleGrantOfferError::ActorMismatch(id) if id == offer.id));
+    let pending: bool = client
+        .query_one(
+            "SELECT declined_at IS NULL FROM role_grant_offer WHERE id = $1",
+            &[&offer.id],
+        )
+        .await
+        .expect("read offer")
+        .get(0);
+    assert!(pending, "the refused decline left the offer pending");
+
+    let declined = query_role_grant_offer_decline(&client, decline_as(primary_actor))
+        .await
+        .expect("named actor declines");
+    assert!(declined.offer.declined_at.is_some());
+
+    // terminal answers before mismatch, as on accept
+    let err = query_role_grant_offer_decline(&client, decline_as(secondary_actor))
+        .await
+        .expect_err("a declined offer is terminal");
+    assert!(matches!(err, RoleGrantOfferError::AlreadyTerminal(id) if id == offer.id));
+}
+
+#[tokio::test]
 async fn accept_offer_supersedes_sibling_pending_offers() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");

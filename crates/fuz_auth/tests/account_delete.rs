@@ -1082,7 +1082,7 @@ async fn account_delete_supersedes_the_offers_made_to_the_account() {
 async fn query_role_grant_offer_supersede_incoming_ends_the_accounts_pending_offers() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (recipient, _) = seed_account_actor(&pool, "q_incoming_recipient").await;
+    let (recipient, recipient_actor) = seed_account_actor(&pool, "q_incoming_recipient").await;
     let (bystander, _) = seed_account_actor(&pool, "q_incoming_bystander").await;
     let (grantor_account, grantor_actor) = seed_account_actor(&pool, "q_incoming_grantor").await;
     let pending = offer_from(&client, grantor_actor, recipient).await;
@@ -1090,7 +1090,13 @@ async fn query_role_grant_offer_supersede_incoming_ends_the_accounts_pending_off
     let (_, other_grantor) = seed_account_actor(&pool, "q_incoming_other_grantor").await;
     let declined = offer_from(&client, other_grantor, recipient).await;
     fuz_auth::role_grant_offer_queries::query_role_grant_offer_decline(
-        &client, declined, recipient, None,
+        &client,
+        fuz_auth::role_grant_offer_queries::DeclineOfferInput {
+            offer_id: declined,
+            to_account_id: recipient,
+            actor_id: recipient_actor,
+            reason: None,
+        },
     )
     .await
     .expect("decline");

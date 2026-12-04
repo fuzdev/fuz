@@ -52,26 +52,6 @@ async fn a_panicking_listener_still_settles_the_drain() {
     );
 }
 
-/// A pool of one client whose own checkout gives up after 50 ms of waiting —
-/// the request bound, made short. Opening and recycling the client keep a
-/// generous bound: a cold Postgres connect can take longer than 50 ms, and
-/// the bound under test is the wait for a held client.
-fn one_client_pool(url: &str) -> fuz_db::Pool {
-    let config: tokio_postgres::Config = url.parse().expect("test URL parses");
-    fuz_db::Pool::builder(deadpool_postgres::Manager::new(
-        config,
-        tokio_postgres::NoTls,
-    ))
-    .runtime(deadpool_postgres::Runtime::Tokio1)
-    .max_size(1)
-    .timeouts(deadpool_postgres::Timeouts {
-        wait: Some(Duration::from_millis(50)),
-        ..fuz_db::checkout_timeouts(Duration::from_secs(5))
-    })
-    .build()
-    .expect("pool builds")
-}
-
 /// Count the rows of `event_type` in `audit_log`.
 async fn rows_of(pool: &fuz_db::Pool, event_type: &str) -> i64 {
     pool.get()
@@ -93,7 +73,9 @@ async fn rows_of(pool: &fuz_db::Pool, event_type: &str) -> i64 {
 #[tokio::test]
 async fn a_pool_write_waits_for_the_audit_checkout_bound() {
     let db = common::fresh_db().await;
-    let pool = one_client_pool(db.url());
+    // the pool's own checkout gives up after 50 ms of waiting — the request
+    // bound, made short
+    let pool = common::one_client_pool(db.url(), Duration::from_millis(50));
 
     // the long bound: the write outlasts the held client
     let emitter = Arc::new(

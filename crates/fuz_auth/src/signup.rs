@@ -386,6 +386,9 @@ pub async fn signup_handler(
             Ok(None) => {
                 record_failure_rate_limits(ip_reservation, account_reservation);
                 tx.rollback().await.ok();
+                // back to the pool before the floor, as the TS spine's
+                // transaction releases its client before its floor
+                drop(client);
                 emit_failure_audit(
                     &options.audit,
                     client_ip.as_deref(),
@@ -462,6 +465,8 @@ pub async fn signup_handler(
                 release_rate_limits(ip_reservation, account_reservation);
             }
             tx.rollback().await.ok();
+            // back to the pool before the floor (or the 5xx's answer)
+            drop(client);
             if conflict {
                 emit_failure_audit(
                     &options.audit,

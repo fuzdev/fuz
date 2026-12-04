@@ -45,7 +45,7 @@ use crate::role::{
 };
 use crate::role_grant_offer_queries::{
     AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,
-    RevokeRoleGrantResult, RoleGrantOffer, RoleGrantOfferError, SupersededOffer,
+    DeclineOfferInput, RevokeRoleGrantResult, RoleGrantOffer, RoleGrantOfferError, SupersededOffer,
     default_expiry_from_now, query_accept_offer, query_offer_grantor_context,
     query_revoke_role_grant, query_role_grant_find_active_role_for_actor,
     query_role_grant_offer_create, query_role_grant_offer_decline,
@@ -1474,13 +1474,20 @@ async fn handle_role_grant_offer_decline(
     let caller_actor_id = ctx.auth.actor.id;
     let caller_account_id = ctx.auth.account.id;
 
-    let declined =
-        match query_role_grant_offer_decline(db, offer_id, caller_account_id, reason.as_deref())
-            .await
-        {
-            Ok(declined) => declined,
-            Err(err) => return Err(map_offer_transition_error(err, "role_grant_offer_decline")),
-        };
+    let declined = match query_role_grant_offer_decline(
+        db,
+        DeclineOfferInput {
+            offer_id,
+            to_account_id: caller_account_id,
+            actor_id: caller_actor_id,
+            reason: reason.as_deref(),
+        },
+    )
+    .await
+    {
+        Ok(declined) => declined,
+        Err(err) => return Err(map_offer_transition_error(err, "role_grant_offer_decline")),
+    };
 
     // `role_grant_offer_decline` is *to* the offering actor — populate
     // both `target_account_id` (the grantor account, joined in via CTE)

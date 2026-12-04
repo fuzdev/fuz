@@ -350,3 +350,24 @@ pub fn permissive_check<'a>(db: &'a ActionDb<'a>) -> OfferGrantorCheck<'a> {
         db,
     }
 }
+
+/// A pool of one client over `url`, whose own checkout gives up after `wait`.
+/// Opening and recycling the client keep a generous bound: a cold Postgres
+/// connect can take longer than a short `wait`, and the bound a test exercises
+/// is the wait for a held client.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub fn one_client_pool(url: &str, wait: std::time::Duration) -> Pool {
+    let config: tokio_postgres::Config = url.parse().expect("test URL parses");
+    Pool::builder(deadpool_postgres::Manager::new(
+        config,
+        tokio_postgres::NoTls,
+    ))
+    .runtime(deadpool_postgres::Runtime::Tokio1)
+    .max_size(1)
+    .timeouts(deadpool_postgres::Timeouts {
+        wait: Some(wait),
+        ..fuz_db::checkout_timeouts(std::time::Duration::from_secs(5))
+    })
+    .build()
+    .expect("pool builds")
+}

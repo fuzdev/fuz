@@ -239,8 +239,8 @@ pub enum RoleGrantOfferError {
     /// the offer was in flight. Twin of TS `RoleGrantOfferGrantorNotActiveError`.
     #[error("the grantor is not an active account")]
     GrantorNotActive,
-    /// Actor-targeted offer being accepted by a different actor on the
-    /// same recipient account.
+    /// Actor-targeted offer being accepted or declined by a different actor
+    /// on the same recipient account.
     #[error("offer {0} is targeted to a different actor on this account")]
     ActorMismatch(Uuid),
     /// Offer confers a builtin role (`admin` / `keeper`) that this accept must
@@ -1212,12 +1212,20 @@ fn decode_declined_row(row: &tokio_postgres::Row) -> DeclinedOffer {
 /// `from_actor_id` (retract).
 #[derive(Debug, Clone, Copy)]
 enum OfferParty {
-    Recipient(Uuid),
+    /// The recipient account, and the actor deciding for it: a pending offer
+    /// targeted to another of the account's actors classifies as
+    /// [`RoleGrantOfferError::ActorMismatch`].
+    Recipient {
+        account_id: Uuid,
+        actor_id: Uuid,
+    },
     Grantor(Uuid),
 }
 
-/// Distinguish "not found / different owner" from "already terminal" —
-/// matches TS `resolve_terminal_or_missing`. Called from `_decline` and
+/// Distinguish "not found / different owner" from "already terminal", and,
+/// for a recipient, a pending offer targeted to another of its actors
+/// ([`RoleGrantOfferError::ActorMismatch`]) — matches TS
+/// `resolve_terminal_or_missing`. Called from `_decline` and
 /// `_retract` after the conditional UPDATE returned no row, so it only
 /// ever produces the error the caller returns.
 ///
@@ -1233,12 +1241,15 @@ async fn classify_missed_transition(
     offer_id: Uuid,
     party: OfferParty,
 ) -> RoleGrantOfferError {
-    let (owner_column, owner_id) = match party {
-        OfferParty::Recipient(id) => ("to_account_id", id),
-        OfferParty::Grantor(id) => ("from_actor_id", id),
+    let (owner_column, owner_id, recipient_actor_id) = match party {
+        OfferParty::Recipient {
+            account_id,
+            actor_id,
+        } => ("to_account_id", account_id, Some(actor_id)),
+        OfferParty::Grantor(id) => ("from_actor_id", id, None),
     };
     let sql = format!(
-        "SELECT NOT ({pending}) AS terminal FROM role_grant_offer WHERE id = $1 \
+        "SELECT NOT ({pending}) AS terminal, to_actor_id FROM role_grant_offer WHERE id = $1 \
          AND {owner_column} = $2",
         pending = offer_pending_predicate("", PENDING_JOIN_INLINE),
     );
@@ -1251,42 +1262,69 @@ async fn classify_missed_transition(
     };
     let terminal: bool = row.get(0);
     if terminal {
-        RoleGrantOfferError::AlreadyTerminal(offer_id)
-    } else {
-        // Row exists, owner matches, no terminal column set — caller's
-        // UPDATE predicate was satisfied. Race conditions reach here
-        // only when a concurrent caller raced ahead and was rolled back
-        // mid-flight; surface as NotFound rather than the false-positive
-        // AlreadyTerminal.
-        RoleGrantOfferError::NotFound(offer_id)
+        return RoleGrantOfferError::AlreadyTerminal(offer_id);
     }
+    // a pending offer the recipient account owns, targeted to another of its
+    // actors — after terminal
+    let to_actor_id: Option<Uuid> = row.get(1);
+    if let (Some(caller), Some(target)) = (recipient_actor_id, to_actor_id)
+        && caller != target
+    {
+        return RoleGrantOfferError::ActorMismatch(offer_id);
+    }
+    // Row exists, owner matches, no terminal column set — caller's
+    // UPDATE predicate was satisfied. Race conditions reach here
+    // only when a concurrent caller raced ahead and was rolled back
+    // mid-flight; surface as NotFound rather than the false-positive
+    // AlreadyTerminal.
+    RoleGrantOfferError::NotFound(offer_id)
+}
+
+/// Input to [`query_role_grant_offer_decline`]. Mirrors TS `DeclineOfferInput`.
+#[derive(Debug, Clone, Copy)]
+pub struct DeclineOfferInput<'a> {
+    pub offer_id: Uuid,
+    /// Account of the declining recipient — the IDOR guard.
+    pub to_account_id: Uuid,
+    /// The declining actor. An actor-targeted offer (`to_actor_id` set) is
+    /// declined only by that actor, as only that actor may accept it; an
+    /// account-grain offer by any actor on `to_account_id`.
+    pub actor_id: Uuid,
+    pub reason: Option<&'a str>,
 }
 
 /// Mark an offer declined by the recipient.
 ///
-/// IDOR-guarded by `to_account_id`. CTE joins `actor` so the returned
-/// row carries the grantor's `account_id` for audit-envelope population
-/// (decline is *to* the grantor) without a second round-trip. Mirrors
-/// TS `query_role_grant_offer_decline`.
+/// IDOR-guarded by `to_account_id`. An actor-targeted offer declined by
+/// another actor on the account is refused as accept refuses it, the offer
+/// left pending; a terminal one answers terminal before the mismatch. CTE joins `actor` so the returned row carries the grantor's
+/// `account_id` for audit-envelope population (decline is *to* the grantor)
+/// without a second round-trip. Mirrors TS `query_role_grant_offer_decline`.
 ///
 /// # Errors
 ///
 /// [`RoleGrantOfferError::NotFound`] when the offer id is missing or
 /// belongs to a different recipient. [`RoleGrantOfferError::AlreadyTerminal`]
 /// when the offer exists for the caller but is already in a terminal
-/// state. [`RoleGrantOfferError::Query`] on driver errors.
+/// state. [`RoleGrantOfferError::ActorMismatch`] when it is pending and
+/// targeted to another actor. [`RoleGrantOfferError::Query`] on driver errors.
 pub async fn query_role_grant_offer_decline(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    offer_id: Uuid,
-    to_account_id: Uuid,
-    reason: Option<&str>,
+    input: DeclineOfferInput<'_>,
 ) -> Result<DeclinedOffer, RoleGrantOfferError> {
+    let DeclineOfferInput {
+        offer_id,
+        to_account_id,
+        actor_id,
+        reason,
+    } = input;
     let sql = format!(
         "WITH updated AS (
             UPDATE role_grant_offer
             SET declined_at = NOW(), decline_reason = $3
             WHERE id = $1
               AND to_account_id = $2
+              AND (to_actor_id IS NULL OR to_actor_id = $4)
               AND {pending}
             RETURNING *
          )
@@ -1295,12 +1333,20 @@ pub async fn query_role_grant_offer_decline(
         select = updated_offer_select(),
     );
     let row = client
-        .query_opt(&sql, &[&offer_id, &to_account_id, &reason])
+        .query_opt(&sql, &[&offer_id, &to_account_id, &reason, &actor_id])
         .await?;
     if let Some(row) = row {
         return Ok(decode_declined_row(&row));
     }
-    Err(classify_missed_transition(client, offer_id, OfferParty::Recipient(to_account_id)).await)
+    Err(classify_missed_transition(
+        client,
+        offer_id,
+        OfferParty::Recipient {
+            account_id: to_account_id,
+            actor_id,
+        },
+    )
+    .await)
 }
 
 /// Mark an offer retracted by the grantor.

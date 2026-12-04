@@ -1432,3 +1432,100 @@ async fn signup_refused_at_password_admission_charges_nothing_and_writes_no_row(
         .get(0);
     assert_eq!(rows, 0, "no audit row");
 }
+
+/// Deny one signup of `alice` under a 5 s floor on `pool`, a pool of one
+/// client, and return the denial, asserting that the failure row (a
+/// fire-and-forget emit on the same pool) landed while the denial was still
+/// waiting out the floor. Held through the floor, the client would let the row
+/// land only once the denial had answered.
+async fn deny_releasing_the_client(pool: &Pool) -> SignupError {
+    let options = SignupOptions {
+        signup_fail_floor_ms: 5_000,
+        signup_fail_jitter_ms: 0,
+        ..floored_options(pool.clone())
+    };
+    let denial = tokio::spawn(async move {
+        signup_handler(
+            &options,
+            None,
+            SignupInput {
+                username: "alice".into(),
+                password: "valid-password-123".into(),
+                email: None,
+            },
+        )
+        .await
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        let rows: i64 = pool
+            .get()
+            .await
+            .expect("pool.get")
+            .query_one(
+                "SELECT count(*) FROM audit_log WHERE event_type = 'signup' AND outcome = 'failure'",
+                &[],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        if rows > 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(8),
+            "the failure row never landed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        !denial.is_finished(),
+        "the failure row landed only after the denial answered: its client was held through the floor"
+    );
+    denial.await.expect("join").expect_err("denied")
+}
+
+/// The `no_match` denial (invite-only, no invite) releases its client before
+/// the floor.
+#[tokio::test]
+async fn a_no_match_denial_releases_its_client_before_the_floor() {
+    let db = fresh_db().await;
+    let err = deny_releasing_the_client(&common::one_client_pool(
+        db.url(),
+        std::time::Duration::from_secs(10),
+    ))
+    .await;
+    assert!(
+        matches!(
+            err,
+            SignupError::Classified {
+                kind: SignupErrorKind::NoMatchingInvite
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+/// The `signup_conflict` denial (open signup, a taken username) releases its
+/// client before the floor.
+#[tokio::test]
+async fn a_conflict_denial_releases_its_client_before_the_floor() {
+    let db = fresh_db().await;
+    enable_open_signup(db.pool()).await;
+    fuz_testing::seed_account_actor(db.pool(), "alice").await;
+    let err = deny_releasing_the_client(&common::one_client_pool(
+        db.url(),
+        std::time::Duration::from_secs(10),
+    ))
+    .await;
+    assert!(
+        matches!(
+            err,
+            SignupError::Classified {
+                kind: SignupErrorKind::SignupConflict
+            }
+        ),
+        "{err:?}"
+    );
+}
