@@ -1301,6 +1301,7 @@ fn auth_spec_options(
         Arc::clone(&connection_closer),
         Arc::new(fuz_auth::AdminOfferAuthorize),
         Arc::new(fuz_auth::RoleRegistry::default()),
+        None,
     );
     PerformActionOptions {
         audit,

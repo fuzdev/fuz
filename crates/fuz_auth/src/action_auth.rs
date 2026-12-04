@@ -907,8 +907,8 @@ mod any_credential_surface {
     ///
     /// Two groups, and the distinction is the point of keeping the list:
     ///
-    /// - **Deliberate.** The `admin_*` / `invite_*` / `app_settings_update`
-    ///   rows exist because `fuz_app/docs/security.md` records that "admin
+    /// - **Deliberate.** The `admin_*` / `invite_*` / `app_settings_update` /
+    ///   `account_lockout_clear` rows exist because `fuz_app/docs/security.md` records that "admin
     ///   scripting from CLI/bearer is legitimate operator workflow" —
     ///   narrowing them breaks the operator path the gate exists to serve.
     /// - **Reviewed and left `Any`.** `role_grant_assign` / `role_grant_revoke`
@@ -937,6 +937,7 @@ mod any_credential_surface {
             methods,
             [
                 "account_delete",
+                "account_lockout_clear",
                 "account_undelete",
                 "admin_session_revoke_all",
                 "admin_token_revoke_all",

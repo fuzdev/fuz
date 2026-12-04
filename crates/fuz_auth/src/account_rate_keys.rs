@@ -8,7 +8,7 @@
 //! - [`login_name_rate_key`] — a login that resolved to no account, keyed by
 //!   the submitted string. Without the prefixes a miss submitting an
 //!   account's id as its username would charge that account's bucket.
-//! - [`password_rate_key`] — `POST /password`'s wrong-`current_password`
+//! - [`password_change_rate_key`] — `POST /password`'s wrong-`current_password`
 //!   budget. Apart from login's, so failed logins against a username (anyone
 //!   can make them) never block its owner's password change.
 //!
@@ -34,8 +34,8 @@ pub fn login_name_rate_key(submitted: &str) -> String {
 
 /// The `POST /password` failure key of an account.
 #[must_use]
-pub fn password_rate_key(account_id: Uuid) -> String {
-    format!("password:{account_id}")
+pub fn password_change_rate_key(account_id: Uuid) -> String {
+    format!("password_change:{account_id}")
 }
 
 #[cfg(test)]
@@ -51,8 +51,8 @@ mod tests {
         );
         assert_eq!(login_name_rate_key("alice"), "login_name:alice");
         assert_eq!(
-            password_rate_key(id),
-            "password:0b9e1a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+            password_change_rate_key(id),
+            "password_change:0b9e1a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
         );
     }
 }

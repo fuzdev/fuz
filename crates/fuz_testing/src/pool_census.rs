@@ -503,6 +503,7 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
         ("invite_delete", json!({"invite_id": id})),
         ("account_purge", json!({"account_id": id, "confirm": true})),
         ("account_undelete", json!({"account_id": id})),
+        ("account_lockout_clear", json!({"account_id": id})),
         ("app_settings_update", json!({"open_signup": false})),
         (
             "role_grant_offer_create",

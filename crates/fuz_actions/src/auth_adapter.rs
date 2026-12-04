@@ -53,8 +53,8 @@ use std::sync::Arc;
 use fuz_auth::{
     AccountActionContext, AccountActionSpecs, ActorLookupActionSpecs, ActorSearchActionSpecs,
     AdminActionSpecs, AuditEmitter, AuthActionEntry, AuthenticatedActionContext, ConnectionCloser,
-    OfferCreateAuthorize, RoleGrantOfferActionSpecs, RoleRegistry, SelfServiceRoleActionSpecs,
-    account_action_specs::ACCOUNT_ACTION_ENTRIES,
+    OfferCreateAuthorize, RateLimiter, RoleGrantOfferActionSpecs, RoleRegistry,
+    SelfServiceRoleActionSpecs, account_action_specs::ACCOUNT_ACTION_ENTRIES,
     actor_lookup_action_specs::ACTOR_LOOKUP_ACTION_ENTRIES,
     actor_search_action_specs::ACTOR_SEARCH_ACTION_ENTRIES,
     admin_action_specs::ADMIN_ACTION_ENTRIES,
@@ -91,7 +91,10 @@ pub fn build_account_specs(
 ///
 /// `roles` is the app's [`RoleRegistry`], captured by each handler closure so
 /// `admin_account_list` can surface `roles.list_admin_grantable()` as its
-/// `grantable_roles`. Like [`build_role_grant_offer_specs`] this builds its
+/// `grantable_roles`. `login_account_rate_limiter` is the per-account
+/// failure limiter the account routes charge
+/// ([`crate::server::AppBackend::login_account_rate_limiter`]), which
+/// `account_lockout_clear` clears; `None` where those routes run with it off. Like [`build_role_grant_offer_specs`] this builds its
 /// specs directly rather than routing through [`AuthActionFamily`] — the `Copy`
 /// enum can't carry the `Arc` — while reusing the same context bridge.
 #[must_use]
@@ -103,6 +106,7 @@ pub fn build_admin_specs(
     audit: Arc<AuditEmitter>,
     connection_closer: Arc<dyn ConnectionCloser>,
     roles: Arc<RoleRegistry>,
+    login_account_rate_limiter: Option<Arc<RateLimiter>>,
 ) -> Vec<ActionSpec> {
     ADMIN_ACTION_ENTRIES
         .iter()
@@ -111,19 +115,28 @@ pub fn build_admin_specs(
             let audit = Arc::clone(&audit);
             let connection_closer = Arc::clone(&connection_closer);
             let roles = Arc::clone(&roles);
+            let limiter = login_account_rate_limiter.clone();
             let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
                 let audit = Arc::clone(&audit);
                 let connection_closer = Arc::clone(&connection_closer);
                 let roles = Arc::clone(&roles);
+                let limiter = limiter.clone();
                 Box::pin(async move {
                     let (inner_ctx, db) =
                         bridge_authenticated_context(ctx, &audit, &connection_closer)?;
+                    let limiter = limiter.as_ref();
                     match db {
                         ActionDb::Pool(c) => {
-                            AdminActionSpecs::dispatch(method, params, &inner_ctx, c, &roles).await
+                            AdminActionSpecs::dispatch(
+                                method, params, &inner_ctx, c, &roles, limiter,
+                            )
+                            .await
                         }
                         ActionDb::Tx(t) => {
-                            AdminActionSpecs::dispatch(method, params, &inner_ctx, t, &roles).await
+                            AdminActionSpecs::dispatch(
+                                method, params, &inner_ctx, t, &roles, limiter,
+                            )
+                            .await
                         }
                     }
                 })
@@ -360,12 +373,14 @@ pub fn build_auth_spec_set(
     connection_closer: Arc<dyn ConnectionCloser>,
     authorize: Arc<dyn OfferCreateAuthorize>,
     roles: Arc<RoleRegistry>,
+    login_account_rate_limiter: Option<Arc<RateLimiter>>,
 ) -> Vec<ActionSpec> {
     let mut specs = build_account_specs(Arc::clone(&audit), Arc::clone(&connection_closer));
     specs.extend(build_admin_specs(
         Arc::clone(&audit),
         Arc::clone(&connection_closer),
         Arc::clone(&roles),
+        login_account_rate_limiter,
     ));
     specs.extend(build_role_grant_offer_specs(
         audit,
@@ -609,6 +624,7 @@ mod tests {
             audit(),
             closer(),
             Arc::new(RoleRegistry::default()),
+            None,
         ));
         specs.extend(build_role_grant_offer_specs(
             audit(),

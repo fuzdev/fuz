@@ -199,6 +199,7 @@ impl AppBackend {
             self.connection_closer(),
             authorize,
             roles,
+            self.login_account_rate_limiter.clone(),
         )
     }
 

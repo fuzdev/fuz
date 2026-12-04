@@ -52,6 +52,7 @@ pub fn spine_specs(
         Arc::clone(&closer),
         Arc::new(AdminOfferAuthorize),
         Arc::clone(&roles),
+        None,
     ));
     specs.extend(build_actor_lookup_specs(
         Arc::clone(&audit),

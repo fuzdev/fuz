@@ -30,7 +30,9 @@
 //! // `cell_grant`s validate against too.
 //! let roles = Arc::new(fuz_auth::RoleRegistry::default());
 //! let mut specs = fuz_actions::PROTOCOL_ACTION_SPECS();
-//! specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(/* ..., */ Arc::clone(&roles)));
+//! specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
+//!     /* audit, closer, authorize, */ Arc::clone(&roles), /* login_account_rate_limiter */
+//! ));
 //! // No validator + no authorizers = open create and open grant.
 //! specs.extend(fuz_cell_actions::build_cell_spec_set(
 //!     fuz_cell_actions::CellSpecSetOptions {

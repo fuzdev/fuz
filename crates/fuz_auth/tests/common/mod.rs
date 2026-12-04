@@ -67,6 +67,7 @@ pub async fn admin_dispatch(
         ctx,
         db,
         &RoleRegistry::default(),
+        None,
     )
     .await
 }

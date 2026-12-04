@@ -5,6 +5,8 @@
 //! listener chain routes account-wide revocation to the target's
 //! sockets rather than the admin's own.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,6 +16,7 @@ use crate::account_queries::{
     query_account_purge_advisory_lock, query_account_soft_delete, query_account_undelete,
     query_admin_account_list, query_purge_account,
 };
+use crate::account_rate_keys::{login_account_rate_key, password_change_rate_key};
 use crate::action_auth::{AuthSpec, credential_type_required};
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
@@ -50,6 +53,7 @@ use crate::params_helpers::{
     ERROR_OUTCOME_INVALID, parse_optional_since_seq_param, parse_pagination_params,
     require_text_len,
 };
+use crate::rate_limiter::RateLimiter;
 use crate::role::{ROLE_ADMIN, ROLE_KEEPER, RoleRegistry};
 use crate::role_grant_offer_action_specs::{
     SupersedeAudience, SupersedeCause, emit_supersede_audits, queue_supersede_notifications,
@@ -276,6 +280,16 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         rate_limit: Some(RateLimitClass::Account),
         id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
+    // Clears an account's login and password-change failure buckets after the
+    // commit — the operator's unlock for a lockout anyone can cause.
+    AuthActionEntry {
+        method: "account_lockout_clear",
+        auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),
+        input: InputShape::Object,
+        side_effects: true,
+        rate_limit: Some(RateLimitClass::Account),
+        id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
+    },
     // App settings: read (no rate_limit, matches TS `app_settings_get_action_spec`)
     // + update (account-rate-limited mutation). Both are always in the registry;
     // dispatch returns `method_not_found` only if a consumer omits the handler
@@ -301,6 +315,10 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
 impl AdminActionSpecs {
     /// Dispatch an admin action.
     ///
+    /// `login_account_rate_limiter` is the per-account failure limiter the
+    /// account routes charge, which `account_lockout_clear` clears; `None`
+    /// where those routes run with it off too.
+    ///
     /// # Errors
     ///
     /// Returns a [`JsonrpcError`] on validation failure, DB error, or
@@ -311,6 +329,7 @@ impl AdminActionSpecs {
         ctx: &AuthenticatedActionContext<'_>,
         db: &(impl deadpool_postgres::GenericClient + ?Sized),
         roles: &RoleRegistry,
+        login_account_rate_limiter: Option<&Arc<RateLimiter>>,
     ) -> Result<Value, JsonrpcError> {
         // the typed-decode handlers take the params; the hand-decoded ones borrow
         match method {
@@ -348,6 +367,9 @@ impl AdminActionSpecs {
             "account_delete" => handle_account_delete(&params, ctx, db).await,
             "account_purge" => handle_account_purge(&params, ctx, db).await,
             "account_undelete" => handle_account_undelete(&params, ctx, db).await,
+            "account_lockout_clear" => {
+                handle_account_lockout_clear(&params, ctx, db, login_account_rate_limiter).await
+            }
             "app_settings_get" => handle_app_settings_get(params, db).await,
             "app_settings_update" => handle_app_settings_update(&params, ctx, db).await,
             _ => Err(method_not_found(method)),
@@ -391,6 +413,8 @@ mod keys {
     pub const ACCOUNT_PURGE: &[&str] = &["account_id", "confirm", "acting"];
     /// `account_undelete`.
     pub const ACCOUNT_UNDELETE: &[&str] = &["account_id", "acting"];
+    /// `account_lockout_clear`.
+    pub const ACCOUNT_LOCKOUT_CLEAR: &[&str] = &["account_id", "acting"];
     /// `app_settings_update`.
     pub const APP_SETTINGS_UPDATE: &[&str] = &["open_signup", "acting"];
 
@@ -422,6 +446,60 @@ struct ActingOnlyInput {
 enum RevokeKind {
     Sessions,
     Tokens,
+}
+
+/// `account_lockout_clear` — clear the target account's login and
+/// password-change failure buckets once the success row commits, so a
+/// rolled-back clear clears nothing. A tombstoned account is cleared like a
+/// live one; it still can't log in. The buckets are this process's.
+async fn handle_account_lockout_clear(
+    params: &Value,
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    login_account_rate_limiter: Option<&Arc<RateLimiter>>,
+) -> Result<Value, JsonrpcError> {
+    reject_unknown_keys(params, keys::ACCOUNT_LOCKOUT_CLEAR)?;
+    let target_account_id = parse_uuid_param(params, "account_id")?;
+
+    let target = query_account_by_id(db, &target_account_id)
+        .await
+        .map_err(|e| internal_error_with_source("account lookup failed", &e))?;
+    if target.is_none() {
+        return Err(deny_account_not_found(
+            ctx,
+            db,
+            &target_account_id,
+            AuditEventType::AccountLockoutClear,
+            None,
+        )
+        .await);
+    }
+
+    ctx.audit_emit(
+        db,
+        AuditLogInput::for_event(AuditEventType::AccountLockoutClear)
+            .account(ctx.auth.account.id)
+            .target_account(target_account_id)
+            .ip(ctx.client_ip.clone()),
+    )
+    .await?;
+
+    if let Some(limiter) = login_account_rate_limiter {
+        let limiter = Arc::clone(limiter);
+        // the post-commit queue, run iff the request transaction commits
+        ctx.post_commit.queue_notify(Box::new(move || {
+            limiter.reset(&login_account_rate_key(target_account_id));
+            limiter.reset(&password_change_rate_key(target_account_id));
+            Box::pin(async {})
+        }));
+    }
+
+    serialize_result(AccountLockoutClearResult { ok: true })
+}
+
+#[derive(Debug, serde::Serialize)]
+struct AccountLockoutClearResult {
+    ok: bool,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1620,6 +1698,7 @@ mod tests {
         ("account_delete", keys::ACCOUNT_DELETE),
         ("account_purge", keys::ACCOUNT_PURGE),
         ("account_undelete", keys::ACCOUNT_UNDELETE),
+        ("account_lockout_clear", keys::ACCOUNT_LOCKOUT_CLEAR),
         ("app_settings_update", keys::APP_SETTINGS_UPDATE),
     ];
 

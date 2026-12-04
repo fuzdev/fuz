@@ -195,6 +195,12 @@ audit_event_types! {
     /// `{table, pk_column, id}`.
     DbAdminRowDelete => "db_admin_row_delete",
 
+    // --- login lockout ---
+    /// An admin cleared an account's login and password-change failure
+    /// buckets (`account_lockout_clear`). Account-grain; a success carries
+    /// no metadata, a miss `{reason, attempted_account_id}`.
+    AccountLockoutClear => "account_lockout_clear",
+
     // --- cell content primitive (`fuz_cell`) ---
     // Cell is a spine crate (the twin of fuz_app's TS cell layer), so its
     // events are spine-canonical — pinned against the TS literals like the
@@ -418,6 +424,12 @@ pub static AUDIT_EVENT_SPECS: &[AuditEventSpec] = &[
     },
     AuditEventSpec {
         event_type: AuditEventType::DbAdminRowDelete,
+        success_routing: AuditRouting::InTx,
+        failure_routing: AuditRouting::Pool,
+        revocation_scope: RevocationScope::None,
+    },
+    AuditEventSpec {
+        event_type: AuditEventType::AccountLockoutClear,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
@@ -1003,6 +1015,8 @@ mod tests {
             (AuditEventType::AppSettingsUpdate, "app_settings_update"),
             // db-admin browser
             (AuditEventType::DbAdminRowDelete, "db_admin_row_delete"),
+            // Login lockout
+            (AuditEventType::AccountLockoutClear, "account_lockout_clear"),
             // Cell content primitive
             (AuditEventType::CellCreate, "cell_create"),
             (AuditEventType::CellUpdate, "cell_update"),
