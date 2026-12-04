@@ -102,7 +102,7 @@ fn main() -> ExitCode {
             emit(&envelope, 0)
         }
         "graph-version" => {
-            envelope["graph"]["graph_version"] = json!(3);
+            envelope["graph"]["graph_version"] = json!(2);
             emit(&envelope, 0)
         }
         "project" => {
@@ -203,7 +203,7 @@ fn envelope(config: &str, driver_blake3: Option<&str>, cwd: &str) -> Value {
         "value": {"zeta": [1, {"b": true, "a": null}], "alpha": "x"},
         "access": {"dynamic": []},
         "graph": {
-            "graph_version": 2,
+            "graph_version": 3,
             "roots": [id],
             "modules": [{
                 "id": id,

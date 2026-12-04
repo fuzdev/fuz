@@ -1,5 +1,5 @@
 //! The reader of `gro eval`'s stdout: typed mirrors of the envelope
-//! (`eval_protocol` 3) and its graph dump (`graph_version` 2), and the
+//! (`eval_protocol` 3) and its graph dump (`graph_version` 3), and the
 //! fail-closed checks that turn one envelope and its exit code into a value, an
 //! eval failure, or a [`ProtocolViolation`] (crate docs § The envelope).
 //!
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 const EVAL_PROTOCOL: u64 = 3;
 
 /// The graph dump version this reader knows.
-const GRAPH_VERSION: u64 = 2;
+const GRAPH_VERSION: u64 = 3;
 
 /// How many bytes of a value `gro` wrote are quoted in a violation's message.
 const SHOWN_MAX: usize = 200;
@@ -33,7 +33,8 @@ pub enum EvalErrorKind {
     /// resolve.
     Resolve,
     /// The graph didn't form: a syntax error, a missing export binding,
-    /// TypeScript the strip refuses, import attributes, or a module over the
+    /// TypeScript the strip refuses, import attributes, a `type` that doesn't
+    /// match its file, a JSON module that fails to parse, or a module over the
     /// source cap.
     Link,
     /// A module's evaluation, or the driver's call, threw, rejected, or left a
@@ -93,7 +94,7 @@ impl std::fmt::Display for EvalErrorKind {
     }
 }
 
-/// The module graph an eval loaded (`graph_version` 2).
+/// The module graph an eval loaded (`graph_version` 3).
 ///
 /// Each module it resolved, each `package.json` a resolution read, each path a
 /// resolution went past finding nothing, and the absolute paths behind the ids.
@@ -218,6 +219,8 @@ pub enum DumpFormat {
     Javascript,
     /// Stripped of its types.
     Typescript,
+    /// A JSON module, its one export the `default` its text parses to.
+    Json,
 }
 
 /// An import that resolved.
@@ -312,7 +315,7 @@ pub enum ProtocolViolation {
         /// The version found.
         found: Option<u64>,
     },
-    /// `graph.graph_version` isn't `2` (`None` when it is missing or not a
+    /// `graph.graph_version` isn't `3` (`None` when it is missing or not a
     /// number).
     GraphVersion {
         /// The version found.
@@ -773,7 +776,7 @@ mod tests {
 
     fn graph(project: &str) -> serde_json::Value {
         serde_json::json!({
-            "graph_version": 2,
+            "graph_version": 3,
             "roots": ["project:zap.ts"],
             "modules": [{
                 "id": "project:zap.ts",
@@ -855,6 +858,17 @@ mod tests {
         // with no trailing newline too
         let bytes = serde_json::to_vec(&envelope()).unwrap();
         assert!(matches!(read_bytes(&bytes, 0), Ok(Outcome::Value { .. })));
+    }
+
+    /// A JSON module's record reads with its format.
+    #[test]
+    fn a_json_module_s_format_is_read() {
+        let mut envelope = envelope();
+        envelope["graph"]["modules"][1]["format"] = "json".into();
+        let Ok(Outcome::Value { graph, .. }) = read(&envelope, 0) else {
+            panic!("expected a value");
+        };
+        assert_eq!(graph.modules[1].format, Some(DumpFormat::Json));
     }
 
     #[test]
@@ -1171,7 +1185,7 @@ mod tests {
             read(&envelope, 0).unwrap_err(),
             ProtocolViolation::ProtocolVersion { found: None }
         );
-        for version in [1, 3] {
+        for version in [2, 4] {
             let mut envelope = self::envelope();
             envelope["graph"]["graph_version"] = version.into();
             envelope["graph"]["new_field"] = 1.into();
@@ -1182,7 +1196,7 @@ mod tests {
                 }
             );
         }
-        // version 1's consulted shape, under version 2, is refused as a shape
+        // version 1's consulted shape, under version 3, is refused as a shape
         let mut envelope = self::envelope();
         envelope["graph"]["consulted"][0] = serde_json::json!({"id": "project:package.json", "blake3": "11", "role": "search_bound"});
         assert!(matches!(

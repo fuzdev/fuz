@@ -22,8 +22,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use fuz_eval::{
-    DumpConsulted, DumpField, DumpOrigin, EvalError, EvalErrorKind, EvalFailure, EvalOutput,
-    EvalRequest, GroPin, TrustRootProblem, eval_module, gro_blake3,
+    DumpConsulted, DumpField, DumpFormat, DumpOrigin, EvalError, EvalErrorKind, EvalFailure,
+    EvalOutput, EvalRequest, GroPin, TrustRootProblem, eval_module, gro_blake3,
 };
 
 use common::{Scratch, project, write};
@@ -421,18 +421,37 @@ async fn a_type_only_import_of_a_missing_module_evaluates() {
     assert_eq!(value(&config).await, serde_json::json!(1));
 }
 
-/// An import with attributes is refused at resolution, a JSON module's
-/// included.
+/// A JSON module imported `with {type: 'json'}` evaluates, recorded in the
+/// graph with its hash and format; one imported with no `type` is refused
+/// as a `link`.
 #[tokio::test]
 #[ignore = "requires FUZ_EVAL_TEST_GRO"]
-async fn import_attributes_are_refused() {
+async fn a_json_module_evaluates_only_with_its_type() {
     let (scratch, config) = project(
-        "real_attributes",
+        "real_json",
         "import data from './data.json' with {type: 'json'};\nexport default data;\n",
     );
     write(&scratch.path().join("data.json"), r#"{"a":1}"#);
+    let output = eval(&config).await.unwrap();
+    assert_eq!(output.value_json, r#"{"a":1}"#);
+    let data = output
+        .graph
+        .modules
+        .iter()
+        .find(|module| module.id == "project:data.json")
+        .unwrap();
+    assert_eq!(data.format, Some(DumpFormat::Json));
+    assert_eq!(
+        data.blake3.as_deref(),
+        Some(blake3::hash(br#"{"a":1}"#).to_hex().as_str())
+    );
+    let (scratch, config) = project(
+        "real_json_untyped",
+        "import data from './data.json';\nexport default data;\n",
+    );
+    write(&scratch.path().join("data.json"), r#"{"a":1}"#);
     let failure = failure(&config).await;
-    assert_eq!(failure.kind, EvalErrorKind::Resolve, "{failure:?}");
+    assert_eq!(failure.kind, EvalErrorKind::Link, "{failure:?}");
 }
 
 /// The clock and randomness throw, so a config can't read either.

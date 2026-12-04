@@ -213,7 +213,7 @@ async fn an_envelope_the_reader_does_not_know_is_refused() {
     ));
     assert_eq!(
         violation(&config, "graph-version").await,
-        ProtocolViolation::GraphVersion { found: Some(3) }
+        ProtocolViolation::GraphVersion { found: Some(2) }
     );
     assert_eq!(
         violation(&config, "null-graph").await,
