@@ -63,6 +63,10 @@ const TESTING_TRUSTED_PROXIES: &str = "127.0.0.1,::1";
 /// TS `SPINE_SELF_SERVICE_ROLE`, a cross-language test contract.
 const SELF_SERVICE_ROLE: &str = "volunteer";
 
+/// The moderating role (`ScopeAuthority::Moderator`), admin-grantable and
+/// scoped only — TS `SPINE_MODERATOR_ROLE`, a cross-language test contract.
+const MODERATOR_ROLE: &str = "moderator";
+
 /// The scope kind the grantable roles apply at, and the `cell.kind` of its
 /// scopes — TS `SPINE_SCOPE_KIND`, a cross-language test contract.
 const SCOPE_KIND: &str = "space";
@@ -729,10 +733,12 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // the admin-grantable `participant` the role-gated-participation cross
     // suite exercises (offer / `role_grant_assign` grantability + admin-only
     // conferral), `participant_lead` (admin-grantable, revoked with
-    // `participant`) and `volunteer` (admin and self-service, the role the
-    // off-surface `self_service_role_set` below toggles) — the last two for
-    // the self-service-role cross suite. `participant` and `participant_lead`
-    // apply at the `space` scope kind, whose scopes are live `space` cells
+    // `participant`), `volunteer` (admin and self-service, the role the
+    // off-surface `self_service_role_set` below toggles) — those two for
+    // the self-service-role cross suite — and `moderator` (admin-grantable,
+    // scoped only, `ScopeAuthority::Moderator`; the cell-moderator cross
+    // suite). `participant`, `participant_lead` and `moderator` apply at the
+    // `space` scope kind, whose scopes are live `space` cells
     // (`CellScopeExists`); `volunteer` is global-only. The auth surface, the
     // cell grants and `cell_delete`'s scope teardown read this one registry. A
     // cross-language test contract —
@@ -755,6 +761,9 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
                     SELF_SERVICE_ROLE,
                     vec![fuz_auth::GrantPath::Admin, fuz_auth::GrantPath::SelfService],
                 ),
+                fuz_auth::RoleSpec::new(MODERATOR_ROLE, vec![fuz_auth::GrantPath::Admin])
+                    .applicable_scope_kinds([SCOPE_KIND])
+                    .scope_authority(fuz_auth::ScopeAuthority::Moderator),
             ],
             scope_kinds,
         )
