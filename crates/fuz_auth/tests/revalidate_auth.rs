@@ -13,8 +13,8 @@
 //! - **every credential** — its account soft-deleted while the session /
 //!   token row is still there, which is the one case only the account read
 //!   can see;
-//! - **daemon token** — nothing of its own to revoke (a rotation does not
-//!   refuse it), but its keeper account is still re-read.
+//! - **daemon token** — nothing of its own to revoke (a change to the token
+//!   state does not refuse it), but its keeper account is still re-read.
 //!
 //! And the two properties that keep the re-check from over-reaching: a
 //! revocation of *another* session leaves this one valid (it re-checks the
@@ -365,25 +365,20 @@ async fn resolve_daemon_token(pool: &Pool, state: &SharedDaemonTokenState) -> Re
     resolved
 }
 
-/// A daemon token has no row and no revocation event: a rotation that drops
-/// the token it authenticated with closes no connection, and the re-check
-/// does not refuse it either. (Its keeper account is still re-read — the
+/// A daemon token has no row and no revocation event: the re-check does not
+/// read the token state, so a state whose token changed under a live
+/// connection does not refuse it. (Its keeper account is still re-read — the
 /// soft-delete case above.)
 #[tokio::test]
-async fn a_daemon_token_revalidates_across_a_rotation() {
+async fn a_daemon_token_revalidates_across_a_token_change() {
     let pool = common::fresh_db().await;
     let (account_id, _) = fuz_testing::seed_account_actor(&pool, "keeper").await;
     let state = daemon_token_state(TESTING_DAEMON_TOKEN, Some(account_id));
     let resolved = resolve_daemon_token(&pool, &state).await;
     assert!(is_live(&pool, &resolved).await);
 
-    // two rotations: the token the connection authenticated with is neither
-    // current nor previous
-    {
-        let mut guard = state.write();
-        guard.previous_token = Some("rotated-once".to_owned());
-        guard.current_token = "rotated-twice".to_owned();
-    }
+    // the token the connection authenticated with is no longer current
+    state.write().current_token = "replaced-token".to_owned();
     assert!(is_live(&pool, &resolved).await);
 }
 

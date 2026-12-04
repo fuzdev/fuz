@@ -199,8 +199,7 @@ pub const TESTING_DAEMON_TOKEN: &str = "daemon-token-fixture-AAAAAAAAAAAAAAAAAAA
 /// Daemon-token state holding `current_token`, optionally bound to a keeper
 /// account.
 ///
-/// `previous_token` is `None` (no rotation window) and `token_path` is empty:
-/// nothing here writes the token file, which is the half
+/// `token_path` is empty: nothing here writes the token file, which is the half
 /// [`crate::init_daemon_token`] owns. A suite exercising persistence wants that
 /// real producer, not this.
 ///
@@ -220,7 +219,6 @@ pub fn daemon_token_state(
 ) -> SharedDaemonTokenState {
     Arc::new(RwLock::new(DaemonTokenState {
         current_token: current_token.to_owned(),
-        previous_token: None,
         keeper_account_id,
         token_path: PathBuf::new(),
     }))

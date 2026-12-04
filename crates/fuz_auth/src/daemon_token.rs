@@ -50,11 +50,11 @@ use crate::bootstrap_keeper_resolved::BootstrapKeeperResolved;
 /// Built by `fuz_testing::init_daemon_token` — this crate
 /// exposes no constructor (see the module docs for why).
 ///
-/// `Debug` redacts both tokens.
+/// One token per process, never rotated: [`validate_daemon_token`] accepts
+/// `current_token` alone. `Debug` redacts it.
 #[derive(Clone)]
 pub struct DaemonTokenState {
     pub current_token: String,
-    pub previous_token: Option<String>,
     /// Resolved after bootstrap completes. The keeper account is the
     /// `account_id` whose actor holds the `keeper` role grant.
     pub keeper_account_id: Option<uuid::Uuid>,
@@ -65,10 +65,6 @@ impl std::fmt::Debug for DaemonTokenState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DaemonTokenState")
             .field("current_token", &"<redacted>")
-            .field(
-                "previous_token",
-                &self.previous_token.as_ref().map(|_| "<redacted>"),
-            )
             .field("keeper_account_id", &self.keeper_account_id)
             .field("token_path", &self.token_path)
             .finish()
@@ -104,26 +100,17 @@ pub fn is_daemon_token_shaped(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Validate a provided token against the current and previous tokens
-/// using constant-time comparison.
+/// Validate a provided token against the current token using constant-time
+/// comparison.
 ///
-/// Returns `true` if either matches. `fuz_testing` mints one token and never
-/// rotates it, so `previous_token` is `None` there; the field keeps the shape
-/// of the TS twin's state, whose rotating producer keeps the displaced token
-/// valid through its flip.
+/// Returns `true` only for `state.current_token` — one token per process, no
+/// rotation window. Twin of `fuz_app`'s `validate_daemon_token`.
 #[must_use]
 pub fn validate_daemon_token(provided: &str, state: &DaemonTokenState) -> bool {
-    if provided
+    provided
         .as_bytes()
         .ct_eq(state.current_token.as_bytes())
         .into()
-    {
-        return true;
-    }
-    if let Some(ref previous) = state.previous_token {
-        return provided.as_bytes().ct_eq(previous.as_bytes()).into();
-    }
-    false
 }
 
 /// Canonical [`BootstrapKeeperResolved`] adapter — wires the post-bootstrap
@@ -192,12 +179,10 @@ mod tests {
     use super::*;
 
     const CURRENT_SECRET: &str = "current-daemon-secret-Zq7xV2";
-    const PREVIOUS_SECRET: &str = "previous-daemon-secret-Kp4wM9";
 
     fn state_with_secrets() -> DaemonTokenState {
         DaemonTokenState {
             current_token: CURRENT_SECRET.to_owned(),
-            previous_token: Some(PREVIOUS_SECRET.to_owned()),
             keeper_account_id: None,
             token_path: PathBuf::from("/run/daemon_token"),
         }
@@ -205,7 +190,6 @@ mod tests {
 
     fn assert_redacted(rendered: &str) {
         assert!(!rendered.contains(CURRENT_SECRET), "{rendered}");
-        assert!(!rendered.contains(PREVIOUS_SECRET), "{rendered}");
         assert!(rendered.contains("<redacted>"), "{rendered}");
     }
 
@@ -245,7 +229,6 @@ mod tests {
     fn validate_current_token_accepts() {
         let state = DaemonTokenState {
             current_token: "abc".to_owned(),
-            previous_token: None,
             keeper_account_id: None,
             token_path: PathBuf::new(),
         };
@@ -253,21 +236,9 @@ mod tests {
     }
 
     #[test]
-    fn validate_previous_token_accepts() {
-        let state = DaemonTokenState {
-            current_token: "new".to_owned(),
-            previous_token: Some("old".to_owned()),
-            keeper_account_id: None,
-            token_path: PathBuf::new(),
-        };
-        assert!(validate_daemon_token("old", &state));
-    }
-
-    #[test]
     fn validate_rejects_unknown_token() {
         let state = DaemonTokenState {
             current_token: "abc".to_owned(),
-            previous_token: Some("def".to_owned()),
             keeper_account_id: None,
             token_path: PathBuf::new(),
         };
@@ -278,7 +249,6 @@ mod tests {
     fn validate_rejects_different_lengths() {
         let state = DaemonTokenState {
             current_token: "abc".to_owned(),
-            previous_token: None,
             keeper_account_id: None,
             token_path: PathBuf::new(),
         };

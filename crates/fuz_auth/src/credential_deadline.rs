@@ -14,8 +14,7 @@
 //!   `auth_session` row's `expires_at`.
 //! - **API token** — the `api_token` row's `expires_at`; an eternal token
 //!   (`expires_at IS NULL`) has none.
-//! - **Daemon token** — none: it has no row and no expiry, and a rotation
-//!   closes no connection.
+//! - **Daemon token** — none: it has no row and no expiry.
 //!
 //! A row's expiry is read as **remaining time measured on the database
 //! clock** ([`EXPIRES_IN_MS_SQL`], `expires_at - NOW()` in the same statement

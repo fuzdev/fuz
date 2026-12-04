@@ -573,7 +573,7 @@ async fn resolve_daemon_token_from_headers(
         // Singular, filesystem-proved, keeper-bound — there is no minting step
         // at which a narrowing could have been chosen.
         credential: ResolvedCredential::DaemonToken,
-        // No row, no expiry; a rotation closes no connection.
+        // No row, no expiry.
         credential_deadline: None,
     }))
 }
@@ -608,9 +608,8 @@ async fn resolve_daemon_token_from_headers(
 /// - **API token** — the `api_token` row still exists, is unexpired, and
 ///   belongs to the resolved account (by id; the raw token is not kept).
 /// - **Daemon token** — nothing of its own. The token has no row, and no
-///   revocation event: rotation closes no connection — a rotated-out token's
-///   sockets are meant to keep running — so there is no close an opening
-///   connection could have missed. Its keeper account is still re-read.
+///   revocation event, so there is no close an opening connection could have
+///   missed. Its keeper account is still re-read.
 /// - **Every credential** — the account row still exists and is not
 ///   soft-deleted.
 ///

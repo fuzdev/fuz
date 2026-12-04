@@ -14,7 +14,7 @@ use parking_lot::RwLock;
 /// Write the daemon token to disk atomically, owner-only from the first inode.
 ///
 /// On-disk format is JSON `{"token": "..."}` — the wrapper leaves room
-/// for future fields (`rotated_at`, version) without changing every
+/// for future fields (a version, say) without changing every
 /// reader. Matches `fuz_app`'s TS `write_daemon_token` and the
 /// cross-backend harness's TS reader (`spawn_backend.read_daemon_token`).
 ///
@@ -104,7 +104,6 @@ pub async fn init_daemon_token(base_dir: &Path) -> std::io::Result<SharedDaemonT
 
     let state = DaemonTokenState {
         current_token: token,
-        previous_token: None,
         keeper_account_id: None,
         token_path,
     };
