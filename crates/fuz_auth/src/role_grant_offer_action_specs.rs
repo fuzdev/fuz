@@ -938,7 +938,70 @@ pub async fn emit_scope_teardown_supersede_audits(
         caller,
         client_ip,
         superseded,
-        ("scope_destroyed", scope_id),
+        (crate::role::ROLE_GRANT_SCOPE_DESTROYED_REASON, scope_id),
+    )
+    .await
+}
+
+/// The audit rows of a scope teardown: one `role_grant_revoke` row per grant it
+/// revoked, then [`emit_scope_teardown_supersede_audits`]'s row per offer it
+/// superseded.
+///
+/// The teardown is
+/// [`crate::role_grant_offer_queries::query_role_grant_revoke_for_scope`]
+/// over `scope_id`, `teardown` its result. Each revoke row's target is the
+/// revokee (the grant's account and actor) and its metadata
+/// `{role, role_grant_id, scope_id, reason}` with no `cause_id` — the scope,
+/// not a grant, caused it; `revoke_reason` is the reason the teardown stamped
+/// on the grants (`scope_destroyed` for `cell_delete`'s). No connection
+/// closes: the revoked grants are scoped, and a connection gate admits on
+/// global grants alone. Twin of TS `emit_scope_teardown_audits`.
+///
+/// # Errors
+///
+/// A [`JsonrpcError`] when an in-transaction audit insert fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the routing pair, the caller and the teardown's three inputs; a struct would only rename them"
+)]
+pub async fn emit_scope_teardown_audits(
+    audit: &std::sync::Arc<crate::AuditEmitter>,
+    post_commit: &dyn AuditPostCommit,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    caller: &RequestActorContext,
+    client_ip: Option<String>,
+    teardown: &crate::role_grant_offer_queries::RevokeForScopeResult,
+    scope_id: uuid::Uuid,
+    revoke_reason: &str,
+) -> Result<(), JsonrpcError> {
+    for revoked in &teardown.revoked {
+        crate::route_audit_emit(
+            audit,
+            post_commit,
+            db,
+            AuditLogInput::for_event(AuditEventType::RoleGrantRevoke)
+                .actor(caller.actor.id)
+                .account(caller.account.id)
+                .target_account(revoked.account_id)
+                .target_actor(Some(revoked.actor_id))
+                .ip(client_ip.clone())
+                .metadata(serde_json::json!({
+                    "role": revoked.role,
+                    "role_grant_id": revoked.role_grant_id.to_string(),
+                    "scope_id": revoked.scope_id.to_string(),
+                    "reason": revoke_reason,
+                })),
+        )
+        .await?;
+    }
+    emit_scope_teardown_supersede_audits(
+        audit,
+        post_commit,
+        db,
+        caller,
+        client_ip,
+        &teardown.superseded_offers,
+        scope_id,
     )
     .await
 }

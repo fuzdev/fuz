@@ -728,8 +728,9 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // off-surface `self_service_role_set` below toggles) — the last two for
     // the self-service-role cross suite. `participant` and `participant_lead`
     // apply at the `space` scope kind, whose scopes are live `space` cells
-    // (`CellScopeExists`); `volunteer` is global-only. The auth surface and the
-    // cell grants read this one registry. A cross-language test contract —
+    // (`CellScopeExists`); `volunteer` is global-only. The auth surface, the
+    // cell grants and `cell_delete`'s scope teardown read this one registry. A
+    // cross-language test contract —
     // must match the TS `create_role_registry`.
     let scope_kinds = fuz_auth::ScopeKindRegistry::new(vec![fuz_auth::ScopeKindSpec::new(
         SCOPE_KIND,

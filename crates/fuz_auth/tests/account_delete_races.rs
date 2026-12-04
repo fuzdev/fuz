@@ -1142,6 +1142,46 @@ async fn a_scope_teardown_locks_its_offers_before_its_grants() {
     assert_eq!(offer_state(&pool, offer_id).await, (false, true));
 }
 
+/// A scope teardown locks the grants at its scope in id order.
+///
+/// Seeded against id order on every plan: the higher id stored first and
+/// held by the actor sorting first (`role_grant_scope_active` leads on
+/// `actor_id`). A holder of the lower row, then the higher: an id-ordered
+/// teardown waits holding neither; one in plan order holds the higher and
+/// deadlocks. Twin of the TS case.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_scope_teardown_locks_its_grants_in_id_order() {
+    let pool = fresh_postgres_db().await;
+    let (_, a) = seed_account_actor(&pool, "lo_sco_grant_a").await;
+    let (_, b) = seed_account_actor(&pool, "lo_sco_grant_b").await;
+    let (lower_actor, higher_actor) = if a < b { (a, b) } else { (b, a) };
+    let scope_id = uuid::Uuid::new_v4();
+    let ids = ascending_ids(2);
+    let (low, high) = (ids[0], ids[1]);
+    for (id, actor) in [(high, lower_actor), (low, higher_actor)] {
+        pool.get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO role_grant (id, actor_id, role, scope_kind, scope_id)
+                 VALUES ($1, $2, $3, 'lock_scope', $4)",
+                &[&id, &actor, &LOCK_ORDER_ROLE, &scope_id],
+            )
+            .await
+            .unwrap();
+    }
+    let result = against_held!(
+        &pool,
+        held: [format!("SELECT id FROM role_grant WHERE id = '{low}' FOR NO KEY UPDATE")],
+        query: |tx| query_role_grant_revoke_for_scope(&tx, scope_id, None, None),
+        then: [format!("SELECT id FROM role_grant WHERE id = '{high}' FOR NO KEY UPDATE")]
+    );
+    let torn_down = result.unwrap_or_else(|e| panic!("the teardown: {e}"));
+    let revoked: Vec<uuid::Uuid> = torn_down.revoked.iter().map(|r| r.role_grant_id).collect();
+    assert_eq!(revoked, vec![low, high]);
+}
+
 /// A revoke takes its revokee's account before its offers.
 ///
 /// A re-offer to the revokee played: both parties' rows shared, as an offer

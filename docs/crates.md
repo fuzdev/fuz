@@ -699,7 +699,8 @@ rules a change must keep:
   id-ordered statement. Every transaction that writes more than one offer
   row locks them all first, in id order (`offer_rows_locked_in_id_order`:
   delete and purge, a revoke before its grant update, scope teardown, the
-  sweep), and writes only rows it holds.
+  sweep), and writes only rows it holds. A scope teardown's grant revoke locks
+  the grants at its scope the same way, in its one statement.
 - **A scope lock comes before every row.**
   `query_role_grant_revoke_for_scope` takes the scope's advisory lock
   (`scope_advisory_lock_key`) exclusive as its first statement. A scoped
@@ -720,7 +721,11 @@ rules a change must keep:
   `query_scope_lock_shared` first; a consumer teardown calls the cascade
   before it touches its scope row, or takes `query_scope_lock_exclusive`
   first. `cell_delete` takes it exclusive before it soft-deletes a cell,
-  since a cell may be a scope (`CellScopeExists`); it revokes nothing.
+  since a cell may be a scope (`CellScopeExists`); a cell of a registered
+  scope kind's cell kind (`RoleRegistry::cell_kind_is_scope`) is torn down in
+  the delete's transaction — its grants revoked and its offers superseded,
+  reason `scope_destroyed`, with the rows `emit_scope_teardown_audits`
+  writes.
 - **An offer carries its grantor's authority.** An accept re-checks the
   grantor against its current grants (`OfferGrantorCheck`: the registry's
   grant path, a builtin's global `admin`, else the mounting's

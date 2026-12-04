@@ -50,9 +50,9 @@ use crate::role::RoleRegistry;
 /// one still to come waits — given a teardown that ends the scope's grants
 /// ([`crate::query_role_grant_revoke_for_scope`]) or takes
 /// [`crate::query_scope_lock_exclusive`] before it removes the scope's row, as
-/// `cell_delete` does for a cell-backed kind (`fuz_cell::CellScopeExists`).
-/// An `Err` aborts the request: the verb answers it, and a revoke whose
-/// re-check errs revokes nothing.
+/// `cell_delete` does for a cell-backed kind (`fuz_cell::CellScopeExists`),
+/// whose delete is that teardown. An `Err` aborts the request: the verb
+/// answers it, and a revoke whose re-check errs revokes nothing.
 ///
 /// **Object-safe** — held as `Arc<dyn ScopeExists>`; async via [`BoxFuture`]
 /// per the spine's dyn-trait carve-out. Twin of TS `ScopeExists`.
@@ -63,6 +63,18 @@ pub trait ScopeExists: Send + Sync {
         scope_id: Uuid,
         db: &'a ActionDb<'a>,
     ) -> BoxFuture<'a, Result<bool, JsonrpcError>>;
+
+    /// The `cell.kind` whose cells are this kind's scopes, when its scopes are
+    /// cells (`fuz_cell::CellScopeExists`). Defaults to `None`; a resolver that
+    /// wraps or delegates to `CellScopeExists` must forward it, or its scopes
+    /// get no teardown.
+    ///
+    /// `cell_delete` reads it ([`RoleRegistry::cell_kind_is_scope`]): deleting
+    /// a cell of a kind some registered scope kind names tears the scope down
+    /// in the delete's transaction. Twin of TS `ScopeKindMeta.cell_kind`.
+    fn cell_kind(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// One scope kind: its name and its [`ScopeExists`]. The resolver is required:
@@ -85,6 +97,13 @@ impl ScopeKindSpec {
             name: name.into(),
             exists: Arc::new(exists),
         }
+    }
+
+    /// The `cell.kind` whose cells are the kind's scopes — its resolver's
+    /// [`ScopeExists::cell_kind`].
+    #[must_use]
+    pub fn cell_kind(&self) -> Option<&str> {
+        self.exists.cell_kind()
     }
 }
 
@@ -169,6 +188,14 @@ impl ScopeKindRegistry {
     fn resolver(&self, kind: &str) -> Option<&Arc<dyn ScopeExists>> {
         self.kinds.get(kind)
     }
+
+    /// Whether a registered kind's scopes are cells of `cell_kind`
+    /// ([`ScopeExists::cell_kind`]).
+    fn has_cell_kind(&self, cell_kind: &str) -> bool {
+        self.kinds
+            .values()
+            .any(|exists| exists.cell_kind() == Some(cell_kind))
+    }
 }
 
 impl RoleRegistry {
@@ -209,5 +236,16 @@ impl RoleRegistry {
             return Ok(false);
         };
         resolver.exists(scope_id, db).await
+    }
+
+    /// Whether a cell of `cell_kind` is a scope: some registered kind's scopes
+    /// are cells of it ([`ScopeExists::cell_kind`]). `cell_delete` tears such
+    /// a cell's scope down in its transaction — every active grant at the cell
+    /// revoked and every pending offer superseded, reason `scope_destroyed`
+    /// ([`crate::query_role_grant_revoke_for_scope`]). Twin of TS
+    /// `cell_kind_is_scope`.
+    #[must_use]
+    pub fn cell_kind_is_scope(&self, cell_kind: &str) -> bool {
+        self.scope_kinds().has_cell_kind(cell_kind)
     }
 }

@@ -297,13 +297,13 @@ pub use resolve::{
 };
 pub use revocation_guard::register_revocation_guard;
 pub use role::{
-    GrantPath, ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_KEEPER, RoleRegistry,
-    RoleRegistryError, RoleSpec, is_builtin_role,
+    GrantPath, ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_GRANT_SCOPE_DESTROYED_REASON,
+    ROLE_KEEPER, RoleRegistry, RoleRegistryError, RoleSpec, is_builtin_role,
 };
 pub use role_grant_offer_action_specs::{
     AdminOfferAuthorize, OfferCreateAuthorize, OfferCreateAuthorizeInput, OfferGrantorCheck,
-    RoleGrantOfferActionSpecs, emit_revoke_supersede_audits, emit_scope_teardown_supersede_audits,
-    queue_revoke_supersede_notifications,
+    RoleGrantOfferActionSpecs, emit_revoke_supersede_audits, emit_scope_teardown_audits,
+    emit_scope_teardown_supersede_audits, queue_revoke_supersede_notifications,
 };
 pub use role_grant_offer_queries::{
     AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,

@@ -26,8 +26,10 @@ use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
-    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN, RateLimitClass,
-    RequestActorContext, RoleRegistry, is_valid_fact_hash, query_scope_lock_exclusive,
+    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
+    ROLE_GRANT_SCOPE_DESTROYED_REASON, RateLimitClass, RequestActorContext, RoleRegistry,
+    emit_scope_teardown_audits, is_valid_fact_hash, query_role_grant_revoke_for_scope,
+    query_scope_lock_exclusive,
 };
 use fuz_db::ActionDb;
 use fuz_db::is_pg_unique_violation;
@@ -1079,6 +1081,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: CellDeleteInput,
+    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     let existing = require_editable_cell(client, auth, input.cell_id).await?;
     // The cell may be a scope (`CellScopeExists`): take its scope lock
@@ -1088,11 +1091,41 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     query_scope_lock_exclusive(client, input.cell_id)
         .await
         .map_err(|e| map_cell_error(e.into(), false))?;
+    // A cell of a registered scope kind's cell kind is a scope: its delete is
+    // the scope's teardown, every active grant at it revoked and every pending
+    // offer superseded, in this transaction (the lock above is re-entrant). A
+    // miss below throws, rolling it back.
+    let teardown = match existing.kind.as_deref() {
+        Some(kind) if roles.cell_kind_is_scope(kind) => Some(
+            query_role_grant_revoke_for_scope(
+                client,
+                input.cell_id,
+                Some(auth.actor.id),
+                Some(ROLE_GRANT_SCOPE_DESTROYED_REASON),
+            )
+            .await
+            .map_err(|e| map_cell_error(e.into(), false))?,
+        ),
+        _ => None,
+    };
     let deleted = query_cell_delete(client, input.cell_id, Some(auth.actor.id))
         .await
         .map_err(|e| map_cell_error(e, false))?;
     if !deleted {
         return Err(cell_not_found());
+    }
+    if let Some(teardown) = &teardown {
+        emit_scope_teardown_audits(
+            ctx.audit,
+            ctx.post_commit_effects,
+            client,
+            auth,
+            ctx.client_ip.clone(),
+            teardown,
+            input.cell_id,
+            ROLE_GRANT_SCOPE_DESTROYED_REASON,
+        )
+        .await?;
     }
     emit_cell_audit(
         ctx,
@@ -1649,7 +1682,9 @@ pub(crate) use dispatch_db;
 pub struct CellSpecSetOptions {
     /// The role registry `cell_grant_create` validates role-shaped principals
     /// against — the instance the auth surface is built over, so the two role
-    /// vocabularies are one. Twin of the TS `roles` option.
+    /// vocabularies are one — and `cell_delete` reads for the scope kinds whose
+    /// scopes are cells ([`RoleRegistry::cell_kind_is_scope`]): deleting one
+    /// tears its scope down. Twin of the TS `roles` option.
     pub roles: Arc<RoleRegistry>,
     /// The per-kind `data` validator (`None` = pass-through).
     pub validator: Option<CellDataValidator>,
@@ -1758,11 +1793,13 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                let roles = Arc::clone(&roles);
+                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                    let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellDeleteInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_delete(&ctx, auth, input))
+                        dispatch_db!(ctx, handle_delete(&ctx, auth, input, &roles))
                     })
                 });
                 handler

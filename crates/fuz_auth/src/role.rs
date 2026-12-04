@@ -43,6 +43,13 @@ pub enum GrantPath {
 /// Mirrors TS `ROLE_GRANT_REVOKED_WITH_REASON`.
 pub const ROLE_GRANT_REVOKED_WITH_REASON: &str = "role_grant_revoked_with";
 
+/// The `revoked_reason` and audit `reason` of a grant a scope teardown revoked.
+///
+/// The teardown of a destroyed scope — `cell_delete` of a cell-backed scope
+/// ([`RoleRegistry::cell_kind_is_scope`]) — and also the `reason` of its offer
+/// supersede rows. Mirrors TS `ROLE_GRANT_SCOPE_DESTROYED_REASON`.
+pub const ROLE_GRANT_SCOPE_DESTROYED_REASON: &str = "scope_destroyed";
+
 /// One role's metadata: its name, the surfaces it may be conferred through,
 /// the scope kinds it applies at, and the role it is revoked with.
 ///

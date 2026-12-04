@@ -1978,7 +1978,8 @@ pub struct RevokedGrantAtScope {
 /// plus every pending offer superseded by the scope-wide cascade.
 #[derive(Debug, Clone)]
 pub struct RevokeForScopeResult {
-    /// One entry per `role_grant` revoked at the scope. Empty when none were active.
+    /// One entry per `role_grant` revoked at the scope, in id order. Empty when
+    /// none were active.
     pub revoked: Vec<RevokedGrantAtScope>,
     /// Every pending offer at the scope, superseded in the same cascade. Each
     /// carries its grantor's `from_account_id`, as every supersede cascade's
@@ -2009,7 +2010,8 @@ pub struct RevokeForScopeResult {
 /// that row deadlocks — or take [`query_scope_lock_exclusive`] first.
 ///
 /// Then the halves run as separate statements, the scope's pending offers
-/// locked in id order first, then the grant revoke, then the supersede of the
+/// locked in id order first, then the grant revoke (its rows locked in id
+/// order, in the statement), then the supersede of the
 /// offers that lock returned — offers before grants, as
 /// [`query_revoke_role_grant`] takes them. The supersede writes only the rows
 /// it locked; an offer written at the scope after that without the scope lock
@@ -2047,17 +2049,25 @@ pub async fn query_role_grant_revoke_for_scope(
         .collect();
     // Revoke every active grant at the scope. CTE returns `actor_id` from the
     // grant row; the join resolves `account_id` for the audit/fan-out envelope.
+    // The grants are locked in id order (the subselect) whatever plan the
+    // UPDATE takes, and returned in id order, so the teardown's audit rows come
+    // in one order on both twins.
     let revoked_rows = client
         .query(
             "WITH updated AS (
                 UPDATE role_grant
                 SET revoked_at = NOW(), revoked_by = $2, revoked_reason = $3
-                WHERE scope_id = $1 AND revoked_at IS NULL
+                WHERE id IN (
+                    SELECT id FROM role_grant
+                    WHERE scope_id = $1 AND revoked_at IS NULL
+                    ORDER BY id FOR UPDATE
+                ) AND scope_id = $1 AND revoked_at IS NULL
                 RETURNING id, role, scope_kind, scope_id, actor_id
              )
              SELECT u.id, u.role, u.scope_kind, u.scope_id, u.actor_id, a.account_id
              FROM updated u
-             JOIN actor a ON a.id = u.actor_id",
+             JOIN actor a ON a.id = u.actor_id
+             ORDER BY u.id",
             &[&scope_id, &revoked_by, &reason],
         )
         .await?;
