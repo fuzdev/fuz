@@ -103,14 +103,38 @@ fn registry_compose_account_and_protocol() {
 /// Build the self-service surface over an unreachable pool — construction
 /// touches no DB, so only the eligible-role guard can decide the outcome.
 fn build_self_service(eligible_roles: &[&str]) -> Vec<ActionSpec> {
+    build_self_service_over(eligible_roles, fuz_auth::RoleRegistry::default())
+}
+
+fn build_self_service_over(
+    eligible_roles: &[&str],
+    roles: fuz_auth::RoleRegistry,
+) -> Vec<ActionSpec> {
     let pool = fuz_testing::unreachable_pool();
     fuz_actions::auth_adapter::build_self_service_role_specs(
         Arc::new(fuz_auth::AuditEmitter::new(pool, Arc::default())),
         Arc::new(fuz_auth::NoopConnectionCloser),
         eligible_roles.iter().map(|r| (*r).to_owned()).collect(),
         Arc::new(fuz_auth::AdminOfferAuthorize),
-        Arc::new(fuz_auth::RoleRegistry::default()),
+        Arc::new(roles),
     )
+}
+
+/// A cell-backed scope kind — its scopes are `forum` cells.
+struct ForumCells;
+
+impl fuz_auth::ScopeExists for ForumCells {
+    fn exists<'a>(
+        &'a self,
+        _scope_id: uuid::Uuid,
+        _db: &'a fuz_db::ActionDb<'a>,
+    ) -> futures::future::BoxFuture<'a, Result<bool, fuz_http::JsonrpcError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn cell_kind(&self) -> Option<&str> {
+        Some("forum")
+    }
 }
 
 #[test]
@@ -124,6 +148,29 @@ fn self_service_specs_build_over_app_roles() {
 #[should_panic(expected = "collides with a builtin role")]
 fn self_service_specs_refuse_a_builtin_eligible_role() {
     let _ = build_self_service(&["educator", "admin"]);
+}
+
+/// A role with a scope authority is scoped-only, and a self-service grant is
+/// global, so construction refuses it in the allowlist.
+#[test]
+#[should_panic(
+    expected = "eligible_roles entry \"moderator\" declares scope_authority, whose grants are \
+                scoped-only — self-service grants are global"
+)]
+fn self_service_specs_refuse_a_scope_authority_eligible_role() {
+    let kinds =
+        fuz_auth::ScopeKindRegistry::new(vec![fuz_auth::ScopeKindSpec::new("forum", ForumCells)])
+            .expect("valid kinds");
+    let roles = fuz_auth::RoleRegistry::with_scope_kinds(
+        vec![
+            fuz_auth::RoleSpec::new("moderator", vec![fuz_auth::GrantPath::Admin])
+                .applicable_scope_kinds(["forum"])
+                .scope_authority(fuz_auth::ScopeAuthority::Moderator),
+        ],
+        kinds,
+    )
+    .expect("valid registry");
+    let _ = build_self_service_over(&["educator", "moderator"], roles);
 }
 
 #[tokio::test]

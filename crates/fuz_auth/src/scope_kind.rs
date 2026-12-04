@@ -7,9 +7,11 @@
 //! policy can skip them:
 //!
 //! - **the kind applies** ([`RoleRegistry::scope_kind_applies`]): a registered
-//!   kind the role lists in [`RoleSpec::applicable_scope_kinds`]. Read from
-//!   the registry alone, so `role_grant_offer_create` and `role_grant_assign`
-//!   refuse it before any read (`role_grant_scope_kind_not_applicable`).
+//!   kind the role lists in [`RoleSpec::applicable_scope_kinds`] — and, for a
+//!   role with a [`RoleSpec::scope_authority`], never the global scope. Read
+//!   from the registry alone, so `role_grant_offer_create` and
+//!   `role_grant_assign` refuse it before any read
+//!   (`role_grant_scope_kind_not_applicable`).
 //! - **the scope exists** ([`RoleRegistry::scope_exists`]): the kind's
 //!   [`ScopeExists`], run after the caller's `authorize` admits the grant,
 //!   under the scope lock shared, so a caller refused the grant never learns
@@ -21,6 +23,7 @@
 //! `ScopeKindMeta.exists`) and `auth/grant_scope.ts`.
 //!
 //! [`RoleSpec::applicable_scope_kinds`]: crate::RoleSpec::applicable_scope_kinds
+//! [`RoleSpec::scope_authority`]: crate::RoleSpec::scope_authority
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -189,6 +192,13 @@ impl ScopeKindRegistry {
         self.kinds.get(kind)
     }
 
+    /// The `cell.kind` whose cells are `kind`'s scopes
+    /// ([`ScopeExists::cell_kind`]); `None` for an unregistered kind or one
+    /// whose scopes aren't cells.
+    pub(crate) fn cell_kind_of(&self, kind: &str) -> Option<&str> {
+        self.kinds.get(kind).and_then(|exists| exists.cell_kind())
+    }
+
     /// Whether a registered kind's scopes are cells of `cell_kind`
     /// ([`ScopeExists::cell_kind`]).
     fn has_cell_kind(&self, cell_kind: &str) -> bool {
@@ -200,19 +210,21 @@ impl ScopeKindRegistry {
 
 impl RoleRegistry {
     /// Whether `role` may be granted at `scope_kind`: a global grant (`None`)
-    /// always may; a scoped one only at a registered kind the role lists in its
+    /// may unless the role declares a
+    /// [`RoleSpec::scope_authority`](crate::RoleSpec::scope_authority) (an
+    /// authority over a scope means nothing held globally); a scoped one only
+    /// at a registered kind the role lists in its
     /// [`RoleSpec::applicable_scope_kinds`](crate::RoleSpec::applicable_scope_kinds).
     /// A builtin role lists none, so it is global-only here too. Twin of TS
     /// `grant_scope_kind_applies`.
     #[must_use]
     pub fn scope_kind_applies(&self, role: &str, scope_kind: Option<&str>) -> bool {
+        let spec = self.spec(role);
         let Some(kind) = scope_kind else {
-            return true;
+            return spec.is_none_or(|spec| spec.scope_authority.is_none());
         };
         self.scope_kinds().contains(kind)
-            && self
-                .spec(role)
-                .is_some_and(|spec| spec.applicable_scope_kinds.iter().any(|k| k == kind))
+            && spec.is_some_and(|spec| spec.applicable_scope_kinds.iter().any(|k| k == kind))
     }
 
     /// Whether a grant's scope exists — its kind's [`ScopeExists`]; a global

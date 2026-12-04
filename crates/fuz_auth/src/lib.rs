@@ -298,7 +298,7 @@ pub use resolve::{
 pub use revocation_guard::register_revocation_guard;
 pub use role::{
     GrantPath, ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_GRANT_SCOPE_DESTROYED_REASON,
-    ROLE_KEEPER, RoleRegistry, RoleRegistryError, RoleSpec, is_builtin_role,
+    ROLE_KEEPER, RoleRegistry, RoleRegistryError, RoleSpec, ScopeAuthority, is_builtin_role,
 };
 pub use role_grant_offer_action_specs::{
     AdminOfferAuthorize, OfferCreateAuthorize, OfferCreateAuthorizeInput, OfferGrantorCheck,

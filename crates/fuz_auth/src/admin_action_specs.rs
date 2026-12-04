@@ -1444,8 +1444,11 @@ async fn handle_account_undelete(
 #[derive(Debug, Serialize)]
 struct AdminAccountListResult {
     accounts: Vec<AdminAccountEntry>,
-    /// Sorted admin-grantable role names from the [`RoleRegistry`] —
-    /// wire-equivalent to TS `Array<RoleName>`.
+    /// Sorted admin-grantable role names from the [`RoleRegistry`] that may
+    /// be granted globally — the UI's offer control offers globally, so a role
+    /// with a [`RoleSpec::scope_authority`](crate::RoleSpec::scope_authority)
+    /// is left out ([`RoleRegistry::scope_kind_applies`]). Wire-equivalent to
+    /// TS `Array<RoleName>`.
     grantable_roles: Vec<String>,
 }
 
@@ -1467,7 +1470,11 @@ async fn handle_admin_account_list(
     let accounts = query_admin_account_list(db, page.limit, page.offset, include_deleted)
         .await
         .map_err(|e| internal_error_with_source("admin_account_list query failed", &e))?;
-    let grantable_roles = roles.list_admin_grantable();
+    let grantable_roles: Vec<String> = roles
+        .list_admin_grantable()
+        .into_iter()
+        .filter(|role| roles.scope_kind_applies(role, None))
+        .collect();
     serialize_result(AdminAccountListResult {
         accounts,
         grantable_roles,

@@ -2,7 +2,8 @@
 //! the mounting's `OfferCreateAuthorize` decides (`fuz_auth::scope_kind`):
 //!
 //! - **the kind applies** — `role_grant_offer_create` and `role_grant_assign`
-//!   refuse an unregistered kind, or one the role doesn't list, `-32602`
+//!   refuse an unregistered kind, one the role doesn't list, or the global
+//!   scope for a role with a scope authority, `-32602`
 //!   `role_grant_scope_kind_not_applicable`, before the predicate runs;
 //! - **the scope exists** — both refuse a scope its kind's `ScopeExists`
 //!   denies, 404 `role_grant_scope_not_found`, after the predicate admits the
@@ -27,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use fuz_auth::request_context::RequestActorContext;
-use fuz_auth::role::{GrantPath, RoleSpec};
+use fuz_auth::role::{GrantPath, RoleRegistryError, RoleSpec, ScopeAuthority};
 use fuz_auth::role_grant_offer_action_specs::{
     ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED, ERROR_ROLE_GRANT_SCOPE_KIND_NOT_APPLICABLE,
     ERROR_ROLE_GRANT_SCOPE_NOT_FOUND,
@@ -54,6 +55,25 @@ const SCOPED_ROLE: &str = "member";
 /// Global-only: lists no scope kind. Self-service too, for the disable's
 /// re-check.
 const GLOBAL_ROLE: &str = "helper";
+/// A scope authority, so scoped-only: applies at the cell-backed `forum`.
+const MODERATOR_ROLE: &str = "moderator";
+
+/// A cell-backed kind whose every scope exists — its scopes are `forum` cells.
+struct AnyForumCell;
+
+impl ScopeExists for AnyForumCell {
+    fn exists<'a>(
+        &'a self,
+        _scope_id: Uuid,
+        _db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<bool, JsonrpcError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn cell_kind(&self) -> Option<&str> {
+        Some("forum")
+    }
+}
 
 /// The `space` kind's scopes: the ids in `live`. Counts its runs; `fail`
 /// makes it err.
@@ -95,19 +115,24 @@ impl ScopeExists for Shared {
     }
 }
 
-/// `member` at `space`, `helper` global-only; a `room` kind no role lists.
+/// `member` at `space`, `helper` global-only, `moderator` at the cell-backed
+/// `forum`; a `room` kind no role lists.
 fn world() -> (Arc<LiveScopes>, RoleRegistry) {
     let scopes = Arc::new(LiveScopes::default());
     let kinds = ScopeKindRegistry::new(vec![
         ScopeKindSpec::new("space", Shared(Arc::clone(&scopes))),
         // every `room` scope exists
         ScopeKindSpec::new("room", AnyScope),
+        ScopeKindSpec::new("forum", AnyForumCell),
     ])
     .expect("valid kinds");
     let roles = RoleRegistry::with_scope_kinds(
         vec![
             RoleSpec::new(SCOPED_ROLE, vec![GrantPath::Admin]).applicable_scope_kinds(["space"]),
             RoleSpec::new(GLOBAL_ROLE, vec![GrantPath::Admin, GrantPath::SelfService]),
+            RoleSpec::new(MODERATOR_ROLE, vec![GrantPath::Admin])
+                .applicable_scope_kinds(["forum"])
+                .scope_authority(ScopeAuthority::Moderator),
         ],
         kinds,
     )
@@ -205,6 +230,31 @@ async fn write_offer(
     .id
 }
 
+/// A pending global offer written past the create verb.
+async fn write_global_offer(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    from_actor_id: Uuid,
+    to_account_id: Uuid,
+    role: &str,
+) -> Uuid {
+    query_role_grant_offer_create(
+        client,
+        CreateRoleGrantOfferInput {
+            from_actor_id,
+            to_account_id,
+            to_actor_id: None,
+            role: role.to_owned(),
+            scope_kind: None,
+            scope_id: None,
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .expect("direct offer")
+    .id
+}
+
 const VERBS: [(&str, &str); 2] = [
     ("role_grant_offer_create", "role_grant_offer_create"),
     ("role_grant_assign", "role_grant_create"),
@@ -262,6 +312,186 @@ async fn an_inapplicable_kind_is_refused_before_the_predicate() {
         "no consumer policy can admit it"
     );
     assert_eq!(scopes.calls(), 0, "no resolver read");
+}
+
+/// A global grant or offer of a role with a scope authority is refused before
+/// the predicate, and audited; at its kind the role is granted.
+#[tokio::test]
+async fn a_global_grant_of_a_scope_authority_role_is_refused() {
+    let pool = fresh_db().await;
+    let admin = with_global_admin(seed_admin(&pool).await);
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let ctx = ctx(&admin, &audit, &closer);
+    let recipient = seed_actor_context(&pool, "scope_recipient").await;
+    let client = pool.get().await.expect("pool.get");
+    let (_scopes, roles) = world();
+    for (verb, event_type) in VERBS {
+        let policy = Fixed(true, AtomicUsize::new(0));
+        let err = RoleGrantOfferActionSpecs::dispatch(
+            verb,
+            &json!({"to_account_id": recipient.account.id, "role": MODERATOR_ROLE}),
+            &ctx,
+            &ActionDb::Pool(&client),
+            &policy,
+            &roles,
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{verb}");
+        assert_eq!(
+            reason(&err),
+            ERROR_ROLE_GRANT_SCOPE_KIND_NOT_APPLICABLE,
+            "{verb}"
+        );
+        assert_eq!(
+            policy.1.load(Ordering::SeqCst),
+            0,
+            "{verb}: no consumer policy can admit it"
+        );
+        audit.drain_inflight().await;
+        assert_eq!(
+            failure_count(&client, event_type).await,
+            1,
+            "{verb} audited"
+        );
+        RoleGrantOfferActionSpecs::dispatch(
+            verb,
+            &json!({"to_account_id": recipient.account.id, "role": MODERATOR_ROLE,
+                    "scope_kind": "forum", "scope_id": Uuid::new_v4()}),
+            &ctx,
+            &ActionDb::Pool(&client),
+            &policy,
+            &roles,
+        )
+        .await
+        .expect("granted at its kind");
+        assert_eq!(policy.1.load(Ordering::SeqCst), 1, "{verb}");
+    }
+}
+
+/// The accept refuses a global offer of a role with a scope authority, as an
+/// offer its grantor can't confer.
+#[tokio::test]
+async fn accept_refuses_a_global_offer_of_a_scope_authority_role() {
+    let pool = fresh_db().await;
+    let admin = seed_admin(&pool).await;
+    // a grantor that could confer the role, so only the placement refuses
+    seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let recipient = seed_actor_context(&pool, "scope_recipient").await;
+    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let client = pool.get().await.expect("pool.get");
+    let (_scopes, roles) = world();
+    let offer_id = write_global_offer(
+        &client,
+        admin.actor.id,
+        recipient.account.id,
+        MODERATOR_ROLE,
+    )
+    .await;
+    let err = RoleGrantOfferActionSpecs::dispatch(
+        "role_grant_offer_accept",
+        &json!({"offer_id": offer_id}),
+        &recipient_ctx,
+        &ActionDb::Pool(&client),
+        &AdminOfferAuthorize,
+        &roles,
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(err.code, JsonrpcErrorCode::Forbidden);
+    assert_eq!(reason(&err), ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED);
+    assert_eq!(
+        offer_state(&client, offer_id).await,
+        (false, false),
+        "nothing minted"
+    );
+}
+
+/// A revoke supersedes the revokee's pending global offer of a role with a
+/// scope authority, and leaves a scoped one pending.
+#[tokio::test]
+async fn a_revoke_supersedes_a_global_offer_of_a_scope_authority_role() {
+    let pool = fresh_db().await;
+    let admin = with_global_admin(seed_admin(&pool).await);
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let recipient = seed_actor_context(&pool, "scope_recipient").await;
+    let (_scopes, roles) = world();
+    let grantor = seed_actor_context(&pool, "grantor").await;
+    seed_role_grant_direct(&pool, grantor.actor.id, ROLE_ADMIN, None).await;
+    let helper = seed_role_grant_direct(&pool, grantor.actor.id, GLOBAL_ROLE, None).await;
+    let client = pool.get().await.expect("pool.get");
+    let global = write_global_offer(
+        &client,
+        grantor.actor.id,
+        recipient.account.id,
+        MODERATOR_ROLE,
+    )
+    .await;
+    let scoped = write_offer(
+        &client,
+        grantor.actor.id,
+        recipient.account.id,
+        MODERATOR_ROLE,
+        "forum",
+        Uuid::new_v4(),
+    )
+    .await;
+    RoleGrantOfferActionSpecs::dispatch(
+        "role_grant_revoke",
+        &json!({"actor_id": grantor.actor.id, "role_grant_id": helper}),
+        &admin_ctx,
+        &ActionDb::Pool(&client),
+        &AdminOfferAuthorize,
+        &roles,
+    )
+    .await
+    .expect("revoked");
+    assert_eq!(
+        offer_state(&client, global).await,
+        (false, true),
+        "the global offer ends"
+    );
+    assert_eq!(
+        offer_state(&client, scoped).await,
+        (false, false),
+        "the scoped offer stays pending"
+    );
+}
+
+/// `admin_account_list` leaves a role with a scope authority out of
+/// `grantable_roles` — the UI's control offers globally.
+#[tokio::test]
+async fn admin_account_list_omits_a_scope_authority_role() {
+    let pool = fresh_db().await;
+    let admin = with_global_admin(seed_admin(&pool).await);
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let (_scopes, roles) = world();
+    let client = pool.get().await.expect("pool.get");
+    let out = fuz_auth::admin_action_specs::AdminActionSpecs::dispatch(
+        "admin_account_list",
+        json!({}),
+        &admin_ctx,
+        &client,
+        &roles,
+        None,
+    )
+    .await
+    .expect("admin_account_list");
+    assert_eq!(
+        out["grantable_roles"],
+        json!([ROLE_ADMIN, GLOBAL_ROLE, SCOPED_ROLE])
+    );
+    assert!(
+        roles.is_admin_grantable(MODERATOR_ROLE),
+        "still grantable, scoped"
+    );
 }
 
 /// A scope that doesn't exist is not found whatever the predicate says; a
@@ -630,7 +860,7 @@ fn the_registries_refuse_an_unregistered_or_bad_kind() {
     .expect_err("no kinds registered");
     assert_eq!(
         err,
-        fuz_auth::RoleRegistryError::UnregisteredScopeKind {
+        RoleRegistryError::UnregisteredScopeKind {
             role: "teacher".to_owned(),
             kind: "classroom".to_owned()
         }
@@ -654,4 +884,96 @@ fn the_registries_refuse_an_unregistered_or_bad_kind() {
     assert!(!roles.scope_kind_applies(ROLE_ADMIN, Some("space")));
     assert!(!roles.scope_kind_applies("nobody", Some("space")));
     assert!(!roles.scope_kind_applies(SCOPED_ROLE, Some("classroom")));
+    assert!(roles.scope_kind_applies(MODERATOR_ROLE, Some("forum")));
+    assert!(!roles.scope_kind_applies(MODERATOR_ROLE, None));
+}
+
+/// A role with a scope authority lists at least one scope kind, every one
+/// cell-backed, and is never self-service; a builtin name collides first.
+#[test]
+fn the_registry_refuses_a_misplaced_scope_authority() {
+    let kinds = || {
+        ScopeKindRegistry::new(vec![
+            ScopeKindSpec::new("forum", AnyForumCell),
+            ScopeKindSpec::new("classroom", AnyScope),
+        ])
+        .expect("valid kinds")
+    };
+    let moderator = |name: &str| {
+        RoleSpec::new(name, vec![GrantPath::Admin]).scope_authority(ScopeAuthority::Moderator)
+    };
+
+    let roles = RoleRegistry::with_scope_kinds(
+        vec![moderator(MODERATOR_ROLE).applicable_scope_kinds(["forum"])],
+        kinds(),
+    )
+    .expect("a cell-backed kind admits it");
+    assert_eq!(
+        roles
+            .spec(MODERATOR_ROLE)
+            .and_then(|spec| spec.scope_authority),
+        Some(ScopeAuthority::Moderator)
+    );
+    for builtin in [ROLE_ADMIN, fuz_auth::ROLE_KEEPER] {
+        assert_eq!(
+            roles.spec(builtin).and_then(|spec| spec.scope_authority),
+            None
+        );
+    }
+
+    let err = RoleRegistry::with_scope_kinds(
+        vec![moderator(ROLE_ADMIN).applicable_scope_kinds(["forum"])],
+        kinds(),
+    )
+    .expect_err("a builtin");
+    assert_eq!(
+        err,
+        RoleRegistryError::BuiltinCollision(ROLE_ADMIN.to_owned())
+    );
+
+    let err = RoleRegistry::with_scope_kinds(vec![moderator(MODERATOR_ROLE)], kinds())
+        .expect_err("no kind");
+    assert_eq!(
+        err,
+        RoleRegistryError::ScopeAuthorityWithoutScopeKind(MODERATOR_ROLE.to_owned())
+    );
+    assert_eq!(
+        err.to_string(),
+        "role \"moderator\" declares scope_authority but lists no applicable_scope_kinds"
+    );
+
+    let err = RoleRegistry::with_scope_kinds(
+        vec![moderator(MODERATOR_ROLE).applicable_scope_kinds(["forum", "classroom"])],
+        kinds(),
+    )
+    .expect_err("a kind that is not cell-backed");
+    assert_eq!(
+        err,
+        RoleRegistryError::ScopeAuthorityAtNonCellKind {
+            role: MODERATOR_ROLE.to_owned(),
+            kind: "classroom".to_owned()
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "role \"moderator\" declares scope_authority at applicable_scope_kinds=\"classroom\", \
+         which is not a cell-backed scope kind"
+    );
+
+    let err = RoleRegistry::with_scope_kinds(
+        vec![
+            RoleSpec::new(
+                MODERATOR_ROLE,
+                vec![GrantPath::Admin, GrantPath::SelfService],
+            )
+            .applicable_scope_kinds(["forum"])
+            .scope_authority(ScopeAuthority::Moderator),
+        ],
+        kinds(),
+    )
+    .expect_err("self-service");
+    assert_eq!(
+        err,
+        RoleRegistryError::ScopeAuthoritySelfService(MODERATOR_ROLE.to_owned())
+    );
 }

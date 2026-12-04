@@ -288,8 +288,10 @@ pub fn build_actor_search_specs(
 ///
 /// Panics if `eligible_roles` names a builtin role (`admin` / `keeper`) or a
 /// name outside the role grammar
-/// ([`fuz_auth::validate_self_service_eligible_roles`]) — a boot-time
-/// misconfiguration, refused loudly like the TS twin's factory-time throw.
+/// ([`fuz_auth::validate_self_service_eligible_roles`]), or a role with a
+/// [`fuz_auth::RoleSpec::scope_authority`] (scoped-only, and a self-service
+/// grant is global) — a boot-time misconfiguration, refused loudly like the TS
+/// twin's factory-time throw.
 #[must_use]
 #[expect(
     clippy::needless_pass_by_value,
@@ -308,6 +310,17 @@ pub fn build_self_service_role_specs(
 ) -> Vec<ActionSpec> {
     if let Err(error) = fuz_auth::validate_self_service_eligible_roles(&eligible_roles) {
         panic!("build_self_service_role_specs: invalid eligible_roles: {error}");
+    }
+    // a self-service grant is global, which a scope authority never is
+    if let Some(role) = eligible_roles.iter().find(|role| {
+        roles
+            .spec(role)
+            .is_some_and(|spec| spec.scope_authority.is_some())
+    }) {
+        panic!(
+            "build_self_service_role_specs: eligible_roles entry \"{role}\" declares \
+             scope_authority, whose grants are scoped-only — self-service grants are global"
+        );
     }
     let eligible: Arc<HashSet<String>> = Arc::new(eligible_roles.into_iter().collect());
     SELF_SERVICE_ROLE_ACTION_ENTRIES

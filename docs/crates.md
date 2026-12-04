@@ -742,6 +742,13 @@ rules a change must keep:
   grants of every dependent role in the same transaction, each audited with
   the anchor as `cause_id` and reason `role_grant_revoked_with`. Never on a
   self-service disable, a scoped anchor, or a direct query call.
+- **A scope authority is scoped-only** (`RoleSpec::scope_authority`): the
+  registry refuses one on a role listing no scope kind, at a kind that isn't
+  cell-backed (`ScopeExists::cell_kind`), or with the self-service grant path;
+  `role_grant_offer_create` and `role_grant_assign` refuse a global grant or
+  offer of the role `role_grant_scope_kind_not_applicable`, and an accept
+  refuses a pending global one `role_grant_offer_not_authorized`. A direct
+  query call is unchecked.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
 - `AuditEventType` is the spine-wide closed registry (auth and cell events);
