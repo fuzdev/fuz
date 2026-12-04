@@ -105,10 +105,14 @@ impl PasswordHasher for RecordingHasher {
         async move { Ok(HashedPassword::new("recording-hash".to_owned())) }.boxed()
     }
 
-    fn verify(&self, password: String, hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        password: String,
+        hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         self.verify_hashes.lock().unwrap().push(hash);
         let ok = password == self.accept_password;
-        async move { ok }.boxed()
+        async move { Ok(ok) }.boxed()
     }
 
     fn dummy_hash(&self) -> &'static str {
@@ -1458,7 +1462,11 @@ impl PasswordHasher for ChangingHasher {
         async move { Ok(HashedPassword::new("changing-hash".to_owned())) }.boxed()
     }
 
-    fn verify(&self, _password: String, _hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         let pool = self.pool.clone();
         async move {
             let client = pool.get().await.expect("pool.get");
@@ -1469,7 +1477,7 @@ impl PasswordHasher for ChangingHasher {
                 )
                 .await
                 .expect("change the hash");
-            true
+            Ok(true)
         }
         .boxed()
     }

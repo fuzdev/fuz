@@ -51,8 +51,9 @@ use crate::credential_type::CredentialGate;
 use crate::password::{
     PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN, PASSWORD_PROVIDED_LENGTH_MIN, password_length,
 };
+use crate::password_hasher::{PasswordHashError, PasswordWorkBusy};
 use crate::rate_limiter::{RESERVATION_WAIT_MAX, RateLimitReservation, reserve_optional};
-use crate::route_helpers::clear_session_cookie_header;
+use crate::route_helpers::{clear_session_cookie_header, password_work_busy_response};
 use crate::route_response::{credential_type_required_response, rate_limit_exceeded};
 use crate::session_queries::{
     query_session_is_live, query_session_live_password_hash, query_session_revoke_all_for_account,
@@ -232,9 +233,12 @@ async fn password_inner(
     let verify = state
         .password_hasher
         .verify(input.current_password.clone(), verified_hash.clone());
+    // Refused at admission: 503, the reservations released unsettled (login's
+    // rule).
     let current_password_valid = ip_reservation
         .charge_if_cancelled(account_reservation.charge_if_cancelled(verify))
-        .await;
+        .await
+        .map_err(|_: PasswordWorkBusy| password_work_busy_response("password change"))?;
 
     if !current_password_valid {
         ip_reservation.record();
@@ -258,6 +262,9 @@ async fn password_inner(
         .hash(input.new_password.clone())
         .await
         .map_err(|e| {
+            if matches!(e, PasswordHashError::Busy(_)) {
+                return password_work_busy_response("password change");
+            }
             tracing::error!(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 "password: hashing failed"

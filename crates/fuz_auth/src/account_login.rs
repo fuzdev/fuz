@@ -34,9 +34,10 @@ use crate::audit_emitter::{
 use crate::audit_event_type::AuditEventType;
 use crate::connection_closer::{ConnectionCloseTarget, close_after_failed_commit};
 use crate::password::PASSWORD_LENGTH_MAX;
+use crate::password_hasher::PasswordWorkBusy;
 use crate::primitive_schemas::USERNAME_PROVIDED_LENGTH_MAX;
 use crate::rate_limiter::{RESERVATION_WAIT_MAX, reserve_optional};
-use crate::route_helpers::session_cookie_header;
+use crate::route_helpers::{password_work_busy_response, session_cookie_header};
 use crate::route_response::rate_limit_exceeded;
 use crate::session_queries::{CappedSession, create_capped_session};
 use crate::timing::{compute_fail_deadline, wait_for_deadline};
@@ -263,9 +264,13 @@ async fn login_inner(
     let verify = state
         .password_hasher
         .verify(input.password.clone(), password_hash);
+    // A verify refused at admission (the gate is full) is a busy server, not
+    // a wrong password: 503, and the reservations drop unsettled, so neither
+    // bucket is charged.
     let password_valid = ip_reservation
         .charge_if_cancelled(account_reservation.charge_if_cancelled(verify))
-        .await;
+        .await
+        .map_err(|_: PasswordWorkBusy| password_work_busy_response("login"))?;
 
     // `create_capped_session` is an INSERT + a cap eviction, which are only
     // atomic inside a transaction. The transaction is opened here rather than

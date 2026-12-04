@@ -17,6 +17,8 @@ use fuz_http::{db_unavailable_response_with_source, internal_error_response_with
 use crate::auth_gate::AuthGate;
 use crate::bootstrap::{BootstrapInput, BootstrapOptions, bootstrap_handler};
 use crate::error::{BootstrapError, BootstrapErrorKind};
+use crate::password_hasher::PasswordHashError;
+use crate::route_helpers::password_work_busy_response;
 use crate::route_response::rate_limit_exceeded;
 use fuz_http::ClientIp;
 
@@ -140,6 +142,10 @@ async fn bootstrap_route(
         // a failed checkout is the database unavailable, not a fault: 503
         Err(BootstrapError::Pool(e)) => {
             db_unavailable_response_with_source("bootstrap failed: db pool checkout", &e)
+        }
+        // refused at admission, before the hash: a busy server, not a fault
+        Err(BootstrapError::PasswordHash(PasswordHashError::Busy(_))) => {
+            password_work_busy_response("bootstrap")
         }
         Err(
             e @ (BootstrapError::Query(_)

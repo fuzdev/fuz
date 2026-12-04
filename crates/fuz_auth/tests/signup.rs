@@ -1129,7 +1129,7 @@ impl PasswordHasher for ParkedHasher {
         &self,
         _password: String,
         _hash: String,
-    ) -> futures::future::BoxFuture<'static, bool> {
+    ) -> futures::future::BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         Box::pin(std::future::pending())
     }
 
@@ -1199,7 +1199,7 @@ impl PasswordHasher for PoolHoldingHasher {
         &self,
         _password: String,
         _hash: String,
-    ) -> futures::future::BoxFuture<'static, bool> {
+    ) -> futures::future::BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         Box::pin(std::future::pending())
     }
 
@@ -1280,7 +1280,7 @@ impl PasswordHasher for ClosingHasher {
         &self,
         _password: String,
         _hash: String,
-    ) -> futures::future::BoxFuture<'static, bool> {
+    ) -> futures::future::BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         Box::pin(std::future::pending())
     }
 
@@ -1353,4 +1353,82 @@ async fn signup_closed_during_its_hash_spends_a_matching_invite() {
         .expect("invite read")
         .get(0);
     assert_eq!(claimed_by, Some(success.account.id));
+}
+
+/// A hasher whose every hash is refused at admission, as the production gate
+/// refuses past its waiters or its wait bound.
+struct BusyHasher;
+
+impl PasswordHasher for BusyHasher {
+    fn hash(
+        &self,
+        _password: String,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<fuz_auth::HashedPassword, fuz_auth::PasswordHashError>,
+    > {
+        Box::pin(async {
+            Err(fuz_auth::PasswordHashError::Busy(
+                fuz_auth::PasswordWorkBusy,
+            ))
+        })
+    }
+
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> futures::future::BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
+        Box::pin(async { Err(fuz_auth::PasswordWorkBusy) })
+    }
+
+    fn dummy_hash(&self) -> &'static str {
+        "busy-dummy-hash"
+    }
+}
+
+/// A signup whose hash is refused at admission charges neither bucket and
+/// writes no audit row: load, not a fault.
+#[tokio::test]
+async fn signup_refused_at_password_admission_charges_nothing_and_writes_no_row() {
+    let pool = fresh_db().await;
+    enable_open_signup(&pool).await;
+    let ip_limiter = ip_limiter_of(1);
+    let account_limiter = ip_limiter_of(1);
+    let mut options = build_options(pool.clone());
+    options.password_hasher = Arc::new(BusyHasher);
+    options.signup_ip_rate_limiter = Some(Arc::clone(&ip_limiter));
+    options.signup_account_rate_limiter = Some(Arc::clone(&account_limiter));
+
+    let err = signup_handler(
+        &options,
+        Some("10.0.0.9".to_owned()),
+        signup_input("busy_signup"),
+    )
+    .await
+    .expect_err("a busy hash refuses the signup");
+
+    assert!(
+        matches!(
+            err,
+            SignupError::PasswordHash(fuz_auth::PasswordHashError::Busy(_))
+        ),
+        "{err:?}"
+    );
+    assert!(ip_limiter.check("10.0.0.9").is_allowed(), "IP bucket");
+    assert!(
+        account_limiter.check("busy_signup").is_allowed(),
+        "account bucket"
+    );
+    options.audit.drain_inflight().await;
+    let client = pool.get().await.expect("pool.get");
+    let rows: i64 = client
+        .query_one(
+            "SELECT count(*) FROM audit_log WHERE event_type = 'signup'",
+            &[],
+        )
+        .await
+        .expect("audit count")
+        .get(0);
+    assert_eq!(rows, 0, "no audit row");
 }

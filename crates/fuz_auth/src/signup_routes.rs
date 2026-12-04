@@ -18,6 +18,8 @@ use serde_json::json;
 
 use crate::auth_gate::AuthGate;
 use crate::error::{SignupError, SignupErrorKind};
+use crate::password_hasher::PasswordHashError;
+use crate::route_helpers::password_work_busy_response;
 use crate::route_response::rate_limit_exceeded;
 use crate::signup::{SignupInput, SignupOptions, signup_handler};
 use crate::timing::{FailFloor, warn_if_fail_floor_disabled};
@@ -142,6 +144,10 @@ async fn signup_route(
         // a failed checkout is the database unavailable, not a fault: 503
         Err(SignupError::Pool(e)) => {
             fuz_http::db_unavailable_response_with_source("signup failed: db pool checkout", &e)
+        }
+        // refused at admission, before the hash: a busy server, not a fault
+        Err(SignupError::PasswordHash(PasswordHashError::Busy(_))) => {
+            password_work_busy_response("signup")
         }
         Err(
             e @ (SignupError::Query(_)

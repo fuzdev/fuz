@@ -109,14 +109,18 @@ impl PasswordHasher for LatchHasher {
         async move { Ok(HashedPassword::new(stored_hash(&password))) }.boxed()
     }
 
-    fn verify(&self, password: String, hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        password: String,
+        hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         let latch = self.latch.lock().unwrap().take();
         async move {
             if let Some(latch) = latch {
                 let _ = latch.reached.send(());
                 let _ = latch.release.await;
             }
-            hash == stored_hash(&password)
+            Ok(hash == stored_hash(&password))
         }
         .boxed()
     }

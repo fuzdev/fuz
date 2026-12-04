@@ -8,7 +8,7 @@ use argon2::password_hash::{
 use argon2::{Algorithm, Argon2, Params, Version};
 use futures::future::{BoxFuture, FutureExt};
 
-use fuz_auth::{HashedPassword, PasswordHashError, PasswordHasher};
+use fuz_auth::{HashedPassword, PasswordHashError, PasswordHasher, PasswordWorkBusy};
 
 /// Argon2id parameters: RFC 9106 floor. `m_cost` in KiB.
 const TEST_M_COST: u32 = 8;
@@ -54,10 +54,11 @@ fn testing_argon2() -> Result<Argon2<'static>, PasswordHashError> {
 /// line per process via [`std::sync::Once`] so log scraping in CI can
 /// alert on accidental shipping to production deployments.
 ///
-/// Cross-verify property: hashes mint+verify across this hasher and
-/// [`fuz_auth::Argon2idHasher`] because argon2 PHC strings encode
-/// params and `Argon2::default().verify_password` reads them off the
-/// parsed hash. Codified by `tests/cross_verify.rs`.
+/// Cross-verify property, one way: this hasher verifies a
+/// [`fuz_auth::Argon2idHasher`] hash, because argon2 PHC strings encode
+/// params and `Argon2::default().verify_password` reads them off the parsed
+/// hash; the production hasher refuses this one's hashes, whose parameters
+/// aren't the production set. Codified by `tests/cross_verify.rs`.
 ///
 /// Parameters are the RFC 9106 floor (`m_cost: 8 KiB, t_cost: 1,
 /// p_cost: 1`). Cannot go lower: argon2 enforces `m_cost >= 8 * p_cost`
@@ -115,9 +116,13 @@ impl PasswordHasher for TestingArgon2idHasher {
         .boxed()
     }
 
-    fn verify(&self, password: String, hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        password: String,
+        hash: String,
+    ) -> BoxFuture<'static, Result<bool, PasswordWorkBusy>> {
         async move {
-            tokio::task::spawn_blocking(move || {
+            let valid = tokio::task::spawn_blocking(move || {
                 let Ok(parsed) = PasswordHash::new(&hash) else {
                     return false;
                 };
@@ -130,7 +135,8 @@ impl PasswordHasher for TestingArgon2idHasher {
                     .is_ok()
             })
             .await
-            .unwrap_or(false)
+            .unwrap_or(false);
+            Ok(valid)
         }
         .boxed()
     }

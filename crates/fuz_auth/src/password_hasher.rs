@@ -39,10 +39,21 @@ impl HashedPassword {
     }
 }
 
+/// The process's password work is at capacity.
+///
+/// Every permit is taken and the wait queue is full, or the wait ran past
+/// its bound (`password_argon2`'s module doc). Answered as the flat `503`
+/// `service_unavailable` (`fuz_http::db_unavailable_response`'s body), and
+/// charged to no rate-limit bucket: the request never reached the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("password work at capacity")]
+pub struct PasswordWorkBusy;
+
 /// Why [`PasswordHasher::hash`] produced no hash.
 ///
-/// Callers don't branch on the variant: any of them is an internal failure,
-/// answered and audited as one, so the variants exist for the log. No
+/// Callers branch on one variant, [`Self::Busy`] (a `503`); any other is an
+/// internal failure, answered and audited as one, so those variants exist
+/// for the log. No
 /// variant carries the password or a hash.
 ///
 /// The argon2, password-hash, and getrandom errors implement
@@ -73,6 +84,10 @@ pub enum PasswordHashError {
     /// the runtime shut down and cancelled it.
     #[error("argon2 task failed")]
     Task(#[source] tokio::task::JoinError),
+
+    /// The work was refused at admission ([`PasswordWorkBusy`]).
+    #[error(transparent)]
+    Busy(#[from] PasswordWorkBusy),
 }
 
 /// Password hashing capability.
@@ -101,9 +116,18 @@ pub trait PasswordHasher: Send + Sync {
     /// Verify a raw password against a stored hash. Boxed future for
     /// `dyn`-trait compatibility.
     ///
-    /// Returns `true` on match, `false` on any failure (parse error,
-    /// wrong password, executor panic).
-    fn verify(&self, password: String, hash: String) -> futures::future::BoxFuture<'static, bool>;
+    /// `Ok(true)` on match, `Ok(false)` on any failure (parse error, a stored
+    /// hash outside the accepted parameters, wrong password, executor panic).
+    ///
+    /// # Errors
+    ///
+    /// [`PasswordWorkBusy`] when the work was refused at admission; the
+    /// caller answers `503` and charges no rate-limit bucket.
+    fn verify(
+        &self,
+        password: String,
+        hash: String,
+    ) -> futures::future::BoxFuture<'static, Result<bool, PasswordWorkBusy>>;
 
     /// A pre-computed dummy hash used for timing-equalization on the
     /// login enumeration-prevention path (matches `fuz_app`'s

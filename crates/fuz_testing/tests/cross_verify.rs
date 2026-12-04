@@ -16,8 +16,10 @@ use fuz_testing::{TESTING_DUMMY_HASH, TestingArgon2idHasher};
 const PASSWORD: &str = "correct-horse-battery-staple";
 const WRONG_PASSWORD: &str = "tr0ub4dor&3";
 
+/// The production hasher refuses a hash minted with the testing parameters,
+/// the right password included: it trusts only the production cost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn testing_mints_prod_verifies() {
+async fn prod_refuses_a_testing_minted_hash() {
     let testing = TestingArgon2idHasher::new();
     let prod = Argon2idHasher::new();
 
@@ -26,16 +28,11 @@ async fn testing_mints_prod_verifies() {
         .await
         .expect("testing hasher mints");
 
-    assert!(
+    assert_eq!(
         prod.verify(PASSWORD.to_owned(), hash.as_str().to_owned())
             .await,
-        "production hasher must verify a hash minted by the testing hasher",
-    );
-    assert!(
-        !prod
-            .verify(WRONG_PASSWORD.to_owned(), hash.as_str().to_owned())
-            .await,
-        "production hasher must reject a wrong password against the testing-minted hash",
+        Ok(false),
+        "production hasher must refuse a hash naming the testing parameters",
     );
 }
 
@@ -47,8 +44,18 @@ async fn testing_mints_prod_verifies() {
 async fn unparseable_stored_hash_verifies_false_on_both_hashers() {
     let testing = TestingArgon2idHasher::new();
     let prod = Argon2idHasher::new();
-    assert!(!testing.verify(PASSWORD.to_owned(), "x".to_owned()).await);
-    assert!(!prod.verify(PASSWORD.to_owned(), "x".to_owned()).await);
+    assert!(
+        !testing
+            .verify(PASSWORD.to_owned(), "x".to_owned())
+            .await
+            .expect("not busy")
+    );
+    assert!(
+        !prod
+            .verify(PASSWORD.to_owned(), "x".to_owned())
+            .await
+            .expect("not busy")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -64,13 +71,15 @@ async fn prod_mints_testing_verifies() {
     assert!(
         testing
             .verify(PASSWORD.to_owned(), hash.as_str().to_owned())
-            .await,
+            .await
+            .expect("not busy"),
         "testing hasher must verify a hash minted by the production hasher",
     );
     assert!(
         !testing
             .verify(WRONG_PASSWORD.to_owned(), hash.as_str().to_owned())
-            .await,
+            .await
+            .expect("not busy"),
         "testing hasher must reject a wrong password against the production-minted hash",
     );
 }
@@ -87,7 +96,8 @@ async fn testing_self_round_trip() {
     assert!(
         testing
             .verify(PASSWORD.to_owned(), hash.as_str().to_owned())
-            .await,
+            .await
+            .expect("not busy"),
         "testing hasher must verify its own hashes",
     );
 }
@@ -124,11 +134,17 @@ async fn verify_against_dummy_hash_runs_argon2_and_returns_false() {
     let dummy = testing.dummy_hash().to_owned();
 
     assert!(
-        !prod.verify(PASSWORD.to_owned(), dummy.clone()).await,
+        !prod
+            .verify(PASSWORD.to_owned(), dummy.clone())
+            .await
+            .expect("not busy"),
         "production verifier must reject a non-empty password against the testing dummy hash",
     );
     assert!(
-        !testing.verify(PASSWORD.to_owned(), dummy).await,
+        !testing
+            .verify(PASSWORD.to_owned(), dummy)
+            .await
+            .expect("not busy"),
         "testing verifier must reject a non-empty password against its own dummy hash",
     );
 }

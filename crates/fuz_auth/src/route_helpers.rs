@@ -179,3 +179,15 @@ pub async fn require_acting_actor(
         }
     }
 }
+
+/// The `503` a route answers when its password work was refused at
+/// admission ([`crate::PasswordWorkBusy`]).
+///
+/// The flat `service_unavailable` body of [`fuz_http::db_unavailable_response`], logged as a warning naming
+/// `route`. The caller returns it before settling any rate-limit reservation,
+/// so the refusal charges nothing.
+#[must_use]
+pub fn password_work_busy_response(route: &'static str) -> Response {
+    tracing::warn!(route, "password work at capacity: answering 503");
+    fuz_http::db_unavailable_response()
+}

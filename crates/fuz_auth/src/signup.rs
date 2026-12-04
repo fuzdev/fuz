@@ -46,7 +46,7 @@ use crate::invite_queries::{
 };
 use crate::keyring::Keyring;
 use crate::password::{PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN};
-use crate::password_hasher::PasswordHasher;
+use crate::password_hasher::{PasswordHashError, PasswordHasher};
 use crate::primitive_schemas::{canonical_username_for_creation, is_valid_email};
 use crate::rate_limiter::{
     RESERVATION_WAIT_MAX, RateLimitReservation, RateLimiter, reserve_optional,
@@ -319,7 +319,11 @@ pub async fn signup_handler(
     let (app_settings, password_hash, mut client) = match pre_tx.await {
         Ok(ready) => ready,
         Err(e) => {
-            audit_pre_tx_failure();
+            // a hash refused at admission is load, not a fault: no row, as
+            // login and the password change write none
+            if !matches!(e, SignupError::PasswordHash(PasswordHashError::Busy(_))) {
+                audit_pre_tx_failure();
+            }
             release_rate_limits(ip_reservation, account_reservation);
             return Err(e);
         }

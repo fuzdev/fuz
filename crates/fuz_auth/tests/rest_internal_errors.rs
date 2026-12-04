@@ -152,9 +152,13 @@ impl PasswordHasher for StubHasher {
         .boxed()
     }
 
-    fn verify(&self, _password: String, _hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         let verifies = self.verifies;
-        async move { verifies }.boxed()
+        async move { Ok(verifies) }.boxed()
     }
 
     fn dummy_hash(&self) -> &'static str {
@@ -196,8 +200,12 @@ impl PasswordHasher for SupersedingHasher {
         .boxed()
     }
 
-    fn verify(&self, _password: String, _hash: String) -> BoxFuture<'static, bool> {
-        async { true }.boxed()
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
+        async { Ok(true) }.boxed()
     }
 
     fn dummy_hash(&self) -> &'static str {
@@ -232,9 +240,13 @@ impl PasswordHasher for PoolWatchingHasher {
         async { Ok(HashedPassword::new(STUB_HASH.to_owned())) }.boxed()
     }
 
-    fn verify(&self, _password: String, _hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         self.record("verify");
-        async { true }.boxed()
+        async { Ok(true) }.boxed()
     }
 
     fn dummy_hash(&self) -> &'static str {
@@ -2318,7 +2330,11 @@ impl PasswordHasher for ParkedHasher {
         .boxed()
     }
 
-    fn verify(&self, _password: String, _hash: String) -> BoxFuture<'static, bool> {
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         let started = Arc::clone(&self.started);
         async move {
             started.notify_one();
@@ -2534,4 +2550,79 @@ async fn bootstrap_refused_audit_row_creates_nothing_and_keeps_the_token() {
     );
     assert!(available.load(Ordering::SeqCst), "the window stays open");
     assert_eq!(audit_rows(&pool, "bootstrap").await, 0);
+}
+
+/// A hasher whose every verify and hash is refused at admission, as the
+/// production gate refuses past its waiters or its wait bound.
+struct BusyHasher;
+
+impl PasswordHasher for BusyHasher {
+    fn hash(
+        &self,
+        _password: String,
+    ) -> BoxFuture<'static, Result<HashedPassword, PasswordHashError>> {
+        async { Err(PasswordHashError::Busy(fuz_auth::PasswordWorkBusy)) }.boxed()
+    }
+
+    fn verify(
+        &self,
+        _password: String,
+        _hash: String,
+    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
+        async { Err(fuz_auth::PasswordWorkBusy) }.boxed()
+    }
+
+    fn dummy_hash(&self) -> &'static str {
+        "busy-dummy-hash"
+    }
+}
+
+/// A login whose verify is refused at admission answers the flat 503 and
+/// charges neither bucket: the request never reached the password.
+#[tokio::test]
+async fn login_refused_at_password_admission_is_a_503_charging_nothing() {
+    let pool = fresh_db().await;
+    let (account_id, _) = seed_credentials(&pool, "login_password_busy").await;
+    let limited = Limited::new();
+
+    let reply = post_login(
+        limited.routes(&pool, Arc::new(BusyHasher)),
+        "login_password_busy",
+    )
+    .await;
+
+    assert_eq!(
+        reply.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.body, r#"{"error":"service_unavailable"}"#);
+    assert_eq!(
+        limited.attempts(&login_account_rate_key(account_id)),
+        (0, 0)
+    );
+}
+
+/// A password change whose verify is refused at admission answers the flat
+/// 503 and charges neither bucket.
+#[tokio::test]
+async fn password_refused_at_password_admission_is_a_503_charging_nothing() {
+    let pool = fresh_db().await;
+    let (account_id, cookie) = seed_credentials(&pool, "password_change_busy").await;
+    let limited = Limited::new();
+
+    let reply = post_password(limited.routes(&pool, Arc::new(BusyHasher)), &cookie).await;
+
+    assert_eq!(
+        reply.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.body, r#"{"error":"service_unavailable"}"#);
+    assert_eq!(
+        limited.attempts(&password_change_rate_key(account_id)),
+        (0, 0)
+    );
 }
