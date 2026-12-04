@@ -42,8 +42,7 @@ pub const ACCOUNT_COLUMNS: [&str; 11] = [
 /// `RETURNING` reads.
 const ACCOUNT_ROW_COLUMNS: [&str; 2] = ["id", "username"];
 
-/// [`AccountWithPasswordHash`] projection — the login / password-change
-/// lookup.
+/// [`AccountWithPasswordHash`] projection — the login lookup.
 const ACCOUNT_WITH_PASSWORD_HASH_COLUMNS: [&str; 3] = ["id", "username", "password_hash"];
 
 /// [`AccountSummaryRow`] projection — the `account_verify` /
@@ -333,14 +332,11 @@ pub async fn query_account_by_email(
 /// with password hash — the login lookup, supporting a single login field
 /// that accepts either identifier.
 ///
-/// Mirrors `fuz_app`'s `query_account_by_username_or_email`. That TS helper
-/// reads username and email separately and `??`-combines them (email-first
-/// when the input contains `@`, username-first otherwise); a single `OR`
-/// query is observably equivalent because the two value-spaces are disjoint
-/// on `@` — the `Username` creation regex forbids `@`, so a username never
-/// looks like an email, and an email always contains one. At most one row
-/// can therefore match either identifier, so the combiner's lookup order
-/// never changes the result.
+/// Mirrors `fuz_app`'s `query_account_with_password_hash`, the same single
+/// `OR` query. No lookup order is needed because the two value-spaces are
+/// disjoint on `@` — the `Username` creation regex forbids `@`, so a username
+/// never looks like an email, and an email always contains one. At most one
+/// row can therefore match either identifier.
 ///
 /// Excludes soft-deleted accounts (`deleted_at IS NULL`): a tombstoned
 /// account must not authenticate.

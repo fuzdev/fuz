@@ -9,8 +9,9 @@ pub struct AccountRow {
 
 /// Account fields needed for `account_verify` / `SessionAccountJson`.
 ///
-/// Mirrors `fuz_app`'s `to_session_account()` output. The full account
-/// row carries audit/password fields the verify response must not leak.
+/// Mirrors `fuz_app`'s `query_account_summary` (`SessionAccount`). The full
+/// account row carries audit/password fields the verify response must not
+/// leak.
 #[derive(Debug, Clone)]
 pub struct AccountSummaryRow {
     pub id: uuid::Uuid,
@@ -20,7 +21,9 @@ pub struct AccountSummaryRow {
     pub created_at: String,
 }
 
-/// Account row with password hash, for login + password change paths.
+/// Account row with password hash, for the login lookup — the one account
+/// read that carries the hash (the password change reads it through its
+/// session, `query_session_live_password_hash`).
 ///
 /// `Debug` redacts the hash — an argon2 hash is an offline guessing target.
 #[derive(Clone)]

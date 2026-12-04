@@ -46,7 +46,7 @@ use uuid::Uuid;
 ///
 /// Panics with the failing step named if the pool is unreachable or either
 /// insert fails (a duplicate fixture `username` being the usual cause) — setup
-/// faults a test body can do nothing about.
+/// faults a test body can do nothing about — or when `username` contains `@`.
 pub async fn seed_account_actor(pool: &Pool, username: &str) -> (Uuid, Uuid) {
     insert_account_actor(pool, username, None).await
 }
@@ -66,6 +66,10 @@ pub async fn seed_account_actor_with_email(
 }
 
 async fn insert_account_actor(pool: &Pool, username: &str, email: Option<&str>) -> (Uuid, Uuid) {
+    assert!(
+        !username.contains('@'),
+        "seed: a username must never contain '@' (the login lookup's email side)"
+    );
     let username = username.to_lowercase();
     let client = pool.get().await.expect("pool.get");
     let account_row = client

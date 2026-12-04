@@ -20,7 +20,9 @@ use fuz_auth::session_queries::create_capped_session;
 use fuz_auth::token_scope::TokenScopeDocument;
 use fuz_auth::{ROLE_ADMIN, ROLE_KEEPER, SharedDaemonTokenState};
 use fuz_db::{ActionDb, action_db_dispatch};
-use fuz_http::{InputShape, JsonrpcError, internal_error_with_source, invalid_input_params};
+use fuz_http::{
+    InputShape, JsonrpcError, internal_error, internal_error_with_source, invalid_input_params,
+};
 use serde_json::{Value, json};
 
 /// The canonical test password the in-process + cross-process harnesses
@@ -464,6 +466,15 @@ async fn seed_account<C>(
 where
     C: deadpool_postgres::GenericClient + ?Sized,
 {
+    // This path skips the `Username` grammar, so it refuses the one shape that
+    // breaks the login lookup: a username equal to another account's email
+    // (fuz_app's `assert_username_not_email_shaped`).
+    if username.contains('@') {
+        return Err(internal_error(
+            "seed_account: a username must never contain '@' (the login lookup's email side)",
+        ));
+    }
+
     let password_hash = password_hasher
         .hash(password.to_owned())
         .await

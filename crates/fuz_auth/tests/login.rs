@@ -515,13 +515,13 @@ async fn login_wrong_password_verifies_against_real_hash() {
 
 #[tokio::test]
 async fn login_by_email_case_insensitively_resolves_account() {
-    // Convergence to fuz_app's `query_account_by_username_or_email`: the login
+    // Twin of fuz_app's `query_account_with_password_hash`: the login
     // identifier matches against email as well as username, case-insensitively.
     // Seed a mixed-case email, log in with the all-lowercase form + correct
     // password ⇒ 200 + Set-Cookie, and the recorded verify hash is the *real*
     // stored hash (proving the email lookup resolved the account, not the
     // dummy-hash miss path). Cross-impl parity is pinned end-to-end by
-    // `fuz_app`'s `username_parity` cross suite; this is the Rust-native pin.
+    // `fuz_app`'s `identity_parity` cross suite; this is the Rust-native pin.
     let pool = fresh_db().await;
     let alice_id =
         seed_account_with_email_and_hash(&pool, "alice", "Alice@Example.com", "stored-hash-alice")

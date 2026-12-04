@@ -97,10 +97,11 @@ impl TokenScope {
     ///
     /// **Rule 3, and it is the load-bearing one.** A method-name allowlist
     /// alone would have been a false promise: `fuz_db_admin` serves paginated
-    /// rows of any `public` table (including `account.password_hash`,
-    /// `auth_session`, and `api_token`) plus row `DELETE`, gated on a global
-    /// role that a bearer credential satisfies. A token whose UI badge read
-    /// "scoped to `cell_get`" could still delete an account row.
+    /// rows of every table its deployment allowlists (the credential tables
+    /// never among them, its `NON_BROWSABLE_TABLES`) plus row `DELETE`, gated
+    /// on a global role that a bearer credential satisfies. A token whose UI
+    /// badge read "scoped to `cell_get`" could still read and delete those
+    /// rows.
     ///
     /// So a narrowed token reaches no non-RPC surface at all. That is strictly
     /// more restrictive than naming each surface, needs no vocabulary to
