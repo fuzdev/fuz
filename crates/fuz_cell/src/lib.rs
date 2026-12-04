@@ -56,6 +56,7 @@ pub mod cell_moderation;
 pub mod cell_queries;
 pub mod cell_relation_visibility;
 pub mod cell_schema;
+pub mod cell_scope;
 pub mod cell_steward;
 pub mod cell_view_sql;
 pub mod error;
@@ -76,6 +77,7 @@ pub use cell_relation_visibility::filter_visible_targets;
 pub use cell_schema::{
     CellData, CellDataError, CellModeration, CellPolicy, CellPolicyError, CellRow, CellVisibility,
 };
+pub use cell_scope::CellScopeExists;
 pub use cell_steward::cell_steward_admits;
 pub use cell_view_sql::CellViewer;
 pub use error::CellError;

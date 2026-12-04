@@ -33,7 +33,8 @@ use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext,
     CollectingAuditPostCommit, ConnectionCloser, CredentialType, GrantPath, NoopAuditPostCommit,
     NoopConnectionCloser, NoopNotificationSender, NotificationSender, OfferCreateAuthorize,
-    OfferCreateAuthorizeInput, OfferGrantorCheck, RoleRegistry, RoleSpec,
+    OfferCreateAuthorizeInput, OfferGrantorCheck, RoleRegistry, RoleSpec, ScopeExists,
+    ScopeKindRegistry, ScopeKindSpec,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::JsonrpcError;
@@ -327,16 +328,56 @@ impl OfferCreateAuthorize for AdmitAll {
     }
 }
 
-/// The app roles the query-level suites offer directly, each admin-grantable.
+/// A scope resolver that admits every scope — for suites that scope grants at
+/// fresh uuids and aren't about whether the scope exists (`scope_rules.rs`
+/// is).
 #[allow(dead_code, reason = "each test binary uses only part of this module")]
-pub static PERMISSIVE_ROLES: std::sync::LazyLock<RoleRegistry> = std::sync::LazyLock::new(|| {
-    RoleRegistry::new(
-        ["teacher", "student", "lock_order_role", "scope_race_role"]
-            .into_iter()
-            .map(|role| RoleSpec::new(role, vec![GrantPath::Admin]))
+pub struct AnyScope;
+
+impl ScopeExists for AnyScope {
+    fn exists<'a>(
+        &'a self,
+        _scope_id: uuid::Uuid,
+        _db: &'a ActionDb<'a>,
+    ) -> futures::future::BoxFuture<'a, Result<bool, JsonrpcError>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+/// The scope kinds the suites scope at, every scope of them existing
+/// ([`AnyScope`]).
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub const TEST_SCOPE_KINDS: [&str; 3] = ["classroom", "space", "test_scope"];
+
+/// A registry of `roles`, each admin-grantable and applying at
+/// [`TEST_SCOPE_KINDS`].
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub fn scoped_test_registry(roles: &[&str]) -> RoleRegistry {
+    let kinds = ScopeKindRegistry::new(
+        TEST_SCOPE_KINDS
+            .iter()
+            .map(|kind| ScopeKindSpec::new(*kind, AnyScope))
             .collect(),
     )
+    .expect("valid kinds");
+    RoleRegistry::with_scope_kinds(
+        roles
+            .iter()
+            .map(|role| {
+                RoleSpec::new(*role, vec![GrantPath::Admin])
+                    .applicable_scope_kinds(TEST_SCOPE_KINDS)
+            })
+            .collect(),
+        kinds,
+    )
     .expect("valid registry")
+}
+
+/// The app roles the query-level suites offer directly, each admin-grantable
+/// and applying at [`TEST_SCOPE_KINDS`].
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub static PERMISSIVE_ROLES: std::sync::LazyLock<RoleRegistry> = std::sync::LazyLock::new(|| {
+    scoped_test_registry(&["teacher", "student", "lock_order_role", "scope_race_role"])
 });
 
 /// The grantor re-check the query-level suites accept and revoke under:

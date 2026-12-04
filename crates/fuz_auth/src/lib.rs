@@ -87,6 +87,7 @@ pub mod session_schema;
 pub mod credential_type;
 pub mod name_schema;
 pub mod role;
+pub mod scope_kind;
 pub mod token_scope;
 
 // === DB queries ===
@@ -317,6 +318,7 @@ pub use role_grant_offer_queries::{
 };
 pub use role_grant_schema::{RoleGrantRow, role_grant_active_sql};
 pub use route_response::{credential_type_required_response, token_scope_surface_denied_response};
+pub use scope_kind::{ScopeExists, ScopeKindRegistry, ScopeKindRegistryError, ScopeKindSpec};
 pub use self_service_role_action_specs::{
     ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE, ERROR_ROLE_SELF_SERVICE_REVOKED,
     SelfServiceRoleActionSpecs, validate_self_service_eligible_roles,

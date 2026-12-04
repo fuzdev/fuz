@@ -243,6 +243,28 @@ pub async fn query_cell_get<C: GenericClient + ?Sized>(
     row.as_ref().map(decode_row).transpose()
 }
 
+/// Whether a live (not soft-deleted) cell of `kind` has this id — what a
+/// cell-backed scope kind's resolver reads
+/// ([`CellScopeExists`](crate::cell_scope::CellScopeExists)). Twin of TS
+/// `query_cell_live_of_kind`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver failure.
+pub async fn query_cell_live_of_kind<C: GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+    kind: &str,
+) -> Result<bool, CellError> {
+    let row = client
+        .query_opt(
+            "SELECT id FROM cell WHERE id = $1 AND kind = $2 AND deleted_at IS NULL",
+            &[&id, &kind],
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Fetch a cell by `path`, excluding tombstones. The global partial
 /// unique index guarantees at most one active row.
 ///

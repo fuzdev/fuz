@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime};
 use futures::future::BoxFuture;
 use fuz_auth::actor_queries::query_create_role_grant;
 use fuz_auth::request_context::RequestActorContext;
-use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::role_grant_offer_action_specs::{
     ERROR_ROLE_GRANT_BUILTIN_SCOPED, ERROR_ROLE_GRANT_OFFER_ACTOR_ACCOUNT_MISMATCH,
     ERROR_ROLE_GRANT_OFFER_EXPIRED, ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED,
@@ -77,13 +76,8 @@ fn with_grant(
 
 /// A consumer registry with one admin-grantable app role, the shape a
 /// classroom- or space-scoped consumer declares.
-#[expect(
-    clippy::expect_used,
-    reason = "a test helper outside a `#[test]` fn panics on a failed setup or check"
-)]
 fn app_registry() -> RoleRegistry {
-    RoleRegistry::new(vec![RoleSpec::new("teacher", vec![GrantPath::Admin])])
-        .expect("valid registry")
+    common::scoped_test_registry(&["teacher"])
 }
 
 /// The machine-readable `error.data.reason`.

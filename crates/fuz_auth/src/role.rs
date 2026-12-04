@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use crate::name_schema::{NAME_LENGTH_MAX, is_valid_name};
+use crate::scope_kind::ScopeKindRegistry;
 
 /// Highest-trust role — implies filesystem read of the daemon token
 /// file. Matches `fuz_app`'s `ROLE_KEEPER`.
@@ -43,11 +44,11 @@ pub enum GrantPath {
 pub const ROLE_GRANT_REVOKED_WITH_REASON: &str = "role_grant_revoked_with";
 
 /// One role's metadata: its name, the surfaces it may be conferred through,
-/// and the role it is revoked with.
+/// the scope kinds it applies at, and the role it is revoked with.
 ///
-/// The right-sized Rust port of TS `RoleSpec` — `name`, `grant_paths` and
-/// `revoked_with`; the inert `applicable_scope_kinds` /
-/// `required_credential_types` are omitted.
+/// The right-sized Rust port of TS `RoleSpec` — `name`, `grant_paths`,
+/// `applicable_scope_kinds` and `revoked_with`; the inert
+/// `required_credential_types` is omitted.
 #[derive(Debug, Clone)]
 pub struct RoleSpec {
     /// Unique role name. Must satisfy [`is_valid_name`], the shared name
@@ -55,6 +56,17 @@ pub struct RoleSpec {
     pub name: String,
     /// Surfaces through which this role may be conferred.
     pub grant_paths: Vec<GrantPath>,
+    /// Scope kinds at which this role's grants may be granted, besides the
+    /// global scope. Each must be registered in the registry's
+    /// [`ScopeKindRegistry`] ([`RoleRegistry::with_scope_kinds`] refuses
+    /// otherwise). Enforced by the grant verbs (`role_grant_offer_create`,
+    /// `role_grant_assign`, and an offer's re-check at accept): a scoped grant
+    /// or offer of a kind the role doesn't list is refused
+    /// `role_grant_scope_kind_not_applicable`
+    /// ([`RoleRegistry::scope_kind_applies`]). Empty = global only. Set with
+    /// [`RoleSpec::applicable_scope_kinds`]. Mirrors TS
+    /// `RoleSpec.applicable_scope_kinds`.
+    pub applicable_scope_kinds: Vec<String>,
     /// The role this one is revoked with: when an admin's `role_grant_revoke`
     /// ends an actor's **global** grant of that role, the same transaction
     /// revokes every grant of this role the actor holds, at any scope — each
@@ -79,8 +91,20 @@ impl RoleSpec {
         Self {
             name: name.into(),
             grant_paths,
+            applicable_scope_kinds: Vec::new(),
             revoked_with: None,
         }
+    }
+
+    /// Declare the scope kinds this role applies at
+    /// ([`RoleSpec::applicable_scope_kinds`] the field).
+    #[must_use]
+    pub fn applicable_scope_kinds<S: Into<String>>(
+        mut self,
+        kinds: impl IntoIterator<Item = S>,
+    ) -> Self {
+        self.applicable_scope_kinds = kinds.into_iter().map(Into::into).collect();
+        self
     }
 
     /// Declare the role this one is revoked with ([`RoleSpec::revoked_with`]
@@ -133,6 +157,18 @@ pub enum RoleRegistryError {
         /// The anchor that declares its own.
         anchor: String,
     },
+    /// A role's [`RoleSpec::applicable_scope_kinds`] names a kind the
+    /// registry's [`ScopeKindRegistry`] doesn't hold — always, for a role
+    /// listing a kind in a registry built by [`RoleRegistry::new`].
+    #[error(
+        "role \"{role}\" declares applicable_scope_kinds=\"{kind}\" which is not a registered scope kind"
+    )]
+    UnregisteredScopeKind {
+        /// The declaring role.
+        role: String,
+        /// The unregistered kind.
+        kind: String,
+    },
 }
 
 /// The app's role vocabulary: the builtins (`keeper`, `admin`) plus any
@@ -150,6 +186,7 @@ pub enum RoleRegistryError {
 #[derive(Debug, Clone)]
 pub struct RoleRegistry {
     specs: HashMap<String, RoleSpec>,
+    scope_kinds: ScopeKindRegistry,
 }
 
 impl Default for RoleRegistry {
@@ -164,7 +201,10 @@ impl Default for RoleRegistry {
             ROLE_ADMIN.to_owned(),
             RoleSpec::new(ROLE_ADMIN, vec![GrantPath::Admin]),
         );
-        Self { specs }
+        Self {
+            specs,
+            scope_kinds: ScopeKindRegistry::default(),
+        }
     }
 }
 
@@ -177,11 +217,35 @@ impl RoleRegistry {
     /// [`RoleSpec::revoked_with`] names a registered role (a builtin included)
     /// other than the role itself that declares none of its own.
     ///
+    /// No scope kinds: every role is global-only, and a role listing one is
+    /// refused ([`RoleRegistryError::UnregisteredScopeKind`]) — a registry with
+    /// scoped roles is built by [`Self::with_scope_kinds`].
+    ///
     /// # Errors
     /// [`RoleRegistryError`] on an invalid, builtin-colliding, or duplicate
-    /// name, or a bad `revoked_with`.
+    /// name, a bad `revoked_with`, or any scope kind.
     pub fn new(consumer_roles: Vec<RoleSpec>) -> Result<Self, RoleRegistryError> {
-        let mut registry = Self::default();
+        Self::with_scope_kinds(consumer_roles, ScopeKindRegistry::default())
+    }
+
+    /// [`Self::new`] with the scope kinds the roles apply at: every
+    /// [`RoleSpec::applicable_scope_kinds`] entry must be registered in
+    /// `scope_kinds`, and the registry carries it to the grant verbs
+    /// ([`Self::scope_kind_applies`], [`Self::scope_exists`]). Mirrors TS
+    /// `create_role_registry(roles, {scope_kinds})`.
+    ///
+    /// # Errors
+    /// As [`Self::new`], and
+    /// [`RoleRegistryError::UnregisteredScopeKind`] on a role listing a kind
+    /// `scope_kinds` doesn't hold.
+    pub fn with_scope_kinds(
+        consumer_roles: Vec<RoleSpec>,
+        scope_kinds: ScopeKindRegistry,
+    ) -> Result<Self, RoleRegistryError> {
+        let mut registry = Self {
+            scope_kinds,
+            ..Self::default()
+        };
         // the consumer roles in declaration order, so a bad `revoked_with` is
         // reported deterministically (the twin's order)
         let declared: Vec<String> = consumer_roles
@@ -199,6 +263,16 @@ impl RoleRegistry {
             // earlier-inserted app role — a duplicate.
             if registry.specs.contains_key(&spec.name) {
                 return Err(RoleRegistryError::Duplicate(spec.name));
+            }
+            if let Some(kind) = spec
+                .applicable_scope_kinds
+                .iter()
+                .find(|kind| !registry.scope_kinds.contains(kind))
+            {
+                return Err(RoleRegistryError::UnregisteredScopeKind {
+                    role: spec.name.clone(),
+                    kind: kind.clone(),
+                });
             }
             registry.specs.insert(spec.name.clone(), spec);
         }
@@ -272,6 +346,19 @@ impl RoleRegistry {
     #[must_use]
     pub fn contains(&self, role: &str) -> bool {
         self.specs.contains_key(role)
+    }
+
+    /// The spec of `role`, when registered.
+    #[must_use]
+    pub fn spec(&self, role: &str) -> Option<&RoleSpec> {
+        self.specs.get(role)
+    }
+
+    /// The scope kinds the roles apply at — empty for a registry built by
+    /// [`Self::new`].
+    #[must_use]
+    pub const fn scope_kinds(&self) -> &ScopeKindRegistry {
+        &self.scope_kinds
     }
 
     /// Every role name in the vocabulary — the builtins plus any consumer

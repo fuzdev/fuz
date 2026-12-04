@@ -63,6 +63,10 @@ const TESTING_TRUSTED_PROXIES: &str = "127.0.0.1,::1";
 /// TS `SPINE_SELF_SERVICE_ROLE`, a cross-language test contract.
 const SELF_SERVICE_ROLE: &str = "volunteer";
 
+/// The scope kind the grantable roles apply at, and the `cell.kind` of its
+/// scopes — TS `SPINE_SCOPE_KIND`, a cross-language test contract.
+const SCOPE_KIND: &str = "space";
+
 /// A var lookup over `get` that fills in [`TESTING_TRUSTED_PROXIES`].
 fn testing_vars(get: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> {
     move |key| {
@@ -722,20 +726,32 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // conferral), `participant_lead` (admin-grantable, revoked with
     // `participant`) and `volunteer` (admin and self-service, the role the
     // off-surface `self_service_role_set` below toggles) — the last two for
-    // the self-service-role cross suite. The auth surface and the cell grants
-    // read this one registry. A cross-language test contract — must match the
-    // TS `create_role_registry`.
+    // the self-service-role cross suite. `participant` and `participant_lead`
+    // apply at the `space` scope kind, whose scopes are live `space` cells
+    // (`CellScopeExists`); `volunteer` is global-only. The auth surface and the
+    // cell grants read this one registry. A cross-language test contract —
+    // must match the TS `create_role_registry`.
+    let scope_kinds = fuz_auth::ScopeKindRegistry::new(vec![fuz_auth::ScopeKindSpec::new(
+        SCOPE_KIND,
+        fuz_cell::CellScopeExists::new(SCOPE_KIND),
+    )])
+    .map_err(|e| StartupError::Config(format!("scope kind registry: {e}")))?;
     let role_registry = Arc::new(
-        fuz_auth::RoleRegistry::new(vec![
-            fuz_auth::RoleSpec::new("cell_editor", vec![]),
-            fuz_auth::RoleSpec::new("participant", vec![fuz_auth::GrantPath::Admin]),
-            fuz_auth::RoleSpec::new("participant_lead", vec![fuz_auth::GrantPath::Admin])
-                .revoked_with("participant"),
-            fuz_auth::RoleSpec::new(
-                SELF_SERVICE_ROLE,
-                vec![fuz_auth::GrantPath::Admin, fuz_auth::GrantPath::SelfService],
-            ),
-        ])
+        fuz_auth::RoleRegistry::with_scope_kinds(
+            vec![
+                fuz_auth::RoleSpec::new("cell_editor", vec![]),
+                fuz_auth::RoleSpec::new("participant", vec![fuz_auth::GrantPath::Admin])
+                    .applicable_scope_kinds([SCOPE_KIND]),
+                fuz_auth::RoleSpec::new("participant_lead", vec![fuz_auth::GrantPath::Admin])
+                    .applicable_scope_kinds([SCOPE_KIND])
+                    .revoked_with("participant"),
+                fuz_auth::RoleSpec::new(
+                    SELF_SERVICE_ROLE,
+                    vec![fuz_auth::GrantPath::Admin, fuz_auth::GrantPath::SelfService],
+                ),
+            ],
+            scope_kinds,
+        )
         .map_err(|e| StartupError::Config(format!("role registry: {e}")))?,
     );
     let offer_authorize: Arc<dyn fuz_auth::OfferCreateAuthorize> =

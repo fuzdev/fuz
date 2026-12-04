@@ -266,6 +266,15 @@ pub enum RoleGrantOfferError {
     /// audit the refusal.
     #[error("offer {} is refused: its grantor can no longer confer it", .0.id)]
     GrantorNotAuthorized(Box<RoleGrantOffer>),
+    /// A scoped offer's scope no longer exists
+    /// ([`OfferGrantorCheck::scope_exists`] answered `false`) — torn down
+    /// since the offer was made, or never made by a writer that skipped the
+    /// create verb. Checked after the grantor, as create checks the scope after
+    /// `authorize`. Carries the locked (still pending, untouched) offer so the
+    /// caller can audit the refusal. Twin of TS
+    /// `RoleGrantOfferScopeNotFoundError`.
+    #[error("offer {} is refused: its scope no longer exists", .0.id)]
+    ScopeNotFound(Box<RoleGrantOffer>),
     /// The mounting's [`OfferCreateAuthorize::reauthorize`] failed hard (a
     /// read inside it, say); the caller answers its error as it stands.
     ///
@@ -1050,6 +1059,16 @@ pub async fn query_accept_offer(
     {
         return Err(RoleGrantOfferError::GrantorNotAuthorized(Box::new(locked)));
     }
+    // The offer's scope, after its grantor, as create checks it after
+    // `authorize`: read under the scope lock taken before the claim, so a
+    // teardown that committed first is seen and one still to come waits.
+    if !check
+        .scope_exists(&locked)
+        .await
+        .map_err(RoleGrantOfferError::GrantorCheck)?
+    {
+        return Err(RoleGrantOfferError::ScopeNotFound(Box::new(locked)));
+    }
 
     // Defense-in-depth: verify the accepting actor belongs to
     // `to_account_id`. The action handler already passes
@@ -1548,8 +1567,8 @@ pub struct RevokeRoleGrantResult {
     pub scope_id: Option<Uuid>,
     /// The pending offers the revoke ended: the revokee account's incoming
     /// offers of the revoked grant's `(role, scope)`, then each offer the
-    /// revokee's actor made that its remaining grants no longer authorize
-    /// ([`OfferGrantorCheck::admits`]). The caller emits a `role_grant_offer_supersede`
+    /// revokee's actor made that its remaining grants no longer authorize, or
+    /// whose scope is gone ([`OfferGrantorCheck`]). The caller emits a `role_grant_offer_supersede`
     /// audit event per entry with `reason: 'role_grant_revoked'` +
     /// `cause_id: <revoked role_grant id>` and queues its notifications.
     pub superseded_offers: Vec<SupersededOffer>,
@@ -1566,8 +1585,10 @@ pub struct RevokeRoleGrantResult {
 /// revokee account's pending offers of the grant's `(role, scope)` — an offer
 /// accepted after the revoke would hand the role straight back — and each
 /// pending offer the revokee's actor made that the grants it keeps no longer
-/// authorize: after the grant's update, `check` ([`OfferGrantorCheck::admits`])
-/// re-runs the offer rules and the mounting's
+/// authorize, or whose scope is gone: after the grant's update, `check`
+/// ([`OfferGrantorCheck::admits_with`], then
+/// [`OfferGrantorCheck::scope_exists`]) re-runs the offer rules and the
+/// mounting's
 /// [`OfferCreateAuthorize::reauthorize`](crate::OfferCreateAuthorize::reauthorize)
 /// for each, and exactly the refused ones are superseded. An offer authorized
 /// by another grant the actor still holds stays pending; the accept re-checks
@@ -1595,7 +1616,8 @@ pub struct RevokeRoleGrantResult {
 /// # Errors
 ///
 /// [`RoleGrantOfferError::Query`] from the underlying client;
-/// [`RoleGrantOfferError::GrantorCheck`] when the re-check fails hard.
+/// [`RoleGrantOfferError::GrantorCheck`] when the re-check fails hard — a hook or a
+/// scope resolver; the revoke then revokes nothing.
 pub async fn query_revoke_role_grant(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     check: &OfferGrantorCheck<'_>,
@@ -1689,11 +1711,15 @@ pub async fn query_revoke_role_grant(
         let grantor = query_offer_grantor_context(client, actor_id).await?;
         for row in &outgoing {
             let offer = decode_offer_row(row);
-            if !check
+            let admitted = check
                 .admits_with(grantor.as_ref(), &offer)
                 .await
                 .map_err(RoleGrantOfferError::GrantorCheck)?
-            {
+                && check
+                    .scope_exists(&offer)
+                    .await
+                    .map_err(RoleGrantOfferError::GrantorCheck)?;
+            if !admitted {
                 unauthorized.push(offer.id);
             }
         }

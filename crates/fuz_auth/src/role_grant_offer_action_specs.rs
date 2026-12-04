@@ -147,6 +147,30 @@ pub const ERROR_ROLE_NOT_WEB_GRANTABLE: &str = "role_not_web_grantable";
 /// and `role_grant_offer_accept`.
 pub const ERROR_ROLE_GRANT_BUILTIN_SCOPED: &str = "role_grant_builtin_scoped";
 
+/// `data.reason` when a scoped grant input names a scope kind its role doesn't
+/// apply at.
+///
+/// The kind is one no registry declares, or one the role's
+/// [`RoleSpec::applicable_scope_kinds`](crate::RoleSpec::applicable_scope_kinds)
+/// doesn't list (any kind, for a global-only role).
+///
+/// A `-32602` (400), refused before any read by `role_grant_offer_create` and
+/// `role_grant_assign` ([`RoleRegistry::scope_kind_applies`]); a pending offer
+/// that no longer passes refuses at accept as its grantor no longer
+/// authorizing it. Twin of TS `ERROR_ROLE_GRANT_SCOPE_KIND_NOT_APPLICABLE`.
+pub const ERROR_ROLE_GRANT_SCOPE_KIND_NOT_APPLICABLE: &str = "role_grant_scope_kind_not_applicable";
+
+/// `data.reason` when a scoped grant's scope doesn't exist.
+///
+/// Its kind's [`ScopeExists`](crate::ScopeExists) answered `false`
+/// ([`RoleRegistry::scope_exists`]).
+///
+/// A `not_found` (404) on `role_grant_offer_create` and `role_grant_assign`,
+/// after the caller's `authorize` admitted the grant, and on
+/// `role_grant_offer_accept` for a pending offer whose scope is gone (the
+/// offer stays pending). Twin of TS `ERROR_ROLE_GRANT_SCOPE_NOT_FOUND`.
+pub const ERROR_ROLE_GRANT_SCOPE_NOT_FOUND: &str = "role_grant_scope_not_found";
+
 /// `data.reason` when `role_grant_revoke` targets the **keeper** account's
 /// global `admin` grant.
 ///
@@ -187,7 +211,9 @@ pub struct OfferCreateAuthorizeInput {
 ///
 /// Assign — the global-admin path that confers a grant with no offer — runs
 /// it too, so a policy over which grants may exist (a role that must be
-/// scoped, a scope that must be real) holds on both paths.
+/// scoped) holds on both paths. Whether the scope's kind applies to the role
+/// and the scope exists is the spine's, not the predicate's: both verbs check
+/// them whatever it answers ([`crate::scope_kind`]).
 ///
 /// An offer authorized by a scoped grant must stay at that grant's scope: a
 /// scope teardown
@@ -207,11 +233,11 @@ pub struct OfferCreateAuthorizeInput {
 /// handling of its own. Returns
 /// `Ok(true)` to admit, `Ok(false)` to deny (→ `forbidden` /
 /// `role_grant_offer_not_authorized`), or `Err` for a hard error (e.g. a
-/// DB failure inside a scoped-existence guard).
+/// DB failure inside a read of the caller's standing).
 ///
 /// `db` is the request's own handle — both verbs have side effects, so it is
-/// the request transaction — and an impl that needs the database (a
-/// scoped-existence check on a consumer-owned table, say) reads through it
+/// the request transaction — and an impl that needs the database (a read of
+/// the caller's standing in the scope, say) reads through it
 /// with [`fuz_db::action_db_dispatch!`]: no second pool checkout, and the read
 /// sees the request's snapshot. **Read-only**: the predicate decides, it never
 /// writes — a write would commit or roll back with the request, and nothing
@@ -311,7 +337,8 @@ impl std::fmt::Debug for OfferGrantorCheck<'_> {
 impl OfferGrantorCheck<'_> {
     /// Whether `offer`'s grantor may still confer it — the spine's offer
     /// rules re-run against the grantor's current state, in create's order:
-    /// a role no longer admin-grantable fails, and so does a scoped builtin;
+    /// a role no longer admin-grantable fails, and so does a scoped builtin or
+    /// a scope kind the role no longer applies at;
     /// a grantor whose actor or account is gone fails; a builtin role passes
     /// only on a global `admin` (the spine decides builtins itself, as
     /// create does); any other role is the mounting's
@@ -362,11 +389,29 @@ impl OfferGrantorCheck<'_> {
         self.authorize.reauthorize(grantor, &input, self.db).await
     }
 
-    /// The rules that need no grantor: the role is still admin-grantable, and
-    /// no builtin is bound to a scope.
+    /// Whether `offer`'s scope still exists — its kind's
+    /// [`ScopeExists`](crate::ScopeExists) ([`RoleRegistry::scope_exists`]);
+    /// `true` for a global offer. The accept and the revoke run it after
+    /// [`Self::admits`], as create runs it after `authorize`. Twin of TS
+    /// `OfferGrantorCheck.scope_exists`.
+    ///
+    /// # Errors
+    ///
+    /// The resolver's error.
+    pub async fn scope_exists(&self, offer: &RoleGrantOffer) -> Result<bool, JsonrpcError> {
+        self.roles
+            .scope_exists(offer.scope_kind.as_deref(), offer.scope_id, self.db)
+            .await
+    }
+
+    /// The rules that need no grantor: the role is still admin-grantable, no
+    /// builtin is bound to a scope, and the role still applies at the kind.
     fn admits_shape(&self, offer: &RoleGrantOffer) -> bool {
         self.roles.is_admin_grantable(&offer.role)
             && !is_scoped_builtin(&offer.role, offer.scope_id)
+            && self
+                .roles
+                .scope_kind_applies(&offer.role, offer.scope_kind.as_deref())
     }
 }
 
@@ -1004,6 +1049,20 @@ fn builtin_scoped_error() -> JsonrpcError {
     )
 }
 
+/// The `-32602` a grant input answers when its role doesn't apply at its
+/// scope kind.
+fn scope_kind_not_applicable_error() -> JsonrpcError {
+    invalid_params(
+        "the role does not apply at this scope kind",
+        Some(ERROR_ROLE_GRANT_SCOPE_KIND_NOT_APPLICABLE),
+    )
+}
+
+/// The `not_found` a grant answers when its scope doesn't exist.
+fn scope_not_found_error() -> JsonrpcError {
+    not_found("scope", Some(ERROR_ROLE_GRANT_SCOPE_NOT_FOUND))
+}
+
 /// Parse the optional `scope_kind` both grant inputs carry: a scope-kind name
 /// ([`is_valid_name`], the shared name grammar and its length cap), twin of the
 /// shared `optional(nullable(ScopeKindName))`. Off the grammar is `-32602` with no
@@ -1096,6 +1155,14 @@ async fn handle_role_grant_offer_create(
         ));
     }
 
+    // The scope kind must be one the role applies at — read from the registry
+    // alone, so refused before any read, and before the predicate, so no
+    // consumer policy can admit a role at a kind it doesn't list.
+    if !roles.scope_kind_applies(&parsed.role, parsed.scope_kind.as_deref()) {
+        emit_create_failure_audit(ctx, db, &parsed, caller_account_id, caller_actor_id).await?;
+        return Err(scope_kind_not_applicable_error());
+    }
+
     // A scoped offer takes the scope lock before the predicate reads the scope,
     // so a teardown that committed first is seen (the predicate refuses the
     // dead scope) and one still to come waits for this offer, then supersedes
@@ -1126,6 +1193,17 @@ async fn handle_role_grant_offer_create(
             "not authorized to offer this role",
             Some(ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED),
         ));
+    }
+
+    // The scope must exist — checked by the spine whatever the predicate
+    // decided, after it, so a caller refused the offer never learns whether
+    // the scope exists. Under the scope lock taken above.
+    if !roles
+        .scope_exists(parsed.scope_kind.as_deref(), parsed.scope_id, action_db)
+        .await?
+    {
+        emit_create_failure_audit(ctx, db, &parsed, caller_account_id, caller_actor_id).await?;
+        return Err(scope_not_found_error());
     }
 
     // Both parties' rules live in the query, after every authority gate above,
@@ -1265,6 +1343,9 @@ async fn handle_role_grant_offer_accept(
         Err(RoleGrantOfferError::GrantorNotAuthorized(offer)) => {
             return Err(refuse_accept(ctx, db, &offer, AcceptRefusal::GrantorNotAuthorized).await?);
         }
+        Err(RoleGrantOfferError::ScopeNotFound(offer)) => {
+            return Err(refuse_accept(ctx, db, &offer, AcceptRefusal::ScopeNotFound).await?);
+        }
         // The caller's own account was deleted while the request was in
         // flight: refused as the dead credential it now is, as offer-create
         // refuses a grantor deleted in flight, with no audit row from an
@@ -1301,10 +1382,13 @@ enum AcceptRefusal {
     Builtin(BuiltinOfferRefusal),
     /// The grantor can no longer confer the offer.
     GrantorNotAuthorized,
+    /// The offer's scope no longer exists.
+    ScopeNotFound,
 }
 
 /// Answer (and audit) an accept the query refused: a builtin-role offer that
-/// must not mint, or an offer whose grantor can no longer confer it.
+/// must not mint, an offer whose grantor can no longer confer it, or one whose
+/// scope is gone.
 ///
 /// The refusal is a forensic event — someone holds an offer the spine won't
 /// confer — so it is audited as a `role_grant_offer_accept` **failure**, the
@@ -1334,6 +1418,7 @@ async fn refuse_accept(
             "the offer's grantor can no longer confer this role",
             Some(ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED),
         ),
+        AcceptRefusal::ScopeNotFound => scope_not_found_error(),
     };
     let reason = error
         .data
@@ -1984,6 +2069,7 @@ fn map_offer_error(err: RoleGrantOfferError, ctx_label: &'static str) -> Jsonrpc
         | RoleGrantOfferError::ActorMismatch(_)
         | RoleGrantOfferError::BuiltinRefused { .. }
         | RoleGrantOfferError::GrantorNotAuthorized(_)
+        | RoleGrantOfferError::ScopeNotFound(_)
         | RoleGrantOfferError::GrantorCheck(_)) => {
             unreachable!("{ctx_label}: variant {e:?} must be handled inline at the callsite")
         }
@@ -2114,10 +2200,17 @@ async fn handle_role_grant_assign(
         ));
     }
 
+    // The scope kind must be one the role applies at, as on offer-create:
+    // refused before any read and before the predicate.
+    if !roles.scope_kind_applies(&parsed.role, parsed.scope_kind.as_deref()) {
+        emit_assign_failure_audit(ctx, db, &parsed).await?;
+        return Err(scope_kind_not_applicable_error());
+    }
+
     // The consumer's offer policy binds the immediate path too: assign is an
     // offer the grantee doesn't get to decline, so a grant the predicate would
-    // refuse as an offer (a scope that doesn't exist, a role that must be
-    // scoped) is refused here, with the offer path's reason. Twin of the TS
+    // refuse as an offer (a role that must be scoped) is refused here, with
+    // the offer path's reason. Twin of the TS
     // assign handler's `authorize` call. A scoped grant takes the scope lock
     // first, as offer-create does, so the predicate reads the scope after any
     // teardown that committed first, and a teardown still to come waits for
@@ -2142,6 +2235,16 @@ async fn handle_role_grant_assign(
             "not authorized to grant this role",
             Some(ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED),
         ));
+    }
+
+    // The scope must exist, whatever the predicate decided — after it, under
+    // the scope lock, as on offer-create.
+    if !roles
+        .scope_exists(parsed.scope_kind.as_deref(), parsed.scope_id, action_db)
+        .await?
+    {
+        emit_assign_failure_audit(ctx, db, &parsed).await?;
+        return Err(scope_not_found_error());
     }
 
     // Both parties' account rows, by account id, locked in one statement in id
