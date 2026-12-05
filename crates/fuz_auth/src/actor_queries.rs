@@ -408,6 +408,49 @@ pub async fn query_role_grant_find_active_for_actor(
     Ok(rows.iter().map(decode_role_grant_row).collect())
 }
 
+/// Lock the role grants named by `ids` and return those still standing.
+///
+/// The pre-commit reconfirm of a request's role snapshot
+/// ([`crate::request_context::confirm_role_grants_active`]). A grant stands
+/// while it is active, or once revoked in this transaction by `self_actor_id`
+/// — `revoked_by` the acting actor and `revoked_at = NOW()`, the transaction's
+/// start, which every revoke writer stamps: the request's own revoke of a
+/// grant it was authorized on (an admin revoking their own grant, a
+/// self-service disable) is its act, not a revoke it raced. A revoke by the
+/// same actor in another transaction carries that transaction's start, so it
+/// refuses (but for one begun the same microsecond).
+///
+/// `FOR SHARE`, not `FOR KEY SHARE`: a revoke writes the non-key `revoked_at`,
+/// which takes `FOR NO KEY UPDATE`, and only `FOR SHARE` conflicts with that.
+/// So a revoke in flight makes this wait for its commit, and a revoked row
+/// then drops out of the predicate; once taken, the lock keeps a revoke out
+/// until the caller's transaction ends. One statement in id order. A handler
+/// that already holds grant rows (a revoke, a scope teardown) can still meet
+/// another such request here in opposite orders; Postgres ends one (`40P01`),
+/// answered 503. Run it last in a transaction, after every account and offer
+/// lock — grants come last in the class order. Expiry is judged at `NOW()`, the transaction's start. Twin of
+/// the TS `query_role_grant_lock_active`.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_role_grant_lock_active(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    ids: &[uuid::Uuid],
+    self_actor_id: Option<&uuid::Uuid>,
+) -> Result<Vec<uuid::Uuid>, tokio_postgres::Error> {
+    let sql = format!(
+        "SELECT id FROM role_grant
+         WHERE id = ANY($1)
+           AND (({active}) OR (revoked_by = $2 AND revoked_at = NOW()))
+         ORDER BY id
+         FOR SHARE",
+        active = crate::role_grant_active_sql("role_grant"),
+    );
+    let rows = client.query(&sql, &[&ids, &self_actor_id]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// Whether `actor_id` holds an active **global** (`scope_id IS NULL`) grant
 /// for any of `roles`, counting it only while the **actor and its account are
 /// both active** (`deleted_at IS NULL`).
@@ -538,6 +581,27 @@ pub async fn query_account_has_global_role(
     Ok(row.get(0))
 }
 
+/// The `FROM … WHERE` of an account's active global grants of a role, `rg`
+/// over `role_grant`, with `$1` the account and `$2` the role: the grant, its
+/// actor and its account all live. Shared by
+/// [`query_account_has_active_global_role`] and
+/// [`query_account_active_global_role_grant_ids`], so the gate's yes or no and
+/// the grants it keeps can't drift apart.
+fn account_active_global_role_grants_sql() -> String {
+    format!(
+        "FROM role_grant rg
+         JOIN actor act ON act.id = rg.actor_id
+         JOIN account a ON a.id = act.account_id
+         WHERE a.id = $1
+           AND a.deleted_at IS NULL
+           AND act.deleted_at IS NULL
+           AND rg.role = $2
+           AND rg.scope_id IS NULL
+           AND {rg_active}",
+        rg_active = crate::role_grant_active_sql("rg"),
+    )
+}
+
 /// Like `query_account_has_global_role`, but only counts the grant when the
 /// **account and the granting actor are both active** (`deleted_at IS NULL`).
 ///
@@ -568,21 +632,40 @@ pub async fn query_account_has_active_global_role(
     role: &str,
 ) -> Result<bool, tokio_postgres::Error> {
     let sql = format!(
-        "SELECT EXISTS(
-            SELECT 1 FROM role_grant rg
-            JOIN actor act ON act.id = rg.actor_id
-            JOIN account a ON a.id = act.account_id
-            WHERE a.id = $1
-              AND a.deleted_at IS NULL
-              AND act.deleted_at IS NULL
-              AND rg.role = $2
-              AND rg.scope_id IS NULL
-              AND {rg_active}
-         ) AS exists",
-        rg_active = crate::role_grant_active_sql("rg"),
+        "SELECT EXISTS(SELECT 1 {grants}) AS exists",
+        grants = account_active_global_role_grants_sql(),
     );
     let row = client.query_one(&sql, &[account_id, &role]).await?;
     Ok(row.get(0))
+}
+
+/// The ids of the active **global** `role` grants that admit `account_id` at an
+/// account-grain gate.
+///
+/// [`query_account_has_active_global_role`]'s predicate, read as the grants
+/// rather than a yes or no, in id order. Empty when the account is not
+/// admitted.
+///
+/// What an account-grain admission gate keeps as its role snapshot, so a
+/// mutation it admits can reconfirm those grants under lock before its commit
+/// ([`query_role_grant_lock_active`]) — `fuz_db_admin`'s `require_role` and its
+/// row delete. Rust only: the TS twin's db routes resolve an acting actor, and
+/// its route runner reconfirms that actor's grants instead.
+///
+/// # Errors
+///
+/// Propagates `tokio_postgres::Error` from the underlying client.
+pub async fn query_account_active_global_role_grant_ids(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    account_id: &uuid::Uuid,
+    role: &str,
+) -> Result<Vec<uuid::Uuid>, tokio_postgres::Error> {
+    let sql = format!(
+        "SELECT rg.id {grants} ORDER BY rg.id",
+        grants = account_active_global_role_grants_sql(),
+    );
+    let rows = client.query(&sql, &[account_id, &role]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// Whether an admin's revoke of `account_id`'s global `role` still stands —

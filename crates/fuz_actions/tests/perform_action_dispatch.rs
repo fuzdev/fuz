@@ -1932,3 +1932,215 @@ async fn a_dropped_dispatch_leaves_its_effects_on_the_shutdown_drain() {
         "the effect ran to the end"
     );
 }
+
+// -- The role snapshot reconfirmed before the commit -------------------------
+
+/// A revoke as both spines write one, played on `tx` and left uncommitted:
+/// the revokee's account row, then the grant, stamped with its revoker.
+async fn play_revoke(
+    tx: &deadpool_postgres::Transaction<'_>,
+    account_id: uuid::Uuid,
+    role_grant_id: uuid::Uuid,
+    revoked_by: uuid::Uuid,
+) -> Result<(), tokio_postgres::Error> {
+    tx.query(
+        "SELECT id FROM account WHERE id = $1 FOR NO KEY UPDATE",
+        &[&account_id],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE role_grant SET revoked_at = NOW(), revoked_by = $2 WHERE id = $1",
+        &[&role_grant_id, &revoked_by],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Every failure audit row as `(event_type, account_id, metadata)`, in write
+/// order.
+async fn failure_rows(pool: &Pool) -> Vec<(String, Option<uuid::Uuid>, Value)> {
+    pool.get()
+        .await
+        .unwrap()
+        .query(
+            "SELECT event_type, account_id, metadata::text FROM audit_log
+             WHERE outcome = 'failure' ORDER BY seq",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let metadata: String = row.get(2);
+            (
+                row.get(0),
+                row.get(1),
+                serde_json::from_str(&metadata).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The outcomes of `event_type`'s audit rows, in write order.
+async fn audit_outcomes(pool: &Pool, event_type: &str) -> Vec<String> {
+    pool.get()
+        .await
+        .unwrap()
+        .query(
+            "SELECT outcome FROM audit_log WHERE event_type = $1 ORDER BY seq",
+            &[&event_type],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// An admin and the id of its global `admin` grant.
+async fn seed_admin_with_grant(pool: &Pool, username: &str) -> (AccountRow, uuid::Uuid) {
+    let (account_id, actor_id) = seed_account_actor(pool, username).await;
+    let grant = grant_role(pool, actor_id, ROLE_ADMIN).await;
+    let account = AccountRow {
+        id: account_id,
+        username: username.to_owned(),
+    };
+    (account, grant)
+}
+
+/// A `role_grant_assign` authorized on an admin grant revoked before it
+/// commits is refused 403 `role_revoked`, and mints nothing: the dispatcher
+/// reconfirms the request's role snapshot, `FOR SHARE`, just before the
+/// commit. Twin of the TS lock pin in
+/// `src/test/cross_backend/lock_pins.cross.test.ts`.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait"]
+async fn an_assign_across_a_revoke_of_the_callers_admin_grant_is_refused() {
+    let pool = DB.postgres_only().open().await;
+    let options = plain_auth_spec_options(&pool);
+    let (admin, grant) = seed_admin_with_grant(&pool, "revoked_admin").await;
+    let (_, revoker) = seed_account_actor(&pool, "revoker").await;
+    let (recipient, _) = seed_account_actor(&pool, "recipient").await;
+    let (played, assign, _) = fuz_testing::race!(
+        &pool,
+        first: |tx| play_revoke(&tx, admin.id, grant, revoker),
+        second: run(
+            &options,
+            "role_grant_assign",
+            json!({"to_account_id": recipient, "role": ROLE_ADMIN}),
+            Some(&admin),
+            Some(CredentialType::Session),
+        )
+        .await
+    );
+    played.unwrap();
+    assert_eq!(
+        rpc_refusal(&assign),
+        (StatusCode::FORBIDDEN, Some(fuz_http::ROLE_REVOKED_REASON)),
+        "{assign:?}"
+    );
+    let minted: i64 = pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM role_grant rg JOIN actor act ON act.id = rg.actor_id \
+             WHERE act.account_id = $1",
+            &[&recipient],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(minted, 0, "no grant minted to the recipient");
+    // the success row rolled back with the grant
+    options.audit.drain_inflight().await;
+    assert!(audit_outcomes(&pool, "role_grant_create").await.is_empty());
+    assert!(failure_rows(&pool).await.is_empty());
+}
+
+/// An admin's `account_delete` of another account, authorized on an admin
+/// grant revoked before it commits, is refused 403 `role_revoked` and deletes
+/// nothing.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait"]
+async fn an_account_delete_across_a_revoke_of_the_callers_admin_grant_is_refused() {
+    let pool = DB.postgres_only().open().await;
+    let options = plain_auth_spec_options(&pool);
+    let (admin, grant) = seed_admin_with_grant(&pool, "revoked_deleter").await;
+    let (_, revoker) = seed_account_actor(&pool, "revoker").await;
+    let (target, _) = seed_account_actor(&pool, "target").await;
+    let (played, deleted, _) = fuz_testing::race!(
+        &pool,
+        first: |tx| play_revoke(&tx, admin.id, grant, revoker),
+        second: run(
+            &options,
+            "account_delete",
+            json!({"account_id": target}),
+            Some(&admin),
+            Some(CredentialType::Session),
+        )
+        .await
+    );
+    played.unwrap();
+    assert_eq!(
+        rpc_refusal(&deleted),
+        (StatusCode::FORBIDDEN, Some(fuz_http::ROLE_REVOKED_REASON)),
+        "{deleted:?}"
+    );
+    let live: i64 = pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM account WHERE id = $1 AND deleted_at IS NULL",
+            &[&target],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 1, "the target is not deleted");
+    options.audit.drain_inflight().await;
+    assert!(audit_outcomes(&pool, "account_delete").await.is_empty());
+    assert!(failure_rows(&pool).await.is_empty());
+}
+
+/// A request's own revoke of a grant it was authorized on commits: the
+/// reconfirm stands a grant the acting actor revoked in this transaction. An
+/// admin revokes their own `admin` grant (another admin keeps the last-admin
+/// guard quiet).
+#[tokio::test]
+async fn a_self_revoke_through_the_dispatcher_commits() {
+    let pool = DB.open().await;
+    let options = plain_auth_spec_options(&pool);
+    let (admin, grant) = seed_admin_with_grant(&pool, "self_revoker").await;
+    seed_admin_with_grant(&pool, "other_admin").await;
+    let actor_id: uuid::Uuid = pool
+        .get()
+        .await
+        .unwrap()
+        .query_one("SELECT actor_id FROM role_grant WHERE id = $1", &[&grant])
+        .await
+        .unwrap()
+        .get(0);
+    let revoked = run(
+        &options,
+        "role_grant_revoke",
+        json!({"actor_id": actor_id, "role_grant_id": grant}),
+        Some(&admin),
+        Some(CredentialType::Session),
+    )
+    .await;
+    assert!(revoked.is_ok(), "{revoked:?}");
+    let revoked_by: Option<uuid::Uuid> = pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT revoked_by FROM role_grant WHERE id = $1 AND revoked_at IS NOT NULL",
+            &[&grant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(revoked_by, Some(actor_id), "the revoke committed");
+}

@@ -20,10 +20,28 @@ use fuz_http::{
 };
 use uuid::Uuid;
 
+/// Who the gate admitted: the resolved account, and the grants that admitted
+/// it — the request's role snapshot, which the row `DELETE` reconfirms under
+/// lock just before its commit ([`fuz_auth::actor_queries::query_role_grant_lock_active`]).
+///
+/// Twin difference: the TS db routes resolve an acting actor, and its route
+/// runner reconfirms that actor's whole snapshot, every grant of every role;
+/// this gate is account-grain, so it reconfirms only the admitting global
+/// grants of [`crate::DbAdminRouteState::required_role`].
+#[derive(Debug)]
+pub struct DbAdminAdmission {
+    /// The resolved account — the row `DELETE`'s audit attribution.
+    pub account_id: Uuid,
+    /// The active global grants of the gate's role on the account's active
+    /// actors, in id order; never empty.
+    pub role_grant_ids: Vec<Uuid>,
+}
+
 /// Resolve the request's auth and require `required_role` at **account
 /// grain** — the credential resolves an account (not an actor), so this admits
 /// when *any* actor on the account holds the global role. Admission returns
-/// the resolved account id (audit attribution for the row-`DELETE`).
+/// the resolved account id (audit attribution for the row-`DELETE`) and the
+/// admitting grants (its reconfirm before the commit).
 ///
 /// Returns 401 when no credential resolves, then refuses coarse-to-fine in
 /// the TS pipeline's phase order: the credential-channel gate
@@ -66,7 +84,7 @@ pub async fn require_role(
     origin: OriginChecked<'_>,
     client_ip: &str,
     acting: Option<Uuid>,
-) -> Result<Uuid, Response> {
+) -> Result<DbAdminAdmission, Response> {
     // the bearer leg records `client_ip` as `api_token.last_used_ip`
     let auth = match state.gate.resolve_credential(origin, client_ip).await {
         Ok(Some(auth)) => auth,
@@ -119,16 +137,20 @@ pub async fn require_role(
     // query is the one that matches TS, where the grant read hangs off the
     // resolved acting actor and a soft-deleted actor never resolves; the
     // tombstone-blind sibling exists for the removability guard, which must
-    // over-report on purpose.
-    let holds = fuz_auth::actor_queries::query_account_has_active_global_role(
+    // over-report on purpose. The admitting grants are kept as the request's
+    // role snapshot.
+    let role_grant_ids = fuz_auth::actor_queries::query_account_active_global_role_grant_ids(
         &client,
         &auth.account.id,
         state.required_role,
     )
     .await
     .map_err(|e| internal_error_response_with_source("require_role role check", &e))?;
-    if !holds {
+    if role_grant_ids.is_empty() {
         return Err(insufficient_permissions_response(&[state.required_role]));
     }
-    Ok(auth.account.id)
+    Ok(DbAdminAdmission {
+        account_id: auth.account.id,
+        role_grant_ids,
+    })
 }

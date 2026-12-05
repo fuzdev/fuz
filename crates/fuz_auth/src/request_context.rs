@@ -21,7 +21,8 @@ use uuid::Uuid;
 use crate::account_schema::AccountRow;
 use crate::action_auth::{AuthAxis, AuthSpec};
 use crate::actor_queries::{
-    ResolveActingActorResult, query_role_grant_find_active_for_actor, resolve_acting_actor,
+    ResolveActingActorResult, query_role_grant_find_active_for_actor, query_role_grant_lock_active,
+    resolve_acting_actor,
 };
 use crate::actor_schema::ActorRow;
 use crate::role_grant_schema::RoleGrantRow;
@@ -163,6 +164,104 @@ impl<'a> ResolvedAuthContext<'a> {
         match self {
             Self::Account(c) => Some(c),
             Self::Anonymous | Self::Actor(_) => None,
+        }
+    }
+}
+
+/// Reconfirm a request's role snapshot just before its transaction commits.
+///
+/// Locks every grant in the actor context's `role_grants` `FOR SHARE`
+/// ([`query_role_grant_lock_active`]) and refuses unless all still stand.
+///
+/// The snapshot is read on a pooled client before the transaction opens, so a
+/// revoke that commits while the handler runs would otherwise let writes
+/// authorized on the revoked grant commit after it. Locked here, a revoke in
+/// flight is waited out and then seen; a revoke that starts later waits for
+/// this commit. Every grant of the snapshot is locked, not only the one a check
+/// read, so an unrelated revoke in flight refuses too — rare, and it fails
+/// closed. A grant the acting actor revoked in this transaction stands
+/// (`revoked_by` it, `revoked_at = NOW()`) — the request's own revoke (an admin
+/// revoking their own grant, a self-service disable) is its act, not a race.
+/// Two such requests revoking each other's grants can meet here in opposite
+/// orders; Postgres ends one (`40P01`), answered 503. Taken last, after every lock the handler took, as grants are last in
+/// the lock class order: taken at the transaction's start it would deadlock
+/// the last-admin guard, which locks accounts before grants.
+///
+/// An anonymous or account-grain context, or an actor holding no grants,
+/// reads nothing. Called by `fuz_actions`'s dispatcher between a handler's
+/// `Ok` and its commit. Twin of the TS `confirm_role_grants_active`.
+///
+/// # Errors
+///
+/// [`RoleSnapshotError::Revoked`] when a grant no longer stands — the caller
+/// rolls its transaction back — or [`RoleSnapshotError::Db`], the read's
+/// failure.
+pub async fn confirm_role_grants_active(
+    client: &(impl GenericClient + ?Sized),
+    auth: ResolvedAuthContext<'_>,
+) -> Result<(), RoleSnapshotError> {
+    match auth.actor() {
+        Some(ctx) => confirm_actor_role_grants_active(client, ctx).await,
+        None => Ok(()),
+    }
+}
+
+/// [`confirm_role_grants_active`] over an actor context.
+///
+/// The form a consumer's own transactional route (an axum handler holding a
+/// [`RequestActorContext`]) calls last before its commit, as the dispatcher
+/// does for actions.
+///
+/// # Errors
+///
+/// As [`confirm_role_grants_active`].
+pub async fn confirm_actor_role_grants_active(
+    client: &(impl GenericClient + ?Sized),
+    ctx: &RequestActorContext,
+) -> Result<(), RoleSnapshotError> {
+    if ctx.role_grants.is_empty() {
+        return Ok(());
+    }
+    let mut ids: Vec<Uuid> = ctx.role_grants.iter().map(|g| g.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let standing = query_role_grant_lock_active(client, &ids, Some(&ctx.actor.id))
+        .await
+        .map_err(RoleSnapshotError::Db)?;
+    if standing.len() == ids.len() {
+        Ok(())
+    } else {
+        Err(RoleSnapshotError::Revoked)
+    }
+}
+
+/// Why [`confirm_role_grants_active`] refused.
+#[derive(Debug, thiserror::Error)]
+pub enum RoleSnapshotError {
+    /// A grant of the snapshot no longer stands: 403 `role_revoked`.
+    #[error("a grant the request was authorized on was revoked or expired")]
+    Revoked,
+    /// The locking read failed — an unavailable database (503), or a
+    /// statement on an aborted transaction (`25P02`, a handler that swallowed
+    /// a failed statement).
+    #[error("role snapshot reconfirm failed")]
+    Db(#[source] tokio_postgres::Error),
+}
+
+impl RoleSnapshotError {
+    /// The wire error: `forbidden` with `message` and `data.reason`
+    /// [`fuz_http::ROLE_REVOKED_REASON`] — the message is the reason, so the
+    /// REST body the TS twin flattens from it reads `{"error": "role_revoked"}`
+    /// with no `message` — or the read's failure (`service_unavailable` for an
+    /// unavailable database, else `internal_error`).
+    #[must_use]
+    pub fn into_jsonrpc(self) -> JsonrpcError {
+        match self {
+            Self::Revoked => fuz_http::forbidden(
+                fuz_http::ROLE_REVOKED_REASON,
+                Some(fuz_http::ROLE_REVOKED_REASON),
+            ),
+            Self::Db(e) => internal_error_with_source("role snapshot reconfirm", &e),
         }
     }
 }

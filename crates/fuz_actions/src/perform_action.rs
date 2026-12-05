@@ -50,7 +50,12 @@
 //! 7. **Handler** — runs inside a DB transaction iff `spec.side_effects` is
 //!    `true`, and with no client at all for a [`crate::ActionSpec::no_db`]
 //!    spec. Audit rows emitted via [`ActionContext::audit_emit`] join the tx.
-//! 8. **Post-commit drain** — `post_commit_effects` (audit listener fan-out,
+//! 8. **Role snapshot reconfirm** — in the transaction, after a handler's
+//!    `Ok` and before the commit, every grant of the resolved actor's
+//!    `role_grants` is locked `FOR SHARE` and must still be active, else 403
+//!    `role_revoked` and the transaction rolls back
+//!    ([`fuz_auth::confirm_role_grants_active`]). Twin of the TS step 7.
+//! 9. **Post-commit drain** — `post_commit_effects` (audit listener fan-out,
 //!    WS broadcasts, log lines) runs **after** the tx commits: effects run
 //!    iff committed; revocation closes also run when the commit step fails.
 //!    On rollback the queue is dropped without running, including the
@@ -577,8 +582,9 @@ async fn dispatch_no_db<'a>(
     handler(input.params, ctx).await.map(ActionOutput::from)
 }
 
-/// `side_effects: true` path — open tx, run handler with `&tx`, commit
-/// on `Ok` then drain effects; on `Err` rollback + discard effects.
+/// `side_effects: true` path — open tx, run handler with `&tx`, reconfirm the
+/// role snapshot and commit on `Ok` then drain effects; on `Err` rollback +
+/// discard effects.
 ///
 /// The commit is [`fuz_db::commit_checked`]: a handler that returned `Ok`
 /// after swallowing a failed statement leaves the transaction aborted, where
@@ -613,6 +619,27 @@ async fn dispatch_in_tx<'a>(
         auth,
     )
     .await;
+    // The role snapshot reconfirmed, last before the commit: a grant the
+    // request was authorized on and revoked since refuses 403 `role_revoked`,
+    // and the transaction rolls back below like a handler's `Err`.
+    let outcome = match outcome {
+        Ok(output) => match fuz_auth::confirm_role_grants_active(&tx, auth).await {
+            Ok(()) => Ok(output),
+            Err(fuz_auth::RoleSnapshotError::Db(e))
+                if fuz_db::sqlstate_in_chain(&e) == Some("25P02") =>
+            {
+                // the reconfirm ran on a transaction the handler left aborted,
+                // having swallowed a failed statement: the handler bug
+                // `commit_failure` names, logged as it logs it
+                Err(commit_failure(
+                    spec.method,
+                    &fuz_db::DbError::TransactionAborted(e),
+                ))
+            }
+            Err(e) => Err(e.into_jsonrpc()),
+        },
+        Err(e) => Err(e),
+    };
 
     // Commit (or roll back) the handler's tx, then settle the post-commit
     // effects by outcome — a commit whose probe fails is a rollback like a

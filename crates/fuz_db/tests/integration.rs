@@ -1263,7 +1263,24 @@ async fn a_failed_statement_is_not_a_timeout() {
         .unwrap_err();
     assert_eq!(sqlstate_in_chain(&err), Some("42P01"));
     assert!(!fuz_db::is_db_timeout_in_chain(&err));
+    assert!(!fuz_db::is_db_deadlock_in_chain(&err));
     assert!(!fuz_db::is_db_unavailable_in_chain(&err));
+}
+
+/// A deadlock's victim reads as an unavailable database (the 503), not as a
+/// timeout. Raised by hand: the SQLSTATE is the server's, whatever raised it.
+#[tokio::test]
+#[ignore = "postgres-only: a raised SQLSTATE"]
+async fn a_deadlock_is_an_unavailable_database() {
+    let db = DB.postgres_only().open().await;
+    let client = db.get().await.unwrap();
+    let err = client
+        .batch_execute("DO $$ BEGIN RAISE EXCEPTION 'deadlock' USING ERRCODE = '40P01'; END $$")
+        .await
+        .unwrap_err();
+    assert_eq!(sqlstate_in_chain(&err), Some("40P01"));
+    assert!(fuz_db::is_db_deadlock_in_chain(&err));
+    assert!(fuz_db::is_db_unavailable_in_chain(&DbError::from(err)));
 }
 
 #[test]

@@ -22,6 +22,11 @@ pub const AUTHENTICATION_REQUIRED_REASON: &str = "authentication_required";
 /// `fuz_app`'s `ERROR_INSUFFICIENT_PERMISSIONS`.
 pub const INSUFFICIENT_PERMISSIONS_REASON: &str = "insufficient_permissions";
 
+/// Canonical reason for a request whose role snapshot went stale before its
+/// commit: a grant it was authorized on was revoked or expired, so its writes
+/// rolled back. Mirrors `fuz_app`'s `ERROR_ROLE_REVOKED`.
+pub const ROLE_REVOKED_REASON: &str = "role_revoked";
+
 /// Canonical reason for an over-cap request body. Mirrors `fuz_app`'s
 /// `ERROR_PAYLOAD_TOO_LARGE`.
 pub const PAYLOAD_TOO_LARGE_REASON: &str = "payload_too_large";

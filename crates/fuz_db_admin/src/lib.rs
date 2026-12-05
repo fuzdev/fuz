@@ -29,7 +29,10 @@
 //! `db_admin_row_delete` audit row in its transaction (account-grain, metadata
 //! `{table, pk_column, id}`, the resolved client IP when the consumer mounts
 //! `client_ip_middleware`) through [`DbAdminRouteState::audit`], so a refused
-//! row deletes nothing.
+//! row deletes nothing. Last before its commit, the delete locks the grants
+//! the role gate admitted it on `FOR SHARE` and refuses 403 `role_revoked`
+//! when one was revoked since — the twin of the dispatchers' role snapshot
+//! reconfirm.
 //!
 //! Every table name is validated against [`fuz_db::is_valid_sql_identifier`]
 //! before it is interpolated into SQL — that validation is the only reason the
@@ -51,6 +54,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use deadpool_postgres::GenericClient;
+use fuz_auth::actor_queries::query_role_grant_lock_active;
 use fuz_auth::{
     AuditEmitter, AuditEventType, AuditLogInput, AuthGate, CollectingAuditPostCommit,
     CredentialGate, OriginChecked, parse_acting_query, route_audit_emit,
@@ -215,17 +219,17 @@ impl std::fmt::Debug for DbAdminRouteState {
 
 impl DbAdminRouteState {
     /// Admit only callers on an admitted credential channel whose account
-    /// holds [`Self::required_role`]. Returns the resolved account id — the
-    /// row-`DELETE` handler threads it into the `db_admin_row_delete` audit
-    /// emission; the read handlers discard it (they act on the pool, not the
-    /// caller's actor). `origin` is the handler's origin-check witness;
+    /// holds [`Self::required_role`]. Returns the admission — the row-`DELETE`
+    /// handler threads its account id into the `db_admin_row_delete` audit
+    /// emission and reconfirms its grants before the commit; the read handlers
+    /// discard it (they act on the pool, not the caller's actor). `origin` is the handler's origin-check witness;
     /// `client_ip` reaches the bearer leg's `last_used_ip` recording.
     async fn require_role(
         &self,
         origin: OriginChecked<'_>,
         client_ip: &str,
         acting: Option<uuid::Uuid>,
-    ) -> Result<uuid::Uuid, Response> {
+    ) -> Result<route_auth::DbAdminAdmission, Response> {
         route_auth::require_role(self, origin, client_ip, acting).await
     }
 }
@@ -786,7 +790,7 @@ async fn handle_row_delete(
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
     let ip = ClientIp::as_str_or_unresolved(client_ip.as_ref());
-    let account_id = state.require_role(origin, ip, acting).await?;
+    let admission = state.require_role(origin, ip, acting).await?;
 
     let mut client = state
         .gate
@@ -803,7 +807,8 @@ async fn handle_row_delete(
             id: &id,
             browsable_tables: state.browsable_tables,
             non_deletable_tables: state.non_deletable_tables,
-            account_id,
+            account_id: admission.account_id,
+            role_grant_ids: &admission.role_grant_ids,
             ip,
         },
     )
@@ -820,6 +825,10 @@ struct RowDeleteOptions<'a> {
     browsable_tables: &'a [&'a str],
     non_deletable_tables: &'a [&'a str],
     account_id: uuid::Uuid,
+    /// The grants the gate admitted the caller on, reconfirmed under lock last
+    /// before the commit ([`route_auth::DbAdminAdmission`]); empty reads
+    /// nothing (the direct-call tests, which run no gate).
+    role_grant_ids: &'a [uuid::Uuid],
     /// Client IP for the audit row — [`fuz_http::UNRESOLVED_CLIENT_IP`] when
     /// the router runs outside `fuz_http::compose_stack`
     /// ([`ClientIp::as_str_or_unresolved`]).
@@ -889,6 +898,7 @@ async fn perform_row_delete(
         browsable_tables,
         non_deletable_tables,
         account_id,
+        role_grant_ids,
         ip,
     } = options;
 
@@ -963,6 +973,22 @@ async fn perform_row_delete(
             )
             .await
             .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
+            // The gate's role snapshot reconfirmed, last before the commit: a
+            // grant revoked since the gate read it refuses, and the dropped
+            // transaction rolls the delete back.
+            if !role_grant_ids.is_empty() {
+                let active = query_role_grant_lock_active(&tx, role_grant_ids, None)
+                    .await
+                    .map_err(|e| {
+                        internal_error_response_with_source("db.delete role reconfirm", &e)
+                    })?;
+                if active.len() != role_grant_ids.len() {
+                    return Err(rest_error_response(
+                        StatusCode::FORBIDDEN,
+                        fuz_http::ROLE_REVOKED_REASON,
+                    ));
+                }
+            }
             commit_checked(tx)
                 .await
                 .map_err(|e| internal_error_response_with_source("db.delete commit", &e))?;
@@ -1276,6 +1302,7 @@ mod row_delete_pg_tests {
             browsable_tables: TEST_BROWSABLE,
             non_deletable_tables,
             account_id,
+            role_grant_ids: &[],
             ip: fuz_http::UNRESOLVED_CLIENT_IP,
         }
     }
@@ -2402,5 +2429,96 @@ mod row_delete_pg_tests {
             )
             .await;
         }
+    }
+
+    /// A row delete admitted on an admin grant revoked before the delete
+    /// commits is refused 403 `role_revoked`, and the row survives: the
+    /// delete's transaction reconfirms the grants that admitted it, `FOR
+    /// SHARE`, just before its commit.
+    #[tokio::test]
+    #[ignore = "postgres-only: observes a lock wait"]
+    async fn a_delete_across_a_revoke_of_the_admitting_grant_is_refused() {
+        let pool = DB.postgres_only().open().await;
+        pool.get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO scratch_single (id, label) VALUES ('target', 't')",
+                &[],
+            )
+            .await
+            .unwrap();
+        let (account_id, actor_id) =
+            fuz_testing::seed_account_actor(&pool, "db_admin_revoked").await;
+        let grant = fuz_testing::grant_role(&pool, actor_id, fuz_auth::ROLE_ADMIN).await;
+        let (_, revoker) = fuz_testing::seed_account_actor(&pool, "db_admin_revoker").await;
+        let cookie = fuz_testing::mint_session_cookie(
+            &pool,
+            &fuz_testing::testing_keyring(),
+            account_id,
+            fuz_auth::SESSION_COOKIE_NAME,
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(&cookie).unwrap(),
+        );
+        let state = route_state(pool.clone());
+        let (played, deleted, _) = fuz_testing::race!(
+            &pool,
+            first: |tx| async {
+                // a revoke as both spines write one: the revokee's account
+                // row, then the grant, stamped with its revoker
+                tx.query(
+                    "SELECT id FROM account WHERE id = $1 FOR NO KEY UPDATE",
+                    &[&account_id],
+                )
+                .await?;
+                tx.execute(
+                    "UPDATE role_grant SET revoked_at = NOW(), revoked_by = $2 WHERE id = $1",
+                    &[&grant, &revoker],
+                )
+                .await
+            },
+            second: handle_row_delete(
+                State(state.clone()),
+                RouteParams(("scratch_single".to_owned(), "target".to_owned())),
+                RawQuery(None),
+                None,
+                headers,
+            )
+            .await
+        );
+        played.unwrap();
+        let response = deleted.unwrap_or_else(|response| response);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(response).await, json!({"error": "role_revoked"}));
+        let survivors: i64 = pool
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT count(*) FROM scratch_single WHERE id = 'target'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(survivors, 1, "the row survives");
+        // the success row rolled back with the delete
+        state.audit.drain_inflight().await;
+        let rows: i64 = pool
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT count(*) FROM audit_log WHERE event_type = 'db_admin_row_delete'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rows, 0);
     }
 }

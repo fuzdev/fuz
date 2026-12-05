@@ -583,7 +583,7 @@ rules a change must keep:
   global admin, never self-service); the dispatcher's role gate and every
   builtin-role check read the **global** grant. REST `?acting=` goes through
   `route_helpers::require_acting_actor`.
-- On the REST routes a failed pool checkout or a timed-out statement answers `fuz_http`'s flat 503
+- On the REST routes a failed pool checkout, a timed-out statement, or a deadlock's victim answers `fuz_http`'s flat 503
   `service_unavailable` and any other internal failure its flat 500 — a refused
   success audit row included, since it is written in the request's transaction.
   A failure row is spawned on the pool, never holding the answer, and so is the
@@ -606,7 +606,7 @@ rules a change must keep:
   `testing_spine_stub` also settles them before each HTTP answer
   (`await_background_writes_layer`), as the TS test binary does with
   `await_pending_effects`. A failed credential read ends the walk with
-  `CredentialReadFault`'s answer — the 503 for a failed checkout or a timed-out query,
+  `CredentialReadFault`'s answer — the 503 for a failed checkout, a timed-out query, or a deadlock's victim,
   the plain-text 500 (the TS twin's Hono default) for any other failed query — never a lower credential
   or anonymous.
 - `create_capped_session` is the only production session minter

@@ -99,6 +99,8 @@ struct World {
     root_owner: Account,
     author: Account,
     moderator: Account,
+    /// `moderator`'s grant at `root`.
+    moderator_grant: Uuid,
     stranger: Account,
 }
 
@@ -134,7 +136,11 @@ async fn seed_root(pool: &Pool, owner: Option<Uuid>) -> Uuid {
 
 /// Two public roots owned by `root_owner`; `moderator` moderates the first.
 async fn world() -> World {
-    let pool = DB.open().await;
+    world_on(DB.open().await).await
+}
+
+/// [`world`] on `pool`, for a test that names its own engine.
+async fn world_on(pool: TestDb) -> World {
     let options = dispatch_options(
         &pool,
         build_cell_spec_set(CellSpecSetOptions::new(
@@ -148,7 +154,8 @@ async fn world() -> World {
     let stranger = seed(&pool, "stranger").await;
     let root = seed_root(&pool, Some(root_owner.actor)).await;
     let other_root = seed_root(&pool, Some(root_owner.actor)).await;
-    grant_scoped_role(&pool, moderator.actor, MODERATOR_ROLE, SCOPE_KIND, root).await;
+    let moderator_grant =
+        grant_scoped_role(&pool, moderator.actor, MODERATOR_ROLE, SCOPE_KIND, root).await;
     World {
         pool,
         options,
@@ -157,6 +164,7 @@ async fn world() -> World {
         root_owner,
         author,
         moderator,
+        moderator_grant,
         stranger,
     }
 }
@@ -718,4 +726,69 @@ async fn a_moderator_holds_no_manage_power() {
         404,
         "audit list"
     );
+}
+
+/// A review by a moderator whose grant is revoked before the review commits is
+/// refused 403 `role_revoked`, and the contribution stays pending: the
+/// dispatcher reconfirms the request's role snapshot, `FOR SHARE`, just before
+/// the commit. Twin of the TS lock pin in
+/// `src/test/cross_backend/lock_pins.cross.test.ts`.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait"]
+async fn a_review_across_a_revoke_of_the_moderators_grant_is_refused() {
+    let w = world_on(DB.postgres_only().open().await).await;
+    let post = w.post(&w.author, w.root, "private").await;
+    let (played, reviewed, _) = fuz_testing::race!(
+        &w.pool,
+        first: |tx| async {
+            // a revoke as both spines write one: the revokee's account row,
+            // then the grant, stamped with its revoker
+            tx.query(
+                "SELECT id FROM account WHERE id = $1 FOR NO KEY UPDATE",
+                &[&w.moderator.account.id],
+            )
+            .await?;
+            tx.execute(
+                "UPDATE role_grant SET revoked_at = NOW(), revoked_by = $2 WHERE id = $1",
+                &[&w.moderator_grant, &w.root_owner.actor],
+            )
+            .await
+        },
+        second: w.review(post, "admit", &w.moderator).await
+    );
+    played.unwrap();
+    assert_eq!(
+        refusal(&reviewed),
+        (403, Some(fuz_http::ROLE_REVOKED_REASON)),
+        "{reviewed:?}"
+    );
+    let state: Option<String> = w
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .query_one("SELECT review_state FROM cell WHERE id = $1", &[&post])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        state.as_deref(),
+        Some("pending"),
+        "the post is still pending"
+    );
+    // the success row rolled back with the verdict
+    w.options.audit.drain_inflight().await;
+    let rows: i64 = w
+        .pool
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_review'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 0);
 }

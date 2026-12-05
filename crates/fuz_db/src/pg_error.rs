@@ -102,13 +102,26 @@ pub fn is_db_timeout_in_chain(error: &(dyn std::error::Error + 'static)) -> bool
     matches!(sqlstate_in_chain(error), Some("57014" | "55P03"))
 }
 
+/// Whether `error`'s chain holds a transaction Postgres ended to break a
+/// deadlock (`40P01`).
+///
+/// A request surface answers it as the database unavailable — retryable, and
+/// no fault of the request — with no retry in the server. Twin of the TS
+/// `is_pg_deadlock`. The chain is [`sqlstate_in_chain`]'s.
+#[must_use]
+pub fn is_db_deadlock_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+    sqlstate_in_chain(error) == Some("40P01")
+}
+
 /// Whether `error`'s chain says the database was unavailable to its caller.
 ///
-/// A failed pool checkout or a timed-out statement ([`is_db_timeout_in_chain`]).
-/// Twin of the TS `is_db_unavailable_error`.
+/// A failed pool checkout, a timed-out statement ([`is_db_timeout_in_chain`]),
+/// or a deadlock's victim ([`is_db_deadlock_in_chain`]). Twin of the TS
+/// `is_db_unavailable_error`.
 #[must_use]
 pub fn is_db_unavailable_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
     is_db_timeout_in_chain(error)
+        || is_db_deadlock_in_chain(error)
         || std::iter::successors(Some(error), |link| link.source())
             .any(<dyn std::error::Error>::is::<deadpool_postgres::PoolError>)
 }

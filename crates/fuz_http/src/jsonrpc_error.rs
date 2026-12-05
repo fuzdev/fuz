@@ -475,7 +475,7 @@ pub fn internal_error_with_source(
 
 /// Whether a failure's chain says the database was unavailable.
 ///
-/// True for a failed checkout or a timed-out statement
+/// True for a failed checkout, a timed-out statement, or a deadlock's victim
 /// ([`fuz_db::is_db_unavailable_in_chain`]) and for the [`db_unavailable`] a
 /// failure was already mapped to, which hides the driver error (a failed audit
 /// emit).

@@ -10,7 +10,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use fuz_auth::actor_queries::{query_create_role_grant, query_keeper_account_id};
+use fuz_auth::actor_queries::{
+    query_create_role_grant, query_keeper_account_id, query_role_grant_lock_active,
+};
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
 use fuz_testing::seed_account_actor;
 
@@ -177,4 +179,63 @@ async fn scoped_keeper_grant_does_not_resolve_keeper() {
             .expect("resolve keeper"),
         Some(keeper_account),
     );
+}
+
+/// The pre-commit reconfirm keeps an active grant and one the acting actor
+/// revoked in this transaction (`revoked_by` it, `revoked_at = NOW()`), and
+/// drops one revoked by another actor in this same transaction — so
+/// `revoked_at` alone can't stand it — and one the actor revoked before this
+/// transaction began, so `revoked_by` alone can't. Twin of the TS
+/// `auth/role_snapshot_reconfirm.db.test.ts` case.
+#[tokio::test]
+async fn the_lock_stands_active_grants_and_the_actors_own_revoke_in_this_transaction() {
+    let pool = fresh_db().await;
+    let (_, actor) = seed_account_actor(&pool, "snapshot_self").await;
+    let (_, other) = seed_account_actor(&pool, "snapshot_other").await;
+    let mut client = pool.get().await.expect("pool.get");
+    let mut grants = Vec::new();
+    for role in [
+        "snapshot_active",
+        "snapshot_own_now",
+        "snapshot_other_now",
+        "snapshot_own_before",
+    ] {
+        let id: uuid::Uuid = client
+            .query_one(
+                "INSERT INTO role_grant (actor_id, role) VALUES ($1, $2) RETURNING id",
+                &[&actor, &role],
+            )
+            .await
+            .expect("insert grant")
+            .get(0);
+        grants.push(id);
+    }
+    let mut grants = grants.into_iter();
+    let mut next = || grants.next().expect("a seeded grant");
+    let (active, own_now, other_now, own_before) = (next(), next(), next(), next());
+    client
+        .execute(
+            "UPDATE role_grant SET revoked_at = '2000-01-01T00:00:00Z', revoked_by = $2 WHERE id = $1",
+            &[&own_before, &actor],
+        )
+        .await
+        .expect("revoke before");
+    let tx = client.transaction().await.expect("begin");
+    for (id, by) in [(own_now, actor), (other_now, other)] {
+        tx.execute(
+            "UPDATE role_grant SET revoked_at = NOW(), revoked_by = $2 WHERE id = $1",
+            &[&id, &by],
+        )
+        .await
+        .expect("revoke now");
+    }
+    let mut standing =
+        query_role_grant_lock_active(&tx, &[active, own_now, other_now, own_before], Some(&actor))
+            .await
+            .expect("lock");
+    tx.rollback().await.expect("rollback");
+    standing.sort_unstable();
+    let mut expected = vec![active, own_now];
+    expected.sort_unstable();
+    assert_eq!(standing, expected);
 }
