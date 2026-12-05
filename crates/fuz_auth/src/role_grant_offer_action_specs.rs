@@ -46,7 +46,7 @@ use crate::role::{
 use crate::role_grant_offer_queries::{
     AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,
     DeclineOfferInput, RevokeRoleGrantResult, RoleGrantOffer, RoleGrantOfferError, SupersededOffer,
-    default_expiry_from_now, query_accept_offer, query_offer_grantor_context,
+    default_expiry_from_now, query_accept_offer, query_actor_authority_context,
     query_revoke_role_grant, query_role_grant_find_active_role_for_actor,
     query_role_grant_offer_create, query_role_grant_offer_decline,
     query_role_grant_offer_history_for_account, query_role_grant_offer_list,
@@ -353,14 +353,14 @@ impl OfferGrantorCheck<'_> {
             return Ok(false);
         }
         let grantor = action_db_dispatch!(self.db, client => {
-            query_offer_grantor_context(client, offer.from_actor_id).await
+            query_actor_authority_context(client, offer.from_actor_id).await
         })
         .map_err(|e| internal_error_with_source("offer grantor context read failed", &e))?;
         self.admits_with(grantor.as_ref(), offer).await
     }
 
     /// [`Self::admits`] against a grantor context the caller read
-    /// ([`query_offer_grantor_context`] of `offer.from_actor_id`; `None` for a
+    /// ([`query_actor_authority_context`] of `offer.from_actor_id`; `None` for a
     /// removed grantor) — for a caller judging several of one grantor's offers
     /// on one read, as a revoke does.
     ///

@@ -29,7 +29,7 @@ use fuz_auth::{
     AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
     ROLE_GRANT_SCOPE_DESTROYED_REASON, RateLimitClass, RequestActorContext, RoleRegistry,
     emit_scope_teardown_audits, is_valid_fact_hash, query_role_grant_revoke_for_scope,
-    query_scope_lock_exclusive,
+    query_scope_lock_exclusive, query_scope_lock_shared,
 };
 use fuz_db::ActionDb;
 use fuz_db::is_pg_unique_violation;
@@ -45,7 +45,9 @@ use crate::cell_grant_action_specs::{
 };
 use crate::cell_proposal_action_specs::{proposal_to_value, stage_proposal_op, with_proposal_id};
 use crate::cell_ref_admission::require_new_refs_held;
+use fuz_auth::account_queries::query_account_lock_live_parties;
 use fuz_auth::actor_queries::query_actor_on_account;
+use fuz_auth::role_grant_offer_queries::query_actor_authority_context;
 use fuz_cell::cell_authz::{
     RootReviewer, can_edit_cell, can_manage_cell, can_view_cell, root_reviewer,
 };
@@ -1857,6 +1859,9 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     Ok(json!({ "cell": cell_to_value(&cloned_root)? }))
 }
 
+/// `cell_review`'s method name — its spec's, and the one its refusal row names.
+const CELL_REVIEW_METHOD: &str = "cell_review";
+
 /// `cell_review` — a verdict on a contribution's create review (`pending →
 /// admitted | rejected`, or the `admitted → rejected` takedown), gated on
 /// review authority over the **governing root** (not the contribution), bound
@@ -1871,6 +1876,11 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
 /// own pending cell — is denied, the anti-self-admission guard). A moderator
 /// whose account authored the contribution is refused **403**
 /// `cell_review_own_contribution`, before the lock.
+///
+/// The authority is judged again under the root's scope lock and the
+/// caller's account row before any row lock ([`reconfirm_review_authority`]):
+/// a teardown of the root or a removal of the caller in flight refuses it
+/// **403** `role_revoked`.
 ///
 /// Under the cell's row lock: a verdict the marker doesn't take (admitting a
 /// contribution that is not pending, rejecting one already rejected or never
@@ -1893,10 +1903,22 @@ async fn handle_review<C: deadpool_postgres::GenericClient + ?Sized>(
     roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     let reason = review_reason(input.reason.as_deref())?;
-    let (reviewed, root, reviewer) =
+    let (reviewed, admitted_root, _) =
         require_review_authority(client, auth, input.cell_id, roles).await?;
+    // Judged again under the root's scope lock and the caller's account row,
+    // before any row of the review: a teardown of the root or a removal of the
+    // caller in flight is waited for and read ([`reconfirm_review_authority`])
+    let (root, reviewer) = reconfirm_review_authority(
+        client,
+        ctx,
+        auth,
+        admitted_root.id,
+        roles,
+        CELL_REVIEW_METHOD,
+    )
+    .await?;
     // a moderator decides no contribution their own account authored; before
-    // the lock, so the lock order and the revision binding are untouched
+    // the row lock, so the lock order and the revision binding are untouched
     if reviewer == RootReviewer::Moderator
         && authored_by_caller_account(client, auth, reviewed.created_by).await?
     {
@@ -2094,6 +2116,102 @@ pub(crate) async fn require_review_authority<C: deadpool_postgres::GenericClient
         "cell_review requires review authority over the governing root",
         Some(ERROR_CELL_REVIEW_FORBIDDEN),
     ))
+}
+
+/// Judge the review authority [`require_review_authority`] admitted again,
+/// under the locks that order it against what can end it, before a review
+/// verb writes anything: the governing root's scope lock shared
+/// ([`fuz_auth::query_scope_lock_shared`]), then the caller's account row
+/// `FOR SHARE` (`query_account_lock_live_parties`), then the root and the
+/// caller's authority read afresh (`query_actor_authority_context`) and
+/// [`root_reviewer`] judged again.
+///
+/// The admission read the request's role snapshot and the root before any
+/// lock, so a removal committing while the verb runs would otherwise let its
+/// decision commit after it. The dispatcher's pre-commit reconfirm holds the
+/// snapshot's grants, which covers a revoke, but not what removes authority
+/// without revoking a grant: a teardown of the root (`cell_delete` takes the
+/// scope lock exclusive before it tombstones the root, and a root owner's
+/// authority is no grant) and a delete of the caller's account (the
+/// tombstone, its grants left as they were). Each of those takes a lock taken
+/// here first — the teardown the scope lock, a delete or a purge or a revoke
+/// the account row — so one in flight is waited for and then read, and one
+/// still to come waits for the verb to commit.
+///
+/// Lock order: the scope lock first, holding no row; then the account, ahead
+/// of the cell, proposal and decision rows the verb takes next and the grants
+/// the reconfirm takes last — the class order, so neither a teardown, which
+/// takes no account row, nor a removal, which takes the account first, waits
+/// on the verb holding something it then needs. The root id comes from an
+/// unlocked read of `root_id`, which a contribution keeps from its creation.
+///
+/// Whatever ended the authority — a revoke, a teardown, the caller's removal
+/// — the verb is refused as the pre-commit reconfirm refuses, 403
+/// `role_revoked` with its `role_snapshot_refused` row. Returns the live root
+/// and how the caller reviews under it now. Twin of the TS
+/// `reconfirm_review_authority`.
+///
+/// # Errors
+///
+/// 403 `role_revoked` with its `role_snapshot_refused` row
+/// ([`fuz_auth::refuse_role_snapshot`], `method` naming the verb) when the
+/// caller's account or actor is gone (no grant named), the root is gone, or
+/// the caller's current grants no longer make it a reviewer of the root
+/// (naming the snapshot's grants missing from its current ones, in id
+/// order); a failed read.
+pub(crate) async fn reconfirm_review_authority<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    root_id: Uuid,
+    roles: &RoleRegistry,
+    method: &str,
+) -> Result<(CellRow, RootReviewer), JsonrpcError> {
+    let refuse = |revoked_grant_ids: Vec<Uuid>| {
+        fuz_auth::refuse_role_snapshot(
+            ctx.audit,
+            auth,
+            ("action", method),
+            revoked_grant_ids,
+            ctx.client_ip.clone(),
+        )
+    };
+    let reread_failed = |e: deadpool_postgres::tokio_postgres::Error| {
+        fuz_http::internal_error_with_source("review authority re-read failed", &e)
+    };
+    query_scope_lock_shared(client, root_id)
+        .await
+        .map_err(reread_failed)?;
+    let parties = query_account_lock_live_parties(client, &[auth.account.id], &[])
+        .await
+        .map_err(reread_failed)?;
+    let current = if parties.actor_is_live(&auth.actor.id) {
+        query_actor_authority_context(client, auth.actor.id)
+            .await
+            .map_err(reread_failed)?
+    } else {
+        None
+    };
+    let Some(current) = current else {
+        return Err(refuse(Vec::new()));
+    };
+    let root = query_cell_get(client, root_id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    if let Some(root) = root
+        && let Some(reviewer) = root_reviewer(Some(&current), &root, roles)
+    {
+        return Ok((root, reviewer));
+    }
+    let mut ended: Vec<Uuid> = auth
+        .role_grants
+        .iter()
+        .map(|g| g.id)
+        .filter(|id| !current.role_grants.iter().any(|g| g.id == *id))
+        .collect();
+    ended.sort_unstable();
+    ended.dedup();
+    Err(refuse(ended))
 }
 
 /// Check and normalize a review `reason`: at most
@@ -2425,7 +2543,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
         .with_rate_limit(RateLimitClass::Account)
         .with_id_access(&[("source_id", IdAccess::View)]),
         ActionSpec::with_side_effects(
-            "cell_review",
+            CELL_REVIEW_METHOD,
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {

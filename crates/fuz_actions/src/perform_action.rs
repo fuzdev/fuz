@@ -637,21 +637,19 @@ async fn dispatch_in_tx<'a>(
                     &fuz_db::DbError::TransactionAborted(e),
                 ))
             }
-            Err(refusal @ fuz_auth::RoleSnapshotError::Revoked { .. }) => {
-                // the one row the refusal leaves, on the pool: its success rows
-                // roll back with its writes
-                if let (Some(ctx), fuz_auth::RoleSnapshotError::Revoked { revoked_grant_ids }) =
-                    (auth.actor(), &refusal)
-                {
-                    drop(options.audit.emit(fuz_auth::role_snapshot_refused_input(
-                        Some(ctx.actor.id),
-                        ctx.account.id,
+            Err(fuz_auth::RoleSnapshotError::Revoked { revoked_grant_ids }) => {
+                Err(match auth.actor() {
+                    Some(ctx) => fuz_auth::refuse_role_snapshot(
+                        &options.audit,
+                        ctx,
                         ("action", spec.method),
                         revoked_grant_ids,
                         client_ip,
-                    )));
-                }
-                Err(refusal.into_jsonrpc())
+                    ),
+                    None => {
+                        fuz_auth::RoleSnapshotError::Revoked { revoked_grant_ids }.into_jsonrpc()
+                    }
+                })
             }
             Err(e) => Err(e.into_jsonrpc()),
         },

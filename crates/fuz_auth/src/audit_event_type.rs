@@ -205,8 +205,10 @@ audit_event_types! {
     /// A mutation refused at its pre-commit role snapshot reconfirm (403
     /// `role_revoked`): a grant it was authorized on was revoked or expired
     /// before its commit, so its writes and their success rows rolled back.
-    /// Always a failure, on the pool; metadata `{surface, name,
-    /// revoked_grant_ids}` ([`crate::role_snapshot_refused_input`]).
+    /// Also a review verb whose re-read of its authority found it gone, with
+    /// no grant named when the caller's account went or the authority was no
+    /// grant (a root owner's). Always a failure, on the pool; metadata `{surface, name, revoked_grant_ids}`
+    /// ([`crate::refuse_role_snapshot`]).
     RoleSnapshotRefused => "role_snapshot_refused",
 
     // --- cell content primitive (`fuz_cell`) ---

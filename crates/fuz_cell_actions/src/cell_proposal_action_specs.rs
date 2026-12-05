@@ -37,7 +37,7 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_registry::ActionHandler;
 use fuz_actions::action_spec::ActionSpec;
-use fuz_auth::role_grant_offer_queries::query_offer_grantor_context;
+use fuz_auth::role_grant_offer_queries::query_actor_authority_context;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, IdAccessGrain, ROLE_ADMIN, RateLimitClass,
     RequestActorContext, RoleRegistry,
@@ -82,8 +82,9 @@ use crate::cell_action_specs::{
     ERROR_CELL_REVIEW_FORBIDDEN, admit_viewable_or_stewarded_cell, authored_by_caller_account,
     cell_if_readable, cell_not_found, cell_review_own_contribution, decision_to_value, dispatch_db,
     emit_cell_audit, load_governing_root, load_grants_if_authed, map_cell_error,
-    reject_kind_in_data, require_viewable_cell, resolve_cell_review_outcome, review_reason,
-    reviews_under_root, validate_list_limit, validate_list_offset,
+    reconfirm_review_authority, reject_kind_in_data, require_viewable_cell,
+    resolve_cell_review_outcome, review_reason, reviews_under_root, validate_list_limit,
+    validate_list_offset,
 };
 use crate::cell_field_action_specs::validate_field_name;
 use crate::cell_item_action_specs::{map_item_write_error, validate_position};
@@ -370,7 +371,7 @@ async fn require_author_edits<C: GenericClient + ?Sized>(
     cell: &CellRow,
     proposal: &CellProposalRow,
 ) -> Result<RequestActorContext, JsonrpcError> {
-    let author = query_offer_grantor_context(client, proposal.created_by)
+    let author = query_actor_authority_context(client, proposal.created_by)
         .await
         .map_err(|e| fuz_http::internal_error_with_source("proposal author read failed", &e))?;
     let grants = query_cell_grant_list_for_cell(client, cell.id)
@@ -430,8 +431,6 @@ struct VisibleProposal {
     proposal: CellProposalRow,
     /// The proposal's live cell.
     cell: CellRow,
-    /// The live governing root (`None` when soft-deleted).
-    root: Option<CellRow>,
     /// How the caller reviews under the root ([`reviews_under_root`]).
     reviewer: Option<RootReviewer>,
 }
@@ -464,7 +463,6 @@ async fn load_visible_proposal<C: GenericClient + ?Sized>(
     Ok(VisibleProposal {
         proposal,
         cell,
-        root,
         reviewer,
     })
 }
@@ -544,11 +542,18 @@ async fn handle_proposal_withdraw<C: GenericClient + ?Sized>(
     Ok(json!({ "proposal": proposal_to_value(&withdrawn)? }))
 }
 
+/// `cell_proposal_review`'s method name — its spec's, and the one its refusal
+/// row names.
+const CELL_PROPOSAL_REVIEW_METHOD: &str = "cell_proposal_review";
+
 /// `cell_proposal_review` — a reviewer's verdict on an open proposal.
 ///
 /// Order: the 404 mask (not the author, not a reviewer under its root, or a
 /// soft-deleted cell) → **403** `cell_review_forbidden` (its author, not a
-/// reviewer) → under the cell's row lock and then the proposal's: **409**
+/// reviewer) → the authority judged again under the root's scope lock and the
+/// caller's account row ([`reconfirm_review_authority`]: a teardown of the
+/// root or a removal of the caller in flight is **403** `role_revoked`) →
+/// under the cell's row lock and then the proposal's: **409**
 /// `cell_proposal_not_open` → **409** `cell_proposal_stale` (its `revision`
 /// is not `expected_revision`) → for an admit, **409**
 /// `cell_proposal_base_stale` (the cell's `revision` is not its
@@ -576,18 +581,29 @@ async fn handle_proposal_review<C: GenericClient + ?Sized>(
     let VisibleProposal {
         proposal,
         cell: seen_cell,
-        root,
         reviewer,
     } = load_visible_proposal(client, auth, input.proposal_id, roles).await?;
-    let Some(reviewer) = reviewer else {
+    if reviewer.is_none() {
         return Err(fuz_http::forbidden(
             "cell_proposal_review requires review authority over the governing root",
             Some(ERROR_CELL_REVIEW_FORBIDDEN),
         ));
-    };
+    }
+    // Judged again under the root's scope lock and the caller's account row,
+    // before any row of the review: a teardown of the root or a removal of the
+    // caller in flight is waited for and read ([`reconfirm_review_authority`])
+    let (root, reviewer) = reconfirm_review_authority(
+        client,
+        ctx,
+        auth,
+        proposal.root_id,
+        roles,
+        CELL_PROPOSAL_REVIEW_METHOD,
+    )
+    .await?;
     // a moderator decides nothing changing their own post: neither a proposal
     // their account authored nor one on a contribution it authored. Before
-    // the locks, so the lock order and the revision binding are untouched
+    // the row locks, so the lock order and the revision binding are untouched
     if reviewer == RootReviewer::Moderator
         && (authored_by_caller_account(client, auth, Some(proposal.created_by)).await?
             || authored_by_caller_account(client, auth, seen_cell.created_by).await?)
@@ -641,7 +657,7 @@ async fn handle_proposal_review<C: GenericClient + ?Sized>(
         authorizer,
         &CellReviewOutcomeInput {
             target: CellReviewTarget::Proposal,
-            root_policy: root.as_ref().and_then(|root| root.policy.clone()),
+            root_policy: root.policy,
             decisions,
         },
         &ctx.db,
@@ -814,7 +830,7 @@ pub fn build_cell_proposal_spec_set(
         .with_rate_limit(RateLimitClass::Mutation)
         .with_id_access(&[("proposal_id", IdAccess::Own(IdAccessGrain::Actor))]),
         ActionSpec::with_side_effects(
-            "cell_proposal_review",
+            CELL_PROPOSAL_REVIEW_METHOD,
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {

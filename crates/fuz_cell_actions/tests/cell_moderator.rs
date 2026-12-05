@@ -6,7 +6,9 @@
 //! verbs' outputs), lists both review queues and sees `decided_by`. It holds
 //! no manage power, and decides nothing its own account authored (403
 //! `cell_review_own_contribution`). A grant at another root, a global grant
-//! row, and a revoked or expired grant confer nothing. Mirrors the TS
+//! row, and a revoked or expired grant confer nothing. A review across a
+//! revoke of the moderator's grant, a teardown of the root, or a delete of the
+//! reviewer's account is refused, nothing decided. Mirrors the TS
 //! `src/test/auth/cell_moderator.db.test.ts`.
 
 #![expect(
@@ -804,5 +806,201 @@ async fn a_review_across_a_revoke_of_the_moderators_grant_is_refused() {
             "name": "cell_review",
             "revoked_grant_ids": [w.moderator_grant.to_string()],
         })
+    );
+}
+
+/// The post's row held, as a content write in flight holds it, beside another
+/// writer in `tx`: the review reads its authority before that writer commits
+/// and, once it has the row, writes after — the window the review verbs'
+/// re-read under the root's scope lock and the caller's account row closes.
+async fn hold_post(
+    tx: &deadpool_postgres::Transaction<'_>,
+    post: Uuid,
+) -> Result<(), deadpool_postgres::tokio_postgres::Error> {
+    tx.execute("SELECT id FROM cell WHERE id = $1 FOR UPDATE", &[&post])
+        .await
+        .map(drop)
+}
+
+/// A delete of `who`'s account as both spines write one: the tombstone first,
+/// its grants left as they were.
+async fn delete_account(
+    tx: &deadpool_postgres::Transaction<'_>,
+    who: &Account,
+) -> Result<(), deadpool_postgres::tokio_postgres::Error> {
+    tx.execute(
+        "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+        &[&who.account.id],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE actor SET deleted_at = NOW() WHERE account_id = $1",
+        &[&who.account.id],
+    )
+    .await
+    .map(drop)
+}
+
+impl World {
+    /// The decisions recorded on `column` = `id`.
+    async fn decisions(&self, column: &str, id: Uuid) -> i64 {
+        self.pool
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                &format!("SELECT count(*) FROM cell_review_decision WHERE {column} = $1"),
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// The failure rows, as `(event_type, account_id, metadata)`, once the
+    /// pool writes have landed.
+    async fn failure_rows(&self) -> Vec<(String, Option<Uuid>, Value)> {
+        self.options.audit.drain_inflight().await;
+        self.pool
+            .get()
+            .await
+            .unwrap()
+            .query(
+                "SELECT event_type, account_id, metadata::text FROM audit_log
+                 WHERE outcome = 'failure' ORDER BY seq",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let metadata: String = row.get(2);
+                (
+                    row.get(0),
+                    row.get(1),
+                    serde_json::from_str(&metadata).unwrap(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// A review by the root's owner across a teardown of the root is refused 403
+/// `role_revoked`, nothing decided, its one failure row naming no grant. The
+/// owner's authority is no grant, so the pre-commit reconfirm holds nothing
+/// here; the review takes the root's scope lock shared before any row, which
+/// the teardown holds exclusive, and finds the root gone. Twin of the TS lock
+/// pin in `src/test/cross_backend/lock_pins.cross.test.ts`.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait"]
+async fn a_review_by_the_owner_across_a_teardown_of_the_root_is_refused() {
+    let w = world_on(DB.postgres_only().open().await).await;
+    let post = w.post(&w.author, w.root, "public").await;
+    let (class, key) = fuz_auth::scope_advisory_lock_key(w.root);
+    let (played, reviewed, _) = fuz_testing::race!(
+        &w.pool,
+        first: |tx| async {
+            // a teardown as `cell_delete` writes one: the scope lock
+            // exclusive, the grants at it revoked, then the root's tombstone
+            tx.query("SELECT pg_advisory_xact_lock($1, $2)", &[&class, &key])
+                .await?;
+            tx.execute(
+                "UPDATE role_grant SET revoked_at = NOW() WHERE scope_id = $1",
+                &[&w.root],
+            )
+            .await?;
+            tx.execute("UPDATE cell SET deleted_at = NOW() WHERE id = $1", &[&w.root])
+                .await?;
+            hold_post(&tx, post).await
+        },
+        second: w.review(post, "admit", &w.root_owner).await
+    );
+    played.unwrap();
+    assert_eq!(
+        refusal(&reviewed),
+        (403, Some(fuz_http::ROLE_REVOKED_REASON)),
+        "{reviewed:?}"
+    );
+    assert_eq!(w.decisions("cell_id", post).await, 0, "nothing decided");
+    assert_eq!(
+        w.failure_rows().await,
+        vec![(
+            "role_snapshot_refused".to_owned(),
+            Some(w.root_owner.account.id),
+            json!({"surface": "action", "name": "cell_review", "revoked_grant_ids": []}),
+        )]
+    );
+}
+
+/// A review by a moderator whose account is deleted while it runs is refused
+/// 403 `role_revoked`, nothing decided: a delete leaves the grant as it was,
+/// so the pre-commit reconfirm passes it; the review takes the caller's
+/// account row `FOR SHARE` and reads its authority again under it. Its one
+/// failure row names no grant.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait"]
+async fn a_review_by_a_moderator_whose_account_is_deleted_in_flight_is_refused() {
+    let w = world_on(DB.postgres_only().open().await).await;
+    let post = w.post(&w.author, w.root, "public").await;
+    let (played, reviewed, _) = fuz_testing::race!(
+        &w.pool,
+        first: |tx| async {
+            hold_post(&tx, post).await?;
+            delete_account(&tx, &w.moderator).await
+        },
+        second: w.review(post, "admit", &w.moderator).await
+    );
+    played.unwrap();
+    assert_eq!(
+        refusal(&reviewed),
+        (403, Some(fuz_http::ROLE_REVOKED_REASON)),
+        "{reviewed:?}"
+    );
+    assert_eq!(w.decisions("cell_id", post).await, 0, "nothing decided");
+    assert_eq!(
+        w.failure_rows().await,
+        vec![(
+            "role_snapshot_refused".to_owned(),
+            Some(w.moderator.account.id),
+            json!({"surface": "action", "name": "cell_review", "revoked_grant_ids": []}),
+        )]
+    );
+}
+
+/// The same for a proposal review: refused 403 `role_revoked` under the
+/// caller's account row, nothing decided, its one failure row naming the
+/// proposal verb and no grant.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait"]
+async fn a_proposal_review_by_a_moderator_whose_account_is_deleted_in_flight_is_refused() {
+    let w = world_on(DB.postgres_only().open().await).await;
+    let post = w.admitted_post(&w.author).await;
+    let proposal = w.stage(post, &w.author).await;
+    let (played, reviewed, _) = fuz_testing::race!(
+        &w.pool,
+        first: |tx| async {
+            hold_post(&tx, post).await?;
+            delete_account(&tx, &w.moderator).await
+        },
+        second: w.review_proposal(&proposal, "admit", &w.moderator).await
+    );
+    played.unwrap();
+    assert_eq!(
+        refusal(&reviewed),
+        (403, Some(fuz_http::ROLE_REVOKED_REASON)),
+        "{reviewed:?}"
+    );
+    assert_eq!(
+        w.decisions("proposal_id", id_of(&proposal["id"])).await,
+        0,
+        "nothing decided"
+    );
+    assert_eq!(
+        w.failure_rows().await,
+        vec![(
+            "role_snapshot_refused".to_owned(),
+            Some(w.moderator.account.id),
+            json!({"surface": "action", "name": "cell_proposal_review", "revoked_grant_ids": []}),
+        )]
     );
 }

@@ -864,7 +864,7 @@ pub async fn query_account_lock_live_parties(
 ///
 /// The grantor's share lock is what the grantor's authority is re-checked
 /// under (unlocked reads after this one,
-/// [`crate::role_grant_offer_queries::query_offer_grantor_context`]): every
+/// [`crate::role_grant_offer_queries::query_actor_authority_context`]): every
 /// write that ends a grantor's grant or removes the grantor takes the
 /// grantor's account row first — a revoke of a grant through
 /// [`query_account_lock_for_revoke`] (whether or not its last-admin guard

@@ -276,6 +276,40 @@ pub fn role_snapshot_refused_input(
     }
 }
 
+/// Refuse a request whose authority went away before its commit.
+///
+/// Writes the `role_snapshot_refused` row on the pool
+/// ([`role_snapshot_refused_input`]) and answers 403 `role_revoked`
+/// ([`RoleSnapshotError::into_jsonrpc`]), for the action dispatcher's
+/// pre-commit reconfirm and the review verbs' per-site re-read
+/// (`reconfirm_review_authority` in `fuz_cell_actions`). `fuz_db_admin`'s
+/// REST delete, which answers a `Response` and may have no actor, writes its
+/// row from [`role_snapshot_refused_input`] itself.
+/// `revoked_grant_ids` is empty when the authority held no grant that ended:
+/// it went with the caller's account or actor, or with the root of an owner's
+/// review. Twin of the TS `role_revoked_refusal`, whose dispatcher writes the
+/// row — so a TS handler that swallows the refusal records none, where this
+/// one has already written it.
+#[must_use]
+pub fn refuse_role_snapshot(
+    audit: &std::sync::Arc<crate::audit_emitter::AuditEmitter>,
+    ctx: &RequestActorContext,
+    site: (&str, &str),
+    revoked_grant_ids: Vec<Uuid>,
+    ip: Option<String>,
+) -> JsonrpcError {
+    // the one row the refusal leaves, on the pool: its success rows roll back
+    // with its writes
+    drop(audit.emit(role_snapshot_refused_input(
+        Some(ctx.actor.id),
+        ctx.account.id,
+        site,
+        &revoked_grant_ids,
+        ip,
+    )));
+    RoleSnapshotError::Revoked { revoked_grant_ids }.into_jsonrpc()
+}
+
 /// Why [`confirm_role_grants_active`] refused.
 #[derive(Debug, thiserror::Error)]
 pub enum RoleSnapshotError {

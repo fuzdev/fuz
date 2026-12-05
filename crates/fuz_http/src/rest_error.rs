@@ -22,9 +22,12 @@ pub const AUTHENTICATION_REQUIRED_REASON: &str = "authentication_required";
 /// `fuz_app`'s `ERROR_INSUFFICIENT_PERMISSIONS`.
 pub const INSUFFICIENT_PERMISSIONS_REASON: &str = "insufficient_permissions";
 
-/// Canonical reason for a request whose role snapshot went stale before its
-/// commit: a grant it was authorized on was revoked or expired, so its writes
-/// rolled back. Mirrors `fuz_app`'s `ERROR_ROLE_REVOKED`.
+/// Canonical reason for a request whose authority went away before its commit.
+///
+/// A grant it was authorized on was revoked or expired, so its writes rolled
+/// back; or a review verb's re-read of its authority found the caller's
+/// account removed or its review authority gone. Mirrors `fuz_app`'s
+/// `ERROR_ROLE_REVOKED`.
 pub const ROLE_REVOKED_REASON: &str = "role_revoked";
 
 /// Canonical reason for an over-cap request body. Mirrors `fuz_app`'s
