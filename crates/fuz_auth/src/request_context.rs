@@ -210,13 +210,12 @@ pub async fn confirm_role_grants_active(
 
 /// [`confirm_role_grants_active`] over an actor context.
 ///
-/// The form a consumer's own transactional route (an axum handler holding a
-/// [`RequestActorContext`]) calls last before its commit, as the dispatcher
-/// does for actions.
-/// On [`RoleSnapshotError::Revoked`] such a route writes the refusal's
-/// `role_snapshot_refused` row itself, on the pool
-/// ([`role_snapshot_refused_input`], `surface` `"route"`), as the dispatcher
-/// does for an action.
+/// What a REST route's reconfirm runs: a consumer's own transactional route
+/// (an axum handler holding a [`RequestActorContext`]) calls
+/// [`crate::route_helpers::reconfirm_route_role_snapshot`] last before its
+/// commit, which runs this and on [`RoleSnapshotError::Revoked`] writes the
+/// refusal's `role_snapshot_refused` row and answers the 403, as the
+/// dispatcher does for an action.
 ///
 /// # Errors
 ///
@@ -249,31 +248,28 @@ pub async fn confirm_actor_role_grants_active(
 /// reconfirm leaves.
 ///
 /// Written on the pool (`outcome: failure`): the acting
-/// actor (none on an account-grain admission) and account, the client IP, and
+/// actor and its account, the client IP, and
 /// `{surface, name, revoked_grant_ids}` — `surface` `"action"` with the
 /// method, or `"route"` with `<METHOD> <path pattern>`. Twin of the TS
 /// `create_role_snapshot_refusal_recorder`.
 #[must_use]
 pub fn role_snapshot_refused_input(
-    actor_id: Option<Uuid>,
+    actor_id: Uuid,
     account_id: Uuid,
     (surface, name): (&str, &str),
     revoked_grant_ids: &[Uuid],
     ip: Option<String>,
 ) -> AuditLogInput {
-    let input = AuditLogInput::for_event(AuditEventType::RoleSnapshotRefused)
+    AuditLogInput::for_event(AuditEventType::RoleSnapshotRefused)
         .failure()
+        .actor(actor_id)
         .account(account_id)
         .ip(ip)
         .metadata(serde_json::json!({
             "surface": surface,
             "name": name,
             "revoked_grant_ids": revoked_grant_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
-        }));
-    match actor_id {
-        Some(actor_id) => input.actor(actor_id),
-        None => input,
-    }
+        }))
 }
 
 /// Refuse a request whose authority went away before its commit.
@@ -282,9 +278,9 @@ pub fn role_snapshot_refused_input(
 /// ([`role_snapshot_refused_input`]) and answers 403 `role_revoked`
 /// ([`RoleSnapshotError::into_jsonrpc`]), for the action dispatcher's
 /// pre-commit reconfirm and the review verbs' per-site re-read
-/// (`reconfirm_review_authority` in `fuz_cell_actions`). `fuz_db_admin`'s
-/// REST delete, which answers a `Response` and may have no actor, writes its
-/// row from [`role_snapshot_refused_input`] itself.
+/// (`reconfirm_review_authority` in `fuz_cell_actions`). A REST route's twin,
+/// answering a `Response`, is
+/// [`crate::route_helpers::reconfirm_route_role_snapshot`].
 /// `revoked_grant_ids` is empty when the authority held no grant that ended:
 /// it went with the caller's account or actor, or with the root of an owner's
 /// review. Twin of the TS `role_revoked_refusal`, whose dispatcher writes the
@@ -301,7 +297,7 @@ pub fn refuse_role_snapshot(
     // the one row the refusal leaves, on the pool: its success rows roll back
     // with its writes
     drop(audit.emit(role_snapshot_refused_input(
-        Some(ctx.actor.id),
+        ctx.actor.id,
         ctx.account.id,
         site,
         &revoked_grant_ids,

@@ -292,9 +292,8 @@ async fn a_multi_actor_admin_opens_the_stream_by_picking_its_actor() {
 /// persona holds no grant, so naming it is a 403 even though a sibling actor
 /// on the same account is an admin.
 ///
-/// This is the spine's privilege-confusion rule, and the property that
-/// separates this route from `fuz_db_admin`'s deliberately account-grain gate
-/// — a caller cannot borrow a sibling's role by acting as itself.
+/// This is the spine's privilege-confusion rule — a caller cannot borrow a
+/// sibling's role by acting as itself.
 #[tokio::test]
 async fn acting_as_a_persona_without_the_role_is_refused() {
     let pool = DB.open().await;

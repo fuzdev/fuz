@@ -310,8 +310,7 @@ async fn audit_stream(
     //
     // The role read hangs off the **resolved** actor, never the account —
     // the spine's rule that a role 403 is decided by the persona actually
-    // acting. (`fuz_db_admin` gates account-grain instead; that is its
-    // documented deviation, not the pattern.)
+    // acting.
     let account_id = auth.account.id;
     let client = match state.gate.pool.get().await {
         Ok(client) => client,

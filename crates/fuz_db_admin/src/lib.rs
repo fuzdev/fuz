@@ -5,7 +5,9 @@
 //! required ([`DbAdminRouteState::required_role`], e.g. `admin`), the
 //! credential channels admitted ([`DbAdminRouteState::credential_gate`]), and
 //! the [`AuthGate`] — origin allowlist, session cookie name, credential walk —
-//! every route checks a request at first.
+//! every route checks a request at first. The role is checked on the resolved
+//! acting actor's own grants, as the TS twin's db routes declare
+//! `actor: 'required'`.
 //!
 //! | Method | Path | Returns |
 //! |---|---|---|
@@ -29,10 +31,10 @@
 //! `db_admin_row_delete` audit row in its transaction (account-grain, metadata
 //! `{table, pk_column, id}`, the resolved client IP when the consumer mounts
 //! `client_ip_middleware`) through [`DbAdminRouteState::audit`], so a refused
-//! row deletes nothing. Last before its commit, the delete locks the grants
-//! the role gate admitted it on `FOR SHARE` and refuses 403 `role_revoked`
-//! when one was revoked since — the twin of the dispatchers' role snapshot
-//! reconfirm.
+//! row deletes nothing. Last before its commit, the delete locks the acting
+//! actor's role snapshot — every grant the role gate read, of every role —
+//! `FOR SHARE` and refuses 403 `role_revoked` when one was revoked since — the
+//! twin of the dispatchers' role snapshot reconfirm.
 //!
 //! Every table name is validated against [`fuz_db::is_valid_sql_identifier`]
 //! before it is interpolated into SQL — that validation is the only reason the
@@ -54,11 +56,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use deadpool_postgres::GenericClient;
-use fuz_auth::actor_queries::query_role_grant_lock_active;
+use fuz_auth::route_helpers::reconfirm_route_role_snapshot;
 use fuz_auth::{
     AuditEmitter, AuditEventType, AuditLogInput, AuthGate, CollectingAuditPostCommit,
-    CredentialGate, OriginChecked, parse_acting_query, role_snapshot_refused_input,
-    route_audit_emit,
+    CredentialGate, OriginChecked, RequestActorContext, parse_acting_query, route_audit_emit,
 };
 use fuz_db::{
     PgErrorKind, UntypedTextParam, classify_pg_error, commit_checked, is_valid_sql_identifier,
@@ -222,18 +223,19 @@ impl std::fmt::Debug for DbAdminRouteState {
 }
 
 impl DbAdminRouteState {
-    /// Admit only callers on an admitted credential channel whose account
-    /// holds [`Self::required_role`]. Returns the admission — the row-`DELETE`
-    /// handler threads its account id into the `db_admin_row_delete` audit
-    /// emission and reconfirms its grants before the commit; the read handlers
-    /// discard it (they act on the pool, not the caller's actor). `origin` is the handler's origin-check witness;
+    /// Admit only callers on an admitted credential channel whose resolved
+    /// acting actor holds [`Self::required_role`]. Returns the actor context —
+    /// the row-`DELETE` handler threads its account id into the
+    /// `db_admin_row_delete` audit emission and reconfirms its role snapshot
+    /// before the commit; the read handlers discard it (they act on the pool,
+    /// not the caller's actor). `origin` is the handler's origin-check witness;
     /// `client_ip` reaches the bearer leg's `last_used_ip` recording.
     async fn require_role(
         &self,
         origin: OriginChecked<'_>,
         client_ip: &str,
         acting: Option<uuid::Uuid>,
-    ) -> Result<route_auth::DbAdminAdmission, Response> {
+    ) -> Result<RequestActorContext, Response> {
         route_auth::require_role(self, origin, client_ip, acting).await
     }
 }
@@ -783,8 +785,9 @@ async fn handle_row_delete(
     // ahead of the route.
     let origin = state.gate.check_origin(&headers)?;
     // Params then query shape before auth — the TS pipeline's phase order.
-    // `acting` is validated, then resolved by the gate (the delete is raw
-    // SQL, not actor-stamped; the resolved actor names a refusal's row).
+    // `acting` is validated, then resolved by the gate, which admits on that
+    // actor's grants (the delete is raw SQL, not actor-stamped; the actor's
+    // snapshot is reconfirmed before the commit and names a refusal's row).
     if !is_valid_sql_identifier(&name) {
         return Err(invalid_route_params_response());
     }
@@ -795,7 +798,7 @@ async fn handle_row_delete(
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
     let ip = ClientIp::as_str_or_unresolved(client_ip.as_ref());
-    let admission = state.require_role(origin, ip, acting).await?;
+    let actor_ctx = state.require_role(origin, ip, acting).await?;
 
     let mut client = state
         .gate
@@ -812,9 +815,7 @@ async fn handle_row_delete(
             id: &id,
             browsable_tables: state.browsable_tables,
             non_deletable_tables: state.non_deletable_tables,
-            account_id: admission.account_id,
-            actor_id: Some(admission.actor_id),
-            role_grant_ids: &admission.role_grant_ids,
+            role_snapshot: &actor_ctx,
             route: &format!(
                 "DELETE {}",
                 to_colon_params(
@@ -845,17 +846,14 @@ struct RowDeleteOptions<'a> {
     id: &'a str,
     browsable_tables: &'a [&'a str],
     non_deletable_tables: &'a [&'a str],
-    account_id: uuid::Uuid,
-    /// The acting actor the gate resolved — a refusal row's `actor_id`;
-    /// `None` in the direct-call tests, which run no gate.
-    actor_id: Option<uuid::Uuid>,
+    /// The acting actor the gate admitted and its role snapshot: its account
+    /// is the success row's attribution, and every grant is reconfirmed under
+    /// lock last before the commit
+    /// ([`reconfirm_route_role_snapshot`]).
+    role_snapshot: &'a RequestActorContext,
     /// The route as `<METHOD> <path pattern>`, the mount's prefix included —
     /// a refusal row's `name`.
     route: &'a str,
-    /// The grants the gate admitted the caller on, reconfirmed under lock last
-    /// before the commit ([`route_auth::DbAdminAdmission`]); empty reads
-    /// nothing (the direct-call tests, which run no gate).
-    role_grant_ids: &'a [uuid::Uuid],
     /// Client IP for the audit row — [`fuz_http::UNRESOLVED_CLIENT_IP`] when
     /// the router runs outside `fuz_http::compose_stack`
     /// ([`ClientIp::as_str_or_unresolved`]).
@@ -864,7 +862,8 @@ struct RowDeleteOptions<'a> {
 
 /// Delete one row by primary key — the auth-free core of [`handle_row_delete`]
 /// (the caller owns the role gate + `acting` validation, and threads the
-/// resolved account id in for audit attribution). Split out so the PG-backed
+/// admitted actor context in: audit attribution and the role snapshot
+/// reconfirm). Split out so the PG-backed
 /// test can drive the real `DELETE` + audit path — composite-PK refusal +
 /// single-PK success — without standing up the auth fixtures the HTTP gate
 /// requires.
@@ -901,12 +900,13 @@ struct RowDeleteOptions<'a> {
 /// `db_admin_row_delete` success row is written in that transaction, last
 /// before the commit — the row lands exactly when the delete does, so the
 /// trail never claims a delete that failed at commit, and a refused row
-/// deletes nothing. The row is account-grain (the gate resolves no actor;
-/// metadata
+/// deletes nothing. The row is account-grain (the browser is a raw storage
+/// surface, so no actor is claimed, as on the TS twin; metadata
 /// `{table, pk_column, id}` — `id` being the deleted row's canonical
 /// `::text` rendering read back via `RETURNING`, not the URL-supplied
 /// spelling — plus the client IP when one is threaded): the trail for the
-/// trail-adjacent surface. Refusals emit nothing.
+/// trail-adjacent surface. Refusals emit no such row; a role snapshot
+/// refusal leaves its `role_snapshot_refused` row on the pool.
 ///
 /// # Errors
 ///
@@ -924,10 +924,8 @@ async fn perform_row_delete(
         id,
         browsable_tables,
         non_deletable_tables,
-        account_id,
-        actor_id,
+        role_snapshot,
         route,
-        role_grant_ids,
         ip,
     } = options;
 
@@ -996,42 +994,17 @@ async fn perform_row_delete(
                 &post_commit,
                 &tx,
                 AuditLogInput::for_event(AuditEventType::DbAdminRowDelete)
-                    .account(account_id)
+                    .account(role_snapshot.account.id)
                     .ip(Some(ip.to_owned()))
                     .metadata(json!({"table": name, "pk_column": primary_key, "id": deleted_id})),
             )
             .await
             .map_err(|e| fuz_http::audit_emit_failed_response(&e))?;
-            // The gate's role snapshot reconfirmed, last before the commit: a
-            // grant revoked since the gate read it refuses, and the dropped
-            // transaction rolls the delete back.
-            if !role_grant_ids.is_empty() {
-                let active = query_role_grant_lock_active(&tx, role_grant_ids, None)
-                    .await
-                    .map_err(|e| {
-                        internal_error_response_with_source("db.delete role reconfirm", &e)
-                    })?;
-                let revoked_grant_ids: Vec<uuid::Uuid> = role_grant_ids
-                    .iter()
-                    .copied()
-                    .filter(|id| !active.contains(id))
-                    .collect();
-                if !revoked_grant_ids.is_empty() {
-                    // the one row the refusal leaves, on the pool: the delete's
-                    // success row rolls back with it
-                    drop(audit.emit(role_snapshot_refused_input(
-                        actor_id,
-                        account_id,
-                        ("route", route),
-                        &revoked_grant_ids,
-                        Some(ip.to_owned()),
-                    )));
-                    return Err(rest_error_response(
-                        StatusCode::FORBIDDEN,
-                        fuz_http::ROLE_REVOKED_REASON,
-                    ));
-                }
-            }
+            // The gate's role snapshot reconfirmed, last before the commit:
+            // a grant of the acting actor revoked since the gate read it — of
+            // any role, as on the TS twin — refuses, and the dropped
+            // transaction rolls the delete back with its success row.
+            reconfirm_route_role_snapshot(&tx, audit, role_snapshot, route, ip).await?;
             commit_checked(tx)
                 .await
                 .map_err(|e| internal_error_response_with_source("db.delete commit", &e))?;
@@ -1339,16 +1312,14 @@ mod row_delete_pg_tests {
         name: &'a str,
         id: &'a str,
         non_deletable_tables: &'a [&'a str],
-        account_id: uuid::Uuid,
+        caller: &'a RequestActorContext,
     ) -> RowDeleteOptions<'a> {
         RowDeleteOptions {
             name,
             id,
             browsable_tables: TEST_BROWSABLE,
             non_deletable_tables,
-            account_id,
-            role_grant_ids: &[],
-            actor_id: None,
+            role_snapshot: caller,
             route: "DELETE /tables/:name/rows/:id",
             ip: fuz_http::UNRESOLVED_CLIENT_IP,
         }
@@ -1373,12 +1344,25 @@ mod row_delete_pg_tests {
         serde_json::from_slice(&bytes).expect("json body")
     }
 
-    /// Audit emitter over the scratch pool + a fixed account id for
-    /// attribution assertions.
-    fn test_audit(pool: &Pool) -> (Arc<AuditEmitter>, uuid::Uuid) {
+    /// Audit emitter over the scratch pool + a caller with a fixed account
+    /// id for attribution assertions. The caller holds no grants, so its
+    /// snapshot reconfirm reads nothing: these cases run no gate.
+    fn test_audit(pool: &Pool) -> (Arc<AuditEmitter>, RequestActorContext) {
+        let account_id = uuid::Uuid::from_u128(0xdb_ad);
         (
             Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
-            uuid::Uuid::from_u128(0xdb_ad),
+            RequestActorContext {
+                account: fuz_auth::account_schema::AccountRow {
+                    id: account_id,
+                    username: "db_admin_caller".to_owned(),
+                },
+                actor: fuz_auth::actor_schema::ActorRow {
+                    id: uuid::Uuid::from_u128(0xdb_ac),
+                    account_id,
+                    name: "db_admin_caller".to_owned(),
+                },
+                role_grants: Vec::new(),
+            },
         )
     }
 
@@ -1421,11 +1405,11 @@ mod row_delete_pg_tests {
             .await
             .unwrap();
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_single", "target-1", &[], account_id),
+            delete_options("scratch_single", "target-1", &[], &caller),
         )
         .await
         .expect("single-PK delete succeeds");
@@ -1456,11 +1440,11 @@ mod row_delete_pg_tests {
             .unwrap();
         fuz_testing::refuse_audit_rows(&pool, &[AuditEventType::DbAdminRowDelete]).await;
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_single", "target-1", &[], account_id),
+            delete_options("scratch_single", "target-1", &[], &caller),
         )
         .await
         .expect_err("a refused audit row fails the delete");
@@ -1487,13 +1471,13 @@ mod row_delete_pg_tests {
             )
             .await
             .unwrap();
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
 
         // 22P02 invalid_text_representation — not a uuid at all
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_uuid", "not-a-uuid", &[], account_id),
+            delete_options("scratch_uuid", "not-a-uuid", &[], &caller),
         )
         .await
         .expect_err("uncoercible uuid id refuses");
@@ -1505,7 +1489,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_int", "99999999999999999999", &[], account_id),
+            delete_options("scratch_int", "99999999999999999999", &[], &caller),
         )
         .await
         .expect_err("over-range int id refuses");
@@ -1518,7 +1502,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_single", "\u{0}abc", &[], account_id),
+            delete_options("scratch_single", "\u{0}abc", &[], &caller),
         )
         .await
         .expect_err("NUL-byte id refuses");
@@ -1549,7 +1533,7 @@ mod row_delete_pg_tests {
             )
             .await
             .unwrap();
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
 
         // Any valid uuid spelling matches (the `::text` compare this replaced
         // would 404 — uuid renders lowercase); the trail records the canonical
@@ -1561,7 +1545,7 @@ mod row_delete_pg_tests {
                 "scratch_uuid",
                 "A3BB189E-8BF9-3888-9912-ACE4E6543002",
                 &[],
-                account_id,
+                &caller,
             ),
         )
         .await
@@ -1574,7 +1558,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_int", "007", &[], account_id),
+            delete_options("scratch_int", "007", &[], &caller),
         )
         .await
         .expect("zero-padded int spelling deletes");
@@ -1617,14 +1601,14 @@ mod row_delete_pg_tests {
             )
             .await
             .unwrap();
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
 
         // The RESTRICT-referenced parent refuses with the scrubbed 409 (the
         // TS twin has the same case; PG detail/constraint never leak).
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_fk_parent", "p-1", &[], account_id),
+            delete_options("scratch_fk_parent", "p-1", &[], &caller),
         )
         .await
         .expect_err("RESTRICT-referenced parent refuses");
@@ -1681,11 +1665,11 @@ mod row_delete_pg_tests {
             "a NO ACTION constraint raises 23503"
         );
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_fk_parent", "p-1", &[], account_id),
+            delete_options("scratch_fk_parent", "p-1", &[], &caller),
         )
         .await
         .expect_err("NO ACTION-referenced parent refuses");
@@ -1731,11 +1715,11 @@ mod row_delete_pg_tests {
             .await
             .unwrap();
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_composite", "title", &[], account_id),
+            delete_options("scratch_composite", "title", &[], &caller),
         )
         .await
         .expect_err("composite-PK delete must be refused");
@@ -1769,11 +1753,11 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("audit_log", &trail_id, &[], account_id),
+            delete_options("audit_log", &trail_id, &[], &caller),
         )
         .await
         .expect_err("builtin non-deletable table must be refused");
@@ -1815,7 +1799,7 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let browsable: &[&str] = &["actor", "role_grant"];
         for (table, id) in [("role_grant", &grant_id), ("actor", &actor_id)] {
             let resp = perform_row_delete(
@@ -1823,7 +1807,7 @@ mod row_delete_pg_tests {
                 &audit,
                 RowDeleteOptions {
                     browsable_tables: browsable,
-                    ..delete_options(table, id, &[], account_id)
+                    ..delete_options(table, id, &[], &caller)
                 },
             )
             .await
@@ -1903,7 +1887,7 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let browsable: &[&str] = &["role_grant_offer", "invite"];
         for (table, id) in [("role_grant_offer", &offer_id), ("invite", &invite_id)] {
             let resp = perform_row_delete(
@@ -1911,7 +1895,7 @@ mod row_delete_pg_tests {
                 &audit,
                 RowDeleteOptions {
                     browsable_tables: browsable,
-                    ..delete_options(table, id, &[], account_id)
+                    ..delete_options(table, id, &[], &caller)
                 },
             )
             .await
@@ -2000,7 +1984,7 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let browsable: &[&str] = &[
             "cell",
             "cell_grant",
@@ -2018,7 +2002,7 @@ mod row_delete_pg_tests {
                 &audit,
                 RowDeleteOptions {
                     browsable_tables: browsable,
-                    ..delete_options(table, id, &[], account_id)
+                    ..delete_options(table, id, &[], &caller)
                 },
             )
             .await
@@ -2056,11 +2040,11 @@ mod row_delete_pg_tests {
         // `schema_version` is both excluded AND composite-keyed — the policy
         // exclusion is checked first, so its code wins (mirrors the TS
         // handler's ordering).
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("schema_version", "fuz_auth", &[], account_id),
+            delete_options("schema_version", "fuz_auth", &[], &caller),
         )
         .await
         .expect_err("excluded table must be refused");
@@ -2085,16 +2069,11 @@ mod row_delete_pg_tests {
             .unwrap();
 
         // The extension excludes a table the builtin floor doesn't…
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options(
-                "scratch_single",
-                "target-1",
-                &["scratch_single"],
-                account_id,
-            ),
+            delete_options("scratch_single", "target-1", &["scratch_single"], &caller),
         )
         .await
         .expect_err("consumer-excluded table must be refused");
@@ -2112,7 +2091,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("audit_log", "any-id", &["scratch_single"], account_id),
+            delete_options("audit_log", "any-id", &["scratch_single"], &caller),
         )
         .await
         .expect_err("builtin floor must survive a consumer extension");
@@ -2131,13 +2110,13 @@ mod row_delete_pg_tests {
             .await
             .unwrap();
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         let resp = perform_row_delete(
             &mut client,
             &audit,
             RowDeleteOptions {
                 ip: "203.0.113.9",
-                ..delete_options("scratch_single", "target-1", &[], account_id)
+                ..delete_options("scratch_single", "target-1", &[], &caller)
             },
         )
         .await
@@ -2155,7 +2134,7 @@ mod row_delete_pg_tests {
             .await
             .expect("exactly one db_admin_row_delete audit row");
         let got_account: String = row.get(0);
-        assert_eq!(got_account, account_id.to_string());
+        assert_eq!(got_account, caller.account.id.to_string());
         let outcome: String = row.get(1);
         assert_eq!(outcome, "success");
         let ip: Option<String> = row.get(2);
@@ -2175,27 +2154,27 @@ mod row_delete_pg_tests {
     async fn refused_deletes_emit_nothing() {
         let pool = DB.open().await;
         let mut client = pool.get().await.unwrap();
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
 
         // policy exclusion + composite-PK refusal + row-not-found
         let _ = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("schema_version", "x", &[], account_id),
+            delete_options("schema_version", "x", &[], &caller),
         )
         .await
         .expect_err("excluded");
         let _ = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_composite", "x", &[], account_id),
+            delete_options("scratch_composite", "x", &[], &caller),
         )
         .await
         .expect_err("composite");
         let _ = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_single", "missing", &[], account_id),
+            delete_options("scratch_single", "missing", &[], &caller),
         )
         .await
         .expect_err("row not found");
@@ -2223,12 +2202,12 @@ mod row_delete_pg_tests {
             .await
             .unwrap();
 
-        let (audit, account_id) = test_audit(&pool);
+        let (audit, caller) = test_audit(&pool);
         // exists (auth migrations) but absent from the allowlist
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("actor", "x", &[], account_id),
+            delete_options("actor", "x", &[], &caller),
         )
         .await
         .expect_err("unlisted table must be masked");
@@ -2238,7 +2217,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("account", "x", &[], account_id),
+            delete_options("account", "x", &[], &caller),
         )
         .await
         .expect_err("floor table must be masked even when listed");
@@ -2251,7 +2230,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("bootstrap_lock", "x", &[], account_id),
+            delete_options("bootstrap_lock", "x", &[], &caller),
         )
         .await
         .expect_err("double-floor table must be masked, not policy-refused");
@@ -2261,7 +2240,7 @@ mod row_delete_pg_tests {
         let resp = perform_row_delete(
             &mut client,
             &audit,
-            delete_options("scratch_missing", "x", &[], account_id),
+            delete_options("scratch_missing", "x", &[], &caller),
         )
         .await
         .expect_err("missing table");
@@ -2481,11 +2460,29 @@ mod row_delete_pg_tests {
 
     /// A row delete admitted on an admin grant revoked before the delete
     /// commits is refused 403 `role_revoked`, and the row survives: the
-    /// delete's transaction reconfirms the grants that admitted it, `FOR
+    /// delete's transaction reconfirms the acting actor's role snapshot, `FOR
     /// SHARE`, just before its commit.
     #[tokio::test]
     #[ignore = "postgres-only: observes a lock wait"]
     async fn a_delete_across_a_revoke_of_the_admitting_grant_is_refused() {
+        assert_a_delete_across_a_revoke_is_refused(None).await;
+    }
+
+    /// The snapshot is the acting actor's whole role set, not only the gate's
+    /// role: a revoke of a grant of another role the actor holds refuses the
+    /// delete too, as the TS route runner's reconfirm does.
+    #[tokio::test]
+    #[ignore = "postgres-only: observes a lock wait"]
+    async fn a_delete_across_a_revoke_of_another_role_of_the_actor_is_refused() {
+        assert_a_delete_across_a_revoke_is_refused(Some("db_admin_other_role")).await;
+    }
+
+    /// Race a row delete by an admin against a revoke of one of its actor's
+    /// grants — the admin grant itself when `other_role` is `None`, else a
+    /// grant of `other_role` the actor also holds — and assert the delete is
+    /// refused 403 `role_revoked`, the row survives, and the refusal leaves
+    /// exactly its one `role_snapshot_refused` row naming the revoked grant.
+    async fn assert_a_delete_across_a_revoke_is_refused(other_role: Option<&str>) {
         let pool = DB.postgres_only().open().await;
         pool.get()
             .await
@@ -2498,7 +2495,11 @@ mod row_delete_pg_tests {
             .unwrap();
         let (account_id, actor_id) =
             fuz_testing::seed_account_actor(&pool, "db_admin_revoked").await;
-        let grant = fuz_testing::grant_role(&pool, actor_id, fuz_auth::ROLE_ADMIN).await;
+        let admin_grant = fuz_testing::grant_role(&pool, actor_id, fuz_auth::ROLE_ADMIN).await;
+        let grant = match other_role {
+            Some(role) => fuz_testing::grant_role(&pool, actor_id, role).await,
+            None => admin_grant,
+        };
         let (_, revoker) = fuz_testing::seed_account_actor(&pool, "db_admin_revoker").await;
         let cookie = fuz_testing::mint_session_cookie(
             &pool,
@@ -2555,7 +2556,7 @@ mod row_delete_pg_tests {
             .get(0);
         assert_eq!(survivors, 1, "the row survives");
         // the success row rolled back with the delete; the refusal's one row
-        // is written on the pool, account-grain
+        // is written on the pool, naming the acting actor
         state.audit.drain_inflight().await;
         let rows: Vec<(String, Option<uuid::Uuid>, Option<uuid::Uuid>, String)> = pool
             .get()
@@ -2582,5 +2583,92 @@ mod row_delete_pg_tests {
                 "revoked_grant_ids": [grant.to_string()],
             })
         );
+    }
+
+    /// Send `request` to the router nested at its mount.
+    async fn send(
+        state: &DbAdminRouteState,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> Response {
+        Router::new()
+            .nest("/api/db", db_admin_router(state.clone()))
+            .oneshot(request)
+            .await
+            .unwrap()
+    }
+
+    /// **The role read follows the acting actor, not the account.** On an
+    /// account whose one actor holds `admin`, a sibling persona without it is
+    /// refused 403 `insufficient_permissions` on every route — it cannot
+    /// borrow the sibling's role — and its delete deletes nothing; the
+    /// admitted actor still deletes.
+    #[tokio::test]
+    async fn a_sibling_persona_without_the_role_is_refused() {
+        let pool = DB.open().await;
+        pool.get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO scratch_single (id, label) VALUES ('target', 't')",
+                &[],
+            )
+            .await
+            .unwrap();
+        let (account_id, admin_actor) =
+            fuz_testing::seed_account_actor(&pool, "db_admin_sibling").await;
+        fuz_testing::grant_role(&pool, admin_actor, fuz_auth::ROLE_ADMIN).await;
+        let persona = fuz_testing::seed_extra_actor(&pool, account_id, "no_role_persona").await;
+        let cookie = fuz_testing::mint_session_cookie(
+            &pool,
+            &fuz_testing::testing_keyring(),
+            account_id,
+            fuz_auth::SESSION_COOKIE_NAME,
+        )
+        .await;
+        let state = route_state(pool.clone());
+        let request = |method: &str, path: &str, acting: uuid::Uuid| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(format!("/api/db{path}?acting={acting}"))
+                .header(axum::http::header::COOKIE, cookie.as_str())
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        for (method, path) in [
+            ("GET", "/health"),
+            ("GET", "/tables"),
+            ("GET", "/tables/scratch_single"),
+            ("DELETE", "/tables/scratch_single/rows/target"),
+        ] {
+            let response = send(&state, request(method, path, persona)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+            assert_eq!(
+                body_json(response).await,
+                json!({"error": "insufficient_permissions", "required_roles": ["admin"]}),
+                "{method} {path}"
+            );
+        }
+        let survivors = || async {
+            pool.get()
+                .await
+                .unwrap()
+                .query_one(
+                    "SELECT count(*) FROM scratch_single WHERE id = 'target'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        };
+        assert_eq!(survivors().await, 1, "the persona's delete deletes nothing");
+
+        let response = send(
+            &state,
+            request("DELETE", "/tables/scratch_single/rows/target", admin_actor),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await, json!({"success": true}));
+        assert_eq!(survivors().await, 0, "the admitted actor's delete lands");
     }
 }

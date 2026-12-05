@@ -543,9 +543,8 @@ pub async fn query_role_grant_summaries_for_actor(
 /// **Not the default for admission gates — and today it backs none of them.**
 /// Over-reporting is fail-*open* for anything deciding whether to let a request
 /// through, so every admission gate reads
-/// [`query_account_has_active_global_role`] instead: `fuz_db_admin`'s
-/// `require_role`, `fuz_forge`'s `require_admin_role` REST gate and its git
-/// smart-HTTP auth, and the unbounded-search branch of
+/// [`query_account_has_active_global_role`] instead: `fuz_forge`'s git
+/// smart-HTTP auth and the unbounded-search branch of
 /// [`crate::actor_search_action_specs`]. Each has a TS twin whose grant read
 /// hangs off a *resolved* — therefore non-tombstoned — acting actor, so the
 /// active query is what matches TS. (The WS upgrade's `required_roles` gate
@@ -581,35 +580,17 @@ pub async fn query_account_has_global_role(
     Ok(row.get(0))
 }
 
-/// The `FROM … WHERE` of an account's active global grants of a role, `rg`
-/// over `role_grant`, with `$1` the account and `$2` the role: the grant, its
-/// actor and its account all live. Shared by
-/// [`query_account_has_active_global_role`] and
-/// [`query_account_active_global_role_grant_ids`], so the gate's yes or no and
-/// the grants it keeps can't drift apart.
-fn account_active_global_role_grants_sql() -> String {
-    format!(
-        "FROM role_grant rg
-         JOIN actor act ON act.id = rg.actor_id
-         JOIN account a ON a.id = act.account_id
-         WHERE a.id = $1
-           AND a.deleted_at IS NULL
-           AND act.deleted_at IS NULL
-           AND rg.role = $2
-           AND rg.scope_id IS NULL
-           AND {rg_active}",
-        rg_active = crate::role_grant_active_sql("rg"),
-    )
-}
-
 /// Like `query_account_has_global_role`, but only counts the grant when the
 /// **account and the granting actor are both active** (`deleted_at IS NULL`).
 ///
 /// Mirrors `fuz_app`'s `query_account_has_active_global_role`. The query every
-/// account-grain **admission gate** uses — `fuz_db_admin`'s `require_role`
-/// and `fuz_forge`'s `require_admin_role` — because over-reporting a role is fail-open
-/// when the answer decides whether a request proceeds, and because TS reads
-/// grants off a *resolved* acting actor, which a tombstoned actor never is.
+/// account-grain **admission gate** uses — `fuz_forge`'s git smart-HTTP auth,
+/// whose clients carry no acting selector, and the unbounded-search branch of
+/// [`crate::actor_search_action_specs`] — because over-reporting a role is
+/// fail-open when the answer decides whether a request proceeds, and because
+/// TS reads grants off a *resolved* acting actor, which a tombstoned actor
+/// never is. A gate whose TS twin resolves an acting actor reads that actor's
+/// grants instead ([`query_role_grant_find_active_for_actor`]).
 ///
 /// Also used by the last-admin branch of the removability guard: a soft-deleted
 /// admin is excluded from `query_count_active_accounts_with_global_role_locked`, so
@@ -632,40 +613,21 @@ pub async fn query_account_has_active_global_role(
     role: &str,
 ) -> Result<bool, tokio_postgres::Error> {
     let sql = format!(
-        "SELECT EXISTS(SELECT 1 {grants}) AS exists",
-        grants = account_active_global_role_grants_sql(),
+        "SELECT EXISTS(
+            SELECT 1 FROM role_grant rg
+            JOIN actor act ON act.id = rg.actor_id
+            JOIN account a ON a.id = act.account_id
+            WHERE a.id = $1
+              AND a.deleted_at IS NULL
+              AND act.deleted_at IS NULL
+              AND rg.role = $2
+              AND rg.scope_id IS NULL
+              AND {rg_active}
+         ) AS exists",
+        rg_active = crate::role_grant_active_sql("rg"),
     );
     let row = client.query_one(&sql, &[account_id, &role]).await?;
     Ok(row.get(0))
-}
-
-/// The ids of the active **global** `role` grants that admit `account_id` at an
-/// account-grain gate.
-///
-/// [`query_account_has_active_global_role`]'s predicate, read as the grants
-/// rather than a yes or no, in id order. Empty when the account is not
-/// admitted.
-///
-/// What an account-grain admission gate keeps as its role snapshot, so a
-/// mutation it admits can reconfirm those grants under lock before its commit
-/// ([`query_role_grant_lock_active`]) — `fuz_db_admin`'s `require_role` and its
-/// row delete. Rust only: the TS twin's db routes resolve an acting actor, and
-/// its route runner reconfirms that actor's grants instead.
-///
-/// # Errors
-///
-/// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_account_active_global_role_grant_ids(
-    client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    account_id: &uuid::Uuid,
-    role: &str,
-) -> Result<Vec<uuid::Uuid>, tokio_postgres::Error> {
-    let sql = format!(
-        "SELECT rg.id {grants} ORDER BY rg.id",
-        grants = account_active_global_role_grants_sql(),
-    );
-    let rows = client.query(&sql, &[account_id, &role]).await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// Whether an admin's revoke of `account_id`'s global `role` still stands —

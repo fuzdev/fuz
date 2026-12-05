@@ -734,15 +734,17 @@ rules a change must keep:
   took, and refuses 403 `role_revoked` unless each still stands — or was
   revoked in this transaction by the acting actor itself (`revoked_by` it and
   `revoked_at = NOW()`). `fuz_actions`'s `dispatch_in_tx` runs it between a
-  handler's `Ok` and its commit, and `fuz_db_admin`'s delete runs its own; a
-  consumer's own transactional route calls `confirm_actor_role_grants_active`
-  last before `commit_checked` and on a refusal writes the row itself
-  (`role_snapshot_refused_input`). A refusal rolls the transaction back and
-  leaves one `role_snapshot_refused` failure row on the pool
-  (`refuse_role_snapshot`, which writes it where the refusal is built — the
-  TS twin writes it where its dispatcher catches the refusal). A read
+  handler's `Ok` and its commit; a REST route — `fuz_db_admin`'s delete, a
+  consumer's own transactional route — calls
+  `route_helpers::reconfirm_route_role_snapshot` last before
+  `commit_checked`, which answers the refusal as a `Response`. A refusal
+  rolls the transaction back and leaves one `role_snapshot_refused` failure
+  row on the pool (`refuse_role_snapshot` for an action,
+  `reconfirm_route_role_snapshot` for a route, each writing it where the
+  refusal is built — the TS twin writes it where its dispatcher or route
+  runner catches the refusal). A read
   runs none; an account-grain context or an actor holding no grants reads
-  nothing (`fuz_db_admin`'s own check aside); a
+  nothing; a
   deadlock at the lock is the 503 of any `40P01`, with no retry in the
   server. The trade-offs and what stays uncovered: fuz_app's
   `docs/security.md` §Authorization.
@@ -1041,11 +1043,12 @@ fact security headers, and any `ssi` or headers-more that could undo them (the
 
 The allowlist-gated table browser under `/api/db`: `browsable_tables` minus
 the unoverridable `NON_BROWSABLE_TABLES` credential floor, a
-`NON_DELETABLE_TABLES` floor, and audited deletes. The role is checked at
-**account grain** (`?acting=` is resolved only to name who acted), and the grants
-that admitted it are a delete's role snapshot, reconfirmed last before its
-commit (403 `role_revoked`; its `role_snapshot_refused` row names the route
-by axum's matched path, spelled with `:params` as the TS spine spells it).
+`NON_DELETABLE_TABLES` floor, and audited deletes. The role is checked on the
+**resolved acting actor's** grants (`?acting=`, as the TS db routes declare
+`actor: 'required'`), and that actor's active grants, of every role, are a
+delete's role snapshot, reconfirmed last before its commit (403
+`role_revoked`; its `role_snapshot_refused` row names the route by axum's
+matched path, spelled with `:params` as the TS spine spells it).
 Sole consumer:
 `fuz_forge_server`.
 
@@ -1317,8 +1320,7 @@ or token, so admission is where a revoked credential is caught.
 The audit stream, `fuz_db_admin`, and `fuz_fact_serving`'s bare route run one
 pipeline: origin → params (`RouteParams`) → query (strict, `read_query_pairs`)
 → credential (session-only by default) → `?acting=` through
-`require_acting_actor` → role. The audit stream reads the role from the
-**resolved actor's** grants; `fuz_db_admin` at account grain.
+`require_acting_actor` → role, read from the **resolved actor's** grants.
 
 ## Error rendering
 

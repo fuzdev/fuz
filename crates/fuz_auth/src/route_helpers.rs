@@ -8,7 +8,9 @@
 //!
 //! [`require_acting_actor`] is the authorization-phase step every
 //! actor-resolving REST surface runs between its authority gates and its role
-//! gate, with the three denial bodies its TS twin emits.
+//! gate, with the three denial bodies its TS twin emits;
+//! [`reconfirm_route_role_snapshot`] is the pre-commit role snapshot reconfirm
+//! such a surface's mutation runs last before its commit.
 
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
@@ -17,7 +19,12 @@ use uuid::Uuid;
 
 use crate::actor_queries::{ResolveActingActorResult, resolve_acting_actor};
 use crate::actor_schema::ActorRow;
+use crate::audit_emitter::AuditEmitter;
 use crate::keyring::Keyring;
+use crate::request_context::{
+    RequestActorContext, RoleSnapshotError, confirm_actor_role_grants_active,
+    role_snapshot_refused_input,
+};
 use crate::session_cookie::{SessionCookieError, format_session_clear_cookie, sign_session_cookie};
 
 /// A `HeaderMap` carrying one `Set-Cookie` line, or the logged `500` to
@@ -114,11 +121,8 @@ pub fn clear_session_cookie_header(cookie_name: &str) -> Result<HeaderMap, Respo
 /// The **returned actor is the one a role gate must read grants from** — the
 /// spine's security-critical rule is that the role 403 runs over the resolved
 /// actor's `role_grants`, never a credential-bound actor.
-/// `fuz_fact_serving`'s bare route, `fuz_realtime`'s audit stream, and
-/// `fuz_actions`'s WS upgrade do exactly that. A caller that gates
-/// account-grain instead (`fuz_db_admin` and `fuz_forge_server`, deliberately,
-/// pending multi-actor) discards the actor and says so at its call site; those two still run this phase, so the
-/// selector's semantics hold either way.
+/// `fuz_fact_serving`'s bare route, `fuz_realtime`'s audit stream,
+/// `fuz_actions`'s WS upgrade, and `fuz_db_admin`'s role gate do exactly that.
 ///
 /// # Errors
 ///
@@ -190,4 +194,60 @@ pub async fn require_acting_actor(
 pub fn password_work_busy_response(route: &'static str) -> Response {
     tracing::warn!(route, "password work at capacity: answering 503");
     fuz_http::db_unavailable_response()
+}
+
+/// Reconfirm a REST mutation's role snapshot under lock, in its transaction —
+/// what an actor-resolving REST route calls last before `commit_checked`, the
+/// route form of the dispatcher's pre-commit reconfirm.
+///
+/// [`confirm_actor_role_grants_active`] locks every grant of `ctx`'s snapshot
+/// `FOR SHARE`, so a revoke in flight is waited on, and a grant revoked since
+/// admission — of any role, as on the TS twin — refuses: the
+/// `role_snapshot_refused` row is written on the pool
+/// ([`role_snapshot_refused_input`], surface `"route"`, `route` the route as
+/// `<METHOD> <path pattern>` in the TS form, `:params` and the mount's prefix
+/// included) so it outlives the rollback, and the 403
+/// `{"error": "role_revoked"}` is returned for the caller to answer after
+/// dropping the transaction, which rolls the mutation back. The TS route
+/// runner does the same through `transaction_with_post_commit_rollback`.
+/// The action twin is [`crate::refuse_role_snapshot`].
+///
+/// # Errors
+///
+/// Returns the 403 `role_revoked` `Response` (`Err`) when a grant of the
+/// snapshot was revoked, or a logged 500 on a DB failure (503 when the
+/// database is unavailable: a deadlock, a timed-out statement).
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the ready-to-return axum Response — the spine REST handler idiom"
+)]
+pub async fn reconfirm_route_role_snapshot(
+    tx: &(impl deadpool_postgres::GenericClient + ?Sized),
+    audit: &std::sync::Arc<AuditEmitter>,
+    ctx: &RequestActorContext,
+    route: &str,
+    ip: &str,
+) -> Result<(), Response> {
+    match confirm_actor_role_grants_active(tx, ctx).await {
+        Ok(()) => Ok(()),
+        Err(RoleSnapshotError::Revoked { revoked_grant_ids }) => {
+            // the one row the refusal leaves, on the pool: the mutation's
+            // success rows roll back with it
+            drop(audit.emit(role_snapshot_refused_input(
+                ctx.actor.id,
+                ctx.account.id,
+                ("route", route),
+                &revoked_grant_ids,
+                Some(ip.to_owned()),
+            )));
+            Err(fuz_http::rest_error_response(
+                StatusCode::FORBIDDEN,
+                fuz_http::ROLE_REVOKED_REASON,
+            ))
+        }
+        Err(RoleSnapshotError::Db(e)) => Err(fuz_http::internal_error_response_with_source(
+            "role snapshot reconfirm",
+            &e,
+        )),
+    }
 }

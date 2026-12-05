@@ -190,8 +190,8 @@ audit_event_types! {
     // --- db-admin browser (`fuz_db_admin`) ---
     /// Row deleted through the generic db-admin table browser. Emitted only
     /// on a successful delete (post-composite-refusal the delete is provably
-    /// single-row, so no count). Account-grain attribution — the browser's
-    /// gate is account-grain, so no actor is claimed. Metadata carries
+    /// single-row, so no count). Account-grain attribution — the browser is a
+    /// raw storage surface, so no actor is claimed. Metadata carries
     /// `{table, pk_column, id}`.
     DbAdminRowDelete => "db_admin_row_delete",
 

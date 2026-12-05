@@ -9,9 +9,10 @@
 //! data-exposure suites see one wire shape on every backend.
 
 use axum::response::{IntoResponse, Response};
+use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
 use fuz_auth::route_helpers::require_acting_actor;
 use fuz_auth::{
-    OriginChecked, TokenSurface, credential_type_required_response,
+    OriginChecked, RequestActorContext, TokenSurface, credential_type_required_response,
     token_scope_surface_denied_response,
 };
 use fuz_http::{
@@ -20,32 +21,12 @@ use fuz_http::{
 };
 use uuid::Uuid;
 
-/// Who the gate admitted: the resolved account, and the grants that admitted
-/// it — the request's role snapshot, which the row `DELETE` reconfirms under
-/// lock just before its commit ([`fuz_auth::actor_queries::query_role_grant_lock_active`]).
-///
-/// Twin difference: the TS db routes resolve an acting actor, and its route
-/// runner reconfirms that actor's whole snapshot, every grant of every role;
-/// this gate is account-grain, so it reconfirms only the admitting global
-/// grants of [`crate::DbAdminRouteState::required_role`].
-#[derive(Debug)]
-pub struct DbAdminAdmission {
-    /// The resolved account — the row `DELETE`'s audit attribution.
-    pub account_id: Uuid,
-    /// The acting actor the `?acting=` selector resolved — not what the gate
-    /// admits on (that is account-grain), but who acted, the `actor_id` of a
-    /// `role_snapshot_refused` row, as on the TS spine.
-    pub actor_id: Uuid,
-    /// The active global grants of the gate's role on the account's active
-    /// actors, in id order; never empty.
-    pub role_grant_ids: Vec<Uuid>,
-}
-
-/// Resolve the request's auth and require `required_role` at **account
-/// grain** — the credential resolves an account (not an actor), so this admits
-/// when *any* actor on the account holds the global role. Admission returns
-/// the resolved account id (audit attribution for the row-`DELETE`) and the
-/// admitting grants (its reconfirm before the commit).
+/// Resolve the request's auth and its acting actor, and require
+/// `required_role` as a global grant **of that actor** — the TS db routes'
+/// `auth: {account: 'required', actor: 'required', roles: [<role>]}`.
+/// Admission returns the actor context: the row `DELETE`'s audit attribution
+/// (its account) and its role snapshot, which the delete reconfirms under lock
+/// last before its commit ([`fuz_auth::confirm_actor_role_grants_active`]).
 ///
 /// Returns 401 when no credential resolves, then refuses coarse-to-fine in
 /// the TS pipeline's phase order: the credential-channel gate
@@ -55,41 +36,35 @@ pub struct DbAdminAdmission {
 /// `no_actors_on_account` 500 — the authorization phase), and finally the
 /// role gate (`insufficient_permissions` 403).
 ///
-/// ## Acting resolution vs the account-grain role gate
+/// ## Actor grain
 ///
-/// The caller's parsed `?acting=` selector is resolved with the spine's
-/// `resolve_acting_actor` semantics and kept only to name who acted
-/// ([`DbAdminAdmission::actor_id`]) — a foreign actor
-/// 400s instead of being silently ignored (the TS twin's
-/// `actor_not_on_account`), and a multi-actor account must pick
-/// (`actor_required` with the available list) — but the **role** check stays
-/// account-grain: any *active* actor on the account holding the global role
-/// admits, whichever actor was picked. Tombstoned actors are excluded on both
-/// sides of that seam — resolution skips them, and the role read uses the
-/// tombstone-aware `query_account_has_active_global_role` — so a grant
-/// surviving on a soft-deleted actor cannot admit.
+/// The caller's parsed `?acting=` selector resolves with the spine's
+/// `resolve_acting_actor` semantics ([`require_acting_actor`]): a foreign
+/// actor 400s, and a multi-actor account must pick (`actor_required` with the
+/// available list). The role 403 then runs over the resolved actor's active
+/// grants (`query_role_grant_find_active_for_actor`, the load the spine's
+/// `apply_authorization_phase` makes), so on a multi-actor account a persona
+/// without the role is refused even when a sibling actor holds it. Tombstones
+/// are excluded on both sides: resolution skips a soft-deleted actor and
+/// answers a removed account's 401, so a grant surviving on either is never
+/// read.
 ///
-/// ## Multi-actor posture (deferred — security consequential)
-///
-/// Under the current single-actor-per-account model the account-grain role
-/// check is equivalent to a per-actor one. Once accounts hold multiple
-/// actors with distinct privilege, account-grain admission lets a
-/// non-privileged persona inherit the gate role from a sibling on the same
-/// account (the resolved acting actor is not the one whose grants are
-/// checked). Revisit — treat as a privilege-confusion review point — before
-/// real multi-actor accounts ship.
+/// The snapshot is every active grant the actor holds, of every role — not
+/// only the gate's — so the delete's reconfirm refuses on a revoke of any of
+/// them, as the TS route runner's does.
 ///
 /// # Errors
 ///
 /// Returns the denial `Response` (`Err`) when auth is absent, the acting
-/// selector fails to resolve, or no actor on the account holds
-/// `required_role`.
+/// selector fails to resolve, or the acting actor holds no global
+/// `required_role` grant; a logged 500 on a DB failure (503 when the database
+/// is unavailable).
 pub async fn require_role(
     state: &crate::DbAdminRouteState,
     origin: OriginChecked<'_>,
     client_ip: &str,
     acting: Option<Uuid>,
-) -> Result<DbAdminAdmission, Response> {
+) -> Result<RequestActorContext, Response> {
     // the bearer leg records `client_ip` as `api_token.last_used_ip`
     let auth = match state.gate.resolve_credential(origin, client_ip).await {
         Ok(Some(auth)) => auth,
@@ -132,31 +107,21 @@ pub async fn require_role(
 
     // Acting-selector resolution — the authorization phase, between the
     // authority gates and the role gate exactly as the TS pipeline orders it
-    // (401 → channel → scope → acting → role). The resolved actor is
-    // kept only to name who acted (see the doc above): the selector's
-    // semantics are enforced, but the role check below stays account-grain.
+    // (401 → channel → scope → acting → role). One checkout serves the
+    // resolution and the grant load, as `apply_authorization_phase` shares one
+    // client.
     let actor = require_acting_actor(&client, &auth.account.id, acting, "db_admin").await?;
-
-    // Account-grain gate — any *active* actor on the account holding the global
-    // role admits (see the multi-actor-posture note above). The tombstone-aware
-    // query is the one that matches TS, where the grant read hangs off the
-    // resolved acting actor and a soft-deleted actor never resolves; the
-    // tombstone-blind sibling exists for the removability guard, which must
-    // over-report on purpose. The admitting grants are kept as the request's
-    // role snapshot.
-    let role_grant_ids = fuz_auth::actor_queries::query_account_active_global_role_grant_ids(
-        &client,
-        &auth.account.id,
-        state.required_role,
-    )
-    .await
-    .map_err(|e| internal_error_response_with_source("require_role role check", &e))?;
-    if role_grant_ids.is_empty() {
-        return Err(insufficient_permissions_response(&[state.required_role]));
+    let role_grants = query_role_grant_find_active_for_actor(&client, &actor.id)
+        .await
+        .map_err(|e| internal_error_response_with_source("require_role role grants", &e))?;
+    let ctx = RequestActorContext {
+        account: auth.account,
+        actor,
+        role_grants,
+    };
+    if ctx.has_scoped_role(state.required_role, None) {
+        Ok(ctx)
+    } else {
+        Err(insufficient_permissions_response(&[state.required_role]))
     }
-    Ok(DbAdminAdmission {
-        account_id: auth.account.id,
-        actor_id: actor.id,
-        role_grant_ids,
-    })
 }
