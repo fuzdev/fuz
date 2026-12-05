@@ -230,7 +230,7 @@ async fn the_lock_stands_active_grants_and_the_actors_own_revoke_in_this_transac
         .expect("revoke now");
     }
     let mut standing =
-        query_role_grant_lock_active(&tx, &[active, own_now, other_now, own_before], Some(&actor))
+        query_role_grant_lock_active(&tx, &[active, own_now, other_now, own_before], &actor)
             .await
             .expect("lock");
     tx.rollback().await.expect("rollback");

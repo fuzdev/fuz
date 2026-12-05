@@ -230,7 +230,7 @@ pub async fn confirm_actor_role_grants_active(
     let mut ids: Vec<Uuid> = ctx.role_grants.iter().map(|g| g.id).collect();
     ids.sort_unstable();
     ids.dedup();
-    let standing = query_role_grant_lock_active(client, &ids, Some(&ctx.actor.id))
+    let standing = query_role_grant_lock_active(client, &ids, &ctx.actor.id)
         .await
         .map_err(RoleSnapshotError::Db)?;
     let revoked_grant_ids: Vec<Uuid> = ids

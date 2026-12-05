@@ -437,7 +437,7 @@ pub async fn query_role_grant_find_active_for_actor(
 pub async fn query_role_grant_lock_active(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     ids: &[uuid::Uuid],
-    self_actor_id: Option<&uuid::Uuid>,
+    self_actor_id: &uuid::Uuid,
 ) -> Result<Vec<uuid::Uuid>, tokio_postgres::Error> {
     let sql = format!(
         "SELECT id FROM role_grant

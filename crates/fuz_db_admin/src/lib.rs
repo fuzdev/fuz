@@ -28,10 +28,11 @@
 //! [`NON_DELETABLE_TABLES`] (plus any consumer extension via
 //! [`DbAdminRouteState::non_deletable_tables`]) and for any table whose
 //! primary key is not exactly one column. Every successful row delete writes a
-//! `db_admin_row_delete` audit row in its transaction (account-grain, metadata
-//! `{table, pk_column, id}`, the resolved client IP when the consumer mounts
-//! `client_ip_middleware`) through [`DbAdminRouteState::audit`], so a refused
-//! row deletes nothing. Last before its commit, the delete locks the acting
+//! `db_admin_row_delete` audit row in its transaction (the acting actor and
+//! its account, metadata `{table, pk_column, id}`, the resolved client IP
+//! when the consumer mounts `client_ip_middleware`) through
+//! [`DbAdminRouteState::audit`], so a refused row deletes nothing. Last
+//! before its commit, the delete locks the acting
 //! actor's role snapshot — every grant the role gate read, of every role —
 //! `FOR SHARE` and refuses 403 `role_revoked` when one was revoked since — the
 //! twin of the dispatchers' role snapshot reconfirm.
@@ -900,8 +901,8 @@ struct RowDeleteOptions<'a> {
 /// `db_admin_row_delete` success row is written in that transaction, last
 /// before the commit — the row lands exactly when the delete does, so the
 /// trail never claims a delete that failed at commit, and a refused row
-/// deletes nothing. The row is account-grain (the browser is a raw storage
-/// surface, so no actor is claimed, as on the TS twin; metadata
+/// deletes nothing. The row names the acting actor the role gate admitted
+/// and its account, as on the TS twin (metadata
 /// `{table, pk_column, id}` — `id` being the deleted row's canonical
 /// `::text` rendering read back via `RETURNING`, not the URL-supplied
 /// spelling — plus the client IP when one is threaded): the trail for the
@@ -994,6 +995,7 @@ async fn perform_row_delete(
                 &post_commit,
                 &tx,
                 AuditLogInput::for_event(AuditEventType::DbAdminRowDelete)
+                    .actor(role_snapshot.actor.id)
                     .account(role_snapshot.account.id)
                     .ip(Some(ip.to_owned()))
                     .metadata(json!({"table": name, "pk_column": primary_key, "id": deleted_id})),
@@ -2127,7 +2129,7 @@ mod row_delete_pg_tests {
         // already queryable.
         let row = client
             .query_one(
-                "SELECT account_id::text, outcome, ip, metadata::text FROM audit_log \
+                "SELECT account_id::text, outcome, ip, metadata::text, actor_id::text FROM audit_log \
                  WHERE event_type = 'db_admin_row_delete'",
                 &[],
             )
@@ -2135,6 +2137,8 @@ mod row_delete_pg_tests {
             .expect("exactly one db_admin_row_delete audit row");
         let got_account: String = row.get(0);
         assert_eq!(got_account, caller.account.id.to_string());
+        let got_actor: Option<String> = row.get(4);
+        assert_eq!(got_actor, Some(caller.actor.id.to_string()));
         let outcome: String = row.get(1);
         assert_eq!(outcome, "success");
         let ip: Option<String> = row.get(2);
