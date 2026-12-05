@@ -289,7 +289,7 @@ pub use rate_limiter::{
 pub use request_context::{
     NoDbAuthorization, RequestActorContext, RequestContext, ResolvedAuthContext, ResolvedAuthOwned,
     RoleSnapshotError, apply_authorization_phase, authorization_phase_no_db,
-    confirm_actor_role_grants_active, confirm_role_grants_active,
+    confirm_actor_role_grants_active, confirm_role_grants_active, role_snapshot_refused_input,
 };
 pub use resolve::{
     AdmissionRecheck, CREDENTIAL_READ_FAULT_BODY, CredentialFaultKind, CredentialReadFault,

@@ -776,19 +776,33 @@ async fn a_review_across_a_revoke_of_the_moderators_grant_is_refused() {
         Some("pending"),
         "the post is still pending"
     );
-    // the success row rolled back with the verdict
+    // the success row rolled back with the verdict; the refusal's one row is
+    // written on the pool
     w.options.audit.drain_inflight().await;
-    let rows: i64 = w
+    let rows: Vec<(String, Option<Uuid>, String)> = w
         .pool
         .get()
         .await
         .unwrap()
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_review'",
+        .query(
+            "SELECT event_type, account_id, metadata::text FROM audit_log
+             WHERE outcome = 'failure' OR event_type = 'cell_review' ORDER BY seq",
             &[],
         )
         .await
         .unwrap()
-        .get(0);
-    assert_eq!(rows, 0);
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "role_snapshot_refused");
+    assert_eq!(rows[0].1, Some(w.moderator.account.id));
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0].2).unwrap(),
+        json!({
+            "surface": "action",
+            "name": "cell_review",
+            "revoked_grant_ids": [w.moderator_grant.to_string()],
+        })
+    );
 }

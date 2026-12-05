@@ -609,6 +609,7 @@ async fn dispatch_in_tx<'a>(
         .await
         .map_err(|e| internal_error_with_source("db tx begin failed", &e))?;
 
+    let client_ip = input.client_ip.clone();
     let outcome = run_handler(
         input,
         handler,
@@ -635,6 +636,22 @@ async fn dispatch_in_tx<'a>(
                     spec.method,
                     &fuz_db::DbError::TransactionAborted(e),
                 ))
+            }
+            Err(refusal @ fuz_auth::RoleSnapshotError::Revoked { .. }) => {
+                // the one row the refusal leaves, on the pool: its success rows
+                // roll back with its writes
+                if let (Some(ctx), fuz_auth::RoleSnapshotError::Revoked { revoked_grant_ids }) =
+                    (auth.actor(), &refusal)
+                {
+                    drop(options.audit.emit(fuz_auth::role_snapshot_refused_input(
+                        Some(ctx.actor.id),
+                        ctx.account.id,
+                        ("action", spec.method),
+                        revoked_grant_ids,
+                        client_ip,
+                    )));
+                }
+                Err(refusal.into_jsonrpc())
             }
             Err(e) => Err(e.into_jsonrpc()),
         },

@@ -2052,10 +2052,18 @@ async fn an_assign_across_a_revoke_of_the_callers_admin_grant_is_refused() {
         .unwrap()
         .get(0);
     assert_eq!(minted, 0, "no grant minted to the recipient");
-    // the success row rolled back with the grant
+    // the success row rolled back with the grant; the refusal's one row is
+    // written on the pool
     options.audit.drain_inflight().await;
     assert!(audit_outcomes(&pool, "role_grant_create").await.is_empty());
-    assert!(failure_rows(&pool).await.is_empty());
+    assert_eq!(
+        failure_rows(&pool).await,
+        [(
+            "role_snapshot_refused".to_owned(),
+            Some(admin.id),
+            json!({"surface": "action", "name": "role_grant_assign", "revoked_grant_ids": [grant.to_string()]}),
+        )]
+    );
 }
 
 /// An admin's `account_delete` of another account, authorized on an admin
@@ -2101,7 +2109,14 @@ async fn an_account_delete_across_a_revoke_of_the_callers_admin_grant_is_refused
     assert_eq!(live, 1, "the target is not deleted");
     options.audit.drain_inflight().await;
     assert!(audit_outcomes(&pool, "account_delete").await.is_empty());
-    assert!(failure_rows(&pool).await.is_empty());
+    assert_eq!(
+        failure_rows(&pool).await,
+        [(
+            "role_snapshot_refused".to_owned(),
+            Some(admin.id),
+            json!({"surface": "action", "name": "account_delete", "revoked_grant_ids": [grant.to_string()]}),
+        )]
+    );
 }
 
 /// A request's own revoke of a grant it was authorized on commits: the

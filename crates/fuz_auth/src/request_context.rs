@@ -25,6 +25,8 @@ use crate::actor_queries::{
     resolve_acting_actor,
 };
 use crate::actor_schema::ActorRow;
+use crate::audit_emitter::AuditLogInput;
+use crate::audit_event_type::AuditEventType;
 use crate::role_grant_schema::RoleGrantRow;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode, internal_error_with_source};
 
@@ -211,6 +213,10 @@ pub async fn confirm_role_grants_active(
 /// The form a consumer's own transactional route (an axum handler holding a
 /// [`RequestActorContext`]) calls last before its commit, as the dispatcher
 /// does for actions.
+/// On [`RoleSnapshotError::Revoked`] such a route writes the refusal's
+/// `role_snapshot_refused` row itself, on the pool
+/// ([`role_snapshot_refused_input`], `surface` `"route"`), as the dispatcher
+/// does for an action.
 ///
 /// # Errors
 ///
@@ -228,10 +234,45 @@ pub async fn confirm_actor_role_grants_active(
     let standing = query_role_grant_lock_active(client, &ids, Some(&ctx.actor.id))
         .await
         .map_err(RoleSnapshotError::Db)?;
-    if standing.len() == ids.len() {
+    let revoked_grant_ids: Vec<Uuid> = ids
+        .into_iter()
+        .filter(|id| !standing.contains(id))
+        .collect();
+    if revoked_grant_ids.is_empty() {
         Ok(())
     } else {
-        Err(RoleSnapshotError::Revoked)
+        Err(RoleSnapshotError::Revoked { revoked_grant_ids })
+    }
+}
+
+/// The `role_snapshot_refused` audit row a refusal of the role snapshot
+/// reconfirm leaves.
+///
+/// Written on the pool (`outcome: failure`): the acting
+/// actor (none on an account-grain admission) and account, the client IP, and
+/// `{surface, name, revoked_grant_ids}` — `surface` `"action"` with the
+/// method, or `"route"` with `<METHOD> <path pattern>`. Twin of the TS
+/// `create_role_snapshot_refusal_recorder`.
+#[must_use]
+pub fn role_snapshot_refused_input(
+    actor_id: Option<Uuid>,
+    account_id: Uuid,
+    (surface, name): (&str, &str),
+    revoked_grant_ids: &[Uuid],
+    ip: Option<String>,
+) -> AuditLogInput {
+    let input = AuditLogInput::for_event(AuditEventType::RoleSnapshotRefused)
+        .failure()
+        .account(account_id)
+        .ip(ip)
+        .metadata(serde_json::json!({
+            "surface": surface,
+            "name": name,
+            "revoked_grant_ids": revoked_grant_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+        }));
+    match actor_id {
+        Some(actor_id) => input.actor(actor_id),
+        None => input,
     }
 }
 
@@ -240,7 +281,12 @@ pub async fn confirm_actor_role_grants_active(
 pub enum RoleSnapshotError {
     /// A grant of the snapshot no longer stands: 403 `role_revoked`.
     #[error("a grant the request was authorized on was revoked or expired")]
-    Revoked,
+    Revoked {
+        /// The snapshot's grants found revoked or expired, in id order —
+        /// what the `role_snapshot_refused` row names
+        /// ([`role_snapshot_refused_input`]).
+        revoked_grant_ids: Vec<Uuid>,
+    },
     /// The locking read failed — an unavailable database (503), or a
     /// statement on an aborted transaction (`25P02`, a handler that swallowed
     /// a failed statement).
@@ -257,7 +303,7 @@ impl RoleSnapshotError {
     #[must_use]
     pub fn into_jsonrpc(self) -> JsonrpcError {
         match self {
-            Self::Revoked => fuz_http::forbidden(
+            Self::Revoked { .. } => fuz_http::forbidden(
                 fuz_http::ROLE_REVOKED_REASON,
                 Some(fuz_http::ROLE_REVOKED_REASON),
             ),

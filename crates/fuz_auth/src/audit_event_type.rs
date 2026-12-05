@@ -201,6 +201,14 @@ audit_event_types! {
     /// no metadata, a miss `{reason, attempted_account_id}`.
     AccountLockoutClear => "account_lockout_clear",
 
+    // --- role snapshot ---
+    /// A mutation refused at its pre-commit role snapshot reconfirm (403
+    /// `role_revoked`): a grant it was authorized on was revoked or expired
+    /// before its commit, so its writes and their success rows rolled back.
+    /// Always a failure, on the pool; metadata `{surface, name,
+    /// revoked_grant_ids}` ([`crate::role_snapshot_refused_input`]).
+    RoleSnapshotRefused => "role_snapshot_refused",
+
     // --- cell content primitive (`fuz_cell`) ---
     // Cell is a spine crate (the twin of fuz_app's TS cell layer), so its
     // events are spine-canonical — pinned against the TS literals like the
@@ -437,6 +445,13 @@ pub static AUDIT_EVENT_SPECS: &[AuditEventSpec] = &[
     },
     AuditEventSpec {
         event_type: AuditEventType::AccountLockoutClear,
+        success_routing: AuditRouting::InTx,
+        failure_routing: AuditRouting::Pool,
+        revocation_scope: RevocationScope::None,
+    },
+    // Never a success: written on the pool when the reconfirm refuses.
+    AuditEventSpec {
+        event_type: AuditEventType::RoleSnapshotRefused,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
@@ -1036,6 +1051,8 @@ mod tests {
             (AuditEventType::DbAdminRowDelete, "db_admin_row_delete"),
             // Login lockout
             (AuditEventType::AccountLockoutClear, "account_lockout_clear"),
+            // Role snapshot
+            (AuditEventType::RoleSnapshotRefused, "role_snapshot_refused"),
             // Cell content primitive
             (AuditEventType::CellCreate, "cell_create"),
             (AuditEventType::CellUpdate, "cell_update"),

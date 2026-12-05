@@ -49,7 +49,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Extension, RawQuery, State};
+use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
@@ -57,7 +57,8 @@ use deadpool_postgres::GenericClient;
 use fuz_auth::actor_queries::query_role_grant_lock_active;
 use fuz_auth::{
     AuditEmitter, AuditEventType, AuditLogInput, AuthGate, CollectingAuditPostCommit,
-    CredentialGate, OriginChecked, parse_acting_query, route_audit_emit,
+    CredentialGate, OriginChecked, parse_acting_query, role_snapshot_refused_input,
+    route_audit_emit,
 };
 use fuz_db::{
     PgErrorKind, UntypedTextParam, classify_pg_error, commit_checked, is_valid_sql_identifier,
@@ -75,6 +76,9 @@ use fuz_http::{
 };
 
 mod route_auth;
+
+/// The row-delete route's path, relative to where the router is nested.
+const ROW_DELETE_PATH: &str = "/tables/{name}/rows/{id}";
 
 /// Default page size for `GET /tables/{name}` rows (mirrors TS
 /// `DB_TABLE_ROWS_DEFAULT_LIMIT`).
@@ -265,7 +269,7 @@ pub fn db_admin_router(state: DbAdminRouteState) -> Router {
         .route("/health", get(handle_health))
         .route("/tables", get(handle_tables))
         .route("/tables/{name}", get(handle_table_detail))
-        .route("/tables/{name}/rows/{id}", delete(handle_row_delete))
+        .route(ROW_DELETE_PATH, delete(handle_row_delete))
         .with_state(state)
 }
 
@@ -771,6 +775,7 @@ async fn handle_row_delete(
     RouteParams((name, id)): RouteParams<(String, String)>,
     RawQuery(query): RawQuery,
     client_ip: Option<Extension<ClientIp>>,
+    matched_path: Option<MatchedPath>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     // The gate's origin check first — a foreign page is refused before its
@@ -778,8 +783,8 @@ async fn handle_row_delete(
     // ahead of the route.
     let origin = state.gate.check_origin(&headers)?;
     // Params then query shape before auth — the TS pipeline's phase order.
-    // `acting` is validated then discarded (the delete is raw SQL, not
-    // actor-stamped).
+    // `acting` is validated, then resolved by the gate (the delete is raw
+    // SQL, not actor-stamped; the resolved actor names a refusal's row).
     if !is_valid_sql_identifier(&name) {
         return Err(invalid_route_params_response());
     }
@@ -808,11 +813,27 @@ async fn handle_row_delete(
             browsable_tables: state.browsable_tables,
             non_deletable_tables: state.non_deletable_tables,
             account_id: admission.account_id,
+            actor_id: Some(admission.actor_id),
             role_grant_ids: &admission.role_grant_ids,
+            route: &format!(
+                "DELETE {}",
+                to_colon_params(
+                    matched_path
+                        .as_ref()
+                        .map_or(ROW_DELETE_PATH, MatchedPath::as_str)
+                )
+            ),
             ip,
         },
     )
     .await
+}
+
+/// An axum route pattern as the TS spine spells it, each `{param}` as
+/// `:param` — what a `role_snapshot_refused` row's `name` holds, so both
+/// spines name a route alike. No route here has a literal brace.
+fn to_colon_params(pattern: &str) -> String {
+    pattern.replace('{', ":").replace('}', "")
 }
 
 /// Inputs for [`perform_row_delete`] beyond its capabilities — the request
@@ -825,6 +846,12 @@ struct RowDeleteOptions<'a> {
     browsable_tables: &'a [&'a str],
     non_deletable_tables: &'a [&'a str],
     account_id: uuid::Uuid,
+    /// The acting actor the gate resolved — a refusal row's `actor_id`;
+    /// `None` in the direct-call tests, which run no gate.
+    actor_id: Option<uuid::Uuid>,
+    /// The route as `<METHOD> <path pattern>`, the mount's prefix included —
+    /// a refusal row's `name`.
+    route: &'a str,
     /// The grants the gate admitted the caller on, reconfirmed under lock last
     /// before the commit ([`route_auth::DbAdminAdmission`]); empty reads
     /// nothing (the direct-call tests, which run no gate).
@@ -898,6 +925,8 @@ async fn perform_row_delete(
         browsable_tables,
         non_deletable_tables,
         account_id,
+        actor_id,
+        route,
         role_grant_ids,
         ip,
     } = options;
@@ -982,7 +1011,21 @@ async fn perform_row_delete(
                     .map_err(|e| {
                         internal_error_response_with_source("db.delete role reconfirm", &e)
                     })?;
-                if active.len() != role_grant_ids.len() {
+                let revoked_grant_ids: Vec<uuid::Uuid> = role_grant_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !active.contains(id))
+                    .collect();
+                if !revoked_grant_ids.is_empty() {
+                    // the one row the refusal leaves, on the pool: the delete's
+                    // success row rolls back with it
+                    drop(audit.emit(role_snapshot_refused_input(
+                        actor_id,
+                        account_id,
+                        ("route", route),
+                        &revoked_grant_ids,
+                        Some(ip.to_owned()),
+                    )));
                     return Err(rest_error_response(
                         StatusCode::FORBIDDEN,
                         fuz_http::ROLE_REVOKED_REASON,
@@ -1168,6 +1211,7 @@ mod origin_gate_tests {
                     RouteParams(("not a table".to_owned(), "1".to_owned())),
                     bad_query(),
                     None,
+                    None,
                     foreign(),
                 )
                 .await
@@ -1239,6 +1283,7 @@ mod row_delete_pg_tests {
     use super::*;
     use fuz_db::Pool;
     use fuz_testing::{TestEngine, TestingDbOptions};
+    use tower::ServiceExt as _;
 
     /// This suite's database: the real `fuz_auth::AUTH_MIGRATIONS` and
     /// `fuz_cell::CELL_MIGRATIONS` (single-sourced spine DDL — a hand-copied
@@ -1303,6 +1348,8 @@ mod row_delete_pg_tests {
             non_deletable_tables,
             account_id,
             role_grant_ids: &[],
+            actor_id: None,
+            route: "DELETE /tables/:name/rows/:id",
             ip: fuz_http::UNRESOLVED_CLIENT_IP,
         }
     }
@@ -2422,6 +2469,7 @@ mod row_delete_pg_tests {
                     RouteParams(("scratch_single".to_owned(), "a".to_owned())),
                     RawQuery(None),
                     None,
+                    None,
                     headers.clone(),
                 )
                 .await,
@@ -2459,11 +2507,6 @@ mod row_delete_pg_tests {
             fuz_auth::SESSION_COOKIE_NAME,
         )
         .await;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_str(&cookie).unwrap(),
-        );
         let state = route_state(pool.clone());
         let (played, deleted, _) = fuz_testing::race!(
             &pool,
@@ -2481,17 +2524,22 @@ mod row_delete_pg_tests {
                 )
                 .await
             },
-            second: handle_row_delete(
-                State(state.clone()),
-                RouteParams(("scratch_single".to_owned(), "target".to_owned())),
-                RawQuery(None),
-                None,
-                headers,
-            )
-            .await
+            // through the router nested at its mount, so the refusal row
+            // names the matched route, the prefix included
+            second: Router::new()
+                .nest("/api/db", db_admin_router(state.clone()))
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("DELETE")
+                        .uri("/api/db/tables/scratch_single/rows/target")
+                        .header(axum::http::header::COOKIE, cookie)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
         );
         played.unwrap();
-        let response = deleted.unwrap_or_else(|response| response);
+        let response = deleted.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(body_json(response).await, json!({"error": "role_revoked"}));
         let survivors: i64 = pool
@@ -2506,19 +2554,33 @@ mod row_delete_pg_tests {
             .unwrap()
             .get(0);
         assert_eq!(survivors, 1, "the row survives");
-        // the success row rolled back with the delete
+        // the success row rolled back with the delete; the refusal's one row
+        // is written on the pool, account-grain
         state.audit.drain_inflight().await;
-        let rows: i64 = pool
+        let rows: Vec<(String, Option<uuid::Uuid>, Option<uuid::Uuid>, String)> = pool
             .get()
             .await
             .unwrap()
-            .query_one(
-                "SELECT count(*) FROM audit_log WHERE event_type = 'db_admin_row_delete'",
+            .query(
+                "SELECT event_type, actor_id, account_id, metadata::text FROM audit_log
+                 WHERE outcome = 'failure' OR event_type = 'db_admin_row_delete' ORDER BY seq",
                 &[],
             )
             .await
             .unwrap()
-            .get(0);
-        assert_eq!(rows, 0);
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+            .collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "role_snapshot_refused");
+        assert_eq!((rows[0].1, rows[0].2), (Some(actor_id), Some(account_id)));
+        assert_eq!(
+            serde_json::from_str::<Value>(&rows[0].3).unwrap(),
+            json!({
+                "surface": "route",
+                "name": "DELETE /api/db/tables/:name/rows/:id",
+                "revoked_grant_ids": [grant.to_string()],
+            })
+        );
     }
 }

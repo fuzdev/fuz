@@ -24,6 +24,8 @@ fuz_testing.workspace = true
 # Dev-only: the cell tables, for the delete-floor cases whose subject they are.
 fuz_cell.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# Dev-only: `ServiceExt::oneshot`, to drive the router nested at a mount.
+tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

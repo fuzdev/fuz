@@ -32,6 +32,10 @@ use uuid::Uuid;
 pub struct DbAdminAdmission {
     /// The resolved account — the row `DELETE`'s audit attribution.
     pub account_id: Uuid,
+    /// The acting actor the `?acting=` selector resolved — not what the gate
+    /// admits on (that is account-grain), but who acted, the `actor_id` of a
+    /// `role_snapshot_refused` row, as on the TS spine.
+    pub actor_id: Uuid,
     /// The active global grants of the gate's role on the account's active
     /// actors, in id order; never empty.
     pub role_grant_ids: Vec<Uuid>,
@@ -54,7 +58,8 @@ pub struct DbAdminAdmission {
 /// ## Acting resolution vs the account-grain role gate
 ///
 /// The caller's parsed `?acting=` selector is resolved with the spine's
-/// `resolve_acting_actor` semantics and then **discarded** — a foreign actor
+/// `resolve_acting_actor` semantics and kept only to name who acted
+/// ([`DbAdminAdmission::actor_id`]) — a foreign actor
 /// 400s instead of being silently ignored (the TS twin's
 /// `actor_not_on_account`), and a multi-actor account must pick
 /// (`actor_required` with the available list) — but the **role** check stays
@@ -128,9 +133,9 @@ pub async fn require_role(
     // Acting-selector resolution — the authorization phase, between the
     // authority gates and the role gate exactly as the TS pipeline orders it
     // (401 → channel → scope → acting → role). The resolved actor is
-    // **discarded** (see the doc above): the selector's semantics are
-    // enforced, but the role check below stays account-grain.
-    require_acting_actor(&client, &auth.account.id, acting, "db_admin").await?;
+    // kept only to name who acted (see the doc above): the selector's
+    // semantics are enforced, but the role check below stays account-grain.
+    let actor = require_acting_actor(&client, &auth.account.id, acting, "db_admin").await?;
 
     // Account-grain gate — any *active* actor on the account holding the global
     // role admits (see the multi-actor-posture note above). The tombstone-aware
@@ -151,6 +156,7 @@ pub async fn require_role(
     }
     Ok(DbAdminAdmission {
         account_id: auth.account.id,
+        actor_id: actor.id,
         role_grant_ids,
     })
 }
