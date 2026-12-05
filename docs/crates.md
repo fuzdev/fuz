@@ -726,6 +726,26 @@ rules a change must keep:
   the delete's transaction — its grants revoked and its offers superseded,
   reason `scope_destroyed`, with the rows `emit_scope_teardown_audits`
   writes.
+- **A mutation commits only on the role snapshot it was authorized on.**
+  `confirm_role_grants_active` locks every grant of the request's snapshot
+  `FOR SHARE` (`query_role_grant_lock_active`: by id in one id-ordered
+  statement, `FOR SHARE` because a revoke's `FOR NO KEY UPDATE` passes
+  `FOR KEY SHARE`), last before the commit and after every lock the handler
+  took, and refuses 403 `role_revoked` unless each still stands — or was
+  revoked in this transaction by the acting actor itself (`revoked_by` it and
+  `revoked_at = NOW()`). `fuz_actions`'s `dispatch_in_tx` runs it between a
+  handler's `Ok` and its commit, and `fuz_db_admin`'s delete runs its own; a
+  consumer's own transactional route calls `confirm_actor_role_grants_active`
+  last before `commit_checked` and on a refusal writes the row itself
+  (`role_snapshot_refused_input`). A refusal rolls the transaction back and
+  leaves one `role_snapshot_refused` failure row on the pool
+  (`refuse_role_snapshot`, which writes it where the refusal is built — the
+  TS twin writes it where its dispatcher catches the refusal). A read
+  runs none; an account-grain context or an actor holding no grants reads
+  nothing (`fuz_db_admin`'s own check aside); a
+  deadlock at the lock is the 503 of any `40P01`, with no retry in the
+  server. The trade-offs and what stays uncovered: fuz_app's
+  `docs/security.md` §Authorization.
 - **An offer carries its grantor's authority.** An accept re-checks the
   grantor against its current grants (`OfferGrantorCheck`: the registry's
   grant path, a builtin's global `admin`, else the mounting's
@@ -949,8 +969,14 @@ any failing op rolling it all back) or rejects, and its author may withdraw.
 `cell_review` and the proposal verbs share one root-authority check that
 reaches any contribution under a root the caller manages or moderates; a
 moderator manages nothing and decides nothing its own account authored (`403
-cell_review_own_contribution`, before any lock). Read paths keep the steward
-rule, and a review verb returns no cell its caller can't view or steward (a
+cell_review_own_contribution`, before any lock). Before writing, `cell_review`
+and `cell_proposal_review` judge that authority again under locks
+(`reconfirm_review_authority`: the root's scope lock shared, holding no row,
+then the caller's account `FOR SHARE`, then a fresh read), so a teardown of
+the root or a removal of the caller in flight — which the dispatcher's
+role snapshot reconfirm, holding only grants, misses — refuses 403
+`role_revoked` through `fuz_auth::refuse_role_snapshot`. Read paths keep
+the steward rule, and a review verb returns no cell its caller can't view or steward (a
 takedown leaves the cell `rejected`, which the steward rule then reads, as
 any rejected contribution). Reviewers are pseudonymous to the cell's owner and authors: a
 marker write never stamps `updated_by`, and `decided_by` and a review audit
@@ -1016,7 +1042,11 @@ fact security headers, and any `ssi` or headers-more that could undo them (the
 The allowlist-gated table browser under `/api/db`: `browsable_tables` minus
 the unoverridable `NON_BROWSABLE_TABLES` credential floor, a
 `NON_DELETABLE_TABLES` floor, and audited deletes. The role is checked at
-**account grain** (`?acting=` is resolved and discarded). Sole consumer:
+**account grain** (`?acting=` is resolved only to name who acted), and the grants
+that admitted it are a delete's role snapshot, reconfirmed last before its
+commit (403 `role_revoked`; its `role_snapshot_refused` row names the route
+by axum's matched path, spelled with `:params` as the TS spine spells it).
+Sole consumer:
 `fuz_forge_server`.
 
 ### `fuz_testing`
