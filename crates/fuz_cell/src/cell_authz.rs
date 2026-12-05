@@ -36,8 +36,8 @@
 //! Grant-admit: actor-shaped grants match `auth.actor.id`; role-shaped
 //! grants match a held `role_grant` with the same role and either a matching
 //! `scope_id` or `scope_id IS NULL` (any scope). `RequestActorContext`'s
-//! `role_grants` are already active-filtered at load, so no expiry recheck
-//! is needed here (the TS mirror rechecks belt-and-suspenders).
+//! `role_grants` are already active-filtered at load, so expiry is not
+//! judged again here, as on the TS twin.
 //!
 //! Unauthenticated callers pass `None` for `auth`; only the `public`
 //! branch admits them (view) — edit / manage are always denied.
