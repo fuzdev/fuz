@@ -361,14 +361,23 @@ impl ActionPeer for ConnectionPeer {
                 .pending
                 .register(conn)
                 .ok_or(PeerError::TooManyInFlight)?;
+            // The entry leaves the map however this future ends: answered (the
+            // demux took it, and the removal finds nothing), timed out, failed
+            // to send, or dropped mid-await by a caller that stopped waiting —
+            // which would otherwise hold an in-flight slot until the socket
+            // closed, as the twin's per-entry deadline never does.
+            let _entry = PendingEntryGuard {
+                pending: &self.pending,
+                conn,
+                id,
+            };
             let id_value = id.to_value();
 
             // 3. Frame + send. A send failure means the socket vanished
             //    between the lookup and now, or the frame overflowed its
-            //    outbound queue and closed it — clean up the entry.
+            //    outbound queue and closed it (the guard cleans up the entry).
             let frame = fuz_http::request_frame(method, params, &id_value);
             if !self.registry.send_to(conn, &frame) {
-                self.pending.remove(conn, id);
                 return Err(PeerError::ConnectionGone);
             }
 
@@ -378,11 +387,8 @@ impl ActionPeer for ConnectionPeer {
             //    dispatch future with the loop, so the await can't outlive the
             //    socket.
             match tokio::time::timeout(timeout, rx).await {
-                // Deadline elapsed — clean up and report.
-                Err(_elapsed) => {
-                    self.pending.remove(conn, id);
-                    Err(PeerError::Timeout)
-                }
+                // Deadline elapsed (the guard cleans up the entry).
+                Err(_elapsed) => Err(PeerError::Timeout),
                 // Resolved by the demux.
                 Ok(Ok(Ok(value))) => Ok(value),
                 Ok(Ok(Err(jsonrpc_err))) => Err(PeerError::ClientError(jsonrpc_err)),
@@ -390,6 +396,20 @@ impl ActionPeer for ConnectionPeer {
                 Ok(Err(_recv)) => Err(PeerError::ConnectionGone),
             }
         })
+    }
+}
+
+/// Removes a pending request's entry when its [`ConnectionPeer::request`]
+/// future ends, however it ends; a no-op once the demux has taken it.
+struct PendingEntryGuard<'a> {
+    pending: &'a PendingPeerRequests,
+    conn: ConnectionId,
+    id: PeerRequestId,
+}
+
+impl Drop for PendingEntryGuard<'_> {
+    fn drop(&mut self) {
+        self.pending.remove(self.conn, self.id);
     }
 }
 
@@ -591,6 +611,21 @@ mod tests {
             .await
             .expect_err("no reply within the deadline");
         assert!(matches!(err, PeerError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_request_frees_its_pending_entry() {
+        let (peer, id, mut rx, _signal, pending) = wire_peer();
+        let params = json!({ "nonce": 1 });
+        {
+            let request_fut = peer.request(id, "peer/ping", &params, Duration::from_secs(5));
+            // the caller stops waiting once the frame is out, as a `select!`
+            // against its own deadline or cancel would
+            let stopped = tokio::time::timeout(Duration::from_millis(30), request_fut).await;
+            assert!(stopped.is_err(), "no reply came");
+            let _frame = rx.recv().await.expect("the request was sent");
+        }
+        assert!(pending.is_empty(), "the dropped request's entry is gone");
     }
 
     #[tokio::test]

@@ -1462,10 +1462,27 @@ async fn run_ws_loop<S, R>(
             }
             // The credential the socket was opened with expired. Nothing
             // closed the connection from the registry's side, so the loop
-            // ends it as a revocation would.
-            () = &mut credential_expiry => break LoopExit::CredentialExpired,
-            // The client has been silent for the receive timeout.
-            () = receive_silence_expired(&mut silence) => break LoopExit::ReceiveTimeout,
+            // ends it as a revocation would — unless the registry's close
+            // landed on the same poll (`select!` may pick this arm first):
+            // its code is the one the client must see (4004 stays closed,
+            // where this exit's says reconnect), as on the twin, whose close
+            // stops both timers.
+            () = &mut credential_expiry => {
+                if notify_rx.is_closed() {
+                    let exit = sender_dropped_exit(&close_reason);
+                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                }
+                break LoopExit::CredentialExpired;
+            }
+            // The client has been silent for the receive timeout (deferring,
+            // as above, to a registry close that already landed).
+            () = receive_silence_expired(&mut silence) => {
+                if notify_rx.is_closed() {
+                    let exit = sender_dropped_exit(&close_reason);
+                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                }
+                break LoopExit::ReceiveTimeout;
+            }
             // The registry closed the connection mid-write, which the queue arm
             // below can't say while it waits: handlers stop here, and the write
             // in progress is finished, or cut, under the close bound.
