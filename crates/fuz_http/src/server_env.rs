@@ -153,7 +153,8 @@ pub struct ServerEnvOptions {
 /// URL can carry the database password.
 #[derive(Clone)]
 pub struct BaseServerEnv {
-    /// `DATABASE_URL`. Absent → the server runs boot-only (no database).
+    /// `DATABASE_URL`. Absent → the server runs boot-only (no database); a
+    /// blank value is refused, not read as absent.
     pub database_url: Option<String>,
     /// `SECRET_FUZ_COOKIE_KEYS`, as read: `__`-separated cookie-signing keys.
     pub cookie_keys: Option<String>,
@@ -169,7 +170,7 @@ pub struct BaseServerEnv {
     pub allow_origin_wildcards: bool,
     /// The consumer's trusted-proxy list — required, empty only by `,`.
     pub trusted_proxies: Vec<ParsedProxy>,
-    /// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded.
+    /// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded; a blank value is refused.
     pub bootstrap_token_path: Option<PathBuf>,
     /// `FUZ_DB_CHECKOUT_TIMEOUT_MS` — the bound on the pool checkouts a
     /// request makes; [`fuz_db::DEFAULT_CHECKOUT_TIMEOUT`] when unset. Audit
@@ -208,8 +209,10 @@ impl BaseServerEnv {
     /// [`ServerEnvError`] naming the var, for an absent or malformed
     /// `FUZ_ALLOWED_ORIGINS`, a `FUZ_ALLOW_ORIGIN_WILDCARDS` other than `true`
     /// or `false`, an absent or malformed trusted-proxy list, a `PORT` that is
-    /// not a port, or a checkout timeout that is not a whole number of milliseconds
-    /// in `1..=600000`.
+    /// not a port, a checkout timeout that is not a whole number of milliseconds
+    /// in `1..=600000`, or a blank (empty or whitespace) `DATABASE_URL` or
+    /// `FUZ_BOOTSTRAP_TOKEN_PATH` — set but blank is a templating slip, which
+    /// read as unset would boot without a database.
     pub fn from_vars(
         get: &impl Fn(&str) -> Option<String>,
         options: ServerEnvOptions,
@@ -235,16 +238,17 @@ impl BaseServerEnv {
         };
         let trusted_proxies = crate::parse_proxy_list(&raw_proxies)
             .map_err(|e| ServerEnvError(format!("{var}: {e}")))?;
+        let database_url = non_blank(get, "DATABASE_URL")?;
+        let bootstrap_token_path = non_blank(get, "FUZ_BOOTSTRAP_TOKEN_PATH")?;
         Ok(Self {
-            database_url: get("DATABASE_URL"),
+            database_url,
             cookie_keys: get("SECRET_FUZ_COOKIE_KEYS"),
             host: get("HOST").filter(|s| !s.trim().is_empty()),
             port,
             allowed_origins,
             allow_origin_wildcards,
             trusted_proxies,
-            bootstrap_token_path: get("FUZ_BOOTSTRAP_TOKEN_PATH")
-                .map(|s| fuz_sys::expand_tilde(&s)),
+            bootstrap_token_path: bootstrap_token_path.map(|s| fuz_sys::expand_tilde(&s)),
             db_checkout_timeout: parse_checkout_timeout(
                 get,
                 DB_CHECKOUT_TIMEOUT_VAR,
@@ -289,6 +293,20 @@ impl BaseServerEnv {
             .map_err(|e| ServerEnvError(format!("HOST/PORT '{host}:{port}': {e}")))?
             .next()
             .ok_or_else(|| ServerEnvError(format!("HOST '{host}' resolved to no addresses")))
+    }
+}
+
+/// An optional var's value, refusing a blank one rather than reading it as
+/// unset (the TS twin's `regex(/\S/)`).
+fn non_blank(
+    get: &impl Fn(&str) -> Option<String>,
+    var: &str,
+) -> Result<Option<String>, ServerEnvError> {
+    match get(var) {
+        Some(value) if value.trim().is_empty() => Err(ServerEnvError(format!(
+            "{var}: blank: set a value or leave it unset"
+        ))),
+        value => Ok(value),
     }
 }
 
@@ -569,6 +587,28 @@ mod tests {
         ])
         .unwrap_err();
         assert!(err.0.starts_with("FUZ_TEST_TRUSTED_PROXIES: "), "{err}");
+    }
+
+    #[test]
+    fn a_blank_database_url_or_bootstrap_token_path_is_refused() {
+        for var in ["DATABASE_URL", "FUZ_BOOTSTRAP_TOKEN_PATH"] {
+            for value in ["", "  "] {
+                let err = read(&[
+                    ("FUZ_ALLOWED_ORIGINS", "http://localhost"),
+                    ("FUZ_TEST_TRUSTED_PROXIES", ","),
+                    (var, value),
+                ])
+                .unwrap_err();
+                assert!(
+                    err.0.starts_with(&format!("{var}: blank")),
+                    "{var}={value:?}: {err}"
+                );
+            }
+        }
+        // unset stays unset: boot-only, no bootstrap
+        let unset = env(&[]);
+        assert!(unset.database_url.is_none());
+        assert!(unset.bootstrap_token_path.is_none());
     }
 
     #[test]

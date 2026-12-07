@@ -464,13 +464,35 @@ fn encode_uri_component(value: &str) -> String {
 /// without the rest of the app's config. Mirrors the `run_*_cli` shape (cf.
 /// `fuz_audit::run_check_release_cli`). The printed URL is rendered from the
 /// driver's parse, without the password or query (`display_db_url`).
+///
+/// Exits `2` when the operator must fix `DATABASE_URL` (unset, blank, not
+/// UTF-8, or not a URL the driver parses), `1` when the database can't be
+/// read, the stack's exit convention.
 pub async fn run_db_status_cli(namespaces: &[MigrationNamespace]) -> ExitCode {
-    let Ok(database_url) = std::env::var("DATABASE_URL") else {
-        eprintln!("error: DATABASE_URL required for db-status");
-        return ExitCode::FAILURE;
+    /// The caller must fix something local (`fuz_sys::cli::EXIT_USAGE`, which
+    /// this crate doesn't depend on).
+    const EXIT_CONFIG: u8 = 2;
+    let database_url = match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        Ok(_) => {
+            eprintln!("error: DATABASE_URL is blank (db-status requires it)");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+        Err(std::env::VarError::NotPresent) => {
+            eprintln!("error: DATABASE_URL required for db-status");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            eprintln!("error: DATABASE_URL is not valid UTF-8");
+            return ExitCode::from(EXIT_CONFIG);
+        }
     };
     let pool = match create_pool(&database_url, &crate::pool::PoolOptions::default()) {
         Ok(pool) => pool,
+        Err(e @ DbError::InvalidUrl(..)) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_CONFIG);
+        }
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
