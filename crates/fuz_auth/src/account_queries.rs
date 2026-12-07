@@ -10,6 +10,47 @@
 //! the const by name at compile time (`fuz_db::col!`), so a reordered
 //! SELECT can't silently transpose two same-typed columns at one site. See
 //! the crate docs § Named projections.
+//!
+//! # The account-row lock contract
+//!
+//! An account's row is the lock every writer of the account orders by: each
+//! takes it before the other rows it writes. What each spine writer takes:
+//!
+//! | writer | lock on the account row | |
+//! |---|---|---|
+//! | login, password change, token mint, self-service role toggle | `FOR NO KEY UPDATE`, live rows only | [`query_account_lock_verified`], [`query_account_lock_live`] |
+//! | soft delete (`account_delete`) | `FOR NO KEY UPDATE`, live only, after the last-admin guard | [`query_account_lock_live`] |
+//! | grant revoke (the revokee's, tombstoned or not) | `FOR NO KEY UPDATE` | [`query_account_lock_for_revoke`] |
+//! | the last-admin guard | `FOR NO KEY UPDATE` on every admin's row, in id order | `query_count_active_accounts_with_global_role_locked` |
+//! | offer create, invite create, cell grant | `FOR SHARE` on the parties' live rows, in id order | [`query_account_lock_live_parties`], [`query_account_lock_live_many`] |
+//! | offer accept | the recipient's `FOR NO KEY UPDATE`, the grantor's `FOR SHARE` | [`query_account_lock_for_offer_accept`] |
+//! | purge (`account_purge`) | an advisory lock first, the last-admin guard, then `FOR UPDATE`, tombstoned or not | [`query_account_purge_advisory_lock`], [`query_account_lock_for_purge`] |
+//!
+//! What a consumer's own locks may rest on:
+//!
+//! - **No spine `UPDATE` of an account changes a key column**: they write
+//!   `password_hash` and the tombstone alone. So `FOR KEY SHARE` conflicts
+//!   only with a purge (its `FOR UPDATE`, then its `DELETE`), and is the
+//!   weakest lock that orders a consumer's write against a purge without
+//!   waiting on a login or a delete.
+//! - **A purge takes the row before it writes anything of the account**, and
+//!   then, still holding it: ends the account's offers, voids its actors'
+//!   unclaimed invites (whose `created_by` the delete would otherwise null
+//!   while leaving them usable), revokes its sessions and tokens, and deletes
+//!   it, cascading to its actors and grants and nulling every
+//!   `ON DELETE SET NULL` column naming them. A soft delete voids the same
+//!   invites under its own lock. A consumer row that names an actor is
+//!   reached by that cascade only after the account's lock, so a consumer
+//!   that locks the account row first is waited out, or waits, rather than
+//!   meeting the cascade midway.
+//! - **The purge's phases are public**: [`crate::account_purge_lock`] (all of
+//!   the above locks) and [`crate::account_purge_cascade`] (the writes). The
+//!   `account_purge` handler runs them back to back in one transaction; a
+//!   consumer's race test runs them itself, holding between them, so it
+//!   races the spine's purge rather than a copy of its steps.
+//!
+//! A change to any row of the table, or to the purge's order, changes what
+//! consumers' locks rest on: say so in the change.
 
 use std::collections::{HashMap, HashSet};
 

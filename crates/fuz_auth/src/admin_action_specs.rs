@@ -1154,7 +1154,7 @@ async fn handle_account_delete(
     // Keeper + last-admin guards (fail-loud, before the tombstone).
     guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountDelete).await?;
     // The target's row, then the guards again under it — as a purge does
-    // (`handle_account_purge` has why): the guard's read of whether the target
+    // (`account_purge_lock` has why): the guard's read of whether the target
     // is an admin took no lock, and an accept making it one can commit before
     // the tombstone takes the row. A row already gone or tombstoned skips the
     // second pass; the tombstone then finds nothing.
@@ -1248,7 +1248,6 @@ async fn handle_account_purge(
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::ACCOUNT_PURGE)?;
     reject_null_keys(params, keys::ACCOUNT_PURGE_NON_NULLABLE)?;
-    let admin_actor_id = ctx.auth.actor.id;
     let target_account_id = parse_uuid_param(params, "account_id")?;
 
     // Fail-loud: refuse the irreversible purge without explicit confirm. A
@@ -1261,6 +1260,38 @@ async fn handle_account_purge(
         ));
     }
 
+    account_purge_lock(ctx, db, target_account_id).await?;
+    account_purge_cascade(ctx, db, target_account_id).await?;
+
+    serialize_result(AdminAccountPurgeResult {
+        ok: true,
+        purged: true,
+    })
+}
+
+/// The first phase of `account_purge`: everything it locks before it writes.
+///
+/// The purge's advisory lock first, holding nothing; the keeper and
+/// last-admin guards (the last-admin one locks every admin's account row in
+/// id order); the target's account row `FOR UPDATE`
+/// ([`query_account_lock_for_purge`]), the lock every other writer of an
+/// account conflicts with; then the guards again under it. Refuses as the
+/// handler does: a guard's refusal, or `account_not_found`, each audited.
+///
+/// [`account_purge_cascade`] is the second phase, in the same transaction.
+/// The handler runs the two back to back; they're public so a consumer's race
+/// tests run the spine's own purge, holding its locks between the phases,
+/// rather than a copy of its steps that a spine change would leave behind.
+///
+/// # Errors
+///
+/// The refusal, or an internal error on a database fault.
+pub async fn account_purge_lock(
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    target_account_id: uuid::Uuid,
+) -> Result<(), JsonrpcError> {
+    let admin_actor_id = ctx.auth.actor.id;
     // The purge lock first, holding nothing: two purges' cascades cross at
     // rows no row lock ahead of them covers, so purges take turns
     // (`query_account_purge_advisory_lock` has why). The last-admin guard then
@@ -1298,7 +1329,28 @@ async fn handle_account_purge(
     // other, which may be a removal that would have committed (it answers
     // 500).
     guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountPurge).await?;
+    Ok(())
+}
 
+/// The second phase of `account_purge`, after [`account_purge_lock`] in the
+/// same transaction: the cascade and its record.
+///
+/// Snapshots the account's actors, ends its offers (each audited and
+/// notified), voids its unclaimed invites, revokes its sessions and tokens in
+/// id order, deletes the account (its actors and grants cascade), queues the
+/// close of its connections for after the commit, and audits the purge and
+/// each actor's.
+///
+/// # Errors
+///
+/// `account_not_found` when the row is gone, or an internal error on a
+/// database fault.
+pub async fn account_purge_cascade(
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    target_account_id: uuid::Uuid,
+) -> Result<(), JsonrpcError> {
+    let admin_actor_id = ctx.auth.actor.id;
     // Snapshot actors before the cascade removes them.
     let actors = query_actors_by_account(db, &target_account_id)
         .await
@@ -1362,11 +1414,7 @@ async fn handle_account_purge(
         &actors,
     )
     .await?;
-
-    serialize_result(AdminAccountPurgeResult {
-        ok: true,
-        purged: true,
-    })
+    Ok(())
 }
 
 /// Reactivate a soft-deleted account (admin-only, inverse of soft-delete).

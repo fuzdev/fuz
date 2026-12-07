@@ -91,7 +91,10 @@
 //! an account ([`crate::resolve_test_credential`]) and dispatches one call as
 //! it; [`perform_with_auth`] dispatches with a credential the test resolved
 //! itself, or none. [`assert_rpc_ok`], [`assert_rpc_err`], and
-//! [`rpc_refusal`] read the result.
+//! [`rpc_refusal`] read the result. Below the dispatcher,
+//! [`request_actor_context`] and [`handler_context`] build what a handler
+//! receives, for a test that calls a spine handler phase directly in a
+//! transaction it holds.
 //!
 //! Each call carries what an HTTP request does: request id `1`, a fresh
 //! [`fuz_realtime::SignalToken`], no span, the HTTP no-op notify, and no
@@ -296,7 +299,8 @@ pub use credentials::{
 };
 pub use daemon_token::{init_daemon_token, init_daemon_token_from_env};
 pub use dispatch::{
-    assert_rpc_err, assert_rpc_ok, dispatch_options, perform_as, perform_with_auth, rpc_refusal,
+    assert_rpc_err, assert_rpc_ok, dispatch_options, handler_context, perform_as,
+    perform_with_auth, request_actor_context, rpc_refusal,
 };
 pub use doubles::{
     InertActionPeer, RecordingConnectionCloser, UNREACHABLE_DATABASE_URL, unreachable_pool,

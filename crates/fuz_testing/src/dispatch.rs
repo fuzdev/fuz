@@ -9,14 +9,16 @@
     reason = "a test harness: a setup fault or a failed check panics loudly, and the in-tests carve-out doesn't reach a library module"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::{ActionOutput, ActionRateLimits, ActionRegistry, ActionSpec};
 use fuz_auth::ResolvedAuth;
 use fuz_auth::{
-    AuditEmitter, CredentialType, NoopConnectionCloser, NoopNotificationSender, RateLimiterMode,
+    AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext, ConnectionCloser,
+    CredentialType, NoopAuditPostCommit, NoopConnectionCloser, NoopNotificationSender,
+    NotificationSender, RateLimiterMode, RequestActorContext,
 };
 use fuz_db::Pool;
 use fuz_http::JsonrpcError;
@@ -154,4 +156,71 @@ pub fn assert_rpc_err(
         (status, Some(reason)),
         "the refusal: {result:?}"
     );
+}
+
+/// The acting actor `actor_id` as a handler sees it: its actor and account
+/// rows and its active grants, read from the database.
+///
+/// For a test that calls a spine handler phase directly
+/// ([`handler_context`]), such as a race test running the spine's own
+/// `account_purge` phases (`fuz_auth::account_purge_lock`,
+/// `fuz_auth::account_purge_cascade`) in a transaction it holds.
+///
+/// # Panics
+///
+/// When the actor doesn't exist, or on a database fault: a setup fault.
+pub async fn request_actor_context(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    actor_id: Uuid,
+) -> RequestActorContext {
+    let row = client
+        .query_one(
+            "SELECT ac.id, ac.account_id, ac.name, a.username
+             FROM actor ac JOIN account a ON a.id = ac.account_id
+             WHERE ac.id = $1",
+            &[&actor_id],
+        )
+        .await
+        .expect("the acting actor exists");
+    let account_id: Uuid = row.get(1);
+    let role_grants =
+        fuz_auth::actor_queries::query_role_grant_find_active_for_actor(client, &actor_id)
+            .await
+            .expect("the acting actor's grants");
+    RequestActorContext {
+        account: AccountRow {
+            id: account_id,
+            username: row.get(3),
+        },
+        actor: ActorRow {
+            id: row.get(0),
+            account_id,
+            name: row.get(2),
+        },
+        role_grants,
+    }
+}
+
+/// A handler's context for `auth`, with inert side channels.
+///
+/// As the dispatcher builds one for a session request from the loopback, but
+/// with no post-commit fan-out (an in-transaction audit row is written at
+/// once, its listeners never told), no connection closes, and no
+/// notifications.
+#[must_use]
+pub fn handler_context<'a>(
+    auth: &'a RequestActorContext,
+    audit: &'a Arc<AuditEmitter>,
+) -> AuthenticatedActionContext<'a> {
+    static CLOSER: OnceLock<Arc<dyn ConnectionCloser>> = OnceLock::new();
+    static SENDER: OnceLock<Arc<dyn NotificationSender>> = OnceLock::new();
+    AuthenticatedActionContext {
+        auth,
+        credential_type: Some(CredentialType::Session),
+        audit,
+        post_commit: &NoopAuditPostCommit,
+        connection_closer: CLOSER.get_or_init(|| Arc::new(NoopConnectionCloser)),
+        notification_sender: SENDER.get_or_init(|| Arc::new(NoopNotificationSender)),
+        client_ip: Some("127.0.0.1".to_owned()),
+    }
 }
