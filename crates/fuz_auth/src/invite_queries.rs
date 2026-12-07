@@ -101,7 +101,8 @@ fn sql_list_invites_with_usernames() -> String {
          FROM invite i
          LEFT JOIN actor act ON act.id = i.created_by
          LEFT JOIN account a ON a.id = i.claimed_by
-         ORDER BY i.created_at DESC, i.id DESC",
+         ORDER BY i.created_at DESC, i.id DESC
+         LIMIT $1",
         columns = invite_columns("i"),
     )
 }
@@ -203,14 +204,16 @@ pub async fn query_create_invite(
     }
 }
 
-/// List every invite with creator/claimer usernames joined in, newest
-/// first.
+/// The most invites `invite_list` returns, newest first.
 ///
-/// No pagination (matches `fuz_app`'s `query_invite_list_all_with_usernames`).
-/// The admin RPC's rate-limit gate is what bounds scraping; when the
-/// invite table grows past a few hundred rows, a paginated admin
-/// listing replaces this — same approach taken by
-/// `admin_account_list`.
+/// Claimed invites are kept as the record of who signed up through which, so
+/// the table only grows; past the cap the oldest drop off the list. Matches
+/// `fuz_app`'s `ADMIN_INVITE_LIST_LIMIT`.
+pub const ADMIN_INVITE_LIST_LIMIT: i64 = 200;
+
+/// List the newest invites with creator/claimer usernames joined in, capped
+/// at [`ADMIN_INVITE_LIST_LIMIT`]. Mirrors `fuz_app`'s
+/// `query_invite_list_all_with_usernames`.
 ///
 /// # Errors
 ///
@@ -219,7 +222,10 @@ pub async fn query_invite_list_all_with_usernames(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Vec<InviteWithUsernames>, tokio_postgres::Error> {
     let rows = client
-        .query(&sql_list_invites_with_usernames(), &[])
+        .query(
+            &sql_list_invites_with_usernames(),
+            &[&ADMIN_INVITE_LIST_LIMIT],
+        )
         .await?;
     Ok(rows
         .into_iter()

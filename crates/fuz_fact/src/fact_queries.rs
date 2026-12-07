@@ -385,7 +385,7 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
                  WHERE {ORPHAN_FACT_NOT_REFERENCED} \
                  AND ($1::text::timestamptz IS NULL \
                       OR (f.created_at < $1::text::timestamptz AND {ORPHAN_FACT_NOT_RECENTLY_HELD})) \
-                 ORDER BY f.created_at ASC \
+                 ORDER BY f.created_at ASC, f.hash ASC \
                  LIMIT $2",
                 iso8601_timestamp_column("f", "created_at")
             ),

@@ -747,7 +747,10 @@ async fn perform_table_detail(
     // per-column type decoding for an arbitrary table shape.
     // Paged by the primary key, so an offset walks a stable order (without
     // one Postgres promises none, and a page could repeat or skip rows); a
-    // table with no key keeps the unordered read, as the TS twin does.
+    // table with no key keeps the unordered read, as the TS twin does. Each
+    // key column is qualified with the table: a bare name in `ORDER BY`
+    // resolves to an output column first, and a bytea key's output is its
+    // `<N bytes>` placeholder, which would order nearly every row as a tie.
     let mut order_parts = Vec::with_capacity(pk_columns.len());
     for column in &pk_columns {
         if !is_valid_sql_identifier(column) {
@@ -758,7 +761,7 @@ async fn perform_table_detail(
             );
             return Err(internal_error_response());
         }
-        order_parts.push(format!("\"{column}\""));
+        order_parts.push(format!("\"{name}\".\"{column}\""));
     }
     let order_by = if order_parts.is_empty() {
         String::new()

@@ -75,14 +75,10 @@ fn decode_session_list_row(row: &tokio_postgres::Row) -> SessionListRow {
     }
 }
 
-/// Hard cap on `admin_session_list` results — mirrors TS
-/// `query_session_list_all_active`'s `limit = 200` default.
+/// The most sessions `admin_session_list` returns, newest first. Matches
+/// `fuz_app`'s `ADMIN_SESSION_LIST_LIMIT`.
 ///
-/// No
-/// pagination on the wire; an admin with > 200 active sessions
-/// across all accounts hits this cap and the admin UI surfaces
-/// "showing 200 of N" once that listing wraps. Trigger to lift to
-/// offset/limit pagination is a real consumer hitting the cap.
+/// No pagination on the wire: past the cap the oldest drop off the list.
 pub const ADMIN_SESSION_LIST_LIMIT: i64 = 200;
 
 /// Per-account concurrent-session cap enforced at every session-creation

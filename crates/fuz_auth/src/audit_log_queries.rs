@@ -128,7 +128,12 @@ pub struct AuditLogEventWithUsernames {
 /// spines draw one boundary. The `IN (… LIMIT)` subquery bounds the statement:
 /// a backlog deletes in batches rather than in one long-locking statement.
 /// `ORDER BY created_at` range-scans `idx_audit_log_outcome_created_at` and
-/// stops at the limit, so a batch costs its own size, not the backlog's.
+/// stops at the limit, so a batch costs its own size, not the backlog's. The
+/// batch locks its rows `FOR UPDATE` in that order before deleting them, so
+/// two sweepers on one database (two instances, a rolling deploy) meet in one
+/// order and the second waits rather than deadlocks. (`SKIP LOCKED`, which
+/// would split the backlog instead, waits on pglet's support in a writing
+/// statement.)
 ///
 /// `max_age_days` must be within 1 through [`crate::AUDIT_RETENTION_MAX_DAYS`]
 /// ([`crate::audit_retention_is_valid`]); the sweep checks it before calling.
@@ -150,7 +155,7 @@ pub async fn query_audit_log_delete_expired(
     let limit = i64::from(limit);
     client
         .execute(
-            "DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE outcome = $1 AND created_at < NOW() - $2::int * INTERVAL '1 day' ORDER BY created_at LIMIT $3)",
+            "DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE outcome = $1 AND created_at < NOW() - $2::int * INTERVAL '1 day' ORDER BY created_at LIMIT $3 FOR UPDATE)",
             &[&outcome.as_str(), &days, &limit],
         )
         .await
