@@ -198,8 +198,28 @@ pub async fn signup_handler(
     client_ip: Option<String>,
     input: SignupInput,
 ) -> Result<SignupSuccess, SignupError> {
-    // 429 stays fast — reserved before any work, no floor applied. Mirrors
-    // login's rate-limit posture and fuz_app's signup pre-flight. Reserved,
+    // Validate inputs before any rate-limit work, as the twin's route schema
+    // refuses a bad body before its handler reserves: an invalid body is a
+    // 400 even from an address whose bucket is full, and costs no IP or
+    // account attempt — attackers can't burn either bucket with garbage.
+    // `Username` on the twin: the raw value is validated, then lowercased —
+    // a padded name is refused, never trimmed into a legal one.
+    let canonical_username = canonical_username_for_creation(&input.username);
+    // `Password` on the twin (12 to 300), counted in UTF-16 code units the way
+    // `String.length` — and so its `bounded_string` — counts them.
+    let password_len = crate::password_length(&input.password);
+    let Some(canonical_username) = canonical_username.filter(|_| {
+        (PASSWORD_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&password_len)
+            && input.email.as_deref().is_none_or(is_valid_email)
+    }) else {
+        return Err(SignupError::Classified {
+            kind: SignupErrorKind::InvalidInput,
+        });
+    };
+
+    // 429 stays fast — reserved before any account or DB work, no floor
+    // applied. Mirrors login's rate-limit posture and fuz_app's signup
+    // pre-flight. Reserved,
     // not checked: the attempt counts against the cap until it settles below,
     // so a concurrent burst can't all pass before any of it records — and the
     // Argon2 hash every attempt pays is bounded with it. An early return
@@ -218,26 +238,6 @@ pub async fn signup_handler(
     )
     .await
     .map_err(rate_limit_error)?;
-
-    // Validate inputs before any rate-limit-record / DB work. Invalid
-    // input doesn't touch the account-rate-limit bucket — attackers
-    // can't burn it with garbage — and costs no IP attempt either: the
-    // return drops the IP reservation, as the twin's schema refusal never
-    // reaches its limiter.
-    // `Username` on the twin: the raw value is validated, then lowercased —
-    // a padded name is refused, never trimmed into a legal one.
-    let canonical_username = canonical_username_for_creation(&input.username);
-    // `Password` on the twin (12 to 300), counted in UTF-16 code units the way
-    // `String.length` — and so its `bounded_string` — counts them.
-    let password_len = crate::password_length(&input.password);
-    let Some(canonical_username) = canonical_username.filter(|_| {
-        (PASSWORD_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&password_len)
-            && input.email.as_deref().is_none_or(is_valid_email)
-    }) else {
-        return Err(SignupError::Classified {
-            kind: SignupErrorKind::InvalidInput,
-        });
-    };
 
     let mut account_reservation = reserve_optional(
         options.signup_account_rate_limiter.as_deref(),

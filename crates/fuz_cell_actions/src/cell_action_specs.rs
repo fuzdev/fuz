@@ -1971,10 +1971,12 @@ async fn handle_review<C: deadpool_postgres::GenericClient + ?Sized>(
     let updated = if outcome != CellReviewState::Pending
         && cell.review_state.as_deref() != Some(outcome.as_str())
     {
-        query_cell_set_review_state(client, cell.id, outcome)
+        query_cell_set_review_state(client, cell.id, outcome, cell.revision)
             .await
             .map_err(|e| map_cell_error(e, false))?
-            .ok_or_else(cell_not_found)?
+            // classified under the lock above, so the transition matches, as
+            // the twin's
+            .ok_or_else(cell_not_pending)?
     } else {
         cell
     };

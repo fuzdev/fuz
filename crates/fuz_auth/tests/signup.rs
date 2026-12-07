@@ -588,6 +588,46 @@ async fn signup_rate_limit_bypasses_deadline_floor() {
     );
 }
 
+/// An invalid body is refused before the IP reservation, as the TS twin's
+/// route schema refuses it before its handler's limiter: a 400 even from an
+/// address whose bucket is full, and no attempt spent.
+#[tokio::test]
+async fn signup_refuses_an_invalid_body_before_the_ip_rate_limit() {
+    let pool = fresh_db().await;
+    let ip_limiter = Arc::new(RateLimiter::new(RateLimiterOptions {
+        max_attempts: 1,
+        window_ms: 60_000,
+        max_keys: None,
+    }));
+    let options = SignupOptions {
+        signup_ip_rate_limiter: Some(Arc::clone(&ip_limiter)),
+        ..build_options(pool.clone())
+    };
+    // Burn the bucket.
+    ip_limiter.record("10.0.0.1");
+
+    let err = signup_handler(
+        &options,
+        Some("10.0.0.1".to_string()),
+        SignupInput {
+            username: "alice".into(),
+            password: "short".into(),
+            email: None,
+        },
+    )
+    .await
+    .expect_err("an invalid body is refused");
+    assert!(
+        matches!(
+            err,
+            SignupError::Classified {
+                kind: SignupErrorKind::InvalidInput
+            }
+        ),
+        "{err:?}"
+    );
+}
+
 /// Options with the production denial floor and a near-instant hasher, so the
 /// observed time is the floor rather than Argon2's.
 fn floored_options(pool: Pool) -> SignupOptions {

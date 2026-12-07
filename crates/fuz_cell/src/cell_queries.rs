@@ -503,11 +503,16 @@ pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
 ///
 /// The review outcome `cell_review` computed over its decisions. `updated_at`
 /// is stamped, `updated_by` is not (below); `visibility` is untouched (the marker alone hides a contribution).
-/// Returns `None` when no live row matched.
+/// Returns `None` when no live row at `expected_revision` in an allowed
+/// from-state matched: `pending`, or `admitted` when the outcome is
+/// `rejected`, as the TS twin's WHERE binds the write to the content the
+/// decision was made on.
 ///
 /// The caller holds the row's lock ([`query_cell_lock_for_write`]) and has
 /// checked the transition ([`crate::cell_review::cell_review_is_decidable`])
-/// and the revision reviewed against the locked row. `review_state` is
+/// and the revision reviewed against the locked row; the WHERE holds both
+/// again, so a direct caller can't move `rejected` back to `admitted` or
+/// write over a newer revision. `review_state` is
 /// **not** writable through [`query_cell_update`] — gating it on this
 /// dedicated query, behind the handler's authority check over the governing
 /// root, is what stops an author admitting their own pending cell.
@@ -522,15 +527,19 @@ pub async fn query_cell_set_review_state<C: GenericClient + ?Sized>(
     client: &C,
     id: Uuid,
     review_state: CellReviewState,
+    expected_revision: i32,
 ) -> Result<Option<CellRow>, CellError> {
     let sql = format!(
         "UPDATE cell SET review_state = $2, updated_at = NOW()
          WHERE id = $1 AND deleted_at IS NULL
+           AND revision = $3
+           AND (review_state = 'pending'
+             OR ($2::text = 'rejected' AND review_state = 'admitted'))
          RETURNING {cols}",
         cols = cell_columns("cell"),
     );
     let row = client
-        .query_opt(&sql, &[&id, &review_state.as_str()])
+        .query_opt(&sql, &[&id, &review_state.as_str(), &expected_revision])
         .await?;
     row.as_ref().map(decode_row).transpose()
 }
