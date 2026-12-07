@@ -310,7 +310,7 @@ async fn an_owed_response_queued_behind_a_write_survives_a_revocation() {
     tokio::time::sleep(Duration::from_millis(1)).await;
     harness.request("stream", 1);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    harness.registry.remove_connection(harness.conn.id);
+    harness.registry.revoke_connection(harness.conn.id);
     tokio::time::sleep(Duration::from_millis(100)).await;
     open.cancel();
     assert_eq!(next(&mut rx).await, Some(json!("first")));
@@ -382,7 +382,7 @@ async fn a_written_response_is_not_written_again_at_a_revocation() {
         assert_eq!(next(&mut rx).await.expect("progress")["method"], "progress");
         assert_eq!(next(&mut rx).await.expect("response")["id"], id);
     }
-    harness.registry.remove_connection(harness.conn.id);
+    harness.registry.revoke_connection(harness.conn.id);
     assert_eq!(
         next(&mut rx).await,
         Some(json!({"close": WS_CLOSE_SESSION_REVOKED}))
@@ -406,7 +406,7 @@ async fn owed_responses_keep_their_order_and_their_byte_bound() {
             harness.request("work", id);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        harness.registry.remove_connection(harness.conn.id);
+        harness.registry.revoke_connection(harness.conn.id);
         tokio::time::sleep(Duration::from_millis(50)).await;
         open.cancel();
         assert_eq!(next(&mut rx).await, Some(json!("first")));

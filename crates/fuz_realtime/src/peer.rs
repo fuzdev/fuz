@@ -365,7 +365,7 @@ impl ActionPeer for ConnectionPeer {
             // demux took it, and the removal finds nothing), timed out, failed
             // to send, or dropped mid-await by a caller that stopped waiting —
             // which would otherwise hold an in-flight slot until the socket
-            // closed, as the twin's per-entry deadline never does.
+            // closed (the twin's per-entry deadline always settles its entry).
             let _entry = PendingEntryGuard {
                 pending: &self.pending,
                 conn,

@@ -53,12 +53,13 @@ use crate::notify::ws_notify_for_connection;
 use crate::peer::{DEFAULT_PEER_REQUEST_TIMEOUT, PendingPeerRequests, audit_unmatched_response};
 use crate::ws_close_codes::{
     WS_CLOSE_CONNECTION_LIMIT, WS_CLOSE_CONNECTION_LIMIT_REASON,
-    WS_CLOSE_CREDENTIAL_EXPIRED_REASON, WS_CLOSE_GOING_AWAY, WS_CLOSE_GOING_AWAY_REASON,
-    WS_CLOSE_INTERNAL_ERROR, WS_CLOSE_INTERNAL_ERROR_REASON, WS_CLOSE_MESSAGE_TOO_BIG,
-    WS_CLOSE_MESSAGE_TOO_BIG_REASON, WS_CLOSE_OUTBOUND_OVERFLOW, WS_CLOSE_OUTBOUND_OVERFLOW_REASON,
-    WS_CLOSE_PERMISSION_REVOKED, WS_CLOSE_PERMISSION_REVOKED_REASON,
-    WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT, WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT_REASON,
-    WS_CLOSE_SESSION_REVOKED, WS_CLOSE_SESSION_REVOKED_REASON,
+    WS_CLOSE_CONNECTION_UNREGISTERED_REASON, WS_CLOSE_CREDENTIAL_EXPIRED_REASON,
+    WS_CLOSE_GOING_AWAY, WS_CLOSE_GOING_AWAY_REASON, WS_CLOSE_INTERNAL_ERROR,
+    WS_CLOSE_INTERNAL_ERROR_REASON, WS_CLOSE_MESSAGE_TOO_BIG, WS_CLOSE_MESSAGE_TOO_BIG_REASON,
+    WS_CLOSE_OUTBOUND_OVERFLOW, WS_CLOSE_OUTBOUND_OVERFLOW_REASON, WS_CLOSE_PERMISSION_REVOKED,
+    WS_CLOSE_PERMISSION_REVOKED_REASON, WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT,
+    WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT_REASON, WS_CLOSE_SESSION_REVOKED,
+    WS_CLOSE_SESSION_REVOKED_REASON,
 };
 use crate::ws_signals::PendingRequestSignals;
 
@@ -421,6 +422,10 @@ enum LoopExit {
     /// ([`WsLoopOptions::receive_timeout`]) — close with
     /// [`WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT`].
     ReceiveTimeout,
+    /// The registry removed the connection without a close
+    /// ([`CloseReason::Unregistered`]) — close with [`WS_CLOSE_INTERNAL_ERROR`]
+    /// and [`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`].
+    Unregistered,
 }
 
 /// How long a socket closed with an **unread inbound tail** is held open
@@ -760,6 +765,10 @@ impl LoopExit {
                 code: WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT,
                 reason: WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT_REASON.into(),
             }),
+            Self::Unregistered => Some(CloseFrame {
+                code: WS_CLOSE_INTERNAL_ERROR,
+                reason: WS_CLOSE_CONNECTION_UNREGISTERED_REASON.into(),
+            }),
         }
     }
 
@@ -776,7 +785,8 @@ impl LoopExit {
             | Self::OutboundOverflow
             | Self::PermissionRevoked
             | Self::CredentialExpired
-            | Self::ReceiveTimeout => None,
+            | Self::ReceiveTimeout
+            | Self::Unregistered => None,
             Self::MessageTooBig => Some(MESSAGE_TOO_BIG_CLOSE_LINGER),
         }
     }
@@ -945,6 +955,7 @@ fn sender_dropped_exit(close_reason: &OnceLock<CloseReason>) -> LoopExit {
         Some(CloseReason::ShuttingDown) => LoopExit::ShuttingDown,
         Some(CloseReason::OutboundOverflow) => LoopExit::OutboundOverflow,
         Some(CloseReason::PermissionRevoked) => LoopExit::PermissionRevoked,
+        Some(CloseReason::Unregistered) => LoopExit::Unregistered,
         None => LoopExit::Revoked,
     }
 }
@@ -1448,6 +1459,23 @@ async fn run_ws_loop<S, R>(
     // started — so the first window is the twin's cold-start grace.
     let mut silence = options.receive_timeout.map(ReceiveSilence::start);
 
+    // The registry closed the connection (its sender dropped): the exit its
+    // recorded reason names, after the replies still owed. One definition for
+    // every arm that can meet the close; a macro rather than a fn, which would
+    // take each `&mut` it borrows.
+    macro_rules! registry_closed {
+        () => {
+            write_owed_replies(
+                sender_dropped_exit(&close_reason),
+                &mut inflight,
+                &mut owed,
+                &mut writer,
+                &mut budget,
+            )
+            .await
+        };
+    }
+
     let exit = loop {
         if let Err(error) = writer.pump(&mut notify_rx, &mut owed).await {
             break error.loop_exit();
@@ -1469,8 +1497,7 @@ async fn run_ws_loop<S, R>(
             // stops both timers.
             () = &mut credential_expiry => {
                 if notify_rx.is_closed() {
-                    let exit = sender_dropped_exit(&close_reason);
-                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                    break registry_closed!();
                 }
                 break LoopExit::CredentialExpired;
             }
@@ -1478,8 +1505,7 @@ async fn run_ws_loop<S, R>(
             // as above, to a registry close that already landed).
             () = receive_silence_expired(&mut silence) => {
                 if notify_rx.is_closed() {
-                    let exit = sender_dropped_exit(&close_reason);
-                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                    break registry_closed!();
                 }
                 break LoopExit::ReceiveTimeout;
             }
@@ -1487,18 +1513,17 @@ async fn run_ws_loop<S, R>(
             // below can't say while it waits: handlers stop here, and the write
             // in progress is finished, or cut, under the close bound.
             () = signal.cancelled(), if writer.is_busy() => {
-                let exit = sender_dropped_exit(&close_reason);
-                break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                break registry_closed!();
             }
             // The next frame to write (a broadcast, a `send_to`, a server-
-            // initiated request, a response, an error frame). `None` means the registry dropped the
-            // sender — a revocation (4001), the per-account cap (4004), an
-            // outbound overflow (4005), the shutdown (1001); `close_reason`
+            // initiated request, a response, an error frame). `None` means the
+            // registry dropped the sender — a revocation (4001), the
+            // per-account cap (4004), an outbound overflow (4005), a lost role
+            // (4006), the shutdown (1001), a removal (1011); `close_reason`
             // says which. The drop discarded whatever was still queued.
             notify_msg = notify_rx.recv(), if !writer.is_busy() => {
                 let Some(msg) = notify_msg else {
-                    let exit = sender_dropped_exit(&close_reason);
-                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                    break registry_closed!();
                 };
                 owed.taken(&msg);
                 writer.begin(Message::Text(msg));
@@ -1537,8 +1562,7 @@ async fn run_ws_loop<S, R>(
                 // closed channel, and a frame read then is neither
                 // dispatched nor answered.
                 if notify_rx.is_closed() {
-                    let exit = sender_dropped_exit(&close_reason);
-                    break write_owed_replies(exit, &mut inflight, &mut owed, &mut writer, &mut budget).await;
+                    break registry_closed!();
                 }
                 let text = match msg {
                     Message::Text(t) => {

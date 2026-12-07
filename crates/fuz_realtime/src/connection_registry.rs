@@ -493,7 +493,24 @@ impl ConnectionRegistry {
     /// call after the connection has already been dropped by revocation.
     /// Dropping the entry closes its outbound channel and discards what was
     /// queued on it.
+    ///
+    /// For a connection whose loop has ended (the loop's own exit path, a
+    /// registration guard). On a live one it is a removal, not a revocation:
+    /// the loop closes with 1011 ([`CloseReason::Unregistered`]), as the TS
+    /// twin's does; a revocation goes through `close_connections`.
     pub fn remove_connection(&self, id: ConnectionId) {
+        let removed = self.connections.write().remove(&id);
+        if let Some(info) = removed {
+            // set before the entry drops, which closes the sender the loop reads
+            let _ = info.close_reason.set(CloseReason::Unregistered);
+        }
+    }
+
+    /// Drop a connection's entry with no close reason, as a revocation does —
+    /// the loop closes with 4001. The ws loop's tests revoke through it
+    /// without registering an identity to target.
+    #[cfg(test)]
+    pub(crate) fn revoke_connection(&self, id: ConnectionId) {
         self.connections.write().remove(&id);
     }
 
@@ -863,14 +880,17 @@ impl PendingConnection {
 
 /// Why a registration whose entry is gone was not admitted, from the reason
 /// its closer recorded: the shutdown and a role close record theirs; a
-/// revocation leaves the cell unset.
+/// revocation leaves the cell unset. A pending entry removed without a close
+/// (its guard dropped with the upgrade) has no socket left to answer, so it
+/// reads as the revocation it was before the reason existed.
 const fn not_admitted_for(reason: Option<&CloseReason>) -> NotAdmitted {
     match reason {
         Some(CloseReason::ShuttingDown) => NotAdmitted::ShuttingDown,
         Some(CloseReason::PermissionRevoked) => NotAdmitted::PermissionRevoked,
-        Some(CloseReason::Superseded | CloseReason::OutboundOverflow) | None => {
-            NotAdmitted::Revoked
-        }
+        Some(
+            CloseReason::Superseded | CloseReason::OutboundOverflow | CloseReason::Unregistered,
+        )
+        | None => NotAdmitted::Revoked,
     }
 }
 

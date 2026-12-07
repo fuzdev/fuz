@@ -26,7 +26,8 @@ use crate::connection::ConnectionId;
 use crate::connection_registry::ConnectionRegistry;
 use crate::peer::PendingPeerRequests;
 use crate::ws_close_codes::{
-    WS_CLOSE_CONNECTION_LIMIT, WS_CLOSE_CONNECTION_LIMIT_REASON, WS_CLOSE_PERMISSION_REVOKED,
+    WS_CLOSE_CONNECTION_LIMIT, WS_CLOSE_CONNECTION_LIMIT_REASON,
+    WS_CLOSE_CONNECTION_UNREGISTERED_REASON, WS_CLOSE_INTERNAL_ERROR, WS_CLOSE_PERMISSION_REVOKED,
     WS_CLOSE_PERMISSION_REVOKED_REASON, WS_CLOSE_SESSION_REVOKED,
 };
 use crate::ws_endpoint::{WsDispatchFn, run_ws_loop};
@@ -185,6 +186,31 @@ async fn response_follows_frames_queued_by_its_handler() {
     harness.loop_task.await.expect("loop exits cleanly");
 }
 
+/// A live connection removed from the registry without a close is not
+/// revoked: the loop closes it with 1011 and `connection unregistered`, as
+/// the TS twin does, so the client reconnects rather than entering its
+/// `revoked` state.
+#[tokio::test]
+async fn a_bare_removal_closes_with_1011_not_4001() {
+    let mut harness = Harness::start(|registry, conn_id| {
+        streaming_dispatch(Some(Arc::new(move || registry.remove_connection(conn_id))))
+    });
+    harness.send_request(1);
+
+    match harness.next_frame().await {
+        Some(Message::Close(Some(frame))) => {
+            assert_eq!(frame.code, WS_CLOSE_INTERNAL_ERROR);
+            assert_eq!(frame.reason, WS_CLOSE_CONNECTION_UNREGISTERED_REASON);
+        }
+        other => panic!("expected a 1011 close frame, got {other:?}"),
+    }
+    assert!(
+        harness.next_frame().await.is_none(),
+        "nothing follows the close"
+    );
+    harness.loop_task.await.expect("loop exits cleanly");
+}
+
 /// A revocation observed while flushing ahead of a response behaves
 /// like the `notify_rx` arm's: the close discarded the frames the
 /// handler had queued, so the 4001 close is all that is written —
@@ -193,7 +219,7 @@ async fn response_follows_frames_queued_by_its_handler() {
 #[tokio::test]
 async fn revocation_during_flush_closes_without_the_response() {
     let mut harness = Harness::start(|registry, conn_id| {
-        streaming_dispatch(Some(Arc::new(move || registry.remove_connection(conn_id))))
+        streaming_dispatch(Some(Arc::new(move || registry.revoke_connection(conn_id))))
     });
     harness.send_request(1);
 
@@ -450,6 +476,41 @@ async fn an_expired_credential_closes_with_4001_credential_expired() {
     assert!(!registry.send_to(conn_id, "{\"after\": 1}"));
 }
 
+/// A registry close that lands with the credential deadline already passed
+/// closes with the registry's code: the deadline arm defers to a close that
+/// landed, so whichever arm `select!` polls first, the client sees the
+/// removal's 1011, not the expiry's 4001. Repeated, since the arm order is
+/// random.
+#[tokio::test]
+async fn a_registry_close_outranks_a_credential_deadline_reached_with_it() {
+    for _ in 0..16 {
+        let mut harness = Harness::start_with(
+            Arc::new(ConnectionRegistry::new()),
+            crate::ConnectionIdentity::default(),
+            crate::ws_endpoint::WsLoopOptions {
+                credential_deadline: Some(std::time::Instant::now()),
+                ..crate::ws_endpoint::WsLoopOptions::new(
+                    Arc::default(),
+                    fuz_http::InboundBytesBudget::new(),
+                )
+            },
+            |registry, id| {
+                // before the loop's first poll, so both arms are ready at once
+                registry.remove_connection(id);
+                streaming_dispatch(None)
+            },
+        );
+        match harness.next_frame().await {
+            Some(Message::Close(Some(frame))) => {
+                assert_eq!(frame.code, WS_CLOSE_INTERNAL_ERROR);
+                assert_eq!(frame.reason, WS_CLOSE_CONNECTION_UNREGISTERED_REASON);
+            }
+            other => panic!("expected the registry's 1011 close, got {other:?}"),
+        }
+        harness.loop_task.await.expect("loop exits cleanly");
+    }
+}
+
 /// A connection superseded by the per-account cap while a dispatch is in
 /// flight closes with 4004, not 4001 — the dispatch registers a newer
 /// connection on its own account (cap 1), then resolves, so its
@@ -535,7 +596,7 @@ async fn drain_frames(harness: &mut Harness) -> Vec<Message> {
 #[tokio::test]
 async fn a_self_revoking_request_gets_its_response_then_4001() {
     let mut harness = Harness::start(|registry, conn_id| {
-        self_closing_dispatch(Arc::new(move || registry.remove_connection(conn_id)), true)
+        self_closing_dispatch(Arc::new(move || registry.revoke_connection(conn_id)), true)
     });
     harness.send_request(1);
     let frames = drain_frames(&mut harness).await;
@@ -562,7 +623,7 @@ async fn an_unmarked_response_landing_during_the_wait_is_dropped() {
                 let owed = input.request_id == &json!(1);
                 if owed {
                     input.reply_owed.mark();
-                    registry.remove_connection(conn_id);
+                    registry.revoke_connection(conn_id);
                     tokio::time::sleep(Duration::from_millis(40)).await;
                 } else {
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -596,7 +657,7 @@ async fn an_owed_response_that_resolves_after_the_close_is_written() {
             let registry = Arc::clone(&registry);
             Box::pin(async move {
                 input.reply_owed.mark();
-                registry.remove_connection(conn_id);
+                registry.revoke_connection(conn_id);
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 Some(
                     json!({"jsonrpc": "2.0", "id": input.request_id, "result": "late"}).to_string(),
@@ -626,7 +687,7 @@ async fn an_owed_response_that_never_resolves_closes_alone_after_the_wait() {
             let registry = Arc::clone(&registry);
             Box::pin(async move {
                 input.reply_owed.mark();
-                registry.remove_connection(conn_id);
+                registry.revoke_connection(conn_id);
                 std::future::pending::<Option<String>>().await
             })
         })

@@ -265,6 +265,16 @@ pub enum CloseReason {
     ///
     /// [`WS_CLOSE_PERMISSION_REVOKED`]: crate::WS_CLOSE_PERMISSION_REVOKED
     PermissionRevoked,
+    /// Removed from the registry without a close
+    /// (`ConnectionRegistry::remove_connection` on a live connection) — the
+    /// loop closes with [`WS_CLOSE_INTERNAL_ERROR`] and
+    /// [`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`], not 4001: a removal says
+    /// nothing about the credential, so the client reconnects under its
+    /// ordinary backoff.
+    ///
+    /// [`WS_CLOSE_INTERNAL_ERROR`]: crate::WS_CLOSE_INTERNAL_ERROR
+    /// [`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`]: crate::WS_CLOSE_CONNECTION_UNREGISTERED_REASON
+    Unregistered,
 }
 
 /// Auth metadata + delivery sink for one connection.
@@ -280,7 +290,8 @@ pub struct ConnectionInfo {
     /// [`Self::close_reason`]: 4004 when the per-account cap superseded the
     /// connection, 1001 when the server is shutting down, 4005 when its
     /// outbound queue overflowed, 4006 when its account lost a gating role,
-    /// 4001 (revocation) when the cell is unset.
+    /// 1011 when it was removed without a close, 4001 (revocation) when the
+    /// cell is unset.
     /// Crate-private: frames are queued only through the registry, which is
     /// where the queue's bounds are enforced.
     pub(crate) sender: ConnectionSender,

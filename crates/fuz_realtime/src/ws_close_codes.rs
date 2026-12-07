@@ -28,7 +28,7 @@
 //! | 4006 | [`WS_CLOSE_PERMISSION_REVOKED_REASON`] |
 //! | 1001 | [`WS_CLOSE_GOING_AWAY_REASON`] |
 //! | 1009 | [`WS_CLOSE_MESSAGE_TOO_BIG_REASON`] |
-//! | 1011 | [`WS_CLOSE_INTERNAL_ERROR_REASON`] |
+//! | 1011 | [`WS_CLOSE_INTERNAL_ERROR_REASON`], [`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`] |
 
 /// Server revoked auth — session revoke, token revoke, password change,
 /// account logout, admin force-logout — or the credential expired while the
@@ -182,8 +182,9 @@ pub const WS_CLOSE_MESSAGE_TOO_BIG_REASON: &str = "message too big";
 
 /// The server hit an unexpected condition — RFC 6455 §7.4.1 "Internal Error".
 ///
-/// Sent when an upgraded socket cannot be admitted because its credential
-/// re-check itself failed (pool checkout or query —
+/// Sent when a live connection is removed from the registry without a close
+/// ([`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`]), and when an upgraded socket
+/// cannot be admitted because its credential re-check itself failed (pool checkout or query —
 /// [`UpgradeRefusal::Unavailable`](crate::UpgradeRefusal::Unavailable)). The
 /// handshake has already answered `101`, so the HTTP `500` the other
 /// infrastructure failures of the upgrade return is no longer available.
@@ -195,9 +196,17 @@ pub const WS_CLOSE_MESSAGE_TOO_BIG_REASON: &str = "message too big";
 /// throws.
 pub const WS_CLOSE_INTERNAL_ERROR: u16 = 1011;
 
-/// The close reason sent with [`WS_CLOSE_INTERNAL_ERROR`] — byte-identical to
-/// `fuz_app`'s `WS_CLOSE_INTERNAL_ERROR_REASON`.
+/// The close reason sent with [`WS_CLOSE_INTERNAL_ERROR`] when an upgrade
+/// can't be admitted — byte-identical to `fuz_app`'s
+/// `WS_CLOSE_INTERNAL_ERROR_REASON`.
 pub const WS_CLOSE_INTERNAL_ERROR_REASON: &str = "internal error";
+
+/// The close reason sent with [`WS_CLOSE_INTERNAL_ERROR`] for a removal.
+///
+/// Sent when a live connection is removed from the registry without a close
+/// (`ConnectionRegistry::remove_connection`). Byte-identical to `fuz_app`'s
+/// `WS_CLOSE_CONNECTION_UNREGISTERED_REASON`.
+pub const WS_CLOSE_CONNECTION_UNREGISTERED_REASON: &str = "connection unregistered";
 
 #[cfg(test)]
 mod tests {
@@ -211,5 +220,9 @@ mod tests {
         assert_eq!(WS_CLOSE_CONNECTION_LIMIT_REASON, "connection limit");
         assert_eq!(WS_CLOSE_MESSAGE_TOO_BIG_REASON, "message too big");
         assert_eq!(WS_CLOSE_INTERNAL_ERROR_REASON, "internal error");
+        assert_eq!(
+            WS_CLOSE_CONNECTION_UNREGISTERED_REASON,
+            "connection unregistered"
+        );
     }
 }
