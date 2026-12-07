@@ -745,8 +745,28 @@ async fn perform_table_detail(
 
     // `to_jsonb(t)::text` yields one JSON object per row — avoids
     // per-column type decoding for an arbitrary table shape.
+    // Paged by the primary key, so an offset walks a stable order (without
+    // one Postgres promises none, and a page could repeat or skip rows); a
+    // table with no key keeps the unordered read, as the TS twin does.
+    let mut order_parts = Vec::with_capacity(pk_columns.len());
+    for column in &pk_columns {
+        if !is_valid_sql_identifier(column) {
+            tracing::error!(
+                table = %name,
+                column = %column,
+                "db.detail: catalog returned a non-identifier key column",
+            );
+            return Err(internal_error_response());
+        }
+        order_parts.push(format!("\"{column}\""));
+    }
+    let order_by = if order_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", order_parts.join(", "))
+    };
     let rows_sql = format!(
-        "SELECT to_jsonb(t)::text FROM (SELECT {select_list} FROM \"{name}\" LIMIT $1 OFFSET $2) t"
+        "SELECT to_jsonb(t)::text FROM (SELECT {select_list} FROM \"{name}\"{order_by} LIMIT $1 OFFSET $2) t"
     );
     let row_rows = tx
         .query(&rows_sql, &[&limit, &offset])

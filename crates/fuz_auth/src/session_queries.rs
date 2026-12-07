@@ -583,7 +583,7 @@ pub async fn query_session_list_for_account(
         "SELECT {columns}
          FROM auth_session
          WHERE account_id = $1
-         ORDER BY created_at DESC
+         ORDER BY created_at DESC, id DESC
          LIMIT 50",
         columns = session_list_columns(),
     );

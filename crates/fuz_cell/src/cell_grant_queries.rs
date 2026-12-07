@@ -172,7 +172,7 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
     cell_id: Uuid,
 ) -> Result<Vec<CellGrantRow>, CellError> {
     let sql = format!(
-        "SELECT {cols} FROM cell_grant WHERE cell_id = $1 ORDER BY created_at ASC",
+        "SELECT {cols} FROM cell_grant WHERE cell_id = $1 ORDER BY created_at ASC, id ASC",
         cols = grant_columns("cell_grant"),
     );
     let rows = client.query(&sql, &[&cell_id]).await?;
@@ -197,7 +197,7 @@ pub async fn query_cell_grant_list_for_cells<C: GenericClient + ?Sized>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "SELECT {cols} FROM cell_grant WHERE cell_id = ANY($1::uuid[]) ORDER BY created_at ASC",
+        "SELECT {cols} FROM cell_grant WHERE cell_id = ANY($1::uuid[]) ORDER BY cell_id, created_at ASC, id ASC",
         cols = grant_columns("cell_grant"),
     );
     let rows = client.query(&sql, &[&cell_ids]).await?;
@@ -237,7 +237,7 @@ pub async fn query_cell_grants_for_caller_in_cells<C: GenericClient + ?Sized>(
                  AND (g.scope_id IS NULL OR g.scope_id IS NOT DISTINCT FROM p.scope_id)
              )
            )
-         ORDER BY g.cell_id, g.created_at ASC",
+         ORDER BY g.cell_id, g.created_at ASC, g.id ASC",
         cols = grant_columns("g"),
     );
     let [_, actor_id, role_grant_roles, role_grant_scope_ids] = viewer.sql_params();

@@ -310,7 +310,7 @@ pub async fn query_api_token_list_for_account(
         "SELECT {columns}
          FROM api_token
          WHERE account_id = $1
-         ORDER BY created_at DESC",
+         ORDER BY created_at DESC, id DESC",
         columns = api_token_client_columns(),
     );
     let rows = client.query(&sql, &[account_id]).await?;
