@@ -242,6 +242,55 @@ impl AuditLogInput {
     }
 }
 
+/// The grant a `role_grant_create` or `role_grant_revoke` row names, for
+/// [`role_grant_audit_metadata`].
+#[derive(Debug, Clone, Copy)]
+pub struct RoleGrantAuditGrant<'a> {
+    pub role: &'a str,
+    /// `None` only on a `role_grant_create` failure, which made no row.
+    pub role_grant_id: Option<uuid::Uuid>,
+    /// Paired with `scope_id`: both `None` for a global grant.
+    pub scope_kind: Option<&'a str>,
+    pub scope_id: Option<uuid::Uuid>,
+}
+
+/// The metadata of a `role_grant_create` or `role_grant_revoke` row.
+///
+/// Every such row carries the grant's `role`, its `role_grant_id` when it
+/// has one, and its scope as `scope_kind` and `scope_id` (both `null` for a
+/// global grant), so a reader of either event finds a scoped grant's kind
+/// beside its id; then the site's own fields from `extra` (`reason`,
+/// `cause_id`, `source_offer_id`, `self_service`).
+///
+/// A `null` in `extra` is left out, as the TS twin's `undefined` drops a
+/// key. Twin of `fuz_app`'s `role_grant_audit_metadata`.
+#[must_use]
+pub fn role_grant_audit_metadata(grant: RoleGrantAuditGrant<'_>, extra: &[(&str, Value)]) -> Value {
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("role".to_owned(), Value::String(grant.role.to_owned()));
+    if let Some(id) = grant.role_grant_id {
+        metadata.insert("role_grant_id".to_owned(), Value::String(id.to_string()));
+    }
+    metadata.insert(
+        "scope_kind".to_owned(),
+        grant
+            .scope_kind
+            .map_or(Value::Null, |kind| Value::String(kind.to_owned())),
+    );
+    metadata.insert(
+        "scope_id".to_owned(),
+        grant
+            .scope_id
+            .map_or(Value::Null, |id| Value::String(id.to_string())),
+    );
+    for (key, value) in extra {
+        if !value.is_null() {
+            metadata.insert((*key).to_owned(), value.clone());
+        }
+    }
+    Value::Object(metadata)
+}
+
 /// Bound audit-emit capability.
 ///
 /// Constructed once at startup with the consumer's [`Pool`], wrapped in
@@ -849,8 +898,50 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AuditLogInput, AuditOutcome};
+    use super::{AuditLogInput, AuditOutcome, RoleGrantAuditGrant, role_grant_audit_metadata};
     use crate::audit_event_type::{AuditEventType, AuditRouting};
+
+    /// A scoped grant names its kind beside its id; a global one carries both
+    /// as `null`; a create failure has no `role_grant_id`; a `null` extra is
+    /// left out, the TS twin's `undefined`.
+    #[test]
+    fn role_grant_audit_metadata_carries_the_scope_and_the_extras() {
+        let id = uuid::Uuid::from_u128(1);
+        let scope = uuid::Uuid::from_u128(2);
+        assert_eq!(
+            role_grant_audit_metadata(
+                RoleGrantAuditGrant {
+                    role: "member",
+                    role_grant_id: Some(id),
+                    scope_kind: Some("club"),
+                    scope_id: Some(scope),
+                },
+                &[
+                    ("reason", "left".into()),
+                    ("cause_id", serde_json::Value::Null)
+                ],
+            ),
+            serde_json::json!({
+                "role": "member",
+                "role_grant_id": id.to_string(),
+                "scope_kind": "club",
+                "scope_id": scope.to_string(),
+                "reason": "left",
+            })
+        );
+        assert_eq!(
+            role_grant_audit_metadata(
+                RoleGrantAuditGrant {
+                    role: "admin",
+                    role_grant_id: None,
+                    scope_kind: None,
+                    scope_id: None,
+                },
+                &[],
+            ),
+            serde_json::json!({"role": "admin", "scope_kind": null, "scope_id": null})
+        );
+    }
 
     #[test]
     fn an_unset_ip_leaves_the_column_null() {

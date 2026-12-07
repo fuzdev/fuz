@@ -30,7 +30,9 @@ use crate::actor_queries::{
     query_count_active_accounts_with_global_role_locked, query_create_role_grant,
     query_role_grant_list_unrevoked_for_actor_roles,
 };
-use crate::audit_emitter::{AuditLogInput, AuditPostCommit};
+use crate::audit_emitter::{
+    AuditLogInput, AuditPostCommit, RoleGrantAuditGrant, role_grant_audit_metadata,
+};
 use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
@@ -986,12 +988,15 @@ pub async fn emit_scope_teardown_audits(
                 .target_account(revoked.account_id)
                 .target_actor(Some(revoked.actor_id))
                 .ip(client_ip.clone())
-                .metadata(serde_json::json!({
-                    "role": revoked.role,
-                    "role_grant_id": revoked.role_grant_id.to_string(),
-                    "scope_id": revoked.scope_id.to_string(),
-                    "reason": revoke_reason,
-                })),
+                .metadata(role_grant_audit_metadata(
+                    RoleGrantAuditGrant {
+                        role: &revoked.role,
+                        role_grant_id: Some(revoked.role_grant_id),
+                        scope_kind: revoked.scope_kind.as_deref(),
+                        scope_id: Some(revoked.scope_id),
+                    },
+                    &[("reason", revoke_reason.into())],
+                )),
         )
         .await?;
     }
@@ -1547,12 +1552,15 @@ async fn emit_accept_audits(
             .target_account(caller_account_id)
             .target_actor(Some(caller_actor_id))
             .ip(ctx.client_ip.clone())
-            .metadata(serde_json::json!({
-                "role": result.offer.role,
-                "role_grant_id": result.role_grant_id.to_string(),
-                "scope_id": result.offer.scope_id.map(|u| u.to_string()),
-                "source_offer_id": result.offer.id.to_string(),
-            })),
+            .metadata(role_grant_audit_metadata(
+                RoleGrantAuditGrant {
+                    role: &result.offer.role,
+                    role_grant_id: Some(result.role_grant_id),
+                    scope_kind: result.offer.scope_kind.as_deref(),
+                    scope_id: result.offer.scope_id,
+                },
+                &[("source_offer_id", result.offer.id.to_string().into())],
+            )),
     )
     .await?;
 
@@ -1833,10 +1841,15 @@ async fn handle_role_grant_revoke(
                 .target_account(target_account_id)
                 .target_actor(Some(target_actor_id))
                 .ip(ctx.client_ip.clone())
-                .metadata(serde_json::json!({
-                    "role": active.role,
-                    "role_grant_id": role_grant_id.to_string(),
-                })),
+                .metadata(role_grant_audit_metadata(
+                    RoleGrantAuditGrant {
+                        role: &active.role,
+                        role_grant_id: Some(role_grant_id),
+                        scope_kind: active.scope_kind.as_deref(),
+                        scope_id: active.scope_id,
+                    },
+                    &[],
+                )),
         )
     };
     if !roles.is_admin_grantable(&active.role) {
@@ -2015,17 +2028,18 @@ async fn emit_revoke_audits(
     reason: Option<&str>,
     cause_id: Option<uuid::Uuid>,
 ) -> Result<(), JsonrpcError> {
-    let mut metadata = with_optional_reason(
-        serde_json::json!({
-            "role": result.role,
-            "role_grant_id": result.id.to_string(),
-            "scope_id": result.scope_id.map(|u| u.to_string()),
-        }),
-        reason,
+    let metadata = role_grant_audit_metadata(
+        RoleGrantAuditGrant {
+            role: &result.role,
+            role_grant_id: Some(result.id),
+            scope_kind: result.scope_kind.as_deref(),
+            scope_id: result.scope_id,
+        },
+        &[
+            ("reason", reason.into()),
+            ("cause_id", cause_id.map(|id| id.to_string()).into()),
+        ],
     );
-    if let (Some(cause_id), Value::Object(map)) = (cause_id, &mut metadata) {
-        map.insert("cause_id".to_owned(), Value::String(cause_id.to_string()));
-    }
     // `role_grant_revoke` — actor-bound subject. `target_actor_id` is
     // the role-grant's grantee; `target_account_id` is its hosting
     // account.
@@ -2204,11 +2218,15 @@ async fn emit_assign_failure_audit(
             .target_account(parsed.to_account_id)
             .target_actor(parsed.to_actor_id)
             .ip(ctx.client_ip.clone())
-            .metadata(serde_json::json!({
-                "role": parsed.role,
-                "scope_kind": parsed.scope_kind,
-                "scope_id": parsed.scope_id.map(|u| u.to_string()),
-            })),
+            .metadata(role_grant_audit_metadata(
+                RoleGrantAuditGrant {
+                    role: &parsed.role,
+                    role_grant_id: None,
+                    scope_kind: parsed.scope_kind.as_deref(),
+                    scope_id: parsed.scope_id,
+                },
+                &[],
+            )),
     )
     .await
 }
@@ -2381,12 +2399,15 @@ async fn handle_role_grant_assign(
             .target_account(parsed.to_account_id)
             .target_actor(Some(target_actor_id))
             .ip(ctx.client_ip.clone())
-            .metadata(serde_json::json!({
-                "role": grant.role,
-                "role_grant_id": grant.id.to_string(),
-                "scope_kind": parsed.scope_kind,
-                "scope_id": grant.scope_id.map(|u| u.to_string()),
-            })),
+            .metadata(role_grant_audit_metadata(
+                RoleGrantAuditGrant {
+                    role: &grant.role,
+                    role_grant_id: Some(grant.id),
+                    scope_kind: parsed.scope_kind.as_deref(),
+                    scope_id: grant.scope_id,
+                },
+                &[],
+            )),
     )
     .await?;
 

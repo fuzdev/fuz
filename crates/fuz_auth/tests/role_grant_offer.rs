@@ -1656,8 +1656,12 @@ async fn decline_and_revoke_audit_metadata_omit_an_absent_reason() {
         )
         .await
         .expect("revoke");
-        let mut expected =
-            json!({ "role": ROLE_ADMIN, "role_grant_id": role_grant_id, "scope_id": null });
+        let mut expected = json!({
+            "role": ROLE_ADMIN,
+            "role_grant_id": role_grant_id,
+            "scope_kind": null,
+            "scope_id": null,
+        });
         if let Some(reason) = reason {
             expected["reason"] = json!(reason);
         }

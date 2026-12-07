@@ -227,6 +227,7 @@ async fn an_admin_revoke_sticks_writing_a_failure_row() {
         h.create_failures(caller.account.id).await,
         vec![json!({
             "role": ROLE,
+            "scope_kind": null,
             "scope_id": null,
             "self_service": true,
             "reason": ERROR_ROLE_SELF_SERVICE_REVOKED,

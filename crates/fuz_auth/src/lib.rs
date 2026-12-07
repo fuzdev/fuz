@@ -207,8 +207,8 @@ pub use api_token_schema::{ApiTokenListRow, ApiTokenRow};
 pub use app_settings_schema::AppSettings;
 pub use audit_emitter::{
     AuditEmitter, AuditLogInput, AuditNotifyFn, AuditOutcome, AuditPostCommit,
-    CollectingAuditPostCommit, NoopAuditPostCommit, credential_type_value, dropped_row_json,
-    route_audit_emit,
+    CollectingAuditPostCommit, NoopAuditPostCommit, RoleGrantAuditGrant, credential_type_value,
+    dropped_row_json, role_grant_audit_metadata, route_audit_emit,
 };
 pub use audit_event_schema::AuditLogEvent;
 pub use audit_event_type::{
@@ -318,7 +318,7 @@ pub use role_grant_offer_queries::{
     query_role_grant_offer_supersede_outgoing, query_role_grant_revoke_for_scope,
     query_scope_lock_exclusive, query_scope_lock_shared, scope_advisory_lock_key,
 };
-pub use role_grant_schema::{RoleGrantRow, role_grant_active_sql};
+pub use role_grant_schema::{RoleGrantRow, role_grant_active_sql, role_grant_live_sql};
 pub use route_response::{credential_type_required_response, token_scope_surface_denied_response};
 pub use scope_kind::{ScopeExists, ScopeKindRegistry, ScopeKindRegistryError, ScopeKindSpec};
 pub use self_service_role_action_specs::{

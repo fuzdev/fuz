@@ -478,13 +478,11 @@ pub async fn query_active_actor_holds_any_global_role(
             JOIN actor act ON act.id = rg.actor_id
             JOIN account a ON a.id = act.account_id
             WHERE act.id = $1
-              AND act.deleted_at IS NULL
-              AND a.deleted_at IS NULL
               AND rg.role = ANY($2)
               AND rg.scope_id IS NULL
-              AND {rg_active}
+              AND {rg_live}
          ) AS exists",
-        rg_active = crate::role_grant_active_sql("rg"),
+        rg_live = crate::role_grant_live_sql("rg", "act", "a"),
     );
     let row = client.query_one(&sql, &[actor_id, &roles]).await?;
     Ok(row.get(0))
@@ -618,13 +616,11 @@ pub async fn query_account_has_active_global_role(
             JOIN actor act ON act.id = rg.actor_id
             JOIN account a ON a.id = act.account_id
             WHERE a.id = $1
-              AND a.deleted_at IS NULL
-              AND act.deleted_at IS NULL
               AND rg.role = $2
               AND rg.scope_id IS NULL
-              AND {rg_active}
+              AND {rg_live}
          ) AS exists",
-        rg_active = crate::role_grant_active_sql("rg"),
+        rg_live = crate::role_grant_live_sql("rg", "act", "a"),
     );
     let row = client.query_one(&sql, &[account_id, &role]).await?;
     Ok(row.get(0))
@@ -806,14 +802,12 @@ pub async fn query_count_active_accounts_with_global_role_locked(
         "SELECT a.id, rg.id FROM account a
          JOIN actor act ON act.account_id = a.id
          JOIN role_grant rg ON rg.actor_id = act.id
-         WHERE a.deleted_at IS NULL
-           AND act.deleted_at IS NULL
-           AND rg.role = $1
+         WHERE rg.role = $1
            AND rg.scope_id IS NULL
-           AND {rg_active}
+           AND {rg_live}
          ORDER BY a.id, act.id, rg.id
          FOR NO KEY UPDATE",
-        rg_active = crate::role_grant_active_sql("rg"),
+        rg_live = crate::role_grant_live_sql("rg", "act", "a"),
     );
     let rows = client.query(&sql, &[&role]).await?;
     let accounts: std::collections::HashSet<uuid::Uuid> = rows
@@ -1043,12 +1037,10 @@ pub async fn query_keeper_account_id(
          JOIN role_grant p ON p.actor_id = ac.id
          WHERE p.role = 'keeper'
            AND p.scope_id IS NULL
-           AND a.deleted_at IS NULL
-           AND ac.deleted_at IS NULL
-           AND {p_active}
+           AND {p_live}
          ORDER BY a.id ASC
          LIMIT 1",
-        p_active = crate::role_grant_active_sql("p"),
+        p_live = crate::role_grant_live_sql("p", "ac", "a"),
     );
     let row = client.query_opt(&sql, &[]).await?;
 

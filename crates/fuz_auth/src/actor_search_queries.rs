@@ -82,14 +82,12 @@ pub async fn query_actor_search(
              FROM actor act
              JOIN account a ON a.id = act.account_id
              JOIN role_grant rg ON rg.actor_id = act.id
-               AND {rg_active}
-             WHERE act.deleted_at IS NULL
-               AND a.deleted_at IS NULL
+             WHERE {rg_live}
                AND LOWER(act.name) LIKE $1 || '%' ESCAPE '\\'
                AND {in_reach}
              ORDER BY display_name, id
              LIMIT $2",
-            rg_active = crate::role_grant_active_sql("rg"),
+            rg_live = crate::role_grant_live_sql("rg", "act", "a"),
         )
     };
     let rows = match reach {
@@ -125,12 +123,10 @@ pub async fn query_actor_search(
                    JOIN actor own_act ON own_act.id = own_rg.actor_id
                    JOIN account own_a ON own_a.id = own_act.account_id
                    WHERE own_a.id = $3
-                     AND own_a.deleted_at IS NULL
-                     AND own_act.deleted_at IS NULL
                      AND own_rg.scope_id IS NOT NULL
-                     AND {own_active}
+                     AND {own_live}
                  )",
-                own_active = crate::role_grant_active_sql("own_rg"),
+                own_live = crate::role_grant_live_sql("own_rg", "own_act", "own_a"),
             );
             match scope_ids {
                 None => {

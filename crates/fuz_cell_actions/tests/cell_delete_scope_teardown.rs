@@ -298,6 +298,7 @@ async fn deleting_a_scope_cell_tears_its_scope_down() {
                 "metadata": {
                     "role": ROLE,
                     "role_grant_id": id,
+                    "scope_kind": SCOPE_KIND,
                     "scope_id": space,
                     "reason": "scope_destroyed",
                 },

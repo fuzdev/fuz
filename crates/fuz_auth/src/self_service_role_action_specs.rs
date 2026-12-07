@@ -45,7 +45,7 @@ use crate::account_queries::query_account_lock_live;
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{query_account_global_role_revoke_stands, query_create_role_grant};
-use crate::audit_emitter::AuditLogInput;
+use crate::audit_emitter::{AuditLogInput, RoleGrantAuditGrant, role_grant_audit_metadata};
 use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
@@ -250,12 +250,18 @@ async fn handle_self_service_role_set(
                     .target_account(account_id)
                     .target_actor(Some(actor_id))
                     .ip(ctx.client_ip.clone())
-                    .metadata(serde_json::json!({
-                        "role": role,
-                        "scope_id": null,
-                        "self_service": true,
-                        "reason": ERROR_ROLE_SELF_SERVICE_REVOKED,
-                    })),
+                    .metadata(role_grant_audit_metadata(
+                        RoleGrantAuditGrant {
+                            role: &role,
+                            role_grant_id: None,
+                            scope_kind: None,
+                            scope_id: None,
+                        },
+                        &[
+                            ("self_service", true.into()),
+                            ("reason", ERROR_ROLE_SELF_SERVICE_REVOKED.into()),
+                        ],
+                    )),
             )
             .await?;
             return Err(forbidden(
@@ -283,12 +289,16 @@ async fn handle_self_service_role_set(
                 .target_account(account_id)
                 .target_actor(Some(actor_id))
                 .ip(ctx.client_ip.clone())
-                .metadata(serde_json::json!({
-                    "role": role_grant.role,
-                    "role_grant_id": role_grant.id.to_string(),
-                    "scope_id": role_grant.scope_id.map(|u| u.to_string()),
-                    "self_service": true,
-                })),
+                .metadata(role_grant_audit_metadata(
+                    // self-service grants are global
+                    RoleGrantAuditGrant {
+                        role: &role_grant.role,
+                        role_grant_id: Some(role_grant.id),
+                        scope_kind: None,
+                        scope_id: None,
+                    },
+                    &[("self_service", true.into())],
+                )),
         )
         .await?;
 
@@ -321,12 +331,15 @@ async fn handle_self_service_role_set(
             .target_account(account_id)
             .target_actor(Some(actor_id))
             .ip(ctx.client_ip.clone())
-            .metadata(serde_json::json!({
-                "role": result.role,
-                "role_grant_id": result.id.to_string(),
-                "scope_id": result.scope_id.map(|u| u.to_string()),
-                "self_service": true,
-            })),
+            .metadata(role_grant_audit_metadata(
+                RoleGrantAuditGrant {
+                    role: &result.role,
+                    role_grant_id: Some(result.id),
+                    scope_kind: result.scope_kind.as_deref(),
+                    scope_id: result.scope_id,
+                },
+                &[("self_service", true.into())],
+            )),
     )
     .await?;
 
