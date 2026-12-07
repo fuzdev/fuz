@@ -17,7 +17,8 @@
 //!   `ws_route_state`), the mounted pieces every server shares (the account
 //!   REST surface as [`AuthRestRoutes`], `audit_stream_router`),
 //!   [`crate::ActionRateLimits`] (the action limiters, one budget per class across
-//!   RPC, WS, and the auth set), and [`compile_action_registry`].
+//!   RPC, WS, and the auth set), [`compile_action_registry`], and
+//!   [`assemble_action_registry`] over it.
 //! - [`serve_until_shutdown`] (bind → upkeep → serve → one bounded shutdown:
 //!   close and drain the connections, join the upkeep, drain the detached
 //!   writes; a shutdown that gave up is an error) over a router that carries
@@ -47,10 +48,10 @@ pub use backend::{
     SpineBackendOptions, build_app_backend, build_app_backend_with_pool_size, create_app_backend,
     ensure_read_committed, parse_expected_schema,
 };
-pub use route_states::{AuthRestRoutes, compile_action_registry};
+pub use route_states::{AuthRestRoutes, assemble_action_registry, compile_action_registry};
 pub use serve::{
     NOT_FOUND_TEXT, ServeOptions, SpineRunOptions, UpkeepTask, boot_only, boot_only_router,
-    fallback_group, not_found_response, probe_router, serve_until_shutdown,
+    fallback_group, health_router, not_found_response, probe_router, serve_until_shutdown,
     unmatched_route_response,
 };
 pub use startup_error::{REQUIRED_TRANSACTION_ISOLATION, StartupError};

@@ -390,8 +390,10 @@ pub async fn query_cell_lock_for_write<C: GenericClient + ?Sized>(
 /// when `data` is provided; `updated_at` always bumps. Returns `None`
 /// when no active row matched (deleted or never existed).
 ///
-/// `path` is tri-state: `None` keeps it, `Some(None)` clears it,
-/// `Some(Some(v))` sets it. `updated_by` is always stamped.
+/// `path` and `updated_by` are tri-state: `None` keeps the column,
+/// `Some(None)` clears it, `Some(Some(v))` sets it. A write no actor made (a
+/// git push hook's metadata) keeps `updated_by`, as the TS twin's
+/// `query_cell_update` does when its patch carries none.
 ///
 /// A patch carrying `data` or `path` is a content write: `revision` moves on
 /// by one in the same statement, unless `bump_revision` is `false` (a
@@ -408,7 +410,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     data: Option<&Value>,
     visibility: Option<CellVisibility>,
     path: Option<Option<&str>>,
-    updated_by: Option<Uuid>,
+    updated_by: Option<Option<Uuid>>,
     bump_revision: bool,
 ) -> Result<Option<CellRow>, CellError> {
     let data_provided = data.is_some();
@@ -416,6 +418,8 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     let data_text = data.map(Value::to_string);
     let path_provided = path.is_some();
     let path_value = path.flatten();
+    let updated_by_provided = updated_by.is_some();
+    let updated_by = updated_by.flatten();
     let visibility_provided = visibility.is_some();
     let visibility = visibility.map(CellVisibility::as_str);
     let bump = bump_revision && (data_provided || path_provided);
@@ -424,9 +428,9 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
            data       = CASE WHEN $2::bool THEN $3::text::jsonb ELSE data END,
            refs       = CASE WHEN $2::bool THEN $4::text[] ELSE refs END,
            path       = CASE WHEN $5::bool THEN $6 ELSE path END,
-           updated_by = $7,
-           visibility = CASE WHEN $8::bool THEN $9::text::cell_visibility ELSE visibility END,
-           revision   = CASE WHEN $10::bool THEN revision + 1 ELSE revision END,
+           updated_by = CASE WHEN $7::bool THEN $8 ELSE updated_by END,
+           visibility = CASE WHEN $9::bool THEN $10::text::cell_visibility ELSE visibility END,
+           revision   = CASE WHEN $11::bool THEN revision + 1 ELSE revision END,
            updated_at = NOW()
          WHERE id = $1 AND deleted_at IS NULL
          RETURNING {cols}",
@@ -442,6 +446,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
                 &refs,
                 &path_provided,
                 &path_value,
+                &updated_by_provided,
                 &updated_by,
                 &visibility_provided,
                 &visibility,

@@ -43,11 +43,14 @@
 //!   reached by that cascade only after the account's lock, so a consumer
 //!   that locks the account row first is waited out, or waits, rather than
 //!   meeting the cascade midway.
-//! - **The purge's phases are public**: [`crate::account_purge_lock`] (all of
-//!   the above locks) and [`crate::account_purge_cascade`] (the writes). The
-//!   `account_purge` handler runs them back to back in one transaction; a
-//!   consumer's race test runs them itself, holding between them, so it
-//!   races the spine's purge rather than a copy of its steps.
+//! - **The removals' phases are public**: [`crate::account_purge_lock`] (all
+//!   of the above locks) and [`crate::account_purge_cascade`] (the writes),
+//!   and in the same shape [`crate::account_delete_lock`] /
+//!   [`crate::account_delete_apply`] and [`crate::role_grant_revoke_lock`] /
+//!   [`crate::role_grant_revoke_apply`]. Each handler runs its two back to
+//!   back in one transaction; a consumer's race test runs them itself,
+//!   holding between them where it needs to, so it races the spine's own
+//!   removal rather than a copy of its steps.
 //!
 //! A change to any row of the table, or to the purge's order, changes what
 //! consumers' locks rest on: say so in the change.
@@ -669,7 +672,7 @@ pub async fn query_account_lock_for_purge(
 /// [`query_account_lock_live_many`] (account ids known), which let such writes
 /// run together. A
 /// delete takes it too, after its last-admin guard and before the guards'
-/// second pass (`handle_account_delete`): the guard reads whether the target
+/// second pass ([`crate::account_delete_lock`]): the guard reads whether the target
 /// is an admin unlocked. And `self_service_role_set` takes it first, so a
 /// toggle is refused on a removed account, or a removal waits for it. Twin of
 /// `fuz_app`'s `query_account_lock_live`.

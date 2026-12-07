@@ -80,7 +80,7 @@ use uuid::Uuid;
 use crate::cell_action_specs::{
     CellContributionAuthorize, CellDataValidator, CellReviewOutcomeInput, CellReviewTarget,
     ERROR_CELL_REVIEW_FORBIDDEN, admit_viewable_or_stewarded_cell, authored_by_caller_account,
-    cell_if_readable, cell_not_found, cell_review_own_contribution, decision_to_value, dispatch_db,
+    cell_if_readable, cell_not_found, cell_review_own_contribution, decision_to_value,
     emit_cell_audit, load_governing_root, load_grants_if_authed, map_cell_error,
     reconfirm_review_authority, reject_kind_in_data, require_viewable_cell,
     resolve_cell_review_outcome, review_reason, reviews_under_root, validate_list_limit,
@@ -311,7 +311,7 @@ async fn apply_proposal_op<C: GenericClient + ?Sized>(
                 Some(&op.data),
                 None,
                 None,
-                Some(author.actor.id),
+                Some(Some(author.actor.id)),
                 false,
             )
             .await
@@ -802,7 +802,7 @@ pub fn build_cell_proposal_spec_set(
                         )?;
                         validate_list_offset(input.offset, "cell_proposal_list")?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_proposal_list(auth, input, &roles))
+                        fuz_db::action_db_call!(ctx, handle_proposal_list(auth, input, &roles))
                     })
                 });
                 handler
@@ -821,7 +821,7 @@ pub fn build_cell_proposal_spec_set(
                     Box::pin(async move {
                         let input: CellProposalWithdrawInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_proposal_withdraw(&ctx, auth, input))
+                        fuz_db::action_db_call!(ctx, handle_proposal_withdraw(&ctx, auth, input))
                     })
                 });
                 handler
@@ -844,7 +844,7 @@ pub fn build_cell_proposal_spec_set(
                     Box::pin(async move {
                         let input: CellProposalReviewInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_proposal_review(
                                 &ctx,
@@ -880,7 +880,7 @@ pub fn build_cell_proposal_spec_set(
                         )?;
                         validate_list_offset(input.offset, "cell_review_list")?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_review_list(auth, input, &roles))
+                        fuz_db::action_db_call!(ctx, handle_review_list(auth, input, &roles))
                     })
                 });
                 handler

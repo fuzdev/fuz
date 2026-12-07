@@ -102,7 +102,7 @@ async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
                 Some(&json!({"v": 2})),
                 None,
                 None,
-                Some(owner),
+                Some(Some(owner)),
                 true,
             )
             .await;

@@ -121,3 +121,29 @@ macro_rules! action_db_dispatch {
         }
     };
 }
+
+/// Call a query-layer handler `handler(client, args…)` over the
+/// [`ActionDb`] of an action context: the pooled client for a read, the
+/// transaction for an action with side effects.
+///
+/// `ctx` is anything with a `db` field holding an `ActionDb` (the spine's
+/// `ActionContext`); the call is awaited, and its result returned as is.
+///
+/// ```ignore
+/// fuz_db::action_db_call!(ctx, handle_thing_get(auth, &input))
+/// ```
+#[macro_export]
+macro_rules! action_db_call {
+    ($ctx:expr, $handler:ident ( $($arg:expr),* $(,)? )) => {
+        $crate::action_db_dispatch!($ctx.db, client => $handler(client, $($arg),*).await)
+    };
+}
+
+/// Like [`action_db_call!`], also passing `&ctx` after the client, so a
+/// mutation can audit on the same transaction: `handler(client, &ctx, args…)`.
+#[macro_export]
+macro_rules! action_db_call_ctx {
+    ($ctx:expr, $handler:ident ( $($arg:expr),* $(,)? )) => {
+        $crate::action_db_dispatch!($ctx.db, client => $handler(client, &$ctx, $($arg),*).await)
+    };
+}

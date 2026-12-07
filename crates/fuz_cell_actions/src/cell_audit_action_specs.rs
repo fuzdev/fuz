@@ -37,7 +37,7 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    dispatch_db, load_governing_root, map_cell_error, require_manageable_cell, reviews_under_root,
+    load_governing_root, map_cell_error, require_manageable_cell, reviews_under_root,
     validate_list_limit,
 };
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
@@ -129,7 +129,7 @@ pub fn build_cell_audit_spec_set(roles: Arc<RoleRegistry>) -> Vec<ActionSpec> {
                         )?;
                         validate_seq_before(input.seq_before)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_audit_list(auth, input, &roles))
+                        fuz_db::action_db_call!(ctx, handle_audit_list(auth, input, &roles))
                     })
                 });
                 handler

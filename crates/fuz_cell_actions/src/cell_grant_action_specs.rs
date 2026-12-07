@@ -62,9 +62,7 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cell_action_specs::{
-    dispatch_db, emit_cell_audit, map_cell_error, require_manageable_cell,
-};
+use crate::cell_action_specs::{emit_cell_audit, map_cell_error, require_manageable_cell};
 use fuz_cell::cell_authz::{can_manage_cell, can_view_cell};
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_delete, query_cell_grant_get,
@@ -494,7 +492,7 @@ pub fn build_cell_grant_spec_set(
                     Box::pin(async move {
                         let input: CellGrantCreateInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_grant_create(&ctx, auth, input, &roles, authorizer.as_ref())
                         )
@@ -519,7 +517,7 @@ pub fn build_cell_grant_spec_set(
                     Box::pin(async move {
                         let input: CellGrantRevokeInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_grant_revoke(&ctx, auth, input, revoke_authorizer.as_ref())
                         )
@@ -540,7 +538,7 @@ pub fn build_cell_grant_spec_set(
                     Box::pin(async move {
                         let input: CellGrantListInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_grant_list(auth, input))
+                        fuz_db::action_db_call!(ctx, handle_grant_list(auth, input))
                     })
                 });
                 handler

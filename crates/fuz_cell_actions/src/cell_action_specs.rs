@@ -1371,7 +1371,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
                     None,
                     Some(visibility),
                     None,
-                    Some(auth.actor.id),
+                    Some(Some(auth.actor.id)),
                     true,
                 )
                 .await
@@ -1406,7 +1406,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
         data,
         input.visibility,
         path_arg,
-        Some(auth.actor.id),
+        Some(Some(auth.actor.id)),
         true,
     )
     .await
@@ -2302,15 +2302,6 @@ async fn handle_policy_set<C: deadpool_postgres::GenericClient + ?Sized>(
     Ok(json!({ "cell": cell_to_value(&updated)? }))
 }
 
-/// Dispatch to a generic handler over whichever [`ActionDb`] variant the
-/// dispatcher supplied: `handler(client, args…)`.
-macro_rules! dispatch_db {
-    ($ctx:expr, $handler:ident ( $($arg:expr),* $(,)? )) => {
-        fuz_db::action_db_dispatch!($ctx.db, client => $handler(client, $($arg),*).await)
-    };
-}
-pub(crate) use dispatch_db;
-
 // -- Spec construction ------------------------------------------------------
 
 /// The consumer's seams into [`build_cell_spec_set`].
@@ -2399,7 +2390,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                         let input: CellCreateInput =
                             parse_strict_params_allowing_null(params, CELL_CREATE_NULLABLE)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_create(
                                 &ctx,
@@ -2426,7 +2417,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellGetInput = parse_strict_params(params)?;
-                        dispatch_db!(ctx, handle_get(ctx.auth.actor(), input, &roles))
+                        fuz_db::action_db_call!(ctx, handle_get(ctx.auth.actor(), input, &roles))
                     })
                 });
                 handler
@@ -2448,7 +2439,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                         let input: CellUpdateInput =
                             parse_strict_params_allowing_null(params, CELL_UPDATE_NULLABLE)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_update(
                                 &ctx,
@@ -2476,7 +2467,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellDeleteInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(ctx, handle_delete(&ctx, auth, input, &roles))
+                        fuz_db::action_db_call!(ctx, handle_delete(&ctx, auth, input, &roles))
                     })
                 });
                 handler
@@ -2498,7 +2489,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                         // `Value::Null` caller) to `{}`, so this decodes to an
                         // empty filter.
                         let input: CellListInput = parse_strict_params(params)?;
-                        dispatch_db!(ctx, handle_list(ctx.auth.actor(), input, &roles))
+                        fuz_db::action_db_call!(ctx, handle_list(ctx.auth.actor(), input, &roles))
                     })
                 });
                 handler
@@ -2525,7 +2516,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellCloneInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_clone(
                                 &ctx,
@@ -2555,7 +2546,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellReviewInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_review(&ctx, auth, input, authorizer.as_ref(), &roles)
                         )
@@ -2579,7 +2570,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                         let input: CellPolicySetInput =
                             parse_strict_params_allowing_null(params, CELL_POLICY_SET_NULLABLE)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_policy_set(&ctx, auth, input, authorizer.as_ref())
                         )

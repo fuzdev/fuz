@@ -12,19 +12,18 @@
 
 mod common;
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use fuz_actions::ActionSpec;
-use fuz_actions::server::{AppBackend, AppBackendSpec, BrowserGateSpec};
+use fuz_actions::server::{AppBackendSpec, BrowserGateSpec};
 use fuz_auth::{AUTH_MIGRATIONS, AuthSpec, CredentialGate};
 use fuz_cell::CELL_MIGRATIONS;
 use fuz_db::Pool;
 use fuz_fact::FACT_MIGRATIONS;
 use fuz_http::InputShape;
 use fuz_testing::{
-    PoolCensusOptions, TestAppBackendOptions, TestDb, TestEngine, TestingDbOptions,
-    assert_pool_census, check_pool_census, test_app_backend,
+    PoolCensusOptions, TestAppBackendOptions, TestEngine, TestingDbOptions, assert_pool_census,
+    census_app_backend, check_pool_census, test_app_backend,
 };
 use serde_json::{Value, json};
 
@@ -46,25 +45,11 @@ const SPEC: AppBackendSpec = AppBackendSpec {
     browser_gates: BrowserGateSpec::DEFAULT,
 };
 
-/// A spine core on a pool of one client over `db`.
-fn census_backend(db: &TestDb) -> AppBackend {
-    test_app_backend(
-        &SPEC,
-        TestAppBackendOptions {
-            database_url: db.url(),
-            pool_max_size: NonZeroUsize::MIN,
-            ..TestAppBackendOptions::inert(
-                fuz_http::AllowedOrigins::parse("http://localhost").unwrap(),
-            )
-        },
-    )
-}
-
 #[tokio::test]
 async fn the_spine_passes_the_pool_census() {
     let db = DB.open().await;
     assert_pool_census(
-        &census_backend(&db),
+        &census_app_backend(&SPEC, &db),
         |backend| {
             common::spine_specs(
                 Arc::clone(&backend.audit_emitter),
@@ -155,7 +140,7 @@ fn panicking(method: &'static str) -> ActionSpec {
 #[tokio::test]
 async fn planted_offenders_fail_the_census_and_innocents_pass() {
     let db = DB.open().await;
-    let backend = census_backend(&db);
+    let backend = census_app_backend(&SPEC, &db);
     let inputs = [("ctx_read", json!({"n": 1}))];
     let problems = check_pool_census(
         &backend,
@@ -189,7 +174,7 @@ async fn planted_offenders_fail_the_census_and_innocents_pass() {
 #[tokio::test]
 async fn an_exemption_admits_an_offender_until_it_passes() {
     let db = DB.open().await;
-    let backend = census_backend(&db);
+    let backend = census_app_backend(&SPEC, &db);
     let problems = check_pool_census(
         &backend,
         |backend| {
@@ -240,7 +225,7 @@ fn keeping(method: &'static str, pool: &Pool) -> ActionSpec {
 #[tokio::test]
 async fn a_kept_client_fails_the_census_and_stops_it() {
     let db = DB.open().await;
-    let backend = census_backend(&db);
+    let backend = census_app_backend(&SPEC, &db);
     let problems = check_pool_census(
         &backend,
         |backend| {
@@ -269,7 +254,7 @@ async fn a_kept_client_fails_the_census_and_stops_it() {
 #[tokio::test]
 async fn an_unexercised_spec_fails_the_census() {
     let db = DB.open().await;
-    let backend = census_backend(&db);
+    let backend = census_app_backend(&SPEC, &db);
     let problems = check_pool_census(
         &backend,
         |_| vec![ctx_read("ctx_read")],
@@ -284,7 +269,7 @@ async fn an_unexercised_spec_fails_the_census() {
     );
     let fresh = DB.open().await;
     let listed = check_pool_census(
-        &census_backend(&fresh),
+        &census_app_backend(&SPEC, &fresh),
         |_| vec![ctx_read("ctx_read")],
         &PoolCensusOptions {
             unexercised: &[("ctx_read", "planted")],

@@ -40,7 +40,8 @@
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_backend_options`],
 //!   [`testing_reset_specs`], the `_testing_*` specs,
 //!   [`assert_strict_server_argv`]) and an in-process router test's core
-//!   ([`test_app_backend`], [`inert_app_backend`]).
+//!   ([`test_app_backend`], [`inert_app_backend`], and [`census_app_backend`],
+//!   the one-client core the pool census and id seeding run on).
 //! - **The request-reads census** —
 //!   [`assert_clippy_configs_disallow_lenient_readers`] and its siblings.
 //! - **The rate census** — [`assert_rate_limit_census`].
@@ -251,12 +252,14 @@
 use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 
 /// Shared `auth` axis for every `_testing_*` action: keeper-only via the
-/// daemon-token credential, no acting actor. This is the entire structural
+/// daemon-token credential, no acting actor.
+///
+/// This is the entire structural
 /// fence on the backdoor surface (these actions run direct DB writes the
 /// production wire never exposes), so every `_testing_*` action spec references
 /// this one const rather than re-declaring it. Mirrors `fuz_app`'s TS
 /// `TESTING_ACTION_AUTH`.
-pub(crate) const TESTING_ACTION_AUTH: AuthSpec =
+pub const TESTING_ACTION_AUTH: AuthSpec =
     AuthSpec::account_grain(CredentialGate::Only(&[CredentialType::DaemonToken]));
 
 mod column_guard;
@@ -357,7 +360,7 @@ pub use testing_reset::{
 pub use testing_room_evict::create_testing_room_evict_action_spec;
 pub use testing_schema_snapshot::create_testing_schema_snapshot_action_spec;
 pub use testing_server::{
-    TestAppBackendOptions, assert_strict_server_argv, inert_app_backend,
+    TestAppBackendOptions, assert_strict_server_argv, census_app_backend, inert_app_backend,
     require_daemon_token_from_env, test_app_backend, testing_backend_options, testing_reset_specs,
     truncate_reset_state,
 };

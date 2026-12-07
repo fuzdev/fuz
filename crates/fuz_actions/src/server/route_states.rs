@@ -12,7 +12,10 @@ use fuz_auth::{
     SignupRouteState,
 };
 
-use crate::{ActionDispatch, ActionRateLimits, ActionRegistry, ActionSpec, WsRouteState};
+use crate::{
+    ActionDispatch, ActionRateLimits, ActionRegistry, ActionSpec, ExtraActionSpecsFactory,
+    FinalActionSpecsFactory, WsRouteState,
+};
 
 use super::backend::AppBackend;
 use super::startup_error::StartupError;
@@ -27,6 +30,37 @@ pub fn compile_action_registry(
     specs: impl IntoIterator<Item = ActionSpec>,
 ) -> Result<Arc<ActionRegistry>, StartupError> {
     Ok(Arc::new(ActionRegistry::compile(specs)?))
+}
+
+/// Assemble and compile a consumer server's registry, in the one order every
+/// server keeps.
+///
+/// Its mounted `specs`, then what the test binary's `extra`
+/// factory builds over the app (`app`, called only when there is one) and
+/// `backend`'s runtime, then what the `final_specs` factory builds over that
+/// whole list (`_testing_action_manifest`, which must see every method
+/// mounted before it), then [`compile_action_registry`]. Production passes
+/// neither factory, so the testing crates stay out of its dep graph.
+///
+/// # Errors
+///
+/// The `extra` factory's [`StartupError`], or
+/// [`StartupError::ActionRegistry`] from the compile.
+pub fn assemble_action_registry<App>(
+    mut specs: Vec<ActionSpec>,
+    backend: &AppBackend,
+    app: impl FnOnce() -> Arc<App>,
+    extra: Option<ExtraActionSpecsFactory<App>>,
+    final_specs: Option<FinalActionSpecsFactory>,
+) -> Result<Arc<ActionRegistry>, StartupError> {
+    if let Some(factory) = extra {
+        specs.extend(factory(app(), backend.extra_action_specs_runtime())?);
+    }
+    if let Some(factory) = final_specs {
+        let built = factory(&specs);
+        specs.extend(built);
+    }
+    compile_action_registry(specs)
 }
 
 /// The account REST surface's route states, built by

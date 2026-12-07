@@ -1132,7 +1132,6 @@ async fn handle_account_delete(
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::ACCOUNT_DELETE)?;
     let admin_account_id = ctx.auth.account.id;
-    let admin_actor_id = ctx.auth.actor.id;
     // Default to the caller's own account (self-delete); deleting another
     // account requires admin.
     let target_account_id =
@@ -1151,6 +1150,35 @@ async fn handle_account_delete(
         ));
     }
 
+    account_delete_lock(ctx, db, target_account_id).await?;
+    account_delete_apply(ctx, db, target_account_id).await?;
+
+    serialize_result(AdminAccountDeleteResult {
+        ok: true,
+        deleted: true,
+    })
+}
+
+/// The first phase of `account_delete`, after the caller's credential and
+/// elevation checks: everything it locks before it writes.
+///
+/// The keeper and last-admin guards (the last-admin one locks every admin's
+/// account, actor, and grant rows in id order), the target's account row
+/// `FOR NO KEY UPDATE` ([`query_account_lock_live`]), then the guards again
+/// under it. Refuses as the handler does, each refusal audited.
+///
+/// [`account_delete_apply`] is the second phase, in the same transaction. The
+/// handler runs the two back to back; they're public so a consumer's race
+/// tests run the spine's own delete, as [`account_purge_lock`] is.
+///
+/// # Errors
+///
+/// The refusal, or an internal error on a database fault.
+pub async fn account_delete_lock(
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    target_account_id: uuid::Uuid,
+) -> Result<(), JsonrpcError> {
     // Keeper + last-admin guards (fail-loud, before the tombstone).
     guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountDelete).await?;
     // The target's row, then the guards again under it — as a purge does
@@ -1164,7 +1192,27 @@ async fn handle_account_delete(
     if live {
         guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountDelete).await?;
     }
+    Ok(())
+}
 
+/// The second phase of `account_delete`, after [`account_delete_lock`] in the
+/// same transaction: the tombstone and its record.
+///
+/// Tombstones the account and its actors, ends its offers both ways (each
+/// audited and notified), revokes its sessions and tokens, voids its unclaimed
+/// invites, queues the close of its connections for after the commit, and
+/// audits the delete and each actor's.
+///
+/// # Errors
+///
+/// `account_not_found` when the account is gone or already tombstoned, or an
+/// internal error on a database fault.
+pub async fn account_delete_apply(
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    target_account_id: uuid::Uuid,
+) -> Result<(), JsonrpcError> {
+    let admin_actor_id = ctx.auth.actor.id;
     // Read actor names before the tombstone so they snapshot into the
     // per-actor events.
     let actors = query_actors_by_account(db, &target_account_id)
@@ -1225,11 +1273,7 @@ async fn handle_account_delete(
         soft_deleted_actors,
     )
     .await?;
-
-    serialize_result(AdminAccountDeleteResult {
-        ok: true,
-        deleted: true,
-    })
+    Ok(())
 }
 
 /// Hard-purge an account (keeper-gated, irreversible). Fail-loud:

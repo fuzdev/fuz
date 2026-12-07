@@ -397,7 +397,11 @@ CLI (`status::run_db_status_cli`). **Commit with `commit_checked`**: a bare
 `ActionDb` is a request's handle — a pooled client, or the request
 transaction for a side-effecting action. `GenericClient` is sealed and not
 dyn-safe, so the handle is this concrete enum, and `action_db_dispatch!` runs
-a generic `query_*` over whichever client it holds. Being concrete, it rides
+a generic `query_*` over whichever client it holds; `action_db_call!(ctx,
+handler(args…))` and `action_db_call_ctx!` (which passes `&ctx` too, for a
+mutation's audit) are its shape for a query-layer handler over a context's
+`db`, beside `fuz_actions::action_handler`, which gives an unannotated handler
+closure its higher-ranked signature. Being concrete, it rides
 object-safe traits — the hooks that receive it are in § `fuz_cell` /
 `fuz_cell_actions`.
 
@@ -523,7 +527,9 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   kind, so a direct log of one uses `error = ?e`.
 - **`BaseServerEnv`** — the env every spine server reads the same way, twin of
   fuz_app's `BaseServerEnv`; the vars and their rules are
-  `fuz_http::server_env`'s rustdoc.
+  `fuz_http::server_env`'s rustdoc. A server reads the process env through
+  `EnvLookup`, which refuses a value that isn't UTF-8 rather than reading it as
+  unset; a consumer with vars of its own reads them through the same lookup.
 - **Wildcard origins are opt-in** — the boot, the boot-only branch included,
   refuses a wildcard allowlist entry (`:*`, a `*` label) before any database
   work unless `FUZ_ALLOW_ORIGIN_WILDCARDS=true`, and an admitted one warns on
@@ -884,7 +890,11 @@ the pieces; `create_app_backend`'s doc owns the boot order. What a change must
 keep:
 
 - A server keeps only its own domain state, action specs, and final `Router`;
-  everything else is the toolkit's.
+  everything else is the toolkit's. Its registry is
+  `assemble_action_registry`: its specs, then the testing binary's extra
+  factory's, then the final factory's over the whole list (the manifest), then
+  the compile. A server whose `/` is its own mounts `health_router` in place
+  of `probe_router`.
 - `ActionRateLimits` is one budget per rate class across RPC, WS, and the
   auth set. A per-method budget (`with_method`) lives on the server's limiter
   set, not the spec: it stacks on the class budget, keys what the class keys,
@@ -1115,8 +1125,10 @@ modules are private and its API is the crate root, one path per item
   `assert_strict_server_argv`, the strict command line a `testing_*` binary
   keeps. For in-process router tests, `test_app_backend` builds a spine core
   over `TestAppBackendOptions` (the allowlist, a lazy pool's URL and size,
-  the limiters, a bootstrap token path), and `inert_app_backend` is its form
-  without a database. Each spine table const,
+  the limiters, a bootstrap token path), `inert_app_backend` is its form
+  without a database, and `census_app_backend` its one-client form over a
+  database, which the pool census and id seeding run on. `TESTING_ACTION_AUTH`
+  is the auth every `_testing_*` spec takes, a consumer's own included. Each spine table const,
   `fuz_auth::AUTH_INTEGRATION_TRUNCATE_TABLES` (the auth tables the reset
   deletes from) among them, is held to its chain's DDL by
   `migration_created_tables`.

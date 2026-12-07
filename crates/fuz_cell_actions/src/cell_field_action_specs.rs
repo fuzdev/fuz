@@ -48,9 +48,9 @@ use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
     CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, CellContributionAuthorize,
-    ContentWrite, begin_content_write, bump_cell_revision, dispatch_db, emit_cell_audit,
-    map_cell_error, require_editable_cell, require_viewable_cell,
-    require_viewable_cell_optional_auth, validate_list_limit,
+    ContentWrite, begin_content_write, bump_cell_revision, emit_cell_audit, map_cell_error,
+    require_editable_cell, require_viewable_cell, require_viewable_cell_optional_auth,
+    validate_list_limit,
 };
 use crate::cell_proposal_action_specs::{proposal_to_value, stage_proposal_op, with_proposal_id};
 use fuz_cell::cell_field_queries::{
@@ -285,7 +285,7 @@ pub fn build_cell_field_spec_set(
                     Box::pin(async move {
                         let input: CellFieldSetInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_field_set(&ctx, auth, input, authorizer.as_ref())
                         )
@@ -307,7 +307,7 @@ pub fn build_cell_field_spec_set(
                     Box::pin(async move {
                         let input: CellFieldDeleteInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        dispatch_db!(
+                        fuz_db::action_db_call!(
                             ctx,
                             handle_field_delete(&ctx, auth, input, authorizer.as_ref())
                         )
@@ -326,7 +326,7 @@ pub fn build_cell_field_spec_set(
                 let handler: ActionHandler = Arc::new(|params, ctx| {
                     Box::pin(async move {
                         let input: CellFieldListInput = parse_strict_params(params)?;
-                        dispatch_db!(ctx, handle_field_list(ctx.auth.actor(), input))
+                        fuz_db::action_db_call!(ctx, handle_field_list(ctx.auth.actor(), input))
                     })
                 });
                 handler

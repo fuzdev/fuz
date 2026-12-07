@@ -46,14 +46,14 @@ use crate::role::{
     ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_KEEPER, RoleRegistry, is_builtin_role,
 };
 use crate::role_grant_offer_queries::{
-    AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,
-    DeclineOfferInput, RevokeRoleGrantResult, RoleGrantOffer, RoleGrantOfferError, SupersededOffer,
-    default_expiry_from_now, query_accept_offer, query_actor_authority_context,
-    query_revoke_role_grant, query_role_grant_find_active_role_for_actor,
-    query_role_grant_offer_create, query_role_grant_offer_decline,
-    query_role_grant_offer_history_for_account, query_role_grant_offer_list,
-    query_role_grant_offer_lock_for_revoke_cascade, query_role_grant_offer_retract,
-    query_scope_lock_shared,
+    AcceptOfferInput, AcceptOfferResult, ActiveRoleGrantForActor, BuiltinOfferRefusal,
+    CreateRoleGrantOfferInput, DeclineOfferInput, RevokeRoleGrantResult, RoleGrantOffer,
+    RoleGrantOfferError, SupersededOffer, default_expiry_from_now, query_accept_offer,
+    query_actor_authority_context, query_revoke_role_grant,
+    query_role_grant_find_active_role_for_actor, query_role_grant_offer_create,
+    query_role_grant_offer_decline, query_role_grant_offer_history_for_account,
+    query_role_grant_offer_list, query_role_grant_offer_lock_for_revoke_cascade,
+    query_role_grant_offer_retract, query_scope_lock_shared,
 };
 use futures::future::BoxFuture;
 use fuz_db::{ActionDb, action_db_dispatch};
@@ -1802,7 +1802,6 @@ async fn handle_role_grant_revoke(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     check: &OfferGrantorCheck<'_>,
 ) -> Result<Value, JsonrpcError> {
-    let roles = check.roles;
     reject_unknown_keys(params, keys::ROLE_GRANT_REVOKE)?;
     let actor_id = parse_uuid_param(params, "actor_id")?;
     let role_grant_id = parse_uuid_param(params, "role_grant_id")?;
@@ -1810,6 +1809,48 @@ async fn handle_role_grant_revoke(
     if let Some(reason) = reason.as_deref() {
         require_text_len(reason, ROLE_GRANT_REVOKED_REASON_LENGTH_MAX, "reason")?;
     }
+
+    let locked = role_grant_revoke_lock(ctx, db, check, role_grant_id, actor_id).await?;
+    role_grant_revoke_apply(ctx, db, check, &locked, reason.as_deref()).await?;
+
+    Ok(serde_json::json!({ "ok": true, "revoked": true }))
+}
+
+/// What [`role_grant_revoke_lock`] found and locked, for
+/// [`role_grant_revoke_apply`] in the same transaction.
+#[derive(Debug)]
+pub struct RoleGrantRevokeLocked {
+    actor_id: uuid::Uuid,
+    active: ActiveRoleGrantForActor,
+    dependent_roles: Vec<String>,
+}
+
+/// The first phase of `role_grant_revoke`: its checks and everything it locks
+/// before it writes.
+///
+/// The grant's unlocked read (the IDOR guard: the grant must be the actor's
+/// and unrevoked); the admin-grantability gate; for the global `admin` grant,
+/// the keeper refusal and the last-admin guard, which locks every admin's
+/// account, actor, and grant rows in id order; and, for a global grant whose
+/// role has `revoked_with` dependents, the revokee's account row and the
+/// offers the cascade will supersede. Refuses as the handler does, each
+/// refusal past the read audited.
+///
+/// [`role_grant_revoke_apply`] is the second phase. The handler runs the two
+/// back to back; they're public so a consumer's race tests run the spine's own
+/// revoke, in its lock order, rather than a copy of its steps.
+///
+/// # Errors
+///
+/// The refusal, or an internal error on a database fault.
+pub async fn role_grant_revoke_lock(
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    check: &OfferGrantorCheck<'_>,
+    role_grant_id: uuid::Uuid,
+    actor_id: uuid::Uuid,
+) -> Result<RoleGrantRevokeLocked, JsonrpcError> {
+    let roles = check.roles;
     let admin_actor_id = ctx.auth.actor.id;
     let admin_account_id = ctx.auth.account.id;
 
@@ -1922,6 +1963,44 @@ async fn handle_role_grant_revoke(
         .map_err(|e| internal_error_with_source("revoke cascade offer lock failed", &e))?;
     }
 
+    Ok(RoleGrantRevokeLocked {
+        actor_id,
+        active,
+        dependent_roles,
+    })
+}
+
+/// The second phase of `role_grant_revoke`, after [`role_grant_revoke_lock`]
+/// in the same transaction: the revoke and its record.
+///
+/// Revokes the grant (ending the revokee's incoming sibling offers and the
+/// offers its remaining grants no longer authorize), audits and notifies it,
+/// and revokes each `revoked_with` dependent the same way, each reported as
+/// caused by this one.
+///
+/// # Errors
+///
+/// `role_grant_not_found` when the grant was revoked since the first phase's
+/// read, the grantor re-check's own error, or an internal error on a database
+/// fault.
+pub async fn role_grant_revoke_apply(
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    check: &OfferGrantorCheck<'_>,
+    locked: &RoleGrantRevokeLocked,
+    reason: Option<&str>,
+) -> Result<(), JsonrpcError> {
+    let RoleGrantRevokeLocked {
+        actor_id,
+        active,
+        dependent_roles,
+    } = locked;
+    let (actor_id, role_grant_id) = (*actor_id, active.id);
+    let admin_actor_id = ctx.auth.actor.id;
+    let admin_account_id = ctx.auth.account.id;
+    let target_account_id = active.account_id;
+    let target_actor_id = actor_id;
+
     // The revoke ends the revokee's incoming siblings and every offer its actor
     // made that its remaining grants no longer authorize, taking the revokee's
     // account row and then those offers before the grant
@@ -1933,7 +2012,7 @@ async fn handle_role_grant_revoke(
         role_grant_id,
         actor_id,
         Some(admin_actor_id),
-        reason.as_deref(),
+        reason,
     )
     .await
     .map_err(map_revoke_error)?;
@@ -1951,7 +2030,7 @@ async fn handle_role_grant_revoke(
         admin_account_id,
         target_account_id,
         target_actor_id,
-        reason.as_deref(),
+        reason,
         None,
     )
     .await?;
@@ -1964,7 +2043,7 @@ async fn handle_role_grant_revoke(
     // Twin of the TS revoke handler's cascade.
     if !dependent_roles.is_empty() {
         let dependents =
-            query_role_grant_list_unrevoked_for_actor_roles(db, &target_actor_id, &dependent_roles)
+            query_role_grant_list_unrevoked_for_actor_roles(db, &target_actor_id, dependent_roles)
                 .await
                 .map_err(|e| {
                     internal_error_with_source("revoked_with dependents read failed", &e)
@@ -1998,7 +2077,7 @@ async fn handle_role_grant_revoke(
         }
     }
 
-    Ok(serde_json::json!({ "ok": true, "revoked": true }))
+    Ok(())
 }
 
 /// A revoke's query error as the verb answers it: the grantor re-check's own

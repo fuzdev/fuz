@@ -11,7 +11,6 @@
 
 mod common;
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use fuz_actions::ActionSpec;
@@ -21,8 +20,8 @@ use fuz_cell::CELL_MIGRATIONS;
 use fuz_fact::FACT_MIGRATIONS;
 use fuz_http::InputShape;
 use fuz_testing::{
-    IdSeedingOptions, TestAppBackendOptions, TestDb, TestEngine, TestingDbOptions,
-    assert_id_seeding, check_id_seeding, test_app_backend,
+    IdSeedingOptions, TestEngine, TestingDbOptions, assert_id_seeding, census_app_backend,
+    check_id_seeding,
 };
 use serde_json::{Value, json};
 
@@ -44,20 +43,6 @@ const SPEC: AppBackendSpec = AppBackendSpec {
     browser_gates: BrowserGateSpec::DEFAULT,
 };
 
-/// A spine core on a pool of one client over `db`.
-fn census_backend(db: &TestDb) -> AppBackend {
-    test_app_backend(
-        &SPEC,
-        TestAppBackendOptions {
-            database_url: db.url(),
-            pool_max_size: NonZeroUsize::MIN,
-            ..TestAppBackendOptions::inert(
-                fuz_http::AllowedOrigins::parse("http://localhost").unwrap(),
-            )
-        },
-    )
-}
-
 fn spine(backend: &AppBackend) -> Vec<ActionSpec> {
     common::spine_specs(
         Arc::clone(&backend.audit_emitter),
@@ -69,7 +54,12 @@ fn spine(backend: &AppBackend) -> Vec<ActionSpec> {
 #[tokio::test]
 async fn the_spine_passes_id_seeding() {
     let db = DB.open().await;
-    assert_id_seeding(&census_backend(&db), spine, &IdSeedingOptions::default()).await;
+    assert_id_seeding(
+        &census_app_backend(&SPEC, &db),
+        spine,
+        &IdSeedingOptions::default(),
+    )
+    .await;
 }
 
 /// A `cell_get` that answers `403` for a row that exists and isn't the
@@ -110,7 +100,7 @@ fn oracle_cell_get(real: &ActionSpec) -> ActionSpec {
 async fn a_planted_existence_oracle_is_caught() {
     let db = DB.open().await;
     let problems = check_id_seeding(
-        &census_backend(&db),
+        &census_app_backend(&SPEC, &db),
         |backend| {
             let mut specs = spine(backend);
             let at = specs.iter().position(|s| s.method == "cell_get").unwrap();

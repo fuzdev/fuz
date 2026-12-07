@@ -185,7 +185,7 @@ pub use rest_error::{
 };
 pub use server_env::{
     ALLOWED_ORIGINS_VAR, BaseServerEnv, DB_AUDIT_CHECKOUT_TIMEOUT_VAR, DB_CHECKOUT_TIMEOUT_MAX_MS,
-    DB_CHECKOUT_TIMEOUT_VAR, ServerEnvError, ServerEnvOptions, parse_checkout_timeout,
+    DB_CHECKOUT_TIMEOUT_VAR, EnvLookup, ServerEnvError, ServerEnvOptions, parse_checkout_timeout,
 };
 pub use simple_request::{
     UNSUPPORTED_CONTENT_TYPE_REASON, is_cors_simple_content_type, is_json_content_type,

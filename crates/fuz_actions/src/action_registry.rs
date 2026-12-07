@@ -88,6 +88,21 @@ pub type ActionHandler = Arc<
         + Sync,
 >;
 
+/// The future an [`ActionHandler`] returns.
+pub type ActionHandlerFuture<'a> = BoxFuture<'a, Result<Value, JsonrpcError>>;
+
+/// Erase a handler closure into an [`ActionHandler`].
+///
+/// Gives an unannotated `|params, ctx| Box::pin(async move { … })` closure its
+/// higher-ranked signature, which inference alone doesn't, so the boxed
+/// future coerces without a type on each parameter.
+pub fn action_handler<F>(f: F) -> ActionHandler
+where
+    F: for<'a> Fn(Value, ActionContext<'a>) -> ActionHandlerFuture<'a> + Send + Sync + 'static,
+{
+    Arc::new(f)
+}
+
 /// Handler closure returning an [`ActionOutput`] instead of a `Value`.
 ///
 /// For a handler whose output is large enough that rendering it once,

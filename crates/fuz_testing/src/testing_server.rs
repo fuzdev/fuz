@@ -238,6 +238,31 @@ pub fn inert_app_backend(spec: &AppBackendSpec, allowed_origins: &str) -> AppBac
     )
 }
 
+/// A spine core on a pool of one client over `db`.
+///
+/// The setup the pool census ([`crate::check_pool_census`]) and the
+/// seeded-foreign runner ([`crate::assert_id_seeding`]) take: one client, so
+/// a handler that waits on a second before its first answer is seen waiting.
+///
+/// # Panics
+///
+/// Never in practice: the allowlist is the fixed `http://localhost`.
+#[expect(clippy::expect_used, reason = "the fixed test allowlist always parses")]
+#[must_use]
+pub fn census_app_backend(spec: &AppBackendSpec, db: &crate::TestDb) -> AppBackend {
+    test_app_backend(
+        spec,
+        TestAppBackendOptions {
+            database_url: db.url(),
+            pool_max_size: std::num::NonZeroUsize::MIN,
+            ..TestAppBackendOptions::inert(
+                fuz_http::AllowedOrigins::parse("http://localhost")
+                    .expect("the test allowlist parses"),
+            )
+        },
+    )
+}
+
 /// Assert a `testing_*` server binary keeps the strict server command line.
 ///
 /// Runs the real binary at `bin_path` with an empty environment: `--help`

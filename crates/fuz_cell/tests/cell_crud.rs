@@ -105,7 +105,7 @@ async fn update_partial_keeps_then_clears_path() {
         Some(&new_data),
         None,
         None,
-        Some(actor),
+        Some(Some(actor)),
         true,
     )
     .await
@@ -129,7 +129,7 @@ async fn update_partial_keeps_then_clears_path() {
         None,
         None,
         Some(None),
-        Some(actor),
+        Some(Some(actor)),
         true,
     )
     .await
@@ -138,6 +138,30 @@ async fn update_partial_keeps_then_clears_path() {
     assert_eq!(cleared.path, None);
     // data untouched by the clear.
     assert_eq!(cleared.data, new_data);
+
+    // tri-state `updated_by`: absent keeps the last editor (an actor-less
+    // write, a push hook's), while the content still moves `revision`;
+    // `Some(None)` clears it.
+    let kept = query_cell_update(
+        &client,
+        created.id,
+        Some(&json!({"n": 3})),
+        None,
+        None,
+        None,
+        true,
+    )
+    .await
+    .expect("actor-less update")
+    .expect("present");
+    assert_eq!(kept.updated_by, Some(actor));
+    assert_eq!(kept.revision, cleared.revision + 1);
+    let unstamped = query_cell_update(&client, created.id, None, None, None, Some(None), true)
+        .await
+        .expect("clear updated_by")
+        .expect("present");
+    assert_eq!(unstamped.updated_by, None);
+    assert_eq!(unstamped.data, json!({"n": 3}));
 
     assert!(
         query_cell_get_by_path(&client, "notes/a")
@@ -550,7 +574,7 @@ async fn policy_is_a_roots_json_object() {
         Some(&json!({"policy": policy})),
         None,
         None,
-        Some(actor),
+        Some(Some(actor)),
         true,
     )
     .await

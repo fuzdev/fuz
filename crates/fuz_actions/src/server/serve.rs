@@ -67,10 +67,16 @@ async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
+/// `GET /health` alone, for a server whose `/` is its own (a bundled
+/// frontend). Twin of `fuz_app`'s `create_health_route_spec`.
+pub fn health_router() -> Router {
+    Router::new().route("/health", get(health))
+}
+
 /// `GET /health` and `GET /`, the liveness probes: `/` answers
 /// `<server_name> (rust) — see /health`.
 pub fn probe_router(server_name: &'static str) -> Router {
-    Router::new().route("/health", get(health)).route(
+    health_router().route(
         "/",
         get(move || async move { format!("{server_name} (rust) — see /health\n") }),
     )

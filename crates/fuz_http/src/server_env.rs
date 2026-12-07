@@ -10,7 +10,10 @@
 //! struct.
 //!
 //! Read through [`BaseServerEnv::from_vars`], which takes the var lookup, so a
-//! test injects a map instead of mutating process env.
+//! test injects a map instead of mutating process env. The process env is
+//! read through an [`EnvLookup`], which refuses a value that isn't UTF-8
+//! rather than reading it as unset: `std::env::var(k).ok()` would boot a
+//! non-UTF-8 `DATABASE_URL` boot-only, and drop any other var the same way.
 //!
 //! The rules, each fail-loud where a wrong value is security-consequential:
 //!
@@ -46,6 +49,8 @@
 //! The cookie keys and database URL are carried as read; the keyring and the
 //! pool are built from them by the server, which knows whether it needs them.
 
+use std::cell::RefCell;
+use std::env::VarError;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -70,6 +75,69 @@ pub const DB_CHECKOUT_TIMEOUT_MAX_MS: u64 = 600_000;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct ServerEnvError(pub String);
+
+/// A var lookup over a raw source (the process env by default) that reads a
+/// value that isn't UTF-8 as unset for the reader and remembers the first such
+/// var, so [`Self::finish`] refuses the read naming it.
+///
+/// It keeps the `Fn(&str) -> Option<String>` shape [`BaseServerEnv::from_vars`]
+/// and a consumer's own reader take, so the test maps stay plain:
+///
+/// ```ignore
+/// let lookup = EnvLookup::process();
+/// let env = MyEnv::from_vars(&|k| lookup.get(k));
+/// lookup.finish()?; // a non-UTF-8 var outranks any other refusal
+/// let env = env?;
+/// ```
+#[derive(Debug)]
+pub struct EnvLookup<F> {
+    source: F,
+    not_unicode: RefCell<Option<String>>,
+}
+
+impl EnvLookup<fn(&str) -> Result<String, VarError>> {
+    /// A lookup over the process env (`std::env::var`).
+    #[must_use]
+    pub fn process() -> Self {
+        Self::new(|key| std::env::var(key))
+    }
+}
+
+impl<F: Fn(&str) -> Result<String, VarError>> EnvLookup<F> {
+    /// A lookup over `source`, a raw read in `std::env::var`'s shape.
+    pub const fn new(source: F) -> Self {
+        Self {
+            source,
+            not_unicode: RefCell::new(None),
+        }
+    }
+
+    /// The var's value, `None` when it's unset or not UTF-8 (the first such
+    /// var is kept for [`Self::finish`]).
+    pub fn get(&self, key: &str) -> Option<String> {
+        match (self.source)(key) {
+            Ok(value) => Some(value),
+            Err(VarError::NotPresent) => None,
+            Err(VarError::NotUnicode(_)) => {
+                self.not_unicode
+                    .borrow_mut()
+                    .get_or_insert_with(|| key.to_owned());
+                None
+            }
+        }
+    }
+
+    /// Refuse the read if any var it looked up wasn't UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerEnvError`] naming the first non-UTF-8 var.
+    pub fn finish(self) -> Result<(), ServerEnvError> {
+        self.not_unicode.into_inner().map_or(Ok(()), |key| {
+            Err(ServerEnvError(format!("{key}: not valid UTF-8")))
+        })
+    }
+}
 
 /// The per-consumer part of [`BaseServerEnv::from_vars`].
 #[derive(Debug, Clone, Copy)]
@@ -190,13 +258,17 @@ impl BaseServerEnv {
         })
     }
 
-    /// Read and validate from the process env.
+    /// Read and validate from the process env, through [`EnvLookup`].
     ///
     /// # Errors
     ///
-    /// As [`Self::from_vars`].
+    /// As [`Self::from_vars`], and [`ServerEnvError`] naming a var whose value
+    /// isn't UTF-8, ahead of any other refusal.
     pub fn from_process(options: ServerEnvOptions) -> Result<Self, ServerEnvError> {
-        Self::from_vars(&|key| std::env::var(key).ok(), options)
+        let lookup = EnvLookup::process();
+        let env = Self::from_vars(&|key| lookup.get(key), options);
+        lookup.finish()?;
+        env
     }
 
     /// The address to bind: `default_addr` when neither `HOST` nor `PORT` is
@@ -286,6 +358,31 @@ mod tests {
 
     const DEFAULT_ADDR: SocketAddr =
         SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4041);
+
+    /// A non-UTF-8 value reads as unset for the reader and refuses at
+    /// `finish`, naming the first such var; a clean read finishes `Ok`.
+    #[test]
+    fn env_lookup_refuses_non_utf8() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let lookup = EnvLookup::new(|key: &str| match key {
+            "DATABASE_URL" | "HOST" => Err(VarError::NotUnicode(OsString::from_vec(vec![0xff]))),
+            "FUZ_ALLOWED_ORIGINS" => Ok("http://localhost".to_owned()),
+            "FUZ_TEST_TRUSTED_PROXIES" => Ok(",".to_owned()),
+            _ => Err(VarError::NotPresent),
+        });
+        let env = BaseServerEnv::from_vars(&|k| lookup.get(k), OPTIONS).expect("the env reads");
+        assert!(env.database_url.is_none());
+        assert_eq!(
+            lookup.finish(),
+            Err(ServerEnvError("DATABASE_URL: not valid UTF-8".to_owned()))
+        );
+
+        let clean = EnvLookup::new(|_: &str| Err(VarError::NotPresent));
+        assert_eq!(clean.get("PORT"), None);
+        assert_eq!(clean.finish(), Ok(()));
+    }
 
     #[test]
     fn reads_the_canonical_var_names() {

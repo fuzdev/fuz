@@ -126,8 +126,8 @@ pub use action_rate_limit::{
     ActionLimiters, ActionRateLimits, MethodRateLimitError, check_action_rate_limit,
 };
 pub use action_registry::{
-    ActionEntry, ActionHandler, ActionOutputHandler, ActionRegistry, NoDbActionHandler,
-    RegistryBuildError,
+    ActionEntry, ActionHandler, ActionHandlerFuture, ActionOutputHandler, ActionRegistry,
+    NoDbActionHandler, RegistryBuildError, action_handler,
 };
 pub use action_spec::{ActionSpec, ActionSpecHandler, public_no_db_spec};
 pub use consumer_lifecycle::{
