@@ -64,7 +64,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::pool_census::{CensusRig, CensusedCall};
-use crate::rate_limit_census::RATE_LIMIT_CENSUS_SKIPPED_PREFIX;
+use crate::rate_limit_census::{RATE_LIMIT_CENSUS_SKIPPED_PREFIX, has_reason};
 
 /// An account a world seeded, with the session credential the runner and
 /// the world's own calls use.
@@ -302,10 +302,6 @@ fn find_masked_id_fields(spec: &ActionSpec, overrides: &[(&str, IdAccess)]) -> V
         .collect();
     masked.sort_by(|a, b| a.path.cmp(b.path));
     masked
-}
-
-fn has_reason(reason: &str) -> bool {
-    !reason.trim().is_empty()
 }
 
 /// The specs the runner covers, each method once: no testing backdoor, no

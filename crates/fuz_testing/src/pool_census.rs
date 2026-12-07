@@ -22,7 +22,7 @@ use fuz_realtime::{ActionPeer, ConnectionId, ConnectionIdentity, ConnectionRegis
 use serde_json::{Value, json};
 
 use crate::doubles::InertActionPeer;
-use crate::rate_limit_census::RATE_LIMIT_CENSUS_SKIPPED_PREFIX;
+use crate::rate_limit_census::{RATE_LIMIT_CENSUS_SKIPPED_PREFIX, has_reason};
 
 /// The spine's own exemptions, inherited by every consumer's census.
 ///
@@ -586,10 +586,6 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
         ("room_watch", json!({"room_id": "pool_census"})),
         ("room_unwatch", json!({"room_id": "pool_census"})),
     ]
-}
-
-fn has_reason(reason: &str) -> bool {
-    !reason.trim().is_empty()
 }
 
 /// The census's verdict over its run, against an explicit inherited table so

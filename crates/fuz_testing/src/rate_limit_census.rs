@@ -34,7 +34,9 @@ pub fn rate_limit_census_requires_class(spec: &ActionSpec) -> bool {
         && (spec.side_effects || !matches!(spec.auth.account, AuthAxis::Required))
 }
 
-fn has_reason(reason: &str) -> bool {
+/// Whether an exemption or skip gives a reason, the rule every census here
+/// holds its tables to.
+pub fn has_reason(reason: &str) -> bool {
     !reason.trim().is_empty()
 }
 
