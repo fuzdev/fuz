@@ -645,7 +645,7 @@ pub async fn query_cell_delete<C: GenericClient + ?Sized>(
     Ok(row.is_some())
 }
 
-/// List active cells of one `kind`, newest first, with **no** visibility
+/// List active cells of one `kind`, newest first (ties by `id`), with **no** visibility
 /// predicate.
 ///
 /// Twin of `fuz_app`'s `query_cell_list_by_kind` (`db/cell_queries.ts`) —
@@ -673,7 +673,7 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
         "SELECT {cols} FROM cell
          WHERE kind = $1
            AND deleted_at IS NULL
-         ORDER BY created_at DESC
+         ORDER BY created_at DESC, id DESC
          LIMIT $2 OFFSET $3",
         cols = cell_columns("cell"),
     );
@@ -795,7 +795,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                )
                AND $7::bool IS NOT NULL
                AND $15::text[] IS NOT NULL
-             ORDER BY c.{order_column} {order_direction} NULLS LAST
+             ORDER BY c.{order_column} {order_direction} NULLS LAST, c.id {order_direction}
              LIMIT $9 OFFSET $10"
         )
     } else {
@@ -828,7 +828,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                          ))
                      ))
                )
-             ORDER BY c.{order_column} {order_direction} NULLS LAST
+             ORDER BY c.{order_column} {order_direction} NULLS LAST, c.id {order_direction}
              LIMIT $9 OFFSET $10"
         )
     };

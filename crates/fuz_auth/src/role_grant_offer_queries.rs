@@ -1439,7 +1439,7 @@ pub async fn query_role_grant_offer_list(
          WHERE to_account_id = $1
            AND {pending}
            AND expires_at > NOW()
-         ORDER BY expires_at ASC",
+         ORDER BY expires_at ASC, id ASC",
         pending = offer_pending_predicate("", PENDING_JOIN_WHERE),
         returning = role_grant_offer_columns("role_grant_offer"),
     );
@@ -1464,7 +1464,7 @@ pub async fn query_role_grant_offer_history_for_account(
         "SELECT {returning} FROM role_grant_offer o
          LEFT JOIN actor a ON a.id = o.from_actor_id
          WHERE o.to_account_id = $1 OR a.account_id = $1
-         ORDER BY o.created_at DESC
+         ORDER BY o.created_at DESC, o.id DESC
          LIMIT $2 OFFSET $3",
         returning = role_grant_offer_columns("o"),
     );

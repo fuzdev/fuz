@@ -475,6 +475,17 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
         .expect("paged list");
     assert_eq!(page.len(), 10);
     assert_eq!(page[0].id, all[5].id, "offset skips the first 5");
+    // Rows sharing a `created_at` tie-break on `id`, so a page boundary between
+    // them is stable: paging one row at a time walks the unbounded order.
+    let mut walked = Vec::with_capacity(total);
+    for offset in 0..i64::try_from(total).expect("a small count") {
+        let page = query_cell_list_by_kind(&client, "bulk", Some(1), offset)
+            .await
+            .expect("one-row page");
+        walked.extend(page.into_iter().map(|c| c.id));
+    }
+    let unbounded: Vec<_> = all.iter().map(|c| c.id).collect();
+    assert_eq!(walked, unbounded, "each row once, in the unbounded order");
 
     // Tombstones are excluded, like every other read.
     query_cell_delete(&client, created[0].id, Some(owner))
