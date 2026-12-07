@@ -553,6 +553,42 @@ mod tests {
         );
     }
 
+    /// The integer grammar the TS twin's `env_integer` holds (`env_schemas.ts`),
+    /// row for row: trimmed of Unicode `White_Space`, then decimal digits after
+    /// at most one `+`.
+    #[test]
+    fn port_vars_read_the_twin_integer_grammar() {
+        for (value, port) in [
+            ("80", 80),
+            ("+80", 80),
+            (" +80 ", 80),
+            ("00080", 80),
+            ("\t80\n", 80),
+            ("\u{85}80\u{3000}", 80),
+            ("65535", 65535),
+        ] {
+            assert_eq!(parse_port_var("PORT", value).ok(), Some(port), "{value:?}");
+        }
+        for value in [
+            "",
+            "  ",
+            "0",
+            "-0",
+            "-1",
+            "65536",
+            "1_000",
+            "5e3",
+            "0x50",
+            "8.0",
+            "\u{feff}80",
+            "٣",
+            "++80",
+        ] {
+            let err = parse_port_var("PORT", value).expect_err(value);
+            assert!(err.0.starts_with("PORT: "), "{value:?}: {err}");
+        }
+    }
+
     #[test]
     fn a_malformed_or_blank_port_is_refused() {
         for port in ["not-a-port", "", "  ", "70000", "0", " 0 "] {

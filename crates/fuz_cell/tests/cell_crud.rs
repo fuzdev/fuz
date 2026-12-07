@@ -4,19 +4,20 @@
 //! `::text`/`::jsonb` round-trip, the `to_char` timestamp projection, the
 //! `CASE WHEN provided` partial update (including tri-state `path` clear),
 //! soft-delete freeing the partial-unique `path`, the duplicate-`path`
-//! unique violation, the first-cut `cell_list` visibility predicate, and the
-//! root-only, object-only `policy` column.
+//! unique violation, the first-cut `cell_list` visibility predicate, the
+//! root-only, object-only `policy` column, and the review-state write's
+//! revision and from-state guard.
 
 mod common;
 
 use common::{fresh_db, fresh_postgres_db, seed_actor};
-use fuz_cell::CellVisibility;
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_MAX, CellListParams, query_cell_create, query_cell_delete, query_cell_get,
     query_cell_get_by_path, query_cell_list, query_cell_list_by_kind, query_cell_set_policy,
-    query_cell_update,
+    query_cell_set_review_state, query_cell_update,
 };
 use fuz_cell::cell_view_sql::CellViewer;
+use fuz_cell::{CellReviewState, CellVisibility};
 use fuz_db::is_pg_unique_violation;
 use fuz_testing::{backend_pid, until_blocked_by_or};
 use serde_json::json;
@@ -677,4 +678,100 @@ async fn policy_set_reads_the_previous_policy_under_its_lock() {
         "the committed value, not the snapshot"
     );
     assert_eq!(set.cell.policy.as_ref(), Some(&third_policy));
+}
+
+/// `query_cell_set_review_state` binds its write to the revision decided on
+/// and an allowed from-state (`pending`, or `admitted` to `rejected`), as the
+/// TS twin's table in `cell_actions.review.db.test.ts` holds: a miss is
+/// `None` and leaves the row as it was, and a write leaves `updated_by`.
+#[tokio::test]
+async fn set_review_state_guards_the_revision_and_from_state() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let owner = seed_actor(&pool, "author").await;
+    let create = |review_state: Option<&'static str>| {
+        let client = &client;
+        async move {
+            query_cell_create(
+                client,
+                &json!({}),
+                Some("post"),
+                Some(CellVisibility::Private),
+                None,
+                None,
+                None,
+                review_state,
+                None,
+                Some(owner),
+            )
+            .await
+            .expect("create")
+        }
+    };
+
+    // no write from a marker that isn't pending, bar admitted → rejected
+    for (from, to) in [
+        (None, CellReviewState::Admitted),
+        (Some("admitted"), CellReviewState::Admitted),
+        (Some("rejected"), CellReviewState::Admitted),
+        (Some("rejected"), CellReviewState::Rejected),
+    ] {
+        let cell = create(from).await;
+        let written = query_cell_set_review_state(&client, cell.id, to, cell.revision)
+            .await
+            .expect("set");
+        assert!(written.is_none(), "{from:?} → {to:?} must not write");
+        let after = query_cell_get(&client, cell.id)
+            .await
+            .expect("get")
+            .expect("live");
+        assert_eq!(after.review_state.as_deref(), from, "{from:?} unchanged");
+    }
+
+    // a stale revision misses
+    let cell = create(Some("pending")).await;
+    let stale = query_cell_set_review_state(
+        &client,
+        cell.id,
+        CellReviewState::Admitted,
+        cell.revision + 1,
+    )
+    .await
+    .expect("set");
+    assert!(stale.is_none(), "another revision must not write");
+
+    // pending → admitted, then admitted → rejected, `updated_by` untouched
+    let admitted =
+        query_cell_set_review_state(&client, cell.id, CellReviewState::Admitted, cell.revision)
+            .await
+            .expect("set")
+            .expect("pending admits");
+    assert_eq!(admitted.review_state.as_deref(), Some("admitted"));
+    assert_eq!(
+        admitted.updated_by, cell.updated_by,
+        "the reviewer isn't stamped"
+    );
+    let rejected = query_cell_set_review_state(
+        &client,
+        cell.id,
+        CellReviewState::Rejected,
+        admitted.revision,
+    )
+    .await
+    .expect("set")
+    .expect("admitted rejects");
+    assert_eq!(rejected.review_state.as_deref(), Some("rejected"));
+
+    // a tombstone misses
+    let gone = create(Some("pending")).await;
+    query_cell_delete(&client, gone.id, Some(owner))
+        .await
+        .expect("delete");
+    assert!(
+        query_cell_set_review_state(&client, gone.id, CellReviewState::Admitted, gone.revision)
+            .await
+            .expect("set")
+            .is_none(),
+        "a tombstone must not write"
+    );
 }

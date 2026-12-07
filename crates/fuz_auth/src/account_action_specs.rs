@@ -683,8 +683,9 @@ async fn handle_account_token_revoke(
 mod tests {
     use super::{
         ACCOUNT_ACTION_ENTRIES, API_TOKEN_NAME_LENGTH_MAX, CredentialGate,
-        ERROR_TOKEN_SCOPE_INVALID, keys, parse_token_lifetime_param, parse_token_name_param,
-        parse_token_scope_param, reject_null_keys, reject_unknown_keys,
+        ERROR_TOKEN_LIFETIME_INVALID, ERROR_TOKEN_SCOPE_INVALID, TOKEN_TTL_DAYS_MAX, keys,
+        parse_token_lifetime_param, parse_token_name_param, parse_token_scope_param,
+        reject_null_keys, reject_unknown_keys,
     };
     use crate::token_scope::TokenScope;
     use fuz_http::JsonrpcErrorCode;
@@ -823,11 +824,26 @@ mod tests {
             json!({"lifetime": {"kind": "ttl", "days": 1, "and": 2}}), // strict: unknown key
         ];
         for params in rejected {
-            assert!(
-                parse_token_lifetime_param(&params).is_err(),
-                "must reject {params}"
+            let err =
+                parse_token_lifetime_param(&params).expect_err(&format!("must reject {params}"));
+            // every refusal names the one reason the TS twin's schema answers
+            assert_eq!(
+                err.data
+                    .as_ref()
+                    .and_then(|d| d.get("reason"))
+                    .and_then(Value::as_str),
+                Some(ERROR_TOKEN_LIFETIME_INVALID),
+                "{params}"
             );
         }
+        // the upper bound itself is accepted
+        assert_eq!(
+            parse_token_lifetime_param(
+                &json!({"lifetime": {"kind": "ttl", "days": TOKEN_TTL_DAYS_MAX}})
+            )
+            .unwrap(),
+            Some(u32::try_from(TOKEN_TTL_DAYS_MAX).unwrap())
+        );
     }
 
     /// The anti-pivot boundary: a leaked API token can *enumerate* an
