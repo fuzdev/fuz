@@ -73,6 +73,54 @@ pub async fn admin_dispatch(
     .await
 }
 
+/// Walk a keyset-paged admin list (`fuz_db::list_page`) to its end, `limit`
+/// rows a page, returning every item in the order the pages gave them.
+/// Fails past `max_pages`, so a cursor that never ends fails the test.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub async fn admin_list_walk(
+    method: &str,
+    limit: usize,
+    max_pages: usize,
+    ctx: &AuthenticatedActionContext<'_>,
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+) -> Vec<Value> {
+    let mut seen = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..max_pages {
+        let page = admin_dispatch(
+            method,
+            &serde_json::json!({"limit": limit, "cursor": cursor}),
+            ctx,
+            db,
+        )
+        .await
+        .expect("a list page");
+        let items = page["items"].as_array().expect("items array");
+        assert!(items.len() <= limit, "{method}: a page holds at most limit");
+        seen.extend(items.iter().cloned());
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            return seen;
+        }
+    }
+    unreachable_walk(method, limit, max_pages)
+}
+
+#[track_caller]
+#[expect(clippy::panic, reason = "a test helper's failure")]
+fn unreachable_walk(method: &str, limit: usize, max_pages: usize) -> Vec<Value> {
+    panic!("{method}: the walk at limit {limit} didn't end in {max_pages} pages")
+}
+
+/// The `data.reason` an error carries, if any.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub fn error_reason(err: &JsonrpcError) -> Option<&str> {
+    err.data
+        .as_ref()
+        .and_then(|d| d.get("reason"))
+        .and_then(Value::as_str)
+}
+
 /// A fresh database with the auth chain, ready for the test body's own
 /// fixture seeding.
 #[allow(dead_code, reason = "each test binary uses only part of this module")]

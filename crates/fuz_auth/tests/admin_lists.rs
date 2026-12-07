@@ -3,9 +3,11 @@
 //! `audit_log_role_grant_history` — against a live database.
 
 use fuz_auth::ROLE_ADMIN;
-use fuz_auth::admin_action_specs::{ADMIN_ACCOUNT_LIST_LIMIT_MAX, ERROR_ACCOUNT_NOT_FOUND};
+use fuz_auth::admin_action_specs::{
+    ADMIN_ACCOUNT_LIST_LIMIT_MAX, ADMIN_SESSION_LIST_LIMIT_MAX, ERROR_ACCOUNT_NOT_FOUND,
+};
 use fuz_auth::audit_log_queries::AUDIT_LOG_LIST_LIMIT_MAX;
-use fuz_auth::params_helpers::{ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID};
+use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID};
 use fuz_http::JsonrpcErrorCode;
 use fuz_testing::seed_account_actor;
 use serde_json::{Value, json};
@@ -281,8 +283,9 @@ async fn admin_session_list_returns_active_sessions_with_usernames() {
         .await
         .expect("admin_session_list");
 
-    let sessions = out["sessions"].as_array().expect("sessions array");
+    let sessions = out["items"].as_array().expect("items array");
     assert_eq!(sessions.len(), 1);
+    assert_eq!(out["next_cursor"], Value::Null, "one session, one page");
     let entry = &sessions[0];
     assert_eq!(entry["id"], Value::String("session-hash-alice".into()));
     assert_eq!(entry["username"], Value::String("alice".into()));
@@ -321,7 +324,95 @@ async fn admin_session_list_excludes_expired() {
         .await
         .expect("admin_session_list");
 
-    assert_eq!(out["sessions"].as_array().expect("sessions array").len(), 0);
+    assert_eq!(out["items"].as_array().expect("items array").len(), 0);
+}
+
+/// Sessions that share one `created_at` to the microsecond, with an expired
+/// one among them, page newest first and by id: each walk visits every live
+/// session once, and never the expired one.
+#[tokio::test]
+async fn admin_session_list_walks_every_live_session_once() {
+    let pool = fresh_db().await;
+    let auth = seed_admin(&pool).await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let ctx = ctx(&auth, &audit, &closer);
+    let (account_id, _) = seed_account_actor(&pool, "alice").await;
+
+    let client = pool.get().await.expect("pool.get");
+    for i in 0..8 {
+        // a digest-shaped id, as `hash_session_token` makes
+        let id = format!("{i:064x}");
+        let expires = if i == 3 { "-1 day" } else { "30 days" };
+        client
+            .execute(
+                "INSERT INTO auth_session (id, account_id, created_at, expires_at)
+                 VALUES ($1, $2, '2026-01-01T00:00:00Z', NOW() + $3::text::interval)",
+                &[&id, &account_id, &expires],
+            )
+            .await
+            .expect("insert session");
+    }
+    let mut expected: Vec<String> = (0..8)
+        .filter(|i| *i != 3)
+        .map(|i| format!("{i:064x}"))
+        .collect();
+    expected.reverse();
+
+    for limit in [1, 2, 3, 7, 8] {
+        let seen: Vec<String> =
+            common::admin_list_walk("admin_session_list", limit, 10, &ctx, &client)
+                .await
+                .iter()
+                .map(|s| s["id"].as_str().expect("id").to_owned())
+                .collect();
+        assert_eq!(seen, expected, "limit {limit}");
+    }
+}
+
+#[tokio::test]
+async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
+    let pool = fresh_db().await;
+    let auth = seed_admin(&pool).await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let ctx = ctx(&auth, &audit, &closer);
+    let client = pool.get().await.expect("pool.get");
+
+    let hash = "0".repeat(64);
+    for (params, reason) in [
+        // a UUID cursor is another list's: the session list's ids are digests
+        (
+            json!({"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
+            ERROR_CURSOR_INVALID,
+        ),
+        (
+            json!({"cursor": format!("v2.1.{hash}")}),
+            ERROR_CURSOR_INVALID,
+        ),
+        (json!({"cursor": 1}), ERROR_CURSOR_INVALID),
+        (json!({"cursor": ""}), ERROR_CURSOR_INVALID),
+        (json!({"limit": 0}), ERROR_LIMIT_INVALID),
+        (
+            json!({"limit": ADMIN_SESSION_LIST_LIMIT_MAX + 1}),
+            ERROR_LIMIT_INVALID,
+        ),
+    ] {
+        let err = common::admin_dispatch("admin_session_list", &params, &ctx, &client)
+            .await
+            .expect_err("refused");
+        assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
+        assert_eq!(common::error_reason(&err), Some(reason), "{params}");
+    }
+    let out = common::admin_dispatch(
+        "admin_session_list",
+        &json!({"cursor": format!("v1.1.{hash}"), "limit": null}),
+        &ctx,
+        &client,
+    )
+    .await
+    .expect("a well-formed cursor reads, here past every row");
+    assert_eq!(out, json!({"items": [], "next_cursor": null}));
 }
 
 // ============================================================

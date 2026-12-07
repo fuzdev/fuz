@@ -8,6 +8,10 @@
 
 use serde::Serialize;
 
+use fuz_db::list_page::{
+    ListPage, ListPageId, ListPagePosition, list_page_after_sql, list_page_micros_sql,
+    list_page_order_sql, to_list_page,
+};
 use fuz_db::{col, is_pg_unique_violation, iso8601_timestamp_expr, qualify_columns};
 
 use crate::account_queries::query_account_lock_live_parties;
@@ -93,17 +97,29 @@ fn sql_create_invite() -> String {
     )
 }
 
-fn sql_list_invites_with_usernames() -> String {
+/// A page of invites with usernames, newest first, after a position when
+/// `after` (its micros `$2`, its id `$3`), `$1` rows at most. The page's
+/// micros follow the usernames.
+fn sql_list_invites_with_usernames(after: bool) -> String {
     format!(
         "SELECT {columns},
                 act.name AS created_by_username,
-                a.username AS claimed_by_username
+                a.username AS claimed_by_username,
+                {micros}
          FROM invite i
          LEFT JOIN actor act ON act.id = i.created_by
          LEFT JOIN account a ON a.id = i.claimed_by
-         ORDER BY i.created_at DESC, i.id DESC
+         {filter}
+         ORDER BY {order}
          LIMIT $1",
         columns = invite_columns("i"),
+        micros = list_page_micros_sql("i"),
+        filter = if after {
+            format!("WHERE {}", list_page_after_sql("i", 2, 3, uuid::Uuid::KIND))
+        } else {
+            String::new()
+        },
+        order = list_page_order_sql("i"),
     )
 }
 
@@ -204,37 +220,53 @@ pub async fn query_create_invite(
     }
 }
 
-/// The most invites `invite_list` returns, newest first.
+/// A page of invites with creator/claimer usernames joined in.
+///
+/// Newest first (`fuz_db::list_page`), `limit` at most, after `after` when
+/// given.
 ///
 /// Claimed invites are kept as the record of who signed up through which, so
-/// the table only grows; past the cap the oldest drop off the list. Matches
-/// `fuz_app`'s `ADMIN_INVITE_LIST_LIMIT`.
-pub const ADMIN_INVITE_LIST_LIMIT: i64 = 200;
-
-/// List the newest invites with creator/claimer usernames joined in, capped
-/// at [`ADMIN_INVITE_LIST_LIMIT`]. Mirrors `fuz_app`'s
-/// `query_invite_list_all_with_usernames`.
+/// the table only grows; a keyset page doesn't skip or repeat a row when
+/// invites are added between fetches.
+/// Mirrors `fuz_app`'s `query_invite_list_all_with_usernames`.
 ///
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
 pub async fn query_invite_list_all_with_usernames(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-) -> Result<Vec<InviteWithUsernames>, tokio_postgres::Error> {
-    let rows = client
-        .query(
-            &sql_list_invites_with_usernames(),
-            &[&ADMIN_INVITE_LIST_LIMIT],
-        )
-        .await?;
-    Ok(rows
+    limit: i64,
+    after: Option<&ListPagePosition>,
+) -> Result<ListPage<InviteWithUsernames>, tokio_postgres::Error> {
+    let fetch = limit.saturating_add(1);
+    let sql = sql_list_invites_with_usernames(after.is_some());
+    let rows = match after {
+        Some(after) => {
+            client
+                .query(&sql, &[&fetch, &after.micros, &after.id])
+                .await?
+        }
+        None => client.query(&sql, &[&fetch]).await?,
+    };
+    let rows = rows
         .into_iter()
-        .map(|row| InviteWithUsernames {
-            invite: decode_invite_row(&row),
-            created_by_username: row.get(INVITE_COLUMNS.len()),
-            claimed_by_username: row.get(INVITE_COLUMNS.len() + 1),
+        .map(|row| {
+            let invite = decode_invite_row(&row);
+            let position = ListPagePosition {
+                micros: row.get(INVITE_COLUMNS.len() + 2),
+                id: invite.id,
+            };
+            (
+                InviteWithUsernames {
+                    invite,
+                    created_by_username: row.get(INVITE_COLUMNS.len()),
+                    claimed_by_username: row.get(INVITE_COLUMNS.len() + 1),
+                },
+                position,
+            )
         })
-        .collect())
+        .collect();
+    Ok(to_list_page(rows, usize::try_from(limit).unwrap_or(0)))
 }
 
 /// Delete an unclaimed invite by id.

@@ -1404,31 +1404,40 @@ async fn baseline_is_exempt_from_the_pool_timeouts() {
 }
 
 /// One page of `page_probe`, newest first: the list-page SQL as a paged
-/// query uses it.
-async fn probe_page(
+/// query uses it, over the table's id kind.
+async fn probe_page<Id>(
     client: &deadpool_postgres::Object,
     limit: usize,
     cursor: Option<&str>,
-) -> fuz_db::list_page::ListPage<String> {
+) -> fuz_db::list_page::ListPage<String>
+where
+    Id: fuz_db::list_page::ListPageId
+        + tokio_postgres::types::ToSql
+        + Sync
+        + for<'a> tokio_postgres::types::FromSql<'a>,
+{
     use fuz_db::list_page::{
         ListPagePosition, list_page_after_sql, list_page_micros_sql, list_page_order_sql,
         to_list_page,
     };
-    let after = cursor.map(ListPagePosition::parse);
-    assert_ne!(after, Some(None), "a minted cursor parses");
+    let after = cursor.map(ListPagePosition::<Id>::parse);
+    assert!(
+        after.as_ref().is_none_or(Option::is_some),
+        "a minted cursor parses"
+    );
     let after = after.flatten();
     let fetch = i64::try_from(limit + 1).unwrap();
     let sql = format!(
         "SELECT p.id, {micros} FROM page_probe p {filter} ORDER BY {order} LIMIT $1",
         micros = list_page_micros_sql("p"),
         filter = if after.is_some() {
-            format!("WHERE {}", list_page_after_sql("p", 2, 3))
+            format!("WHERE {}", list_page_after_sql("p", 2, 3, Id::KIND))
         } else {
             String::new()
         },
         order = list_page_order_sql("p"),
     );
-    let rows = match after {
+    let rows = match &after {
         Some(after) => client
             .query(&sql, &[&fetch, &after.micros, &after.id])
             .await
@@ -1438,9 +1447,9 @@ async fn probe_page(
     let rows = rows
         .iter()
         .map(|r| {
-            let id: uuid::Uuid = r.get(0);
+            let id: Id = r.get(0);
             (
-                id.to_string(),
+                id.to_canonical(),
                 ListPagePosition {
                     micros: r.get(1),
                     id,
@@ -1451,49 +1460,53 @@ async fn probe_page(
     to_list_page(rows, limit)
 }
 
-/// A walk over rows that share a `created_at` to the microsecond, and rows
-/// one microsecond apart, visits each row once, newest first, ties by id. Twin
-/// of `fuz_app`'s `list_page.db.test.ts`.
-#[tokio::test]
-async fn a_list_page_walk_visits_every_row_once_in_order() {
-    let pool = DB.open().await;
-    let client = pool.get().await.unwrap();
+/// Walk `page_probe` at several page sizes over rows that share a
+/// `created_at` to the microsecond, and rows one microsecond apart, asserting
+/// each walk visits every row once, newest first, ties by id.
+async fn walk_page_probe<Id>(client: &deadpool_postgres::Object, ids: &[String])
+where
+    Id: fuz_db::list_page::ListPageId
+        + tokio_postgres::types::ToSql
+        + Sync
+        + for<'a> tokio_postgres::types::FromSql<'a>,
+{
+    let id_type = Id::KIND.sql_type();
     client
-        .batch_execute(
-            "CREATE TABLE page_probe (id UUID PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL)",
-        )
+        .batch_execute(&format!(
+            "CREATE TABLE page_probe (id {id_type} PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL)"
+        ))
         .await
         .unwrap();
-    for fraction in [
+    for (id, fraction) in ids.iter().zip([
         ".000002", ".000002", ".000002", ".000001", ".000001", "", ".000003",
-    ] {
+    ]) {
         client
             .execute(
-                "INSERT INTO page_probe VALUES ($1, $2::text::timestamptz)",
-                &[
-                    &uuid::Uuid::new_v4(),
-                    &format!("2026-01-01T00:00:00{fraction}Z"),
-                ],
+                &format!(
+                    "INSERT INTO page_probe VALUES ($1::text::{id_type}, $2::text::timestamptz)"
+                ),
+                &[id, &format!("2026-01-01T00:00:00{fraction}Z")],
             )
             .await
             .unwrap();
     }
     let expected: Vec<String> = client
         .query(
-            "SELECT id FROM page_probe ORDER BY created_at DESC, id DESC",
+            "SELECT id::text FROM page_probe ORDER BY created_at DESC, id DESC",
             &[],
         )
         .await
         .unwrap()
         .iter()
-        .map(|r| r.get::<_, uuid::Uuid>(0).to_string())
+        .map(|r| r.get(0))
         .collect();
+    assert_eq!(expected.len(), ids.len());
 
     for limit in [1, 2, 3, 7, 8] {
         let mut seen = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..10 {
-            let page = probe_page(&client, limit, cursor.as_deref()).await;
+            let page = probe_page::<Id>(client, limit, cursor.as_deref()).await;
             assert!(page.items.len() <= limit);
             seen.extend(page.items);
             cursor = page.next_cursor;
@@ -1504,4 +1517,32 @@ async fn a_list_page_walk_visits_every_row_once_in_order() {
         assert_eq!(cursor, None, "limit {limit}: the walk ends");
         assert_eq!(seen, expected, "limit {limit}");
     }
+}
+
+/// A walk over UUID-keyed rows visits each row once, in order. Twin of
+/// `fuz_app`'s `list_page.db.test.ts`.
+#[tokio::test]
+async fn a_list_page_walk_visits_every_row_once_in_order() {
+    let pool = DB.open().await;
+    let client = pool.get().await.unwrap();
+    let ids: Vec<String> = (0..7).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    walk_page_probe::<uuid::Uuid>(&client, &ids).await;
+}
+
+/// The same walk over digest-keyed rows, as `auth_session`'s are.
+#[tokio::test]
+async fn a_list_page_walk_over_digest_ids_visits_every_row_once_in_order() {
+    let pool = DB.open().await;
+    let client = pool.get().await.unwrap();
+    // two UUIDs' hex, 64 lowercase digits, as a digest's
+    let ids: Vec<String> = (0..7)
+        .map(|_| {
+            format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            )
+        })
+        .collect();
+    walk_page_probe::<fuz_db::list_page::ListPageHashId>(&client, &ids).await;
 }

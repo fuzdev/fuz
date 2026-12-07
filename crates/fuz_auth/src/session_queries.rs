@@ -13,6 +13,10 @@ use crate::credential_deadline::{EXPIRES_IN_MS_SQL, remaining_from_db_ms};
 use crate::hash::hash_session_token;
 use crate::session_cookie::{SESSION_AGE_MAX, generate_session_token};
 use crate::session_schema::{AuthSessionRow, SessionListRow};
+use fuz_db::list_page::{
+    ListPage, ListPageHashId, ListPageId, ListPagePosition, list_page_after_sql,
+    list_page_micros_sql, list_page_order_sql, to_list_page,
+};
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 /// The `auth_session` table's columns.
@@ -74,12 +78,6 @@ fn decode_session_list_row(row: &tokio_postgres::Row) -> SessionListRow {
         expires_at: row.get(col!(SESSION_LIST_COLUMNS, "expires_at")),
     }
 }
-
-/// The most sessions `admin_session_list` returns, newest first. Matches
-/// `fuz_app`'s `ADMIN_SESSION_LIST_LIMIT`.
-///
-/// No pagination on the wire: past the cap the oldest drop off the list.
-pub const ADMIN_SESSION_LIST_LIMIT: i64 = 200;
 
 /// Per-account concurrent-session cap enforced at every session-creation
 /// site. Matches `fuz_app`'s `DEFAULT_MAX_SESSIONS`.
@@ -534,33 +532,65 @@ pub async fn query_session_revoke_all_for_account(
         .await
 }
 
-/// List every active session across all accounts with usernames joined
-/// in. Mirrors `fuz_app`'s `query_session_list_all_active`.
+/// A page of the active sessions across all accounts, usernames joined in.
 ///
-/// Ordered by `created_at DESC` (newest session first), matching the
-/// per-account listing; capped at [`ADMIN_SESSION_LIST_LIMIT`]. Cross-account
-/// read — auth is enforced upstream via `roles: [ROLE_ADMIN]` on the action
-/// spec.
+/// Newest first (`fuz_db::list_page`, the id a session's token digest),
+/// `limit` at most, after `after` when given. Mirrors `fuz_app`'s
+/// `query_session_list_all_active`.
+///
+/// Only live sessions are listed: the `expires_at` filter stays in the
+/// `WHERE` beside the page predicate, so a cursor names a position only.
+/// Cross-account read — auth is enforced upstream via `roles: [ROLE_ADMIN]`
+/// on the action spec.
 ///
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
 pub async fn query_session_list_all_active(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-) -> Result<Vec<AdminSession>, tokio_postgres::Error> {
+    limit: i64,
+    after: Option<&ListPagePosition<ListPageHashId>>,
+) -> Result<ListPage<AdminSession>, tokio_postgres::Error> {
     let sql = format!(
-        "SELECT {columns}, a.username
+        "SELECT {columns}, a.username, {micros}
          FROM auth_session s
          JOIN account a ON a.id = s.account_id
-         WHERE s.expires_at > NOW()
-         ORDER BY s.created_at DESC, s.id DESC
+         WHERE s.expires_at > NOW(){filter}
+         ORDER BY {order}
          LIMIT $1",
         columns = auth_session_columns("s"),
+        micros = list_page_micros_sql("s"),
+        filter = if after.is_some() {
+            format!(
+                " AND {}",
+                list_page_after_sql("s", 2, 3, ListPageHashId::KIND)
+            )
+        } else {
+            String::new()
+        },
+        order = list_page_order_sql("s"),
     );
-    let rows = client
-        .query(sql.as_str(), &[&ADMIN_SESSION_LIST_LIMIT])
-        .await?;
-    Ok(rows.iter().map(decode_admin_session_row).collect())
+    let fetch = limit.saturating_add(1);
+    let rows = match after {
+        Some(after) => {
+            client
+                .query(sql.as_str(), &[&fetch, &after.micros, &after.id])
+                .await?
+        }
+        None => client.query(sql.as_str(), &[&fetch]).await?,
+    };
+    let rows = rows
+        .iter()
+        .map(|row| {
+            let session = decode_admin_session_row(row);
+            let position = ListPagePosition {
+                micros: row.get(AUTH_SESSION_COLUMNS.len() + 1),
+                id: ListPageHashId(session.id.clone()),
+            };
+            (session, position)
+        })
+        .collect();
+    Ok(to_list_page(rows, usize::try_from(limit).unwrap_or(0)))
 }
 
 /// List sessions for an account (for `account_session_list`).

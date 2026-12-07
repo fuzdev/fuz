@@ -86,13 +86,7 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
             "limit and offset over every account",
         ),
     ),
-    (
-        "admin_session_list",
-        entry(
-            ListPagingShape::Capped,
-            "the newest ADMIN_SESSION_LIST_LIMIT live sessions",
-        ),
-    ),
+    ("admin_session_list", entry(ListPagingShape::Cursor, "")),
     (
         "audit_log_list",
         entry(
@@ -146,13 +140,7 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
             "limit and offset over a cell's decisions",
         ),
     ),
-    (
-        "invite_list",
-        entry(
-            ListPagingShape::Capped,
-            "the newest ADMIN_INVITE_LIST_LIMIT invites",
-        ),
-    ),
+    ("invite_list", entry(ListPagingShape::Cursor, "")),
     (
         "role_grant_offer_list",
         entry(

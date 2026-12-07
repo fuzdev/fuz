@@ -44,14 +44,13 @@ use crate::credential_type::CredentialGate;
 use crate::credential_type::CredentialType;
 use crate::id_access::{IdAccess, IdAccessAdminGate};
 use crate::invite_queries::{
-    Invite, InviteCreateError, InviteWithUsernames, query_create_invite,
-    query_invite_delete_unclaimed, query_invite_delete_unclaimed_by_creators,
-    query_invite_list_all_with_usernames,
+    Invite, InviteCreateError, query_create_invite, query_invite_delete_unclaimed,
+    query_invite_delete_unclaimed_by_creators, query_invite_list_all_with_usernames,
 };
 use crate::name_schema::NAME_LENGTH_MAX;
 use crate::params_helpers::{
-    ERROR_OUTCOME_INVALID, parse_optional_since_seq_param, parse_pagination_params,
-    require_text_len,
+    ERROR_OUTCOME_INVALID, parse_list_page_params, parse_optional_since_seq_param,
+    parse_pagination_params, require_text_len,
 };
 use crate::rate_limiter::RateLimiter;
 use crate::role::{ROLE_ADMIN, ROLE_KEEPER, RoleRegistry};
@@ -62,6 +61,7 @@ use crate::role_grant_offer_queries::{
     query_role_grant_offer_lock_for_account_removal, query_role_grant_offer_supersede_incoming,
     query_role_grant_offer_supersede_outgoing,
 };
+use fuz_db::list_page::ListPageHashId;
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, invalid_params, method_not_found, not_found, parse_optional_bool_param,
@@ -75,9 +75,7 @@ use fuz_http::{
 /// TS `ERROR_INSUFFICIENT_PERMISSIONS`.
 const ERROR_INSUFFICIENT_PERMISSIONS: &str = "insufficient_permissions";
 use crate::connection_closer::ConnectionCloseTarget;
-use crate::session_queries::{
-    AdminSession, query_session_list_all_active, query_session_revoke_all_for_account,
-};
+use crate::session_queries::{query_session_list_all_active, query_session_revoke_all_for_account};
 
 /// Default page size for `admin_account_list`. Mirrors TS
 /// `ADMIN_ACCOUNT_LIST_DEFAULT_LIMIT`.
@@ -85,6 +83,19 @@ pub const ADMIN_ACCOUNT_LIST_DEFAULT_LIMIT: i64 = 50;
 /// Hard cap on `limit` for `admin_account_list`. Mirrors TS
 /// `ADMIN_ACCOUNT_LIST_LIMIT_MAX`.
 pub const ADMIN_ACCOUNT_LIST_LIMIT_MAX: i64 = 200;
+
+/// Default page size for `invite_list`. Mirrors TS
+/// `INVITE_LIST_LIMIT_DEFAULT`.
+pub const INVITE_LIST_LIMIT_DEFAULT: i64 = 50;
+/// Hard cap on `limit` for `invite_list`. Mirrors TS `INVITE_LIST_LIMIT_MAX`.
+pub const INVITE_LIST_LIMIT_MAX: i64 = 200;
+
+/// Default page size for `admin_session_list`. Mirrors TS
+/// `ADMIN_SESSION_LIST_LIMIT_DEFAULT`.
+pub const ADMIN_SESSION_LIST_LIMIT_DEFAULT: i64 = 50;
+/// Hard cap on `limit` for `admin_session_list`. Mirrors TS
+/// `ADMIN_SESSION_LIST_LIMIT_MAX`.
+pub const ADMIN_SESSION_LIST_LIMIT_MAX: i64 = 200;
 
 /// `data.reason` value on the "account not found" failure. Mirrors
 /// `ERROR_ACCOUNT_NOT_FOUND` in `fuz_app/src/lib/http/error_schemas.ts`.
@@ -187,7 +198,8 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
-        id_access: &[],
+        // the cursor's id is a session digest, any session: the list is admin-only
+        id_access: &[("cursor", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     AuthActionEntry {
         method: "admin_session_revoke_all",
@@ -391,6 +403,8 @@ mod keys {
     pub const ADMIN_REVOKE_ALL: &[&str] = &["account_id", "acting"];
     /// `admin_account_list`.
     pub const ADMIN_ACCOUNT_LIST: &[&str] = &["acting", "limit", "offset", "include_deleted"];
+    /// `admin_session_list` and `invite_list`, the keyset-paged reads.
+    pub const LIST_PAGE: &[&str] = &["acting", "limit", "cursor"];
     /// `audit_log_list`.
     pub const AUDIT_LOG_LIST: &[&str] = &[
         "event_type",
@@ -425,10 +439,9 @@ mod keys {
     pub const ACCOUNT_PURGE_NON_NULLABLE: &[&str] = &["confirm"];
 }
 
-/// Wire input for the three admin reads whose only declared key is the
-/// dispatcher-owned actor selector — `admin_session_list`, `invite_list` and
-/// `app_settings_get`, each `with_default_fn(object({acting: ActingActor}), () => ({}))`
-/// on the TS twin.
+/// Wire input for the admin read whose only declared key is the
+/// dispatcher-owned actor selector — `app_settings_get`,
+/// `with_default_fn(object({acting: ActingActor}), () => ({}))` on the TS twin.
 ///
 /// It carries no field a handler reads; it exists so an unknown key and an
 /// explicit `null` on `acting` are the same `-32602` the strict object
@@ -608,11 +621,6 @@ struct InviteCreateResult {
 }
 
 #[derive(Debug, Serialize)]
-struct InviteListResult {
-    invites: Vec<InviteWithUsernames>,
-}
-
-#[derive(Debug, Serialize)]
 struct InviteDeleteResult {
     ok: bool,
 }
@@ -708,13 +716,18 @@ async fn handle_invite_list(
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    let _input: ActingOnlyInput = parse_strict_params(params)?;
+    reject_unknown_keys(&params, keys::LIST_PAGE)?;
+    let page = parse_list_page_params::<uuid::Uuid>(
+        &params,
+        INVITE_LIST_LIMIT_DEFAULT,
+        INVITE_LIST_LIMIT_MAX,
+    )?;
     // No audit emit: read-only `side_effects: false` (matches TS).
     let _ = ctx;
-    let invites = query_invite_list_all_with_usernames(db)
+    let invites = query_invite_list_all_with_usernames(db, page.limit, page.after.as_ref())
         .await
         .map_err(|e| internal_error_with_source("invite_list query failed", &e))?;
-    serialize_result(InviteListResult { invites })
+    serialize_result(invites)
 }
 
 async fn handle_invite_delete(
@@ -1573,20 +1586,20 @@ async fn handle_admin_account_list(
     })
 }
 
-#[derive(Debug, Serialize)]
-struct AdminSessionListResult {
-    sessions: Vec<AdminSession>,
-}
-
 async fn handle_admin_session_list(
     params: Value,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    let _input: ActingOnlyInput = parse_strict_params(params)?;
-    let sessions = query_session_list_all_active(db)
+    reject_unknown_keys(&params, keys::LIST_PAGE)?;
+    let page = parse_list_page_params::<ListPageHashId>(
+        &params,
+        ADMIN_SESSION_LIST_LIMIT_DEFAULT,
+        ADMIN_SESSION_LIST_LIMIT_MAX,
+    )?;
+    let sessions = query_session_list_all_active(db, page.limit, page.after.as_ref())
         .await
         .map_err(|e| internal_error_with_source("admin_session_list query failed", &e))?;
-    serialize_result(AdminSessionListResult { sessions })
+    serialize_result(sessions)
 }
 
 #[derive(Debug, Serialize)]

@@ -13,6 +13,7 @@
 
 use serde_json::Value;
 
+use fuz_db::list_page::{ListPageId, ListPagePosition};
 use fuz_http::{
     JsonrpcError, SAFE_INTEGER_MAX, invalid_input_params, parse_optional_i64_param, parse_str_param,
 };
@@ -39,6 +40,11 @@ pub const ERROR_OFFSET_INVALID: &str = "offset_invalid";
 /// name different fields, and a client discriminating on the reason must be
 /// able to tell which one it got wrong.
 pub const ERROR_SINCE_SEQ_INVALID: &str = "since_seq_invalid";
+
+/// `data.reason` on every refusal of a keyset-paged read's `cursor`: not a
+/// string, or not a `v1` cursor over the list's id kind
+/// (`fuz_db::list_page`). A declared reason, like [`ERROR_LIMIT_INVALID`].
+pub const ERROR_CURSOR_INVALID: &str = "cursor_invalid";
 
 /// `data.reason` on every refusal of `audit_log_list`'s `outcome` filter: a
 /// string outside the closed enum (`'success' | 'failure'`), or not a string.
@@ -170,6 +176,54 @@ pub fn parse_pagination_params(
         ));
     }
     Ok(PaginationParams { limit, offset })
+}
+
+/// Validated keyset page shape returned by [`parse_list_page_params`].
+#[derive(Debug, Clone)]
+pub struct ListPageParams<Id> {
+    /// `1..=max_limit` enforced by the parser.
+    pub limit: i64,
+    /// The position to read after, `None` for the first page.
+    pub after: Option<ListPagePosition<Id>>,
+}
+
+/// Parse a keyset-paged read's `{limit?, cursor?}` (`fuz_db::list_page`).
+///
+/// `limit` defaults to `default_limit` and is held to `[1, max_limit]`, as in
+/// [`parse_pagination_params`]; `cursor`, absent or `null` for the first page,
+/// must be a `v1` cursor over `Id`. Every refusal carries its field's declared
+/// reason: [`ERROR_LIMIT_INVALID`] or [`ERROR_CURSOR_INVALID`], as the twin's
+/// `list_page_input` fields declare them.
+///
+/// # Errors
+///
+/// `invalid_params` with the field's reason on a bad `limit` or a malformed
+/// `cursor`.
+pub fn parse_list_page_params<Id: ListPageId>(
+    params: &Value,
+    default_limit: i64,
+    max_limit: i64,
+) -> Result<ListPageParams<Id>, JsonrpcError> {
+    let limit = parse_optional_reasoned_i64_param(params, "limit", ERROR_LIMIT_INVALID)?
+        .unwrap_or(default_limit);
+    if limit < 1 || limit > max_limit {
+        return Err(invalid_input_params(
+            &format!("'limit' must be between 1 and {max_limit}"),
+            Some(ERROR_LIMIT_INVALID),
+        ));
+    }
+    let after = match params.get("cursor") {
+        None | Some(Value::Null) => None,
+        Some(cursor) => Some(
+            cursor
+                .as_str()
+                .and_then(ListPagePosition::parse)
+                .ok_or_else(|| {
+                    invalid_input_params("'cursor' is malformed", Some(ERROR_CURSOR_INVALID))
+                })?,
+        ),
+    };
+    Ok(ListPageParams { limit, after })
 }
 
 /// Parse the optional `since_seq` gap-fill cursor, bounded at zero.
