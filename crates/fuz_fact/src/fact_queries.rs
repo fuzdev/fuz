@@ -270,8 +270,9 @@ pub async fn query_get_fact_refs<C: GenericClient + ?Sized>(
 /// the deleted row's `(size, external_url)` for disk unlink + byte tallying, or
 /// `None` when no row matched (idempotent).
 ///
-/// Low-level: callers MUST verify the fact is truly orphan (see
-/// [`query_orphan_facts_select_for_delete`]) before calling.
+/// Low-level: it takes no lock and checks nothing, so a fact a cell write is
+/// referencing can go with it. The orphan sweep is
+/// [`query_orphan_facts_delete`].
 ///
 /// # Errors
 ///
@@ -293,7 +294,7 @@ pub async fn query_delete_fact<C: GenericClient + ?Sized>(
     }))
 }
 
-/// A single orphan-fact candidate (no active cell references it).
+/// An orphan fact the sweep deleted (no active cell referenced it).
 #[derive(Debug, Clone)]
 pub struct OrphanFact {
     pub hash: String,
@@ -320,9 +321,10 @@ pub struct OrphanFactSample {
 
 /// Correlated `NOT EXISTS` over `cell` — a fact is orphaned when no active
 /// (non-tombstone) cell's `refs` array contains its hash. Spliced into the
-/// three orphan queries (count / sample / select-for-delete) so the predicate
-/// lives in one place; each query keeps its own `older_than` filter, which
-/// pairs `fact.created_at` with [`ORPHAN_FACT_NOT_RECENTLY_HELD`].
+/// orphan queries (the count, the sample, and the sweep's lock and its
+/// delete) so the predicate lives in one place; each query keeps its own
+/// `older_than` filter, which pairs `fact.created_at` with
+/// [`ORPHAN_FACT_NOT_RECENTLY_HELD`].
 const ORPHAN_FACT_NOT_REFERENCED: &str = "NOT EXISTS ( \
        SELECT 1 FROM cell c \
        WHERE c.refs @> ARRAY[f.hash]::text[] \
@@ -407,42 +409,109 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
     })
 }
 
-/// Select orphan-fact rows for deletion (no row-count limit — callers iterate
-/// to unlink disk files).
+/// Delete the orphan facts past the `older_than` grace cutoff (RFC3339),
+/// returning the deleted rows in hash order.
 ///
-/// `older_than` (RFC3339) is required: bulk delete is always operator-scoped
-/// to a time window (a "delete all" sweep passes a far-future cutoff, not a
-/// skip). It is the same grace cutoff as [`query_orphan_facts_list`]: a fact
-/// put — or re-put, deduplicated — by an actor within the window is kept,
-/// whatever its own `created_at`.
+/// The admin sweep's one query, run on the caller's transaction. The caller
+/// unlinks each returned row's disk file once that transaction commits.
+///
+/// `older_than` is required: bulk delete is always operator-scoped to a time
+/// window (a "delete all" sweep passes a far-future cutoff, not a skip). It
+/// is the same grace cutoff as [`query_orphan_facts_list`]: a fact put — or
+/// re-put, deduplicated — by an actor within the window is kept, whatever its
+/// own `created_at`.
+///
+/// # Locks
+///
+/// The sweep meets a cell write on the fact row. Cell ref admission
+/// (`fuz_cell_actions`) takes each fact a write newly references `FOR KEY
+/// SHARE` before it reads possession; this query:
+///
+/// 1. locks the candidates `FOR UPDATE SKIP LOCKED`, in hash order — a fact
+///    a write is admitting right now is busy, not orphaned, and is left for
+///    a later sweep, so the sweep never waits on a writer (a deep clone
+///    admits its rows' refs over several statements, out of hash order);
+/// 2. locks the accounts of the locked facts' holders `FOR KEY SHARE`, in id
+///    order — the delete cascades into `fact_holder`, rows a purge's actor
+///    cascade also deletes, so a purge in flight is waited out rather than
+///    met midway (the account-row contract in `fuz_auth::account_queries`);
+///    no new holder of a locked fact can appear, since its insert's foreign
+///    key check waits on the lock;
+/// 3. rechecks the orphan predicates and deletes in a fresh statement, whose
+///    snapshot sees every write that committed while the locks were taken.
+///
+/// A write that locked a fact first commits its ref before the sweep reads
+/// it, or the sweep skips the fact; a write that reaches a fact the sweep
+/// holds waits, then finds the row and its holders gone, and admission
+/// refuses the ref. Rechecking in the `DELETE` alone wouldn't close it: under
+/// READ COMMITTED an uncommitted write's ref isn't visible to the recheck.
 ///
 /// # Errors
 ///
 /// [`FactError::Db`] on query failure.
-pub async fn query_orphan_facts_select_for_delete<C: GenericClient + ?Sized>(
+pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
     client: &C,
     older_than: &str,
 ) -> Result<Vec<OrphanFact>, FactError> {
-    let rows = client
+    // the subqueries are their own query level, so only `fact` rows lock
+    let locked: Vec<String> = client
         .query(
             &format!(
-                "SELECT hash, size, external_url \
-                 FROM fact f \
+                "SELECT f.hash FROM fact f \
                  WHERE {ORPHAN_FACT_NOT_REFERENCED} \
                  AND f.created_at < $1::text::timestamptz \
-                 AND {ORPHAN_FACT_NOT_RECENTLY_HELD}"
+                 AND {ORPHAN_FACT_NOT_RECENTLY_HELD} \
+                 ORDER BY f.hash \
+                 FOR UPDATE SKIP LOCKED"
             ),
             &[&older_than],
         )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    if locked.is_empty() {
+        return Ok(Vec::new());
+    }
+    client
+        .execute(
+            "SELECT a.id FROM account a \
+             WHERE a.id IN ( \
+               SELECT ac.account_id FROM actor ac \
+               JOIN fact_holder h ON h.actor_id = ac.id \
+               WHERE h.hash = ANY($1::text[]) \
+             ) \
+             ORDER BY a.id \
+             FOR KEY SHARE",
+            &[&locked],
+        )
         .await?;
-    Ok(rows
+    let rows = client
+        .query(
+            &format!(
+                "DELETE FROM fact WHERE hash IN ( \
+                   SELECT f.hash FROM fact f \
+                   WHERE f.hash = ANY($2::text[]) \
+                   AND {ORPHAN_FACT_NOT_REFERENCED} \
+                   AND f.created_at < $1::text::timestamptz \
+                   AND {ORPHAN_FACT_NOT_RECENTLY_HELD} \
+                 ) \
+                 RETURNING hash, size, external_url"
+            ),
+            &[&older_than, &locked],
+        )
+        .await?;
+    let mut deleted: Vec<OrphanFact> = rows
         .iter()
         .map(|r| OrphanFact {
             hash: r.get(0),
             size: r.get(1),
             external_url: r.get(2),
         })
-        .collect())
+        .collect();
+    // `RETURNING` comes in plan order
+    deleted.sort_by(|a, b| a.hash.cmp(&b.hash));
+    Ok(deleted)
 }
 
 #[cfg(test)]

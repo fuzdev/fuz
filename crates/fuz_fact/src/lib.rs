@@ -58,7 +58,7 @@ pub use fact_holder_queries::{FACT_HOLDER_COLUMNS, query_put_fact_holder};
 pub use fact_queries::{
     FactDeleted, FactMetaRow, FactRow, OrphanFact, OrphanFactSample, OrphanFactsListResult,
     PutFactInput, query_delete_fact, query_get_fact, query_get_fact_meta, query_get_fact_refs,
-    query_has_fact, query_orphan_facts_list, query_orphan_facts_select_for_delete, query_put_fact,
+    query_has_fact, query_orphan_facts_delete, query_orphan_facts_list, query_put_fact,
     query_put_fact_refs,
 };
 pub use fact_store::{FactContent, FactMeta, FactStore, PgFactStore, PutOptions, PutStreamOutcome};

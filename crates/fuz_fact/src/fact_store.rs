@@ -194,8 +194,9 @@ pub trait FactStore: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<String>, FactError>>;
 
     /// Drop a fact row, returning `(size, external_url)` for disk unlink + byte
-    /// tallying, or `None` if absent. Low-level: the caller verifies the fact
-    /// is orphan first, and unlinks the disk file itself.
+    /// tallying, or `None` if absent. Low-level: it checks and locks nothing
+    /// (the orphan sweep is [`crate::query_orphan_facts_delete`]), and the
+    /// caller unlinks the disk file itself.
     fn delete<'a>(
         &'a self,
         hash: &'a ContentHash,

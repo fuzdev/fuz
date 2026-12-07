@@ -14,7 +14,7 @@ use common::{fresh_db, held_put, insert_cell_ref, system_put};
 use fuz_crypto::ContentHash;
 use fuz_fact::{
     FactContent, FactError, FactStore, PgFactStore, PutOptions, fact_disk_path, mint_fact_file_url,
-    query_orphan_facts_list, query_orphan_facts_select_for_delete, write_fact_atomic,
+    query_orphan_facts_delete, query_orphan_facts_list, write_fact_atomic,
 };
 
 #[tokio::test]
@@ -146,16 +146,17 @@ async fn orphan_predicate_tracks_cell_refs() {
     assert_eq!(listed.count, 0);
 
     // B is referenced ONLY by a soft-deleted cell — which does NOT keep it
-    // alive — so B is orphan and A (active ref) is not. select-for-delete
-    // under a far-future cutoff returns B only.
+    // alive — so B is orphan and A (active ref) is not. The sweep under a
+    // far-future cutoff deletes B only.
     let b = store.put(b"fact B", system_put()).await.unwrap();
     insert_cell_ref(&pool, &b.to_prefixed(), true).await;
-    let candidates =
-        query_orphan_facts_select_for_delete(&pool.get().await.unwrap(), "2999-01-01T00:00:00Z")
-            .await
-            .unwrap();
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].hash, b.to_prefixed());
+    let deleted = query_orphan_facts_delete(&pool.get().await.unwrap(), "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].hash, b.to_prefixed());
+    assert!(store.has(&a).await.unwrap());
+    assert!(!store.has(&b).await.unwrap());
 }
 
 /// Backdate every `fact` and `fact_holder` row two days, so each reads as
@@ -174,9 +175,10 @@ async fn age_fact_rows(pool: &fuz_db::Pool) {
 }
 
 /// The orphan hashes past a one-hour cutoff, through both the preview and
-/// the select-for-delete query (asserted to agree), sorted.
+/// the sweep (asserted to agree), sorted. The sweep runs in a transaction it
+/// rolls back, so the rows stay for the next look.
 async fn orphans_past_an_hour(pool: &fuz_db::Pool) -> Vec<String> {
-    let client = pool.get().await.unwrap();
+    let mut client = pool.get().await.unwrap();
     let cutoff: String = client
         .query_one("SELECT (NOW() - INTERVAL '1 hour')::text", &[])
         .await
@@ -186,14 +188,19 @@ async fn orphans_past_an_hour(pool: &fuz_db::Pool) -> Vec<String> {
         .await
         .unwrap();
     let mut listed: Vec<String> = preview.sample.into_iter().map(|s| s.hash).collect();
-    let mut selected: Vec<String> = query_orphan_facts_select_for_delete(&client, &cutoff)
+    let tx = client.transaction().await.unwrap();
+    let selected: Vec<String> = query_orphan_facts_delete(&tx, &cutoff)
         .await
         .unwrap()
         .into_iter()
         .map(|o| o.hash)
         .collect();
+    tx.rollback().await.unwrap();
     listed.sort();
-    selected.sort();
+    assert!(
+        selected.is_sorted(),
+        "the sweep returns its rows in hash order"
+    );
     assert_eq!(listed, selected, "the preview and the sweep disagree");
     assert_eq!(
         preview.count,

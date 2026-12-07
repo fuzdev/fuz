@@ -136,9 +136,7 @@ use fuz_cell_actions::{
     ERROR_CELL_POLICY_INVALID, build_cell_spec_set,
 };
 use fuz_db::{ActionDb, Pool};
-use fuz_fact::{
-    FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_select_for_delete,
-};
+use fuz_fact::{FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_delete};
 use fuz_http::JsonrpcError;
 use fuz_testing::{
     TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, grant_role, grant_scoped_role,
@@ -1742,30 +1740,225 @@ async fn create_admits_a_new_ref_only_for_a_holder() {
     assert_eq!(prose["cell"]["refs"], Value::Null);
 }
 
-/// Run the orphan sweep the way an admin delete does — select past a one-hour
-/// cutoff, then drop each row (cascading its holders) — returning the swept
-/// hashes, sorted.
-async fn sweep_orphans_past_an_hour(pool: &Pool) -> Vec<String> {
-    let client = pool.get().await.unwrap();
-    let cutoff: String = client
+/// The orphan sweep's one-hour cutoff, read off the database's clock.
+async fn an_hour_ago(client: &impl deadpool_postgres::GenericClient) -> String {
+    client
         .query_one("SELECT (NOW() - INTERVAL '1 hour')::text", &[])
         .await
         .unwrap()
-        .get(0);
-    let mut swept: Vec<String> = query_orphan_facts_select_for_delete(&client, &cutoff)
+        .get(0)
+}
+
+/// Run the orphan sweep the way an admin delete does, past a one-hour cutoff,
+/// returning the swept hashes (the query's hash order).
+async fn sweep_orphans_past_an_hour(pool: &Pool) -> Vec<String> {
+    let client = pool.get().await.unwrap();
+    let cutoff = an_hour_ago(&client).await;
+    query_orphan_facts_delete(&client, &cutoff)
         .await
         .unwrap()
         .into_iter()
         .map(|o| o.hash)
-        .collect();
-    for hash in &swept {
+        .collect()
+}
+
+/// Backdate every `fact` and `fact_holder` row two days, past the sweep's
+/// one-hour cutoff.
+async fn age_fact_rows(pool: &Pool) {
+    let client = pool.get().await.unwrap();
+    for table in ["fact", "fact_holder"] {
         client
-            .execute("DELETE FROM fact WHERE hash = $1", &[hash])
+            .execute(
+                &format!("UPDATE {table} SET created_at = NOW() - INTERVAL '2 days'"),
+                &[],
+            )
             .await
             .unwrap();
     }
-    swept.sort();
-    swept
+}
+
+async fn fact_exists(pool: &Pool, hash: &str) -> bool {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM fact WHERE hash = $1)",
+            &[&hash],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A write admitting a ref to an old orphan, then held before its cell
+/// insert, against a sweep: the sweep skips the fact the write holds, so the
+/// write commits a ref to a live fact.
+///
+/// The hold is a lock on `cell` in `EXCLUSIVE` mode, which queues the insert
+/// and admits the sweep's plain reads of the table. Without admission's lock
+/// on the fact row the sweep deleted the fact under the admitted write, which
+/// then committed a ref to it.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_sweep_skips_a_fact_a_write_is_admitting() {
+    let pool = DB_WITH_FACTS.postgres_only().open().await;
+    let options = options_with(&pool, None);
+    let (alice, alice_actor) = seed(&pool, "alice").await;
+    let photo = put_fact(&pool, b"alice's old photo", Some(alice_actor)).await;
+    age_fact_rows(&pool).await;
+
+    let mut hold_client = pool.get().await.unwrap();
+    let hold = hold_client.transaction().await.unwrap();
+    hold.batch_execute("LOCK TABLE cell IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let hold_pid = fuz_testing::backend_pid(&hold).await;
+    let write = tokio::spawn({
+        let options = options.clone();
+        let photo = photo.clone();
+        async move {
+            run(
+                &options,
+                "cell_create",
+                json!({"data": {"cover": photo}}),
+                &alice,
+            )
+            .await
+        }
+    });
+    let queued = fuz_testing::until_blocked_by_or(
+        &pool,
+        hold_pid,
+        || write.is_finished(),
+        "the write queues its cell insert behind the hold",
+    )
+    .await;
+    assert!(
+        queued,
+        "the write finished before its insert: {:?}",
+        write.await
+    );
+
+    // the write holds the fact: the sweep skips it, waiting on nothing
+    assert_eq!(
+        sweep_orphans_past_an_hour(&pool).await,
+        Vec::<String>::new()
+    );
+    hold.commit().await.unwrap();
+    let created = assert_rpc_ok(write.await.unwrap());
+    assert_eq!(created["cell"]["refs"], json!([photo]));
+    assert!(
+        fact_exists(&pool, &photo).await,
+        "the referenced fact is live"
+    );
+    // and a later sweep keeps it: it's referenced now
+    assert_eq!(
+        sweep_orphans_past_an_hour(&pool).await,
+        Vec::<String>::new()
+    );
+}
+
+/// A write reaching a fact a sweep has deleted but not committed: the write
+/// waits on the fact row, then reads possession after the sweep's cascade
+/// took the holder rows, and is refused.
+///
+/// Without admission's lock the write read the uncommitted sweep's holder
+/// rows as still there, admitted the ref, and committed it after the sweep
+/// deleted the fact.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_write_waits_out_a_sweep_and_is_refused_its_fact() {
+    let pool = DB_WITH_FACTS.postgres_only().open().await;
+    let options = options_with(&pool, None);
+    let (alice, alice_actor) = seed(&pool, "alice").await;
+    let photo = put_fact(&pool, b"alice's old photo", Some(alice_actor)).await;
+    age_fact_rows(&pool).await;
+    let before = count_cells(&pool).await;
+
+    let mut sweep_client = pool.get().await.unwrap();
+    let sweep = sweep_client.transaction().await.unwrap();
+    let cutoff = an_hour_ago(&sweep).await;
+    let swept = query_orphan_facts_delete(&sweep, &cutoff).await.unwrap();
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].hash, photo);
+    let sweep_pid = fuz_testing::backend_pid(&sweep).await;
+    let write = tokio::spawn({
+        let options = options.clone();
+        let photo = photo.clone();
+        async move {
+            run(
+                &options,
+                "cell_create",
+                json!({"data": {"cover": photo}}),
+                &alice,
+            )
+            .await
+        }
+    });
+    let waited = fuz_testing::until_blocked_by_or(
+        &pool,
+        sweep_pid,
+        || write.is_finished(),
+        "the write waits on the fact row the sweep deleted",
+    )
+    .await;
+    assert!(
+        waited,
+        "the write didn't wait on the sweep: {:?}",
+        write.await
+    );
+    sweep.commit().await.unwrap();
+
+    let refused = write.await.unwrap();
+    assert!(not_held(&refused), "{:?}", refusal(&refused));
+    assert_eq!(count_cells(&pool).await, before, "nothing was written");
+    assert!(!fact_exists(&pool, &photo).await);
+}
+
+/// A sweep reaching a fact whose holder's account a purge holds waits the
+/// purge out, rather than cascading into `fact_holder` rows the purge's own
+/// cascade deletes in another order.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_sweep_waits_out_a_purge_of_a_holder() {
+    let pool = DB_WITH_FACTS.postgres_only().open().await;
+    let (alice, alice_actor) = seed(&pool, "alice").await;
+    let photo = put_fact(&pool, b"alice's old photo", Some(alice_actor)).await;
+    age_fact_rows(&pool).await;
+
+    let mut purge_client = pool.get().await.unwrap();
+    let purge = purge_client.transaction().await.unwrap();
+    assert!(
+        fuz_auth::account_queries::query_account_lock_for_purge(&purge, &alice.id)
+            .await
+            .unwrap()
+    );
+    let purge_pid = fuz_testing::backend_pid(&purge).await;
+    let sweep = tokio::spawn({
+        let pool = pool.clone();
+        async move { sweep_orphans_past_an_hour(&pool).await }
+    });
+    let waited = fuz_testing::until_blocked_by_or(
+        &pool,
+        purge_pid,
+        || sweep.is_finished(),
+        "the sweep waits on the purged holder's account",
+    )
+    .await;
+    assert!(
+        waited,
+        "the sweep didn't wait on the purge: {:?}",
+        sweep.await
+    );
+    purge
+        .execute("DELETE FROM account WHERE id = $1", &[&alice.id])
+        .await
+        .unwrap();
+    purge.commit().await.unwrap();
+
+    // the purge took the holder row; the orphan still goes
+    assert_eq!(sweep.await.unwrap(), vec![photo.clone()]);
+    assert!(!fact_exists(&pool, &photo).await);
 }
 
 #[tokio::test]
@@ -1781,16 +1974,7 @@ async fn a_sweep_between_a_reupload_and_its_cell_write_keeps_the_fact() {
     let photo = put_fact(&pool, b"alice's photo", Some(alice_actor)).await;
     let draft = put_fact(&pool, b"alice's draft", Some(alice_actor)).await;
     let stale = put_fact(&pool, b"alice's stale file", Some(alice_actor)).await;
-    let client = pool.get().await.unwrap();
-    for table in ["fact", "fact_holder"] {
-        client
-            .execute(
-                &format!("UPDATE {table} SET created_at = NOW() - INTERVAL '2 days'"),
-                &[],
-            )
-            .await
-            .unwrap();
-    }
+    age_fact_rows(&pool).await;
 
     // Bob re-uploads the photo; Alice repeats her put of the draft.
     assert_eq!(
