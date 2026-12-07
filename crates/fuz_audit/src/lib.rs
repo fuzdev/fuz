@@ -714,7 +714,22 @@ fn print_lint_tables_checked(report: &LintTablesReport) {
 /// For multi-subcommand xtasks (e.g. `argh`-derived), call
 /// [`run_check_release_cli`] from inside the dispatch arm instead.
 pub fn xtask_main() -> ExitCode {
-    xtask_main_inner(std::env::args().skip(1))
+    // `std::env::args` panics on an argument that isn't UTF-8; read `args_os`
+    // and refuse one (this crate is std-only, so not `fuz_sys::cli`'s reader)
+    let args: Result<Vec<String>, _> = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect();
+    match args {
+        Ok(args) => xtask_main_inner(args.into_iter()),
+        Err(arg) => {
+            eprintln!(
+                "error: argument {:?} is not valid UTF-8",
+                arg.to_string_lossy()
+            );
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// Args-injected core of [`xtask_main`] — separated so unit tests can

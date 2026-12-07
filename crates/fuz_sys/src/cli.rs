@@ -120,6 +120,30 @@ pub fn parse_env_args<T: argh::TopLevelCommand>(
     parse_args(&argv).map_err(|exit| exit.report(usage_exit))
 }
 
+/// The process's arguments after the program name, each as UTF-8, for a
+/// command line parsed by hand.
+///
+/// `std::env::args` panics on an argument that isn't UTF-8; this reads
+/// `args_os` and refuses one instead, so a strict parser exits
+/// [`EXIT_USAGE`] rather than `101`. The program name is skipped unread.
+///
+/// # Errors
+///
+/// The line to print after `error:`, naming the first argument that isn't
+/// UTF-8.
+pub fn env_args_utf8() -> Result<Vec<String>, String> {
+    args_utf8(std::env::args_os().skip(1))
+}
+
+fn args_utf8(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<String>, String> {
+    args.into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|arg| format!("argument {:?} is not valid UTF-8", arg.to_string_lossy()))
+        })
+        .collect()
+}
+
 /// The message a CLI prints after `error:` — `error`'s text, then each cause
 /// in its source chain, `: `-joined.
 ///
@@ -194,6 +218,20 @@ pub fn report_failure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn args_utf8_refuses_a_non_utf8_argument_naming_it() {
+        use super::args_utf8;
+        use std::os::unix::ffi::OsStringExt as _;
+        assert_eq!(
+            args_utf8(["a".into(), "--b=c".into()]),
+            Ok(vec!["a".to_owned(), "--b=c".to_owned()])
+        );
+        let message =
+            args_utf8(["ok".into(), std::ffi::OsString::from_vec(vec![b'x', 0xff])]).unwrap_err();
+        assert!(message.contains("is not valid UTF-8"), "{message}");
+        assert!(message.contains('x'), "{message}");
+    }
+
     use std::fmt;
 
     use super::*;

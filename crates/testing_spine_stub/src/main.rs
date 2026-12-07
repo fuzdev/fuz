@@ -35,8 +35,8 @@ use testing_spine_stub::{
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let port = match parse_stub_args(&args) {
+    let parsed = fuz_sys::cli::env_args_utf8().and_then(|args| parse_stub_args(&args));
+    let port = match parsed {
         Ok(StubInvocation::Help) => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;

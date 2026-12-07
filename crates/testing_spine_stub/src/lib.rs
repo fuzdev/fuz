@@ -420,12 +420,7 @@ struct StubConfig {
 impl StubConfig {
     fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Result<Self, StartupError> {
         let port = get("FUZ_RUST_SPINE_STUB_PORT")
-            .map(|value| {
-                value
-                    .trim()
-                    .parse::<u16>()
-                    .map_err(|e| StartupError::Config(format!("FUZ_RUST_SPINE_STUB_PORT: {e}")))
-            })
+            .map(|value| fuz_http::parse_port_var("FUZ_RUST_SPINE_STUB_PORT", &value))
             .transpose()?;
         let enable_action_rate_limit = parse_stringbool(get, "FUZ_ACTION_RATE_LIMIT_ENABLED")?;
         Ok(Self {
@@ -627,9 +622,17 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         drain_timeout,
     } = options;
 
-    let var = |key: &str| std::env::var(key).ok();
-    let mut env = BaseServerEnv::from_vars(&testing_vars(var), ENV_OPTIONS)?;
-    let config = StubConfig::from_vars(&var)?;
+    // through the spine's lookup, which refuses a non-UTF-8 value rather than
+    // reading it as unset; scoped, since the lookup isn't `Send`
+    let (env, config) = {
+        let lookup = fuz_http::EnvLookup::process();
+        let var = |key: &str| lookup.get(key);
+        let env = BaseServerEnv::from_vars(&testing_vars(var), ENV_OPTIONS);
+        let config = StubConfig::from_vars(&var);
+        lookup.finish()?;
+        (env, config)
+    };
+    let (mut env, config) = (env?, config?);
     if let Some(port) = port.or(config.port) {
         env.port = Some(port);
     }

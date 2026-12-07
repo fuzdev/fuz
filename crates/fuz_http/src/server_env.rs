@@ -201,15 +201,15 @@ impl std::fmt::Debug for BaseServerEnv {
 }
 
 impl BaseServerEnv {
-    /// Read and validate from `get`, a var lookup (`|k| std::env::var(k).ok()`
-    /// in production, a map in tests).
+    /// Read and validate from `get`, a var lookup (an [`EnvLookup`]'s `get`
+    /// in production, through [`Self::from_process`]; a map in tests).
     ///
     /// # Errors
     ///
     /// [`ServerEnvError`] naming the var, for an absent or malformed
     /// `FUZ_ALLOWED_ORIGINS`, a `FUZ_ALLOW_ORIGIN_WILDCARDS` other than `true`
     /// or `false`, an absent or malformed trusted-proxy list, a `PORT` that is
-    /// not a port, a checkout timeout that is not a whole number of milliseconds
+    /// not a port in `1..=65535`, a checkout timeout that is not a whole number of milliseconds
     /// in `1..=600000`, or a blank (empty or whitespace) `DATABASE_URL` or
     /// `FUZ_BOOTSTRAP_TOKEN_PATH` — set but blank is a templating slip, which
     /// read as unset would boot without a database.
@@ -217,14 +217,9 @@ impl BaseServerEnv {
         get: &impl Fn(&str) -> Option<String>,
         options: ServerEnvOptions,
     ) -> Result<Self, ServerEnvError> {
-        let port = match get("PORT") {
-            None => None,
-            Some(s) => Some(
-                s.trim()
-                    .parse::<u16>()
-                    .map_err(|e| ServerEnvError(format!("PORT: {e}")))?,
-            ),
-        };
+        let port = get("PORT")
+            .map(|value| parse_port_var("PORT", &value))
+            .transpose()?;
         let allowed_origins = AllowedOrigins::parse(&get(ALLOWED_ORIGINS_VAR).unwrap_or_default())
             .map_err(|e| ServerEnvError(format!("{ALLOWED_ORIGINS_VAR}: {e}")))?;
         let allow_origin_wildcards =
@@ -239,7 +234,7 @@ impl BaseServerEnv {
         let trusted_proxies = crate::parse_proxy_list(&raw_proxies)
             .map_err(|e| ServerEnvError(format!("{var}: {e}")))?;
         let database_url = non_blank(get, "DATABASE_URL")?;
-        let bootstrap_token_path = non_blank(get, "FUZ_BOOTSTRAP_TOKEN_PATH")?;
+        let bootstrap_token_path = parse_bootstrap_token_path(get)?;
         Ok(Self {
             database_url,
             cookie_keys: get("SECRET_FUZ_COOKIE_KEYS"),
@@ -248,7 +243,7 @@ impl BaseServerEnv {
             allowed_origins,
             allow_origin_wildcards,
             trusted_proxies,
-            bootstrap_token_path: bootstrap_token_path.map(|s| fuz_sys::expand_tilde(&s)),
+            bootstrap_token_path,
             db_checkout_timeout: parse_checkout_timeout(
                 get,
                 DB_CHECKOUT_TIMEOUT_VAR,
@@ -294,6 +289,42 @@ impl BaseServerEnv {
             .next()
             .ok_or_else(|| ServerEnvError(format!("HOST '{host}' resolved to no addresses")))
     }
+}
+
+/// A port var's value (`PORT`, or a consumer's own), trimmed: a port in
+/// `1..=65535`.
+///
+/// Read as the TS twin's `env_integer({min: 1, max: 65535})` reads it. `0`
+/// is refused rather than binding an ephemeral port — a templating
+/// slip, not a choice.
+///
+/// # Errors
+///
+/// [`ServerEnvError`] naming `var`, for a blank value, anything but decimal
+/// digits, or a port outside the range.
+pub fn parse_port_var(var: &str, value: &str) -> Result<u16, ServerEnvError> {
+    match value.trim().parse::<u16>() {
+        Ok(0) => Err(ServerEnvError(format!(
+            "{var}: expected a port in 1..=65535"
+        ))),
+        Ok(port) => Ok(port),
+        Err(e) => Err(ServerEnvError(format!("{var}: {e}"))),
+    }
+}
+
+/// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded, `None` when unset.
+///
+/// A blank value is refused, not read as unset. Public for a server that reads its own env
+/// and builds [`BaseServerEnv`] by hand (zzz), so it reads the path by the
+/// same rule.
+///
+/// # Errors
+///
+/// [`ServerEnvError`] naming the var for a blank value.
+pub fn parse_bootstrap_token_path(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<PathBuf>, ServerEnvError> {
+    Ok(non_blank(get, "FUZ_BOOTSTRAP_TOKEN_PATH")?.map(|path| fuz_sys::expand_tilde(&path)))
 }
 
 /// An optional var's value, refusing a blank one rather than reading it as
@@ -524,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_malformed_or_blank_port_is_refused() {
-        for port in ["not-a-port", "", "  ", "70000"] {
+        for port in ["not-a-port", "", "  ", "70000", "0", " 0 "] {
             let err =
                 read(&[("FUZ_ALLOWED_ORIGINS", "http://localhost"), ("PORT", port)]).unwrap_err();
             assert!(err.0.starts_with("PORT: "), "{port:?}: {err}");

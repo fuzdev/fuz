@@ -63,8 +63,14 @@ pub fn parse_server_invocation(
 ///
 /// The exit code when the invocation ends here.
 pub fn server_invocation(binary: &str, start: StartCommand) -> Result<ServerInvocation, ExitCode> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match resolve_invocation(&args, binary, start) {
+    let resolved = match fuz_sys::cli::env_args_utf8() {
+        Ok(args) => resolve_invocation(&args, binary, start),
+        Err(message) => Resolved::Refused(format!(
+            "error: {message}\n\n{}",
+            server_usage(binary, start)
+        )),
+    };
+    match resolved {
         Resolved::Run(invocation) => Ok(invocation),
         Resolved::Help(usage) => {
             print!("{usage}");
