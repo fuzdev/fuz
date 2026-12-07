@@ -25,6 +25,7 @@ pub mod action_db;
 pub mod column_projections;
 pub mod commit_watch;
 pub mod error;
+pub mod list_page;
 pub mod migration;
 pub mod migration_schema;
 pub mod pg_error;

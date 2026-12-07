@@ -1402,3 +1402,106 @@ async fn baseline_is_exempt_from_the_pool_timeouts() {
         .unwrap()
         .expect("baseline after the holder commits");
 }
+
+/// One page of `page_probe`, newest first: the list-page SQL as a paged
+/// query uses it.
+async fn probe_page(
+    client: &deadpool_postgres::Object,
+    limit: usize,
+    cursor: Option<&str>,
+) -> fuz_db::list_page::ListPage<String> {
+    use fuz_db::list_page::{
+        ListPagePosition, list_page_after_sql, list_page_micros_sql, list_page_order_sql,
+        to_list_page,
+    };
+    let after = cursor.map(ListPagePosition::parse);
+    assert_ne!(after, Some(None), "a minted cursor parses");
+    let after = after.flatten();
+    let fetch = i64::try_from(limit + 1).unwrap();
+    let sql = format!(
+        "SELECT p.id, {micros} FROM page_probe p {filter} ORDER BY {order} LIMIT $1",
+        micros = list_page_micros_sql("p"),
+        filter = if after.is_some() {
+            format!("WHERE {}", list_page_after_sql("p", 2, 3))
+        } else {
+            String::new()
+        },
+        order = list_page_order_sql("p"),
+    );
+    let rows = match after {
+        Some(after) => client
+            .query(&sql, &[&fetch, &after.micros, &after.id])
+            .await
+            .unwrap(),
+        None => client.query(&sql, &[&fetch]).await.unwrap(),
+    };
+    let rows = rows
+        .iter()
+        .map(|r| {
+            let id: uuid::Uuid = r.get(0);
+            (
+                id.to_string(),
+                ListPagePosition {
+                    micros: r.get(1),
+                    id,
+                },
+            )
+        })
+        .collect();
+    to_list_page(rows, limit)
+}
+
+/// A walk over rows that share a `created_at` to the microsecond, and rows
+/// one microsecond apart, visits each row once, newest first, ties by id. Twin
+/// of `fuz_app`'s `list_page.db.test.ts`.
+#[tokio::test]
+async fn a_list_page_walk_visits_every_row_once_in_order() {
+    let pool = DB.open().await;
+    let client = pool.get().await.unwrap();
+    client
+        .batch_execute(
+            "CREATE TABLE page_probe (id UUID PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL)",
+        )
+        .await
+        .unwrap();
+    for fraction in [
+        ".000002", ".000002", ".000002", ".000001", ".000001", "", ".000003",
+    ] {
+        client
+            .execute(
+                "INSERT INTO page_probe VALUES ($1, $2::text::timestamptz)",
+                &[
+                    &uuid::Uuid::new_v4(),
+                    &format!("2026-01-01T00:00:00{fraction}Z"),
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    let expected: Vec<String> = client
+        .query(
+            "SELECT id FROM page_probe ORDER BY created_at DESC, id DESC",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<_, uuid::Uuid>(0).to_string())
+        .collect();
+
+    for limit in [1, 2, 3, 7, 8] {
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let page = probe_page(&client, limit, cursor.as_deref()).await;
+            assert!(page.items.len() <= limit);
+            seen.extend(page.items);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(cursor, None, "limit {limit}: the walk ends");
+        assert_eq!(seen, expected, "limit {limit}");
+    }
+}

@@ -47,6 +47,7 @@
 //! - **The rate census** — [`assert_rate_limit_census`].
 //! - **The pool census** — [`assert_pool_census`].
 //! - **The id-access census** — [`assert_id_access_census`].
+//! - **The list-paging census** — [`assert_list_paging_census`].
 //! - **The id seeding runner** — [`assert_id_seeding`].
 //!
 //! ## Lock waits
@@ -234,6 +235,22 @@
 //! the two spines' columns equal. What it cannot see: whether a handler
 //! runs the check its declaration claims.
 //!
+//! ## The list-paging census
+//!
+//! [`assert_list_paging_census`] (over [`check_list_paging_census`]) holds
+//! every list method a backend mounts (a name ending in `_list`, the
+//! `_testing_` backdoors skipped) to a paging table naming its shape
+//! ([`ListPagingShape`]): `cursor`, the keyset page shape of
+//! `fuz_db::list_page` that a growing list converts to; `offset`, `capped`,
+//! and `unbounded`, to convert; `natural_key`, a keyset on the list's own
+//! monotonic key; or `bounded` by construction. Every shape but `cursor` gives
+//! its reason. A consumer passes its own entries and inherits
+//! [`SPINE_LIST_PAGING`], loosely (an inherited entry its server doesn't mount
+//! is not stale), and an own entry repeating an inherited one is refused. It
+//! reads method names only, so a list named otherwise escapes it, and it can't
+//! see whether a `cursor` entry's verb answers the page shape. `fuz_app`'s twin
+//! runs the same rule over the same table, word for word.
+//!
 //! ## The id seeding runner
 //!
 //! [`assert_id_seeding`] (over [`check_id_seeding`]) checks what the
@@ -270,6 +287,7 @@ mod doubles;
 mod fresh_db;
 mod id_access_census;
 mod id_seeding;
+mod list_paging_census;
 mod lock_wait;
 mod migration_tables;
 mod password_argon2;
@@ -318,6 +336,11 @@ pub use id_access_census::{
 pub use id_seeding::{
     IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions, IdWorldSeeder,
     SPINE_ID_SEEDERS, assert_id_seeding, check_id_seeding, check_id_seeding_coverage,
+};
+pub use list_paging_census::{
+    LIST_PAGING_CENSUS_SKIPPED_PREFIX, LIST_PAGING_CENSUS_SUFFIX, ListPagingEntry, ListPagingShape,
+    SPINE_LIST_PAGING, assert_list_paging_census, check_list_paging_census,
+    check_list_paging_census_inheriting, list_paging_census_covers,
 };
 pub use lock_wait::{
     LOCK_WAIT_DEADLINE, backend_pid, blocked_by, commit_as_dispatcher, lock_waiters,
