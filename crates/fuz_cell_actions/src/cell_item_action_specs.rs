@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_registry::ActionHandler;
+use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
@@ -379,7 +379,7 @@ pub fn build_cell_item_spec_set(
             InputShape::Object,
             {
                 let authorizer = authorizer.cloned();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemInsertInput = parse_strict_params(params)?;
@@ -389,8 +389,7 @@ pub fn build_cell_item_spec_set(
                             handle_item_insert(&ctx, auth, input, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -401,7 +400,7 @@ pub fn build_cell_item_spec_set(
             InputShape::Object,
             {
                 let authorizer = authorizer.cloned();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemMoveInput = parse_strict_params(params)?;
@@ -411,8 +410,7 @@ pub fn build_cell_item_spec_set(
                             handle_item_move(&ctx, auth, input, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -423,7 +421,7 @@ pub fn build_cell_item_spec_set(
             InputShape::Object,
             {
                 let authorizer = authorizer.cloned();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemDeleteInput = parse_strict_params(params)?;
@@ -433,8 +431,7 @@ pub fn build_cell_item_spec_set(
                             handle_item_delete(&ctx, auth, input, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -444,13 +441,12 @@ pub fn build_cell_item_spec_set(
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                action_handler(|params, ctx| {
                     Box::pin(async move {
                         let input: CellItemListInput = parse_strict_params(params)?;
                         fuz_db::action_db_call!(ctx, handle_item_list(ctx.auth.actor(), input))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Ip)

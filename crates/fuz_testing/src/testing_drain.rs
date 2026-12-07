@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::BackgroundWrites;
 use fuz_http::InputShape;
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 pub fn create_testing_drain_effects_action_spec(
     background_writes: Arc<BackgroundWrites>,
 ) -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |_params: Value, _ctx: ActionContext<'_>| {
+    let handler = action_handler(move |_params, _ctx| {
         let background_writes = Arc::clone(&background_writes);
         Box::pin(async move { Ok(drain_effects(&background_writes).await) })
     });

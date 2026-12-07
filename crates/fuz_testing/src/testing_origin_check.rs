@@ -2,9 +2,7 @@
 //!
 //! The overview is on [`create_testing_origin_check_action_spec`].
 
-use std::sync::Arc;
-
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::{AllowedOrigins, InputShape, invalid_input_params};
 use serde_json::{Map, Value, json};
 
@@ -35,7 +33,7 @@ const TESTING_ORIGIN_CHECK_KEYS: &[&str] = &["patterns", "origin", "hosts"];
 /// Gated on the daemon-token credential, matching `_testing_reset`.
 #[must_use]
 pub fn create_testing_origin_check_action_spec() -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |params: Value, _ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, _ctx| {
         Box::pin(async move {
             fuz_http::reject_unknown_keys(&params, TESTING_ORIGIN_CHECK_KEYS)?;
             let patterns = params

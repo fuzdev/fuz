@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_auth::{Keyring, SessionCookieRead};
 use fuz_http::{InputShape, JsonrpcError, invalid_input_params, invalid_params};
 use serde_json::{Value, json};
@@ -163,7 +163,7 @@ pub fn create_testing_credential_read_action_spec(
     keyring: Arc<Keyring>,
     cookie_name: &'static str,
 ) -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |params: Value, _ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, _ctx| {
         let keyring = Arc::clone(&keyring);
         Box::pin(async move {
             let lines = parse_testing_credential_read_input(&params)?;

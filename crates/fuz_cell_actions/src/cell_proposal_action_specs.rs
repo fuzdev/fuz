@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_registry::ActionHandler;
+use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::role_grant_offer_queries::query_actor_authority_context;
 use fuz_auth::{
@@ -791,7 +791,7 @@ pub fn build_cell_proposal_spec_set(
             InputShape::Object,
             {
                 let roles = Arc::clone(&roles);
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellProposalListInput = parse_strict_params(params)?;
@@ -804,8 +804,7 @@ pub fn build_cell_proposal_spec_set(
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
                         fuz_db::action_db_call!(ctx, handle_proposal_list(auth, input, &roles))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)
@@ -817,14 +816,13 @@ pub fn build_cell_proposal_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                action_handler(|params, ctx| {
                     Box::pin(async move {
                         let input: CellProposalWithdrawInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
                         fuz_db::action_db_call!(ctx, handle_proposal_withdraw(&ctx, auth, input))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -837,7 +835,7 @@ pub fn build_cell_proposal_spec_set(
                 let validator = validator.cloned();
                 let authorizer = authorizer.cloned();
                 let roles = Arc::clone(&roles);
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let validator = validator.clone();
                     let authorizer = authorizer.clone();
                     let roles = Arc::clone(&roles);
@@ -856,8 +854,7 @@ pub fn build_cell_proposal_spec_set(
                             )
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)
@@ -869,7 +866,7 @@ pub fn build_cell_proposal_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellReviewListInput = parse_strict_params(params)?;
@@ -882,8 +879,7 @@ pub fn build_cell_proposal_spec_set(
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
                         fuz_db::action_db_call!(ctx, handle_review_list(auth, input, &roles))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)

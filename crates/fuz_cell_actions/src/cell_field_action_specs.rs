@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_registry::ActionHandler;
+use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
@@ -280,7 +280,7 @@ pub fn build_cell_field_spec_set(
             InputShape::Object,
             {
                 let authorizer = authorizer.cloned();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellFieldSetInput = parse_strict_params(params)?;
@@ -290,8 +290,7 @@ pub fn build_cell_field_spec_set(
                             handle_field_set(&ctx, auth, input, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -302,7 +301,7 @@ pub fn build_cell_field_spec_set(
             InputShape::Object,
             {
                 let authorizer = authorizer.cloned();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellFieldDeleteInput = parse_strict_params(params)?;
@@ -312,8 +311,7 @@ pub fn build_cell_field_spec_set(
                             handle_field_delete(&ctx, auth, input, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -323,13 +321,12 @@ pub fn build_cell_field_spec_set(
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                action_handler(|params, ctx| {
                     Box::pin(async move {
                         let input: CellFieldListInput = parse_strict_params(params)?;
                         fuz_db::action_db_call!(ctx, handle_field_list(ctx.auth.actor(), input))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Ip)

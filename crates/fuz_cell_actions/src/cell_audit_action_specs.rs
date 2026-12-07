@@ -27,7 +27,7 @@
 use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
-use fuz_actions::action_registry::ActionHandler;
+use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN, RateLimitClass,
@@ -116,7 +116,7 @@ pub fn build_cell_audit_spec_set(roles: Arc<RoleRegistry>) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellAuditListInput = parse_strict_params(params)?;
@@ -131,8 +131,7 @@ pub fn build_cell_audit_spec_set(roles: Arc<RoleRegistry>) -> Vec<ActionSpec> {
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
                         fuz_db::action_db_call!(ctx, handle_audit_list(auth, input, &roles))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)

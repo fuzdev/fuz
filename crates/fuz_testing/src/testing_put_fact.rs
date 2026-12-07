@@ -2,9 +2,7 @@
 //!
 //! The overview is on [`create_testing_put_fact_action_spec`].
 
-use std::sync::Arc;
-
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_crypto::ContentHash;
 use fuz_http::{InputShape, internal_error_with_source, invalid_input_params, invalid_params};
 use serde_json::{Value, json};
@@ -48,7 +46,7 @@ const TESTING_PUT_FACT_NON_NULLABLE: &[&str] = &["content_type", "holder", "exte
 /// forcing the `actor: 'required'` biconditional, matching `_testing_reset`.
 #[must_use]
 pub fn create_testing_put_fact_action_spec() -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, ctx| {
         Box::pin(async move {
             fuz_http::reject_unknown_keys(&params, TESTING_PUT_FACT_KEYS)?;
             // `content_type` is `optional(string)` on the twin, so `null` and a

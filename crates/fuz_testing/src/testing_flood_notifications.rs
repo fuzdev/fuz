@@ -2,9 +2,7 @@
 //!
 //! The overview is on [`create_testing_flood_notifications_action_spec`].
 
-use std::sync::Arc;
-
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::{InputShape, invalid_input_params, invalid_params};
 use serde_json::{Value, json};
 
@@ -105,7 +103,7 @@ fn bounded_integer(params: &Value, key: &str, max: u64) -> Result<u64, fuz_http:
 /// forcing the `actor: 'required'` biconditional, matching `_testing_reset`.
 #[must_use]
 pub fn create_testing_flood_notifications_action_spec() -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, ctx| {
         Box::pin(async move {
             fuz_http::reject_unknown_keys(&params, TESTING_FLOOD_KEYS)?;
             let count = bounded_integer(&params, "count", TESTING_FLOOD_MAX_COUNT)?;

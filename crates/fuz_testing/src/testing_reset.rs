@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::credentials::signed_session_cookie_value;
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_auth::account_queries::query_create_account;
 use fuz_auth::actor_queries::{
     query_create_actor, query_create_actor_with_clock_timestamp, query_create_role_grant,
@@ -184,7 +184,7 @@ pub fn create_testing_reset_action_spec(options: TestingResetOptions) -> ActionS
         reset_state,
     } = options;
 
-    let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, ctx| {
         let password_hasher = Arc::clone(&password_hasher);
         let keyring = Arc::clone(&keyring);
         let daemon_token_state = Arc::clone(&daemon_token_state);

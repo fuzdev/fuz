@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_registry::ActionHandler;
+use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
@@ -2383,7 +2383,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             {
                 let validator = validator.clone();
                 let authorizer = authorizer.clone();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let validator = validator.clone();
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
@@ -2401,8 +2401,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                             )
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)
@@ -2413,14 +2412,13 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             InputShape::Object,
             {
                 let roles = Arc::clone(&roles);
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellGetInput = parse_strict_params(params)?;
                         fuz_db::action_db_call!(ctx, handle_get(ctx.auth.actor(), input, &roles))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Ip)
@@ -2432,7 +2430,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             {
                 let validator = validator.clone();
                 let authorizer = authorizer.clone();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let validator = validator.clone();
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
@@ -2450,8 +2448,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                             )
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -2462,15 +2459,14 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             InputShape::Object,
             {
                 let roles = Arc::clone(&roles);
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellDeleteInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
                         fuz_db::action_db_call!(ctx, handle_delete(&ctx, auth, input, &roles))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -2481,7 +2477,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             InputShape::Object,
             {
                 let roles = Arc::clone(&roles);
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         // The wire schema is `with_default_fn(..., () => ({}))`, and
@@ -2491,8 +2487,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                         let input: CellListInput = parse_strict_params(params)?;
                         fuz_db::action_db_call!(ctx, handle_list(ctx.auth.actor(), input, &roles))
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Ip)
@@ -2510,7 +2505,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             {
                 let validator = validator.clone();
                 let authorizer = authorizer.clone();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let validator = validator.clone();
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
@@ -2527,8 +2522,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                             )
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)
@@ -2540,7 +2534,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             {
                 let authorizer = authorizer.clone();
                 let roles = Arc::clone(&roles);
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
@@ -2551,8 +2545,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                             handle_review(&ctx, auth, input, authorizer.as_ref(), &roles)
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)
@@ -2564,7 +2557,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             InputShape::Object,
             {
                 let authorizer = authorizer.clone();
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellPolicySetInput =
@@ -2575,8 +2568,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                             handle_policy_set(&ctx, auth, input, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Account)

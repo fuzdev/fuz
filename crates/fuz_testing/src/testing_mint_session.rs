@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_auth::hash::hash_session_token;
 use fuz_auth::keyring::Keyring;
 use fuz_auth::session_cookie::generate_session_token;
@@ -109,7 +109,7 @@ pub fn create_testing_mint_session_action_spec(
     keyring: Arc<Keyring>,
     cookie_name: &'static str,
 ) -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, ctx| {
         let keyring = Arc::clone(&keyring);
         Box::pin(async move {
             let (account_id, expires_in_seconds) = parse_mint_session_params(&params)?;

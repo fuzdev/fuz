@@ -2,9 +2,7 @@
 //!
 //! The overview is on [`create_testing_migration_tracker_action_spec`].
 
-use std::sync::Arc;
-
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, internal_error, internal_error_with_source};
 use serde_json::{Value, json};
@@ -35,7 +33,7 @@ use serde_json::{Value, json};
 /// the `actor: 'required'` biconditional, matching `_testing_reset`.
 #[must_use]
 pub fn create_testing_migration_tracker_action_spec() -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |_params: Value, ctx: ActionContext<'_>| {
+    let handler = action_handler(move |_params, ctx| {
         Box::pin(async move {
             // Read-only action → the dispatcher hands a pooled client, never
             // a transaction. The `Tx` arm guards the invariant loudly.

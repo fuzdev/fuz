@@ -50,7 +50,7 @@ use std::sync::Arc;
 use deadpool_postgres::GenericClient;
 use futures::future::BoxFuture;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_registry::ActionHandler;
+use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::account_queries::query_account_lock_live_parties;
 use fuz_auth::{
@@ -486,7 +486,7 @@ pub fn build_cell_grant_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let roles = Arc::clone(&roles);
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
@@ -497,8 +497,7 @@ pub fn build_cell_grant_spec_set(
                             handle_grant_create(&ctx, auth, input, &roles, authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -512,7 +511,7 @@ pub fn build_cell_grant_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(move |params, ctx| {
+                action_handler(move |params, ctx| {
                     let revoke_authorizer = revoke_authorizer.clone();
                     Box::pin(async move {
                         let input: CellGrantRevokeInput = parse_strict_params(params)?;
@@ -522,8 +521,7 @@ pub fn build_cell_grant_spec_set(
                             handle_grant_revoke(&ctx, auth, input, revoke_authorizer.as_ref())
                         )
                     })
-                });
-                handler
+                })
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
@@ -534,14 +532,13 @@ pub fn build_cell_grant_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let handler: ActionHandler = Arc::new(|params, ctx| {
+                action_handler(|params, ctx| {
                     Box::pin(async move {
                         let input: CellGrantListInput = parse_strict_params(params)?;
                         let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
                         fuz_db::action_db_call!(ctx, handle_grant_list(auth, input))
                     })
-                });
-                handler
+                })
             },
         )
         .with_id_access(&[("cell_id", IdAccess::Manage)]),

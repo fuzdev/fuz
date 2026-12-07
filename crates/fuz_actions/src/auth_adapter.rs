@@ -65,6 +65,7 @@ use fuz_http::JsonrpcError;
 use serde_json::Value;
 
 use crate::action_context::ActionContext;
+use crate::action_handler;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
 use fuz_db::ActionDb;
@@ -116,7 +117,7 @@ pub fn build_admin_specs(
             let connection_closer = Arc::clone(&connection_closer);
             let roles = Arc::clone(&roles);
             let limiter = login_account_rate_limiter.clone();
-            let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+            let handler = action_handler(move |params, ctx| {
                 let audit = Arc::clone(&audit);
                 let connection_closer = Arc::clone(&connection_closer);
                 let roles = Arc::clone(&roles);
@@ -194,7 +195,7 @@ pub fn build_role_grant_offer_specs(
             let connection_closer = Arc::clone(&connection_closer);
             let authorize = Arc::clone(&authorize);
             let roles = Arc::clone(&roles);
-            let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+            let handler = action_handler(move |params, ctx| {
                 let audit = Arc::clone(&audit);
                 let connection_closer = Arc::clone(&connection_closer);
                 let authorize = Arc::clone(&authorize);
@@ -332,7 +333,7 @@ pub fn build_self_service_role_specs(
             let eligible = Arc::clone(&eligible);
             let authorize = Arc::clone(&authorize);
             let roles = Arc::clone(&roles);
-            let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+            let handler = action_handler(move |params, ctx| {
                 let audit = Arc::clone(&audit);
                 let connection_closer = Arc::clone(&connection_closer);
                 let eligible = Arc::clone(&eligible);
@@ -501,7 +502,7 @@ fn build_authenticated_action_spec(
     connection_closer: Arc<dyn ConnectionCloser>,
 ) -> ActionSpec {
     let method = entry.method;
-    let handler: ActionHandler = Arc::new(move |params: Value, ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, ctx| {
         let audit = Arc::clone(&audit);
         let connection_closer = Arc::clone(&connection_closer);
         Box::pin(async move {

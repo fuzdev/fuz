@@ -3,9 +3,8 @@
 //! The overview is on [`create_testing_action_manifest_action_spec`].
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec, PROTOCOL_ACTION_SPECS};
+use fuz_actions::{ActionSpec, PROTOCOL_ACTION_SPECS, action_handler};
 use fuz_auth::{AuthAxis, AuthSpec, IdAccessDecls, RateLimitClass};
 use fuz_http::InputShape;
 use serde_json::{Value, json};
@@ -202,7 +201,7 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
 pub fn create_testing_action_manifest_action_spec(mounted: &[ActionSpec]) -> ActionSpec {
     let manifest = build_action_manifest(mounted);
 
-    let handler: ActionHandler = Arc::new(move |_params: Value, _ctx: ActionContext<'_>| {
+    let handler = action_handler(move |_params, _ctx| {
         let manifest = manifest.clone();
         Box::pin(async move { Ok(manifest) })
     });

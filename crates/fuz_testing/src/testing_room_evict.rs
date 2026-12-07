@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::{InputShape, JsonrpcError, invalid_input_params};
 use fuz_realtime::{RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry, RoomScope};
 use serde_json::{Value, json};
@@ -97,7 +97,7 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
 /// `_testing_reset`. Mirrors `fuz_app`'s TS `_testing_room_evict`.
 #[must_use]
 pub fn create_testing_room_evict_action_spec(registry: Arc<RoomRegistry>) -> ActionSpec {
-    let handler: ActionHandler = Arc::new(move |params: Value, _ctx: ActionContext<'_>| {
+    let handler = action_handler(move |params, _ctx| {
         let registry = Arc::clone(&registry);
         Box::pin(async move {
             let (target, reason) = parse_input(&params)?;
