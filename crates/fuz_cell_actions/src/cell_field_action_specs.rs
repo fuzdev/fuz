@@ -284,10 +284,10 @@ pub fn build_cell_field_spec_set(
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellFieldSetInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_field_set(&ctx, auth, input, authorizer.as_ref())
+                            handle_field_set(auth, input, authorizer.as_ref())
                         )
                     })
                 })
@@ -305,10 +305,10 @@ pub fn build_cell_field_spec_set(
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellFieldDeleteInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_field_delete(&ctx, auth, input, authorizer.as_ref())
+                            handle_field_delete(auth, input, authorizer.as_ref())
                         )
                     })
                 })

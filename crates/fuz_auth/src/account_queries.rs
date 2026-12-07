@@ -16,7 +16,7 @@
 //! An account's row is the lock every writer of the account orders by: each
 //! takes it before the other rows it writes. What each spine writer takes:
 //!
-//! | writer | lock on the account row | |
+//! | writer | lock on the account row | query |
 //! |---|---|---|
 //! | login, password change, token mint, self-service role toggle | `FOR NO KEY UPDATE`, live rows only | [`query_account_lock_verified`], [`query_account_lock_live`] |
 //! | soft delete (`account_delete`) | `FOR NO KEY UPDATE`, live only, after the last-admin guard | [`query_account_lock_live`] |

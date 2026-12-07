@@ -1968,10 +1968,10 @@ async fn handle_review<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await?;
     // the marker moves only when the outcome decides and differs from it
-    let updated = if outcome != CellReviewState::Pending
-        && cell.review_state.as_deref() != Some(outcome.as_str())
+    let updated = if let Some(decided) = outcome.decided()
+        && cell.review_state.as_deref() != Some(decided.as_str())
     {
-        query_cell_set_review_state(client, cell.id, outcome, cell.revision)
+        query_cell_set_review_state(client, cell.id, decided, cell.revision)
             .await
             .map_err(|e| map_cell_error(e, false))?
             // classified under the lock above, so the transition matches, as
@@ -2391,7 +2391,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellCreateInput =
                             parse_strict_params_allowing_null(params, CELL_CREATE_NULLABLE)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(
                             ctx,
                             handle_create(
@@ -2438,7 +2438,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellUpdateInput =
                             parse_strict_params_allowing_null(params, CELL_UPDATE_NULLABLE)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(
                             ctx,
                             handle_update(
@@ -2465,8 +2465,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellDeleteInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(ctx, handle_delete(&ctx, auth, input, &roles))
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(ctx, handle_delete(auth, input, &roles))
                     })
                 })
             },
@@ -2512,7 +2512,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellCloneInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(
                             ctx,
                             handle_clone(
@@ -2541,10 +2541,10 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellReviewInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_review(&ctx, auth, input, authorizer.as_ref(), &roles)
+                            handle_review(auth, input, authorizer.as_ref(), &roles)
                         )
                     })
                 })
@@ -2564,10 +2564,10 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellPolicySetInput =
                             parse_strict_params_allowing_null(params, CELL_POLICY_SET_NULLABLE)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_policy_set(&ctx, auth, input, authorizer.as_ref())
+                            handle_policy_set(auth, input, authorizer.as_ref())
                         )
                     })
                 })

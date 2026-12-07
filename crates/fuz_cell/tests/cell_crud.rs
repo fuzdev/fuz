@@ -17,7 +17,7 @@ use fuz_cell::cell_queries::{
     query_cell_set_review_state, query_cell_update,
 };
 use fuz_cell::cell_view_sql::CellViewer;
-use fuz_cell::{CellReviewState, CellVisibility};
+use fuz_cell::{CellReviewOutcome, CellVisibility};
 use fuz_db::is_pg_unique_violation;
 use fuz_testing::{backend_pid, until_blocked_by_or};
 use serde_json::json;
@@ -470,14 +470,32 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     let oldest = all.last().expect("non-empty").created_at.clone();
     assert!(newest >= oldest, "newest first ({newest} then {oldest})");
 
+    // Every row on one `created_at`, so only the `id` tiebreak orders them:
+    // without it the unbounded order is the engine's, and a page boundary
+    // between tied rows can repeat or skip one.
+    client
+        .execute(
+            "UPDATE cell SET created_at = '2026-01-01T00:00:00Z' WHERE kind = 'bulk'",
+            &[],
+        )
+        .await
+        .expect("tie the timestamps");
+    let all = query_cell_list_by_kind(&client, "bulk", None, 0)
+        .await
+        .expect("unbounded list, tied");
+    assert!(
+        all.windows(2).all(|pair| pair[0].id > pair[1].id),
+        "tied rows order by `id DESC`"
+    );
+
     // `limit` / `offset` page the same set.
     let page = query_cell_list_by_kind(&client, "bulk", Some(10), 5)
         .await
         .expect("paged list");
     assert_eq!(page.len(), 10);
     assert_eq!(page[0].id, all[5].id, "offset skips the first 5");
-    // Rows sharing a `created_at` tie-break on `id`, so a page boundary between
-    // them is stable: paging one row at a time walks the unbounded order.
+    // The tiebreak makes a page boundary between tied rows stable: paging one
+    // row at a time walks the unbounded order.
     let mut walked = Vec::with_capacity(total);
     for offset in 0..i64::try_from(total).expect("a small count") {
         let page = query_cell_list_by_kind(&client, "bulk", Some(1), offset)
@@ -711,10 +729,10 @@ async fn set_review_state_guards_the_revision_and_from_state() {
 
     // no write from a marker that isn't pending, bar admitted → rejected
     for (from, to) in [
-        (None, CellReviewState::Admitted),
-        (Some("admitted"), CellReviewState::Admitted),
-        (Some("rejected"), CellReviewState::Admitted),
-        (Some("rejected"), CellReviewState::Rejected),
+        (None, CellReviewOutcome::Admitted),
+        (Some("admitted"), CellReviewOutcome::Admitted),
+        (Some("rejected"), CellReviewOutcome::Admitted),
+        (Some("rejected"), CellReviewOutcome::Rejected),
     ] {
         let cell = create(from).await;
         let written = query_cell_set_review_state(&client, cell.id, to, cell.revision)
@@ -733,7 +751,7 @@ async fn set_review_state_guards_the_revision_and_from_state() {
     let stale = query_cell_set_review_state(
         &client,
         cell.id,
-        CellReviewState::Admitted,
+        CellReviewOutcome::Admitted,
         cell.revision + 1,
     )
     .await
@@ -742,7 +760,7 @@ async fn set_review_state_guards_the_revision_and_from_state() {
 
     // pending → admitted, then admitted → rejected, `updated_by` untouched
     let admitted =
-        query_cell_set_review_state(&client, cell.id, CellReviewState::Admitted, cell.revision)
+        query_cell_set_review_state(&client, cell.id, CellReviewOutcome::Admitted, cell.revision)
             .await
             .expect("set")
             .expect("pending admits");
@@ -754,7 +772,7 @@ async fn set_review_state_guards_the_revision_and_from_state() {
     let rejected = query_cell_set_review_state(
         &client,
         cell.id,
-        CellReviewState::Rejected,
+        CellReviewOutcome::Rejected,
         admitted.revision,
     )
     .await
@@ -768,7 +786,7 @@ async fn set_review_state_guards_the_revision_and_from_state() {
         .await
         .expect("delete");
     assert!(
-        query_cell_set_review_state(&client, gone.id, CellReviewState::Admitted, gone.revision)
+        query_cell_set_review_state(&client, gone.id, CellReviewOutcome::Admitted, gone.revision)
             .await
             .expect("set")
             .is_none(),

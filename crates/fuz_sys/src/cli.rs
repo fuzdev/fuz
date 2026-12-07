@@ -111,12 +111,8 @@ fn parse_args<T: argh::TopLevelCommand>(argv: &[String]) -> Result<T, ArgsExit> 
 pub fn parse_env_args<T: argh::TopLevelCommand>(
     usage_exit: u8,
 ) -> Result<T, std::process::ExitCode> {
-    let argv = std::env::args_os()
-        .map(std::ffi::OsString::into_string)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|arg| {
-            ArgsExit::Usage(format!("Invalid utf8: {}", arg.to_string_lossy())).report(usage_exit)
-        })?;
+    let argv = args_utf8(std::env::args_os())
+        .map_err(|message| ArgsExit::Usage(message).report(usage_exit))?;
     parse_args(&argv).map_err(|exit| exit.report(usage_exit))
 }
 
@@ -218,9 +214,12 @@ pub fn report_failure(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
+
+    use super::*;
+
     #[test]
     fn args_utf8_refuses_a_non_utf8_argument_naming_it() {
-        use super::args_utf8;
         use std::os::unix::ffi::OsStringExt as _;
         assert_eq!(
             args_utf8(["a".into(), "--b=c".into()]),
@@ -231,10 +230,6 @@ mod tests {
         assert!(message.contains("is not valid UTF-8"), "{message}");
         assert!(message.contains('x'), "{message}");
     }
-
-    use std::fmt;
-
-    use super::*;
 
     /// A CLI in the shape of the fuz binaries' top-level commands.
     #[cfg(feature = "argh")]

@@ -89,8 +89,8 @@ pub use cell_review::{
 };
 pub use cell_review_schema::CellReviewDecisionRow;
 pub use cell_schema::{
-    CellData, CellDataError, CellPolicy, CellPolicyError, CellReviewState, CellReviewVerdict,
-    CellRow, CellVisibility,
+    CellData, CellDataError, CellPolicy, CellPolicyError, CellReviewOutcome, CellReviewState,
+    CellReviewVerdict, CellRow, CellVisibility,
 };
 pub use cell_scope::CellScopeExists;
 pub use cell_steward::cell_steward_admits;

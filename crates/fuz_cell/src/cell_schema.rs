@@ -449,6 +449,40 @@ impl CellReviewState {
             Self::Rejected => crate::cell_review::CELL_REVIEW_REJECTED,
         }
     }
+
+    /// The decided outcome this marker names, `None` for `pending`.
+    #[must_use]
+    pub const fn decided(self) -> Option<CellReviewOutcome> {
+        match self {
+            Self::Pending => None,
+            Self::Admitted => Some(CellReviewOutcome::Admitted),
+            Self::Rejected => Some(CellReviewOutcome::Rejected),
+        }
+    }
+}
+
+/// A decided review outcome, what
+/// [`crate::cell_queries::query_cell_set_review_state`] writes.
+///
+/// A write of `pending` doesn't compile. Twin of the TS write's
+/// `typeof CELL_REVIEW_ADMITTED | typeof CELL_REVIEW_REJECTED`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellReviewOutcome {
+    /// [`crate::cell_review::CELL_REVIEW_ADMITTED`].
+    Admitted,
+    /// [`crate::cell_review::CELL_REVIEW_REJECTED`].
+    Rejected,
+}
+
+impl CellReviewOutcome {
+    /// The `cell.review_state` literal this outcome writes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitted => crate::cell_review::CELL_REVIEW_ADMITTED,
+            Self::Rejected => crate::cell_review::CELL_REVIEW_REJECTED,
+        }
+    }
 }
 
 /// The largest `cell.revision` or `cell_proposal.revision` — the columns are

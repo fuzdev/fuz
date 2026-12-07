@@ -1995,11 +1995,10 @@ pub async fn role_grant_revoke_apply(
         active,
         dependent_roles,
     } = locked;
-    let (actor_id, role_grant_id) = (*actor_id, active.id);
+    let (target_actor_id, role_grant_id) = (*actor_id, active.id);
     let admin_actor_id = ctx.auth.actor.id;
     let admin_account_id = ctx.auth.account.id;
     let target_account_id = active.account_id;
-    let target_actor_id = actor_id;
 
     // The revoke ends the revokee's incoming siblings and every offer its actor
     // made that its remaining grants no longer authorize, taking the revokee's
@@ -2010,7 +2009,7 @@ pub async fn role_grant_revoke_apply(
         db,
         check,
         role_grant_id,
-        actor_id,
+        target_actor_id,
         Some(admin_actor_id),
         reason,
     )

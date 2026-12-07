@@ -30,12 +30,16 @@
 //!   operator states it. `127.0.0.1,::1` is a server behind its own nginx; a
 //!   value that parses to no entries (`,`) is the explicit opt-out: no
 //!   `X-Forwarded-For` trust.
-//! - `HOST` blank is unset. `PORT` must parse as a port when set; a blank
-//!   `PORT` is refused like any other malformed value, since a deploy template
-//!   that rendered it empty is a bug the server should not paper over with
-//!   its default port.
+//! - `HOST` blank is unset. `PORT` must be a port in `1..=65535` when set
+//!   ([`parse_port_var`]); a blank or `0` `PORT` is refused like any other
+//!   malformed value, since a deploy template that rendered it empty or zero
+//!   is a bug the server should not paper over with its default port or an
+//!   ephemeral one.
+//! - `DATABASE_URL` and `FUZ_BOOTSTRAP_TOKEN_PATH` blank are refused, not read
+//!   as unset: a blank database URL would boot the server boot-only.
 //! - `~` in `FUZ_BOOTSTRAP_TOKEN_PATH` expands through
-//!   [`fuz_sys::expand_tilde`], the one home lookup.
+//!   [`fuz_sys::expand_tilde`], the one home lookup (the TS twin's
+//!   `expand_tilde`, by the same rule).
 //! - `FUZ_DB_CHECKOUT_TIMEOUT_MS` (default 5000) bounds the pool checkouts a
 //!   request makes, and `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` (default 30000)
 //!   the checkout behind each of the audit emitter's pool writes, which no
@@ -49,10 +53,10 @@
 //! The cookie keys and database URL are carried as read; the keyring and the
 //! pool are built from them by the server, which knows whether it needs them.
 
-use std::cell::RefCell;
 use std::env::VarError;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::{AllowedOrigins, ParsedProxy};
@@ -81,18 +85,16 @@ pub struct ServerEnvError(pub String);
 /// var, so [`Self::finish`] refuses the read naming it.
 ///
 /// It keeps the `Fn(&str) -> Option<String>` shape [`BaseServerEnv::from_vars`]
-/// and a consumer's own reader take, so the test maps stay plain:
+/// and a consumer's own reader take, so the test maps stay plain. A reader
+/// over the process env goes through [`EnvLookup::read_process`]:
 ///
 /// ```ignore
-/// let lookup = EnvLookup::process();
-/// let env = MyEnv::from_vars(&|k| lookup.get(k));
-/// lookup.finish()?; // a non-UTF-8 var outranks any other refusal
-/// let env = env?;
+/// let env = EnvLookup::read_process(|get| MyEnv::from_vars(&get))?;
 /// ```
 #[derive(Debug)]
 pub struct EnvLookup<F> {
     source: F,
-    not_unicode: RefCell<Option<String>>,
+    not_unicode: OnceLock<String>,
 }
 
 impl EnvLookup<fn(&str) -> Result<String, VarError>> {
@@ -101,6 +103,24 @@ impl EnvLookup<fn(&str) -> Result<String, VarError>> {
     pub fn process() -> Self {
         Self::new(|key| std::env::var(key))
     }
+
+    /// Run `read` over the process env, then refuse the read if any var it
+    /// looked up wasn't UTF-8 — that refusal outranks whatever `read`
+    /// answered, so the operator sees the var the server couldn't read rather
+    /// than a downstream symptom of it (a required var reported missing).
+    ///
+    /// # Errors
+    ///
+    /// [`ServerEnvError`] (into `E`) naming the first non-UTF-8 var, else
+    /// `read`'s own error.
+    pub fn read_process<T, E: From<ServerEnvError>>(
+        read: impl FnOnce(&dyn Fn(&str) -> Option<String>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let lookup = Self::process();
+        let value = read(&|key| lookup.get(key));
+        lookup.finish()?;
+        value
+    }
 }
 
 impl<F: Fn(&str) -> Result<String, VarError>> EnvLookup<F> {
@@ -108,7 +128,7 @@ impl<F: Fn(&str) -> Result<String, VarError>> EnvLookup<F> {
     pub const fn new(source: F) -> Self {
         Self {
             source,
-            not_unicode: RefCell::new(None),
+            not_unicode: OnceLock::new(),
         }
     }
 
@@ -119,9 +139,7 @@ impl<F: Fn(&str) -> Result<String, VarError>> EnvLookup<F> {
             Ok(value) => Some(value),
             Err(VarError::NotPresent) => None,
             Err(VarError::NotUnicode(_)) => {
-                self.not_unicode
-                    .borrow_mut()
-                    .get_or_insert_with(|| key.to_owned());
+                self.not_unicode.get_or_init(|| key.to_owned());
                 None
             }
         }
@@ -264,10 +282,7 @@ impl BaseServerEnv {
     /// As [`Self::from_vars`], and [`ServerEnvError`] naming a var whose value
     /// isn't UTF-8, ahead of any other refusal.
     pub fn from_process(options: ServerEnvOptions) -> Result<Self, ServerEnvError> {
-        let lookup = EnvLookup::process();
-        let env = Self::from_vars(&|key| lookup.get(key), options);
-        lookup.finish()?;
-        env
+        EnvLookup::read_process(|get| Self::from_vars(&get, options))
     }
 
     /// The address to bind: `default_addr` when neither `HOST` nor `PORT` is
@@ -328,7 +343,8 @@ pub fn parse_bootstrap_token_path(
 }
 
 /// An optional var's value, refusing a blank one rather than reading it as
-/// unset (the TS twin's `regex(/\S/)`).
+/// unset (the TS twin's `EnvNonBlankString`, whose blank is `trim`'s
+/// whitespace).
 fn non_blank(
     get: &impl Fn(&str) -> Option<String>,
     var: &str,

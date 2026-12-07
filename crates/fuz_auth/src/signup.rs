@@ -15,10 +15,12 @@
 //! The handler loads `app_settings` from the DB on every signup
 //! request, and hashes the password on every one that passes input
 //! validation. Both are bounded per address by the per-IP limiter, which
-//! is reserved before the load and charged by every classified failure and
-//! every successful open signup; what escapes it is an invite-gated success
-//! (which spends an invite), a 5xx other than a panic once signup reaches its
-//! hash, and a request with no resolved client IP.
+//! is reserved before the load and charged by every classified failure past
+//! input validation and every successful open signup (invalid input answers
+//! before the reservation, as the TS twin's schema step does); what escapes
+//! it is an invite-gated success (which spends an invite), a 5xx other than a
+//! panic once signup reaches its hash, and a request with no resolved client
+//! IP.
 //! The per-account limiter bounds retries of one username only.
 //!
 //! An open read is read again inside the transaction, so a switch to
@@ -219,12 +221,11 @@ pub async fn signup_handler(
 
     // 429 stays fast — reserved before any account or DB work, no floor
     // applied. Mirrors login's rate-limit posture and fuz_app's signup
-    // pre-flight. Reserved,
-    // not checked: the attempt counts against the cap until it settles below,
-    // so a concurrent burst can't all pass before any of it records — and the
-    // Argon2 hash every attempt pays is bounded with it. An early return
-    // drops, and so releases, the reservation.
-    // Keyed by the address's rate-limit key (an IPv6 client's `/64`).
+    // pre-flight. Reserved, not checked: the attempt counts against the cap
+    // until it settles below, so a concurrent burst can't all pass before any
+    // of it records — and the Argon2 hash every attempt pays is bounded with
+    // it. An early return drops, and so releases, the reservation. Keyed by
+    // the address's rate-limit key (an IPv6 client's `/64`).
     let ip_key = client_ip
         .as_deref()
         .map_or_default(fuz_http::rate_limit_ip_key);

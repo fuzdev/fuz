@@ -539,9 +539,8 @@ fn auth_family_spec(entry: &AuthActionEntry, handler: ActionHandler) -> ActionSp
 /// `(AuthenticatedActionContext, ActionDb)`. Consumes `ctx` since
 /// `client_ip: Option<String>` is moved into the inner context.
 ///
-/// Returns the JSON-RPC `unauthenticated` error when `ctx.auth` is
-/// `None` — every consumer of this bridge requires an authenticated
-/// caller.
+/// Returns `internal_error` when no actor is resolved: every consumer of
+/// this bridge is `actor: Required`, so that's a wiring bug.
 fn bridge_authenticated_context<'a>(
     ctx: ActionContext<'a>,
     audit: &'a Arc<AuditEmitter>,
@@ -549,8 +548,8 @@ fn bridge_authenticated_context<'a>(
 ) -> Result<(AuthenticatedActionContext<'a>, ActionDb<'a>), JsonrpcError> {
     // The actor-bound families (`Admin` / `RoleGrantOffer`) are `actor:
     // Required`, so the authorization phase always resolves the `Actor` variant
-    // before the handler runs. The `unauthenticated()` fallback is defensive.
-    let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+    // before the handler runs.
+    let auth = ctx.auth.require_actor()?;
     Ok((
         AuthenticatedActionContext {
             auth,

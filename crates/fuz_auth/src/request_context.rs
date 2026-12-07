@@ -142,6 +142,24 @@ impl<'a> ResolvedAuthContext<'a> {
         }
     }
 
+    /// The resolved actor context, for a handler whose spec requires one.
+    ///
+    /// The dispatcher's `actor: Required` gate resolves the actor before such a
+    /// handler runs, so a missing one is a wiring bug: it answers
+    /// `internal_error`, not the caller's `unauthenticated`. A handler that
+    /// admits anonymous or account-grain callers reads [`Self::actor`] instead.
+    ///
+    /// # Errors
+    ///
+    /// `internal_error` when no actor is resolved.
+    pub fn require_actor(self) -> Result<&'a RequestActorContext, JsonrpcError> {
+        self.actor().ok_or_else(|| {
+            fuz_http::internal_error(
+                "unreachable: an actor-bound action ran without an acting actor",
+            )
+        })
+    }
+
     /// The resolved account, or `None` for the anonymous state.
     #[must_use]
     pub const fn account(self) -> Option<&'a AccountRow> {

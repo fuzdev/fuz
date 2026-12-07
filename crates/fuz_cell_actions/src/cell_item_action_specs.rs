@@ -383,10 +383,10 @@ pub fn build_cell_item_spec_set(
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemInsertInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_item_insert(&ctx, auth, input, authorizer.as_ref())
+                            handle_item_insert(auth, input, authorizer.as_ref())
                         )
                     })
                 })
@@ -404,10 +404,10 @@ pub fn build_cell_item_spec_set(
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemMoveInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_item_move(&ctx, auth, input, authorizer.as_ref())
+                            handle_item_move(auth, input, authorizer.as_ref())
                         )
                     })
                 })
@@ -425,10 +425,10 @@ pub fn build_cell_item_spec_set(
                     let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemDeleteInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(
                             ctx,
-                            handle_item_delete(&ctx, auth, input, authorizer.as_ref())
+                            handle_item_delete(auth, input, authorizer.as_ref())
                         )
                     })
                 })

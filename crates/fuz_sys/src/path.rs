@@ -117,9 +117,10 @@ pub fn expand_tilde_checked(
 ///
 /// The infallible form of [`expand_tilde_checked`] over [`home_dir`]: a home it
 /// refuses (empty, relative, or not found) leaves the path unchanged — a
-/// literal `~/rest`, which resolves under the process cwd. Kept as the twin of
-/// a consumer's TS `resolve_tilde`, which has the same literal-when-no-home
-/// rule; a path fuz reads or creates takes [`expand_tilde_checked`] instead.
+/// literal `~/rest`, which resolves under the process cwd. The twin of
+/// `fuz_app`'s `expand_tilde` (the spine env's `FUZ_BOOTSTRAP_TOKEN_PATH`
+/// reads through both), which has the same literal-when-no-home rule; a path
+/// fuz reads or creates takes [`expand_tilde_checked`] instead.
 /// Only a leading `~` component is expanded (an embedded `foo/~/bar` is left
 /// alone).
 #[must_use]
@@ -279,7 +280,9 @@ mod tests {
         }
     }
 
-    /// Every shape the TS `resolve_tilde` suite pins, with the home injected.
+    /// Every shape the TS twins pin (`fuz_app`'s `expand_tilde`, which the
+    /// spine env's `FUZ_BOOTSTRAP_TOKEN_PATH` reads through, and `fuz_forge`'s
+    /// `resolve_tilde`), with the home injected.
     #[test]
     fn expand_tilde_checked_matches_the_ts_twin() {
         let home = || Ok(PathBuf::from("/home/u"));

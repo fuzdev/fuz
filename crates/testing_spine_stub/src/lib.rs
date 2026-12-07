@@ -375,10 +375,9 @@ pub fn parse_stub_args(args: &[String]) -> Result<StubInvocation, String> {
         [] => Ok(StubInvocation::Serve { port: None }),
         [flag] if flag == "--help" || flag == "-h" => Ok(StubInvocation::Help),
         [flag] if flag == "--port" => Err("`--port` needs a value".to_owned()),
-        [flag, value] if flag == "--port" => value
-            .parse::<u16>()
+        [flag, value] if flag == "--port" => fuz_http::parse_port_var("--port", value)
             .map(|port| StubInvocation::Serve { port: Some(port) })
-            .map_err(|e| format!("`--port {value}`: {e}")),
+            .map_err(|e| e.to_string()),
         [other, ..] => Err(format!("unexpected argument `{other}`")),
     }
 }
@@ -623,16 +622,13 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     } = options;
 
     // through the spine's lookup, which refuses a non-UTF-8 value rather than
-    // reading it as unset; scoped, since the lookup isn't `Send`
-    let (env, config) = {
-        let lookup = fuz_http::EnvLookup::process();
-        let var = |key: &str| lookup.get(key);
-        let env = BaseServerEnv::from_vars(&testing_vars(var), ENV_OPTIONS);
-        let config = StubConfig::from_vars(&var);
-        lookup.finish()?;
-        (env, config)
-    };
-    let (mut env, config) = (env?, config?);
+    // reading it as unset; both readers run, so a non-UTF-8 var either looks
+    // up is the one reported
+    let (mut env, config) = fuz_http::EnvLookup::read_process(|get| {
+        let env = BaseServerEnv::from_vars(&testing_vars(get), ENV_OPTIONS);
+        let config = StubConfig::from_vars(&get);
+        Ok::<_, StartupError>((env?, config?))
+    })?;
     if let Some(port) = port.or(config.port) {
         env.port = Some(port);
     }
@@ -1142,6 +1138,7 @@ mod tests {
             &["--port"][..],
             &["--port", "nope"],
             &["--port", "70000"],
+            &["--port", "0"],
             &["--port", "1", "extra"],
             &["start"],
             &["--prot", "1"],

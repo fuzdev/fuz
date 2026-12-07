@@ -23,7 +23,7 @@ use crate::cell_review::{
     cell_review_admits_audience_sql, cell_review_admits_editor_sql, cell_review_is_stewardable_sql,
 };
 use crate::cell_schema::{
-    CellListOrderBy, CellListOrderDir, CellReviewState, CellRow, CellViewRow, CellVisibility,
+    CellListOrderBy, CellListOrderDir, CellReviewOutcome, CellRow, CellViewRow, CellVisibility,
 };
 use crate::cell_view_sql::{
     CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
@@ -526,16 +526,19 @@ pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
 pub async fn query_cell_set_review_state<C: GenericClient + ?Sized>(
     client: &C,
     id: Uuid,
-    review_state: CellReviewState,
+    review_state: CellReviewOutcome,
     expected_revision: i32,
 ) -> Result<Option<CellRow>, CellError> {
     let sql = format!(
         "UPDATE cell SET review_state = $2, updated_at = NOW()
          WHERE id = $1 AND deleted_at IS NULL
            AND revision = $3
-           AND (review_state = 'pending'
-             OR ($2::text = 'rejected' AND review_state = 'admitted'))
+           AND (review_state = '{pending}'
+             OR ($2::text = '{rejected}' AND review_state = '{admitted}'))
          RETURNING {cols}",
+        pending = crate::cell_review::CELL_REVIEW_PENDING,
+        rejected = crate::cell_review::CELL_REVIEW_REJECTED,
+        admitted = crate::cell_review::CELL_REVIEW_ADMITTED,
         cols = cell_columns("cell"),
     );
     let row = client

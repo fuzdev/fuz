@@ -65,8 +65,8 @@ fn unparseable_command_line_exits_2_on_stderr() {
     }
 }
 
-/// An argument that is not UTF-8 is a usage error too (exit 2, argh's
-/// `Invalid utf8` line), not a panic.
+/// An argument that is not UTF-8 is a usage error too (exit 2, naming the
+/// argument), not a panic.
 #[test]
 fn non_utf8_argument_exits_2() {
     use std::os::unix::ffi::OsStrExt;
@@ -79,7 +79,7 @@ fn non_utf8_argument_exits_2() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("Invalid utf8"), "{stderr}");
+    assert!(stderr.contains("is not valid UTF-8"), "{stderr}");
 }
 
 /// A help request — `--help` or the `help` subcommand, at any level — prints

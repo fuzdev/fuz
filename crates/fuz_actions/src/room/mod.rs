@@ -618,7 +618,7 @@ fn caller<'c>(
     ctx: &'c ActionContext<'_>,
     method: &str,
 ) -> Result<(&'c RequestActorContext, ConnectionId), JsonrpcError> {
-    let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+    let auth = ctx.auth.require_actor()?;
     let connection_id = ctx
         .connection_id
         .ok_or_else(|| fuz_http::method_not_found(method))?;

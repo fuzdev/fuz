@@ -128,7 +128,7 @@ pub fn build_cell_audit_spec_set(roles: Arc<RoleRegistry>) -> Vec<ActionSpec> {
                             "cell_audit_list",
                         )?;
                         validate_seq_before(input.seq_before)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(ctx, handle_audit_list(auth, input, &roles))
                     })
                 })

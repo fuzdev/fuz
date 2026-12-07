@@ -801,7 +801,7 @@ pub fn build_cell_proposal_spec_set(
                             "cell_proposal_list",
                         )?;
                         validate_list_offset(input.offset, "cell_proposal_list")?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(ctx, handle_proposal_list(auth, input, &roles))
                     })
                 })
@@ -819,8 +819,8 @@ pub fn build_cell_proposal_spec_set(
                 action_handler(|params, ctx| {
                     Box::pin(async move {
                         let input: CellProposalWithdrawInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
-                        fuz_db::action_db_call!(ctx, handle_proposal_withdraw(&ctx, auth, input))
+                        let auth = ctx.auth.require_actor()?;
+                        fuz_db::action_db_call_ctx!(ctx, handle_proposal_withdraw(auth, input))
                     })
                 })
             },
@@ -841,7 +841,7 @@ pub fn build_cell_proposal_spec_set(
                     let roles = Arc::clone(&roles);
                     Box::pin(async move {
                         let input: CellProposalReviewInput = parse_strict_params(params)?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(
                             ctx,
                             handle_proposal_review(
@@ -876,7 +876,7 @@ pub fn build_cell_proposal_spec_set(
                             "cell_review_list",
                         )?;
                         validate_list_offset(input.offset, "cell_review_list")?;
-                        let auth = ctx.auth.actor().ok_or_else(fuz_http::unauthenticated)?;
+                        let auth = ctx.auth.require_actor()?;
                         fuz_db::action_db_call!(ctx, handle_review_list(auth, input, &roles))
                     })
                 })
