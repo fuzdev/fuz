@@ -24,6 +24,11 @@
 //! - **Eviction** is the consumer calling [`RoomRegistry::evict`] after its
 //!   own authority change commits — from the handler's `post_commit_effects`
 //!   — never before.
+//! - **Publish** is the consumer calling [`RoomRegistry::publish`] after its
+//!   own write commits, likewise from `post_commit_effects`: its own
+//!   notification to every seat and watch in the room, never one already
+//!   evicted. No verb reaches it; a client hears it only by holding a seat or
+//!   a watch.
 //! - **Rate limits.** `room_join` and `room_watch` carry the spine's
 //!   per-account class ([`RateLimitClass::Account`]): each runs the
 //!   consumer's database authorizer, and one account may hold many sockets.

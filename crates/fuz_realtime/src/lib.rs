@@ -137,10 +137,11 @@ pub use room_registry::{
     DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MAX_POISONED_SCOPES, MemberId, PendingSeat,
     PendingWatch, ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD,
     ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD, ROOM_REJOIN_TOMBSTONE_TTL,
-    ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RoomError,
-    RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomLeftReason,
-    RoomMember, RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit,
-    RoomSeatLostReason, RoomSeatRequest, RoomTopology,
+    ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_RESERVED_METHOD_PREFIX, ROOM_SEAT_LOST_METHOD,
+    ROOM_WATCH_ENDED_METHOD, RoomError, RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId,
+    RoomIdError, RoomJoined, RoomLeftReason, RoomMember, RoomOccupancy, RoomPublishError,
+    RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatLostReason,
+    RoomSeatRequest, RoomTopology,
 };
 pub use sse::{
     PendingSseStream, SSE_CONNECTED_COMMENT, SSE_KEEP_ALIVE_COMMENT, SSE_KEEP_ALIVE_INTERVAL,

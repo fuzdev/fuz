@@ -113,6 +113,31 @@
 //! account is seated there or holds the watch, on that actor's own
 //! authority.
 //!
+//! ## Publish
+//!
+//! [`RoomRegistry::publish`] is the consumer's own notification to a room —
+//! server-originated, its method and params the consumer's — sent to every
+//! connection in it: each seat's and each watcher's, once per connection.
+//! That is wider than a member's `room_send`, which watchers never get, so a
+//! consumer can hold a connection in a room as a watch alone and still hear
+//! what it publishes there. It carries no `seq` and bumps none: the room's
+//! `seq` orders the registry's own events, and a published notification
+//! orders by its own params if it needs to. Joins and watches still in flight
+//! get nothing until admitted.
+//!
+//! It runs under the same lock as [`RoomRegistry::evict`], so a publish
+//! made after the evict call never reaches the evicted connection; one made
+//! before it may. The lock orders the calls, not the commits behind them: a
+//! write that commits after the evicting one but publishes before that
+//! request's evict runs still reaches the evicted, a window bounded by the
+//! evicting request's effect drain. A connection may also hear a publish
+//! before its own join's or watch's answer arrives; a published notification
+//! that needs ordering carries its own.
+//! A consumer's method must not start with [`ROOM_RESERVED_METHOD_PREFIX`],
+//! the spine's own notifications' (`room_member_joined` and the rest), which
+//! the publish refuses, so a client never reads a published frame as a room
+//! event.
+//!
 //! ## Bounds
 //!
 //! Seats are bounded by the rooms' cap (and by one per actor when exclusive),
@@ -143,9 +168,10 @@ pub use types::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
     DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MemberId, ROOM_ID_MAX_LENGTH,
     ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD,
-    ROOM_MESSAGE_METHOD, ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RoomError,
-    RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomLeftReason,
-    RoomMember, RoomOccupancy, RoomRegistryOptions, RoomScope, RoomSeatLostReason, RoomTopology,
+    ROOM_MESSAGE_METHOD, ROOM_RESERVED_METHOD_PREFIX, ROOM_SEAT_LOST_METHOD,
+    ROOM_WATCH_ENDED_METHOD, RoomError, RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId,
+    RoomIdError, RoomJoined, RoomLeftReason, RoomMember, RoomOccupancy, RoomPublishError,
+    RoomRegistryOptions, RoomScope, RoomSeatLostReason, RoomTopology,
 };
 
 /// How long an exclusive registry remembers a seat that ended without a
@@ -561,6 +587,45 @@ impl RoomRegistry {
             },
         );
         Ok(seq)
+    }
+
+    /// Send the server's own notification, `method` with `params` as given,
+    /// to every connection in the room: each seat's and each watcher's, once
+    /// per connection (module doc, "Publish"). Returns how many connections
+    /// took the frame; a missing room sends nothing and answers `0`.
+    ///
+    /// # Errors
+    ///
+    /// [`RoomPublishError::ReservedMethod`] when `method` starts with
+    /// [`ROOM_RESERVED_METHOD_PREFIX`], or [`RoomPublishError::Serialize`]
+    /// when `params` fail to serialize; either way nothing is sent.
+    pub fn publish(
+        &self,
+        room_id: &RoomId,
+        method: &str,
+        params: &impl Serialize,
+    ) -> Result<usize, RoomPublishError> {
+        if method.starts_with(ROOM_RESERVED_METHOD_PREFIX) {
+            return Err(RoomPublishError::ReservedMethod {
+                method: method.to_owned(),
+            });
+        }
+        // serialized before the lock: the frame is the caller's, not the room's
+        let frame = serde_json::to_string(&fuz_http::JsonrpcNotification {
+            jsonrpc: fuz_http::JSONRPC_VERSION,
+            method,
+            params,
+        })
+        .map_err(RoomPublishError::Serialize)?;
+        let state = self.state.lock();
+        let Some(room) = state.rooms.get(room_id) else {
+            return Ok(0);
+        };
+        let recipients = room.recipients(None);
+        if recipients.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.connections.send_to_each(&recipients, frame))
     }
 
     /// Phase one of a watch, as [`Self::reserve_seat`] is of a join.

@@ -24,6 +24,13 @@ pub const ROOM_SEAT_LOST_METHOD: &str = "room_seat_lost";
 /// The notification a watcher gets when the server ends its watch:
 /// `{room_id, reason}` ([`RoomEvictReason`]).
 pub const ROOM_WATCH_ENDED_METHOD: &str = "room_watch_ended";
+/// The prefix of the spine's own room notifications (the `ROOM_*_METHOD`
+/// constants).
+///
+/// [`RoomRegistry::publish`](super::RoomRegistry::publish) refuses it in a
+/// consumer's method ([`RoomPublishError::ReservedMethod`]), so a published
+/// notification is never read as one of the registry's events.
+pub const ROOM_RESERVED_METHOD_PREFIX: &str = "room_";
 
 /// The longest [`RoomId`], in bytes (and characters: the id is ASCII).
 pub const ROOM_ID_MAX_LENGTH: usize = 128;
@@ -329,6 +336,24 @@ pub struct RoomEvicted {
     /// or room target, marked by a scope target (refused at admission only
     /// if their verdict names the scope).
     pub pending: usize,
+}
+
+/// Why [`RoomRegistry::publish`](super::RoomRegistry::publish) sent nothing.
+/// Both are the caller's bug, never the room's state: a missing room is a
+/// count of `0`, not an error.
+#[derive(Debug, thiserror::Error)]
+pub enum RoomPublishError {
+    /// The method starts with [`ROOM_RESERVED_METHOD_PREFIX`], the spine's
+    /// own notifications'.
+    #[error("the method {method:?} takes the room notifications' reserved prefix")]
+    ReservedMethod {
+        /// The method refused.
+        method: String,
+    },
+    /// The params failed to serialize (a map with non-string keys, a
+    /// `Serialize` impl that errors).
+    #[error("failed to serialize the published params")]
+    Serialize(#[source] serde_json::Error),
 }
 
 /// A room operation's refusal.
