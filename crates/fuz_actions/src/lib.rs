@@ -70,6 +70,8 @@
 //! [`room::RoomAuthorize`] deciding each join and watch, joins and watches
 //! on the per-account rate-limit class, and a per-connection
 //! [`room::RoomRateLimiter`] bounding what a socket fans out.
+//! [`room::watch_rooms`] is the watch flow for a consumer's own verb that
+//! watches many rooms in one request.
 //!
 //! ## Protocol actions
 //!

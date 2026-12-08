@@ -58,6 +58,16 @@
 //! request future, and with it the join in flight. A watch runs the same
 //! steps through the watch halves, without the connection's limiter.
 //!
+//! ## A consumer's batch of watches
+//!
+//! [`watch_rooms`] is the watch flow as a helper, for a consumer verb that
+//! watches many rooms in one request: the batch reserved together, one
+//! [`RoomWatchAuthorize`] read for all of it, the signal, then one all-or-none
+//! admit (`fuz_realtime`'s `room_registry` module doc, "Batch watches"). It
+//! answers each room's occupancy, absent for a room denied or evicted in
+//! flight. `room_watch` is the same helper over one room, its
+//! [`RoomAuthorize`] asked once, an absent room answered `room_not_found`.
+//!
 //! ## Wire
 //!
 //! `payload` and `state` are strings the client encodes, so both twins
@@ -81,8 +91,8 @@ use fuz_auth::{
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError};
 use fuz_realtime::{
-    ConnectionId, MemberId, RoomError, RoomId, RoomJoined, RoomRegistry, RoomRegistryOptions,
-    RoomScope, RoomSeatAdmit, RoomSeatRequest,
+    ConnectionId, MemberId, PendingWatch, RoomError, RoomId, RoomJoined, RoomOccupancy,
+    RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -215,6 +225,146 @@ pub trait RoomAuthorize: Send + Sync {
         input: &'a RoomAuthorizeInput<'a>,
         db: &'a ActionDb<'a>,
     ) -> BoxFuture<'a, Result<RoomVerdict, JsonrpcError>>;
+}
+
+/// What [`RoomWatchAuthorize`] decides on: [`RoomAuthorizeInput`] for a batch
+/// of watches — the caller's identity, never its authority, and the rooms.
+#[derive(Debug, Clone, Copy)]
+pub struct RoomWatchAuthorizeInput<'a> {
+    pub actor_id: Uuid,
+    pub account_id: Uuid,
+    /// The rooms, in the batch's order.
+    pub room_ids: &'a [RoomId],
+}
+
+/// A consumer's decision on a batch of watches ([`watch_rooms`]), made with
+/// one read for the whole batch where [`RoomAuthorize`] decides one room.
+///
+/// The same contract as [`RoomAuthorize`]: it runs between the registry's
+/// reserve and admit, reads authority through `db` inside that window and
+/// never from the request, must only read, and denies a room it doesn't
+/// know. It answers one verdict per room, in `input.room_ids`' order; a list
+/// of another length is a bug, answered `internal_error`. A watch ignores a
+/// verdict's `max_members`.
+pub trait RoomWatchAuthorize: Send + Sync {
+    /// Decide each of `input.room_ids` for the caller.
+    ///
+    /// # Errors
+    ///
+    /// A hard failure (a query that failed), answered as it is.
+    fn authorize_watches<'a>(
+        &'a self,
+        input: &'a RoomWatchAuthorizeInput<'a>,
+        db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<Vec<RoomVerdict>, JsonrpcError>>;
+}
+
+/// A [`RoomAuthorize`] deciding a batch of watches one room at a time: how
+/// `room_watch` runs on [`watch_rooms`].
+struct WatchEachRoom<'r>(&'r dyn RoomAuthorize);
+
+impl RoomWatchAuthorize for WatchEachRoom<'_> {
+    fn authorize_watches<'a>(
+        &'a self,
+        input: &'a RoomWatchAuthorizeInput<'a>,
+        db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<Vec<RoomVerdict>, JsonrpcError>> {
+        Box::pin(async move {
+            let mut verdicts = Vec::with_capacity(input.room_ids.len());
+            for room_id in input.room_ids {
+                let room_input = RoomAuthorizeInput {
+                    actor_id: input.actor_id,
+                    account_id: input.account_id,
+                    room_id,
+                    access: RoomAccess::Watch,
+                };
+                verdicts.push(self.0.authorize(&room_input, db).await?);
+            }
+            Ok(verdicts)
+        })
+    }
+}
+
+/// Watch `room_ids` on the caller's socket, all or none.
+///
+/// The spine's watch flow for a consumer verb that watches many rooms in one
+/// request (a tab following every group it belongs to), as `room_watch` does
+/// one.
+///
+/// Reserves every watch ([`RoomRegistry::reserve_watches`], so an eviction
+/// committing from here on reaches them), asks `authorizer` once for the
+/// batch, answers `request_cancelled` if the request was cancelled meanwhile,
+/// then admits the allowed watches under their verdicts' scopes
+/// ([`RoomRegistry::admit_watches`]). Answers each room's occupancy in
+/// `room_ids`' order, `None` for one denied or reached by an eviction in
+/// flight, so a room the caller may not watch is simply absent (the IDOR
+/// mask). A repeated room is watched once and answered at each place it
+/// appears; dedupe first to answer it once. An empty batch reads nothing.
+///
+/// The consumer's verb takes an actor and runs only over the socket
+/// (`with_ws_only`), as the room verbs do; `method` is its name, answered
+/// `method_not_found` off a socket. It charges its own rate-limit class: the
+/// spine's verbs charge [`RateLimitClass::Account`] for the authorizer's read.
+///
+/// # Errors
+///
+/// The authorizer's own failure; `room_watch_limit` when the batch would
+/// pass the registry's per-connection bound, admitting none
+/// (module doc of `fuz_realtime`'s `room_registry`, "Batch watches");
+/// `request_cancelled` when the request was cancelled or its socket closed;
+/// `internal_error` when the authorizer answered a verdict count other than
+/// the batch's.
+pub async fn watch_rooms(
+    ctx: &ActionContext<'_>,
+    method: &str,
+    registry: &Arc<RoomRegistry>,
+    authorizer: &dyn RoomWatchAuthorize,
+    room_ids: Vec<RoomId>,
+) -> Result<Vec<Option<RoomOccupancy>>, JsonrpcError> {
+    let (auth, connection_id) = caller(ctx, method)?;
+    if room_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pending = registry
+        .reserve_watches(connection_id, auth.actor.id, room_ids.clone())
+        .map_err(room_error)?;
+    let input = RoomWatchAuthorizeInput {
+        actor_id: auth.actor.id,
+        account_id: auth.account.id,
+        room_ids: &room_ids,
+    };
+    let verdicts = authorizer.authorize_watches(&input, &ctx.db).await?;
+    if verdicts.len() != room_ids.len() {
+        tracing::error!(
+            method,
+            rooms = room_ids.len(),
+            verdicts = verdicts.len(),
+            "a room watch authorizer answered a verdict count other than the batch's"
+        );
+        return Err(fuz_http::internal_error("room watch authorization failed"));
+    }
+    if ctx.signal.is_cancelled() {
+        return Err(cancelled());
+    }
+    // the allowed watches, each with its place in the batch; dropping a
+    // denied one withdraws it
+    let (places, allowed): (Vec<usize>, Vec<(PendingWatch, Option<RoomScope>)>) = pending
+        .into_iter()
+        .zip(verdicts)
+        .enumerate()
+        .filter_map(|(place, (watch, verdict))| match verdict {
+            RoomVerdict::Allow { scope, .. } => Some((place, (watch, scope))),
+            RoomVerdict::Deny => None,
+        })
+        .unzip();
+    let admitted = registry.admit_watches(allowed).map_err(room_error)?;
+    let mut watched: Vec<Option<RoomOccupancy>> = room_ids.iter().map(|_| None).collect();
+    for (place, occupancy) in places.into_iter().zip(admitted) {
+        if let Some(slot) = watched.get_mut(place) {
+            *slot = occupancy;
+        }
+    }
+    Ok(watched)
 }
 
 /// What [`RoomJoinExtra`] gets for an admitted seat: the seat, never the
@@ -573,29 +723,17 @@ impl Rooms {
 
     async fn watch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomIdInput = fuz_http::parse_strict_params(params)?;
-        let (auth, connection_id) = caller(ctx, ROOM_WATCH_METHOD)?;
-        let pending = self
-            .registry
-            .reserve_watch(connection_id, auth.actor.id, input.room_id.clone())
-            .map_err(room_error)?;
-        let authorize_input = RoomAuthorizeInput {
-            actor_id: auth.actor.id,
-            account_id: auth.account.id,
-            room_id: &input.room_id,
-            access: RoomAccess::Watch,
-        };
-        let RoomVerdict::Allow { scope, .. } =
-            self.authorizer.authorize(&authorize_input, &ctx.db).await?
-        else {
-            return Err(room_not_found());
-        };
-        if ctx.signal.is_cancelled() {
-            return Err(cancelled());
-        }
-        let occupancy = self
-            .registry
-            .admit_watch(pending, scope)
-            .map_err(room_error)?;
+        let occupancy = watch_rooms(
+            ctx,
+            ROOM_WATCH_METHOD,
+            &self.registry,
+            &WatchEachRoom(&*self.authorizer),
+            vec![input.room_id],
+        )
+        .await?
+        .pop()
+        .flatten()
+        .ok_or_else(room_not_found)?;
         to_output(&occupancy)
     }
 

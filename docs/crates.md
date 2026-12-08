@@ -871,6 +871,8 @@ callback `fuz_actions` supplies.
   event queued under it with a per-room `seq` (lock order: rooms, then
   connections, which never calls back); the two-phase join (reserve before the
   consumer's authorizer, admit after), so an eviction reaches a join in flight;
+  the batch watch halves (`reserve_watches`, `admit_watches`), all or none
+  against the per-connection watch bound, a watch evicted in flight left out;
   eviction covering seats, watches, and joins in flight; one disconnect waiter
   per connection on its socket token, which the registry reads crate-privately;
   on an exclusive registry, one seat per actor with the newest admitted winning,
@@ -926,7 +928,11 @@ keep:
   and the database, never the request's role grants, which the dispatcher
   loaded before the registry's reserve, so authority is read live inside
   the reserve window. The consumer evicts through the registry after its own
-  change commits. `room_join` and `room_watch` carry the per-account
+  change commits. `watch_rooms` is the watch flow as a helper for a
+  consumer verb that watches many rooms at once: one reserve, one
+  `RoomWatchAuthorize` read for the batch, one all-or-none admit, answering
+  each room's occupancy or its absence; `room_watch` runs on it over one
+  room. `room_join` and `room_watch` carry the per-account
   rate-limit class (each runs the consumer's database authorizer); joins,
   sends, and state sets charge `RoomRateLimiter`, per connection, with a
   byte budget beside the count, charged at each payload's or state's
