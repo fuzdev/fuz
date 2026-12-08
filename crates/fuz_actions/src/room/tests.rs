@@ -19,7 +19,7 @@ use super::{
     DEFAULT_ROOM_RATE_LIMIT, JSON_ESCAPE_MAX_EXPANSION, RoomAuthorize, RoomAuthorizeInput,
     RoomIdInput, RoomJoinInput, RoomRateLimitOptions, RoomRateLimited, RoomRateLimiter,
     RoomSendInput, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
-    build_room_spec_set_admitting, check_limits, json_escaped_len, room_error,
+    check_limits, json_escaped_len, room_error,
 };
 
 struct DenyAll;
@@ -64,6 +64,7 @@ fn the_specs_are_ws_only_actor_required_and_without_side_effects() {
         authorizer: Arc::new(DenyAll),
         limiter: None,
         join_extra: None,
+        admit_credentials: CredentialGate::Any,
     })
     .unwrap();
     let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
@@ -97,18 +98,16 @@ fn the_specs_are_ws_only_actor_required_and_without_side_effects() {
 
 #[test]
 fn admit_credentials_gate_join_and_watch_alone() {
-    let specs = build_room_spec_set_admitting(
-        RoomSpecSetOptions {
-            registry: Arc::new(RoomRegistry::new(
-                Arc::new(ConnectionRegistry::new()),
-                RoomRegistryOptions::default(),
-            )),
-            authorizer: Arc::new(DenyAll),
-            limiter: None,
-            join_extra: None,
-        },
-        CredentialGate::SESSION_ONLY,
-    )
+    let specs = build_room_spec_set(RoomSpecSetOptions {
+        registry: Arc::new(RoomRegistry::new(
+            Arc::new(ConnectionRegistry::new()),
+            RoomRegistryOptions::default(),
+        )),
+        authorizer: Arc::new(DenyAll),
+        limiter: None,
+        join_extra: None,
+        admit_credentials: CredentialGate::SESSION_ONLY,
+    })
     .unwrap();
     for spec in &specs {
         let expected = if matches!(spec.method, "room_join" | "room_watch") {
@@ -321,6 +320,7 @@ fn a_limiter_below_the_registry_bounds_is_refused() {
         authorizer: Arc::new(DenyAll),
         limiter: Some(Arc::new(RoomRateLimiter::new(at(1024)))),
         join_extra: None,
+        admit_credentials: CredentialGate::Any,
     });
     assert!(matches!(
         refused,

@@ -869,6 +869,8 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
                 fuz_actions::room::DEFAULT_ROOM_RATE_LIMIT,
             ))),
             join_extra: Some(test_room_ice_env()?.join_extra()),
+            // the spine's rooms suite drives join and watch over a token too
+            admit_credentials: fuz_auth::CredentialGate::Any,
         })
         .map_err(|e| StartupError::Config(format!("room verbs: {e}")))?,
     );

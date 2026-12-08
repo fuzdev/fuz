@@ -22,7 +22,7 @@ use std::time::Duration;
 use fuz_actions::room::{
     RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomRateLimitOptions, RoomRateLimiter,
     RoomSpecSetOptions, RoomVerdict, RoomWatchAuthorize, RoomWatchAuthorizeInput,
-    build_room_spec_set_admitting, watch_rooms,
+    build_room_spec_set, watch_rooms,
 };
 use fuz_actions::{ActionRegistry, ActionSpec, WsRouteState, action_handler, register_action_ws};
 use fuz_auth::actor_queries::{query_active_actor_holds_any_global_role, query_create_role_grant};
@@ -249,19 +249,17 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
     ));
     let authorize = Arc::new(SuiteAuthorize::default());
     let authorizer: Arc<dyn RoomAuthorize> = Arc::<SuiteAuthorize>::clone(&authorize);
-    let mut specs = build_room_spec_set_admitting(
-        RoomSpecSetOptions {
-            registry: Arc::clone(&rooms),
-            authorizer,
-            limiter: limits
-                .room
-                .map(|options| Arc::new(RoomRateLimiter::new(options))),
-            join_extra: Some(Arc::new(|input| json!({"member": input.member_id}))),
-        },
-        limits
+    let mut specs = build_room_spec_set(RoomSpecSetOptions {
+        registry: Arc::clone(&rooms),
+        authorizer,
+        limiter: limits
+            .room
+            .map(|options| Arc::new(RoomRateLimiter::new(options))),
+        join_extra: Some(Arc::new(|input| json!({"member": input.member_id}))),
+        admit_credentials: limits
             .admit_credentials
             .unwrap_or(fuz_auth::CredentialGate::Any),
-    )
+    })
     .unwrap();
     specs.push(test_watch_rooms_spec(
         Arc::clone(&rooms),

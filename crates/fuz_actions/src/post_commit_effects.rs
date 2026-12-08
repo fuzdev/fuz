@@ -11,8 +11,10 @@
 //! the revocation, and whatever holds the revoked authority in memory never
 //! rechecks it — a connection open on a revoked credential, a room seat or
 //! watch admitted under a removed membership — while running one that didn't
-//! land only drops what reconnects or rejoins on authority still good, read
-//! afresh. So revocations are entries of their own in the one ordered queue:
+//! land ends what held authority still good: a closed socket reconnects, and
+//! an evicted seat or watch is the client's to rejoin, read afresh, or to end
+//! (a rare, recoverable over-eviction, where a missed one would leak). So
+//! revocations are entries of their own in the one ordered queue:
 //! closes queued through [`fuz_auth::queue_connection_close`] (or an in-tx
 //! revocation audit row, [`PostCommitEffects::push_close`]), and a consumer's
 //! own sync revocations ([`PostCommitEffects::push_revocation`]: a room

@@ -79,6 +79,7 @@ pub fn spine_specs(
             authorizer: Arc::new(DenyAll),
             limiter: None,
             join_extra: None,
+            admit_credentials: fuz_auth::CredentialGate::Any,
         })
         .expect("the room verbs build"),
     );

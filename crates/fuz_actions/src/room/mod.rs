@@ -27,8 +27,10 @@
 //!   ([`PostCommitEffects::push_revocation`]): it runs on a commit, and also
 //!   when the commit step fails, since that commit may have landed the
 //!   change, and a seat or watch it should have ended would hear the room
-//!   until its socket closed. Evicting for a change that didn't land only
-//!   sends its members back to rejoin, and the authorizer reads afresh.
+//!   until its socket closed. Evicting for a change that didn't land ends
+//!   those seats and watches as a landed one would; what an eviction means
+//!   (rejoin, or end and say why) is the client's to decide, and a rejoin
+//!   meets the authorizer reading afresh.
 //! - **Publish** is the consumer calling [`RoomRegistry::publish`] after its
 //!   own write commits, likewise from `post_commit_effects`: its own
 //!   notification to every seat and watch in the room, never one already
@@ -46,12 +48,12 @@
 //!   overflow. A join stays on it too, since its state and the seats it
 //!   moves fan out to every member; a watch fans out nothing, so it costs
 //!   only its account charge.
-//! - **Credentials.** Every verb takes any credential by default
-//!   ([`build_room_spec_set`]); [`build_room_spec_set_admitting`] narrows the
-//!   two that admit, `room_join` and `room_watch`, to a [`CredentialGate`] —
-//!   [`CredentialGate::SESSION_ONLY`] for rooms a leaked API token must not
-//!   hear or see into. The rest act only on what the connection's own join or
-//!   watch granted.
+//! - **Credentials** ([`RoomSpecSetOptions::admit_credentials`], required):
+//!   the [`CredentialGate`] of the two verbs that admit, `room_join` and
+//!   `room_watch` — [`CredentialGate::SESSION_ONLY`] for rooms a leaked API
+//!   token must not hear or see into, [`CredentialGate::Any`] where a token
+//!   may. The rest take any credential: they act only on what the
+//!   connection's own join or watch granted.
 //! - **`join_extra`**, a hook whose value the join answers as `extra`
 //!   (`null` without one) — for what a consumer mints per seat.
 //!   [`IceEnv::join_extra`] is the spine's: the ICE servers a mesh's peers
@@ -420,6 +422,10 @@ pub struct RoomSpecSetOptions {
     pub limiter: Option<Arc<RoomRateLimiter>>,
     /// `None` answers `extra: null`.
     pub join_extra: Option<RoomJoinExtra>,
+    /// The credentials `room_join` and `room_watch` take
+    /// ([`build_room_spec_set`]); the other verbs take any. Required, with
+    /// no default, since it is a security axis each consumer decides.
+    pub admit_credentials: CredentialGate,
 }
 
 impl std::fmt::Debug for RoomSpecSetOptions {
@@ -428,6 +434,7 @@ impl std::fmt::Debug for RoomSpecSetOptions {
             .field("registry", &self.registry.options())
             .field("limiter", &self.limiter)
             .field("join_extra", &self.join_extra.is_some())
+            .field("admit_credentials", &self.admit_credentials)
             .finish_non_exhaustive()
     }
 }
@@ -479,20 +486,8 @@ fn check_limits(
 }
 
 /// Build the room verbs (module doc), ready to extend a consumer's registry,
-/// every one taking any credential: [`build_room_spec_set_admitting`] with
-/// [`CredentialGate::Any`].
-///
-/// # Errors
-///
-/// [`RoomSpecSetError`], as [`build_room_spec_set_admitting`].
-pub fn build_room_spec_set(
-    options: RoomSpecSetOptions,
-) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
-    build_room_spec_set_admitting(options, CredentialGate::Any)
-}
-
-/// Build the room verbs (module doc), `room_join` and `room_watch` taking
-/// only the credentials `admit_credentials` admits.
+/// `room_join` and `room_watch` taking only the credentials
+/// [`RoomSpecSetOptions::admit_credentials`] admits.
 ///
 /// Join and watch are the verbs that admit: a seat hears the room live and a
 /// watch sees who is in it, while leave, send, state set, and unwatch act
@@ -514,15 +509,15 @@ pub fn build_room_spec_set(
 /// [`RoomSpecSetError`] when the limiter can never cover a request the
 /// registry's bounds admit: no request budget, or a byte budget below a
 /// max-size payload's or state's worst-case escaped charge.
-pub fn build_room_spec_set_admitting(
+pub fn build_room_spec_set(
     options: RoomSpecSetOptions,
-    admit_credentials: CredentialGate,
 ) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
     let RoomSpecSetOptions {
         registry,
         authorizer,
         limiter,
         join_extra,
+        admit_credentials,
     } = options;
     if let Some(limiter) = &limiter {
         check_limits(registry.options(), limiter.options())?;
