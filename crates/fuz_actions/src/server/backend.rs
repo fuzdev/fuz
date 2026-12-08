@@ -17,8 +17,12 @@ use fuz_realtime::{ConnectionRegistry, RealtimeCloser, SseRegistry};
 
 use super::startup_error::{StartupError, check_transaction_isolation};
 
-/// What a consumer's server is, fixed at compile time — one `const` per
-/// consumer, beside the swap points in [`SpineBackendOptions`].
+/// What a consumer's server is, beside the swap points in
+/// [`SpineBackendOptions`].
+///
+/// Fixed at compile time, one `const` per consumer, or built once at startup
+/// and leaked, for a server whose cookie name or migration chain follows its
+/// command line or what it mounts.
 #[derive(Debug, Clone, Copy)]
 pub struct AppBackendSpec {
     /// The session cookie the server signs and reads (a per-app override of

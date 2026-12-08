@@ -390,10 +390,12 @@ and policy).
 ### `fuz_db`
 
 The base: the pool, the identity-tracked migration runner, query helpers,
-schema readiness (`check_schema_drift`, behind `/ready`), and the `db-status`
-CLI (`status::run_db_status_cli`). **Commit with `commit_checked`**: a bare
-`COMMIT` silently rolls back a transaction an earlier error aborted;
-`commit_checked` reports it (`DbError::TransactionAborted`).
+schema readiness (`check_schema_drift`, behind `/ready`;
+`merge_expected_schemas` for a server whose namespaces follow what it
+mounts), and the `db-status` CLI (`status::run_db_status_cli`). **Commit
+with `commit_checked`**: a bare `COMMIT` silently rolls back a transaction
+an earlier error aborted; `commit_checked` reports it
+(`DbError::TransactionAborted`).
 
 `ActionDb` is a request's handle — a pooled client, or the request
 transaction for a side-effecting action. `GenericClient` is sealed and not
@@ -1101,7 +1103,8 @@ modules are private and its API is the crate root, one path per item
   from a base migrated once per process for the suite's migration set, or a
   database of its own on PostgreSQL under `FUZ_TEST_POSTGRES_URL`
   (./testing.md § Postgres suites) — with `assert_expected_schema_fixture`, a
-  server's `/ready` fixture drift guard.
+  server's `/ready` fixture drift guard, and `assert_expected_schema_fragment`,
+  the guard over what one optional namespace adds to it.
 - The race kit: `TestingTableLock` stalls a handler at one table read, and
   the lock-wait observers (`until_lock_waiters`, `until_blocked_by`, their
   `_or` forms ending on a finished call, `backend_pid`, `LOCK_WAIT_DEADLINE`)

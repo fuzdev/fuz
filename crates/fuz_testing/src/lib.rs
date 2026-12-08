@@ -26,7 +26,7 @@
 //!   fork per test or a PostgreSQL database of its own; [`budgeted_pool`] and
 //!   [`unreachable_pool`] for checkout faults; the schema guards
 //!   ([`assert_column_projections`], [`assert_expected_schema_fixture`],
-//!   [`migration_created_tables`]).
+//!   [`assert_expected_schema_fragment`], [`migration_created_tables`]).
 //! - **Fixtures** — the seeding ([`seed_account_actor`], [`grant_role`],
 //!   [`refuse_audit_rows`]) and the credential mints ([`mint_session_cookie`],
 //!   [`mint_api_token`], [`resolve_test_credential`]).
@@ -360,7 +360,9 @@ pub use request_reads_census::{
     Suppression, assert_clippy_configs_disallow_lenient_readers,
     assert_no_lints_table_allows_disallows, assert_suppressions_listed,
 };
-pub use schema_fixture::{UPDATE_SCHEMA_READY, assert_expected_schema_fixture};
+pub use schema_fixture::{
+    UPDATE_SCHEMA_READY, assert_expected_schema_fixture, assert_expected_schema_fragment,
+};
 pub use seed::{
     grant_role, grant_scoped_role, refuse_audit_rows, seed_account_actor,
     seed_account_actor_with_email, seed_extra_actor,

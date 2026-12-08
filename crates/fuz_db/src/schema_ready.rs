@@ -21,6 +21,10 @@
 //! rolled-back deploy — an outage you caused. Full structural parity stays the
 //! dev-time cross-backend [`query_schema_snapshot`](crate::query_schema_snapshot)
 //! suite's job.
+//!
+//! A server whose namespaces follow what it mounts commits its map in parts,
+//! the always-run chain's map and one fragment per optional namespace, and
+//! merges the parts it runs ([`merge_expected_schemas`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -134,6 +138,33 @@ pub fn check_schema_drift(
     }
 }
 
+/// Merge expected-schema fragments into one map: the union of their tables,
+/// and of each table's columns, sorted and without duplicates.
+///
+/// For a server whose migration chain follows what it mounts: it commits the
+/// column map of its always-run chain and, per optional namespace, a fragment
+/// of the tables and columns that namespace adds (a fragment may add columns
+/// to a table another one created), and merges the base with the fragments
+/// of the namespaces it runs, so `/ready` expects exactly those. A fragment
+/// names only additions, so the merge is a union; nothing in one fragment
+/// removes from another.
+#[must_use]
+pub fn merge_expected_schemas(
+    fragments: impl IntoIterator<Item = ExpectedSchema>,
+) -> ExpectedSchema {
+    let mut merged = ExpectedSchema::new();
+    for fragment in fragments {
+        for (table, columns) in fragment {
+            merged.entry(table).or_default().extend(columns);
+        }
+    }
+    for columns in merged.values_mut() {
+        columns.sort_unstable();
+        columns.dedup();
+    }
+    merged
+}
+
 /// Render a drift result as a one-issue-per-line operator string (for logs).
 #[must_use]
 pub fn format_schema_drift(drift: &SchemaDriftResult) -> String {
@@ -153,7 +184,7 @@ pub fn format_schema_drift(drift: &SchemaDriftResult) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_schema_drift, format_schema_drift};
+    use super::{check_schema_drift, format_schema_drift, merge_expected_schemas};
     use std::collections::BTreeMap;
 
     fn map(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
@@ -207,5 +238,43 @@ mod tests {
         let rendered = format_schema_drift(&drift);
         assert!(rendered.contains("missing table: actor"));
         assert!(rendered.contains("account missing columns: deleted_at"));
+    }
+
+    #[test]
+    fn merge_unions_tables_and_columns() {
+        let base = map(&[
+            ("account", &["id", "username"]),
+            ("schema_version", &["name", "namespace"]),
+        ]);
+        let fragment = map(&[("account", &["deleted_at"]), ("chat", &["id", "body"])]);
+        let merged = merge_expected_schemas([base, fragment]);
+        assert_eq!(
+            merged,
+            map(&[
+                ("account", &["deleted_at", "id", "username"]),
+                ("chat", &["body", "id"]),
+                ("schema_version", &["name", "namespace"]),
+            ])
+        );
+    }
+
+    #[test]
+    fn merge_collapses_duplicate_columns() {
+        let merged = merge_expected_schemas([
+            map(&[("account", &["username", "id"])]),
+            map(&[("account", &["id"])]),
+        ]);
+        assert_eq!(merged, map(&[("account", &["id", "username"])]));
+    }
+
+    #[test]
+    fn merge_of_one_fragment_sorts_it() {
+        let merged = merge_expected_schemas([map(&[("account", &["username", "id"])])]);
+        assert_eq!(merged, map(&[("account", &["id", "username"])]));
+    }
+
+    #[test]
+    fn merge_of_nothing_is_empty() {
+        assert!(merge_expected_schemas([]).is_empty());
     }
 }

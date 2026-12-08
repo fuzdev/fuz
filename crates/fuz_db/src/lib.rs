@@ -58,7 +58,7 @@ pub use pool::{
 };
 pub use schema_ready::{
     ExpectedSchema, MissingColumns, SchemaDriftResult, check_schema_drift, format_schema_drift,
-    query_ready_columns,
+    merge_expected_schemas, query_ready_columns,
 };
 pub use schema_snapshot::{
     ColumnSnapshot, ConstraintSnapshot, EnumSnapshot, IndexSnapshot, SchemaSnapshot,
