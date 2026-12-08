@@ -4,20 +4,24 @@
 //! WS broadcasts, log lines, anything that should fire after the request
 //! transaction commits but should NOT fire if it rolls back.
 //!
-//! ## Revocation closes: run even on a failed commit
+//! ## Revocations: run even on a failed commit
 //!
-//! Effects run iff the transaction committed; revocation closes also run when
-//! the commit step fails. A `COMMIT` refused or left unanswered may have landed
-//! the revocation, and a connection left open on a revoked credential never
-//! rechecks it, while an extra close only drops a socket that reconnects on a
-//! credential still good. So closes queued through
-//! [`fuz_auth::queue_connection_close`] (or an in-tx revocation audit row) are
-//! entries of their own in the one ordered queue
-//! ([`PostCommitEffects::push_close`]): a commit drains everything in order, a
-//! failed commit step runs only the closes ([`PostCommitEffects::run_closes`]),
-//! and a rollback drops everything. A close a
-//! consumer queues as a raw effect thunk ([`PostCommitEffects::push`]) is not
-//! covered — use the close helpers.
+//! Effects run iff the transaction committed; revocations also run when the
+//! commit step fails. A `COMMIT` refused or left unanswered may have landed
+//! the revocation, and whatever holds the revoked authority in memory never
+//! rechecks it — a connection open on a revoked credential, a room seat or
+//! watch admitted under a removed membership — while running one that didn't
+//! land only drops what reconnects or rejoins on authority still good, read
+//! afresh. So revocations are entries of their own in the one ordered queue:
+//! closes queued through [`fuz_auth::queue_connection_close`] (or an in-tx
+//! revocation audit row, [`PostCommitEffects::push_close`]), and a consumer's
+//! own sync revocations ([`PostCommitEffects::push_revocation`]: a room
+//! eviction, `crate::room::queue_room_evict`). A commit drains everything in
+//! order, a failed commit step runs only the revocations
+//! ([`PostCommitEffects::run_revocations`]), and a rollback drops everything.
+//! A revocation a consumer queues as a raw effect thunk
+//! ([`PostCommitEffects::push`]) is not covered: a failed commit step drops
+//! it with the other effects.
 //!
 //! ## Design choice: `Box<dyn FnOnce() -> BoxFuture>` queue
 //!
@@ -82,14 +86,20 @@ use fuz_http::BackgroundWrites;
 /// closure).
 pub type PostCommitEffect = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 
-/// One entry of the queue: a deferred effect, or a revocation close.
+/// A revocation [`PostCommitEffects::push_revocation`] queues: sync, so
+/// nothing can cancel it half-done.
+pub type PostCommitRevocation = Box<dyn FnOnce() + Send>;
+
+/// One entry of the queue: a deferred effect, or a revocation — a close, or
+/// a consumer's own.
 enum Queued {
     Effect(PostCommitEffect),
     Close(Arc<dyn ConnectionCloser>, ConnectionCloseTarget),
+    Revocation(PostCommitRevocation),
 }
 
-/// FIFO queue of [`PostCommitEffect`]s and revocation closes, drained after
-/// the request tx commits.
+/// FIFO queue of [`PostCommitEffect`]s and revocations, drained after the
+/// request tx commits.
 ///
 /// One ordered queue, as the TS twin's: [`Self::drain_all`] starts each entry
 /// in queue order, so a revocation row's fan-out reaches the streams before
@@ -157,7 +167,7 @@ impl PostCommitEffects {
 
     /// Push a revocation close of `target` on `closer`: run after the request
     /// transaction commits, and also when its commit step fails
-    /// ([`Self::run_closes`]); dropped on a rollback.
+    /// ([`Self::run_revocations`]); dropped on a rollback.
     ///
     /// A close already queued on the same closer for an equal target is not
     /// queued again — a handler's close and its audit row's name the same one.
@@ -172,30 +182,47 @@ impl PostCommitEffects {
         }
     }
 
-    /// Number of queued effects and closes.
+    /// Push a revocation: run after the request transaction commits, and also
+    /// when its commit step fails ([`Self::run_revocations`]); dropped on a
+    /// rollback (module doc).
+    ///
+    /// For what takes back authority held in memory that a landed commit
+    /// revoked — a room eviction after a removal
+    /// (`crate::room::queue_room_evict`) — where running it for a commit
+    /// that didn't land is harmless. Never for an announcement: a broadcast
+    /// must not tell of rows that may not exist. Sync, like a close, so a
+    /// failed commit step runs it to the end.
+    pub fn push_revocation(&self, revoke: impl FnOnce() + Send + 'static) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.push(Queued::Revocation(Box::new(revoke)));
+        }
+    }
+
+    /// Number of queued effects and revocations.
     #[must_use]
     pub fn len(&self) -> usize {
         self.queue.lock().map_or(0, |q| q.len())
     }
 
-    /// `true` if no effects or closes are queued.
+    /// `true` if no effects or revocations are queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Drain every queued effect and close and run them concurrently, on a
-    /// task spawned through the queue's [`BackgroundWrites`] that this awaits.
+    /// Drain every queued effect and revocation and run them concurrently, on
+    /// a task spawned through the queue's [`BackgroundWrites`] that this
+    /// awaits.
     ///
-    /// Each entry starts in queue order — a close runs when its turn comes, an
-    /// effect is first polled then — and the effects are awaited together with
-    /// [`futures::future::join_all`], so one slow effect doesn't block the
-    /// others. Individual effects that need ordering past their start must be
-    /// composed into one queued future before pushing. Dropping the returned
-    /// future doesn't cancel the effects, and the tracker counts them until
-    /// they end (see the module doc); a panicking effect is logged, not
-    /// propagated. An effect must never await the tracker's drain: it runs on
-    /// a tracked task, where a drain returns at once
+    /// Each entry starts in queue order — a revocation runs when its turn
+    /// comes, an effect is first polled then — and the effects are awaited
+    /// together with [`futures::future::join_all`], so one slow effect doesn't
+    /// block the others. Individual effects that need ordering past their
+    /// start must be composed into one queued future before pushing. Dropping
+    /// the returned future doesn't cancel the effects, and the tracker counts
+    /// them until they end (see the module doc); a panicking effect is logged,
+    /// not propagated. An effect must never await the tracker's drain: it runs
+    /// on a tracked task, where a drain returns at once
     /// (`BackgroundWrites::drain`), so it would wait for nothing.
     pub async fn drain_all(&self) {
         let drained = self.take();
@@ -210,6 +237,7 @@ impl PostCommitEffects {
                     Queued::Close(closer, target) => Box::pin(async move {
                         closer.close_connections(&target);
                     }),
+                    Queued::Revocation(revoke) => Box::pin(async move { revoke() }),
                 })
                 .collect();
             futures::future::join_all(futures).await;
@@ -222,18 +250,22 @@ impl PostCommitEffects {
         }
     }
 
-    /// Run the queued revocation closes, in queue order, and only those,
-    /// emptying the queue — called when the commit step fails; the effects
-    /// are dropped unrun. Returns how many closes ran. Sync, like
-    /// [`ConnectionCloser::close_connections`], so nothing can cancel it
-    /// half-done.
-    pub fn run_closes(&self) -> usize {
+    /// Run the queued revocations — the closes and the consumer's own — in
+    /// queue order, and only those, emptying the queue: called when the
+    /// commit step fails; the effects are dropped unrun. Returns how many
+    /// revocations ran. Sync, like [`ConnectionCloser::close_connections`],
+    /// so nothing can cancel it half-done.
+    pub fn run_revocations(&self) -> usize {
         let mut ran = 0;
         for entry in self.take() {
-            if let Queued::Close(closer, target) = entry {
-                closer.close_connections(&target);
-                ran += 1;
+            match entry {
+                Queued::Close(closer, target) => {
+                    closer.close_connections(&target);
+                }
+                Queued::Revocation(revoke) => revoke(),
+                Queued::Effect(_) => continue,
             }
+            ran += 1;
         }
         ran
     }
@@ -398,11 +430,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_closes_runs_only_the_closes() {
+    async fn run_revocations_runs_only_the_closes() {
         // a failed commit step: the revocation may have landed, its broadcast
         // must not go out
         let (q, counter, recording, target) = queue_with_a_close();
-        assert_eq!(q.run_closes(), 1);
+        assert_eq!(q.run_revocations(), 1);
         q.clear();
         q.drain_all().await;
         assert_eq!(*recording.0.lock().unwrap(), [target], "closed once");
@@ -470,6 +502,49 @@ mod tests {
         q.drain_all().await;
         assert_eq!(*recording.0.lock().unwrap(), std::slice::from_ref(&target));
         assert_eq!(*other_recording.0.lock().unwrap(), [target]);
+    }
+
+    #[tokio::test]
+    async fn revocations_run_on_a_commit_and_a_failed_commit_step_in_queue_order() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let queue = || {
+            let q = PostCommitEffects::new(Arc::default());
+            let closer: Arc<dyn ConnectionCloser> = Arc::new(OrderCloser(Arc::clone(&log)));
+            let (first, effect, last) = (Arc::clone(&log), Arc::clone(&log), Arc::clone(&log));
+            q.push_revocation(move || first.lock().unwrap().push("evict"));
+            q.push_fn(move || async move {
+                effect.lock().unwrap().push("effect");
+            });
+            q.push_close(
+                &closer,
+                ConnectionCloseTarget::Account(uuid::Uuid::new_v4()),
+            );
+            q.push_revocation(move || last.lock().unwrap().push("evict_again"));
+            q
+        };
+
+        let committed = queue();
+        assert_eq!(committed.len(), 4);
+        committed.drain_all().await;
+        assert_eq!(
+            std::mem::take(&mut *log.lock().unwrap()),
+            ["evict", "effect", "close", "evict_again"]
+        );
+
+        let failed = queue();
+        assert_eq!(failed.run_revocations(), 3);
+        assert!(failed.is_empty());
+        failed.drain_all().await;
+        assert_eq!(
+            std::mem::take(&mut *log.lock().unwrap()),
+            ["evict", "close", "evict_again"],
+            "the effect never ran"
+        );
+
+        let rolled_back = queue();
+        rolled_back.clear();
+        rolled_back.drain_all().await;
+        assert!(log.lock().unwrap().is_empty(), "a rollback runs nothing");
     }
 
     #[tokio::test]

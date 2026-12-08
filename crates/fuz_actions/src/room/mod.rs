@@ -22,8 +22,13 @@
 //!   caller's ids and the database, not the request's role grants: authority
 //!   is read through the database inside the reserve window (the trait doc).
 //! - **Eviction** is the consumer calling [`RoomRegistry::evict`] after its
-//!   own authority change commits — from the handler's `post_commit_effects`
-//!   — never before.
+//!   own authority change commits — never before — queued with
+//!   [`queue_room_evict`], a revocation on the handler's `post_commit_effects`
+//!   ([`PostCommitEffects::push_revocation`]): it runs on a commit, and also
+//!   when the commit step fails, since that commit may have landed the
+//!   change, and a seat or watch it should have ended would hear the room
+//!   until its socket closed. Evicting for a change that didn't land only
+//!   sends its members back to rejoin, and the authorizer reads afresh.
 //! - **Publish** is the consumer calling [`RoomRegistry::publish`] after its
 //!   own write commits, likewise from `post_commit_effects`: its own
 //!   notification to every seat and watch in the room, never one already
@@ -97,8 +102,9 @@ use fuz_auth::{
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError};
 use fuz_realtime::{
-    ConnectionId, MemberId, PendingWatch, RoomError, RoomId, RoomJoined, RoomOccupancy,
-    RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatRequest,
+    ConnectionId, MemberId, PendingWatch, RoomError, RoomEvictReason, RoomEvictTarget, RoomId,
+    RoomJoined, RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit,
+    RoomSeatRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -107,6 +113,7 @@ use uuid::Uuid;
 use crate::action_context::ActionContext;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
+use crate::post_commit_effects::PostCommitEffects;
 
 pub use ice::{
     DEFAULT_TURN_TTL_SECONDS, ICE_URLS_VAR, IceEnv, TURN_SECRET_MIN_BYTES, TURN_SECRET_VAR,
@@ -383,6 +390,24 @@ pub struct RoomJoinExtraInput<'a> {
 
 /// A consumer's addition to every admitted join's answer, as `extra`.
 pub type RoomJoinExtra = Arc<dyn Fn(&RoomJoinExtraInput<'_>) -> Value + Send + Sync>;
+
+/// Queue an eviction of `target` from `registry` with `reason` on `effects`.
+///
+/// It runs once the request's transaction commits, and also when its commit
+/// step fails (module doc, "Eviction"); a rollback drops it. How a consumer's
+/// verb that takes authority away — a member removed, a room deleted — ends
+/// the seats and watches admitted on it.
+pub fn queue_room_evict(
+    effects: &PostCommitEffects,
+    registry: &Arc<RoomRegistry>,
+    target: RoomEvictTarget,
+    reason: RoomEvictReason,
+) {
+    let registry = Arc::clone(registry);
+    effects.push_revocation(move || {
+        registry.evict(&target, reason);
+    });
+}
 
 /// The consumer's seams into [`build_room_spec_set`].
 pub struct RoomSpecSetOptions {

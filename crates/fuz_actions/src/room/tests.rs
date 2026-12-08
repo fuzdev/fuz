@@ -123,6 +123,45 @@ fn admit_credentials_gate_join_and_watch_alone() {
     crate::ActionRegistry::compile(specs).expect("the specs compile");
 }
 
+#[tokio::test]
+async fn a_queued_eviction_runs_on_a_commit_and_a_failed_commit_step() {
+    let connections = Arc::new(ConnectionRegistry::new());
+    let rooms = Arc::new(RoomRegistry::new(
+        Arc::clone(&connections),
+        RoomRegistryOptions::default(),
+    ));
+    let line = RoomId::parse("line").unwrap();
+    let socket = open(&connections);
+    let seated = || {
+        rooms
+            .occupancy(&line)
+            .is_some_and(|occupancy| !occupancy.members.is_empty())
+    };
+    let effects = crate::PostCommitEffects::new(Arc::default());
+    let queue = || {
+        super::queue_room_evict(
+            &effects,
+            &rooms,
+            fuz_realtime::RoomEvictTarget::Room(line.clone()),
+            fuz_realtime::RoomEvictReason::RoomClosed,
+        );
+    };
+
+    join(&rooms, &socket, &line);
+    queue();
+    effects.clear();
+    assert!(seated(), "a rollback evicts no one");
+
+    queue();
+    assert_eq!(effects.run_revocations(), 1);
+    assert!(!seated(), "a failed commit step evicts");
+
+    join(&rooms, &socket, &line);
+    queue();
+    effects.drain_all().await;
+    assert!(!seated(), "a commit evicts");
+}
+
 #[test]
 fn the_inputs_are_strict() {
     let parse_send = |params: Value| {

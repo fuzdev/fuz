@@ -144,7 +144,7 @@ pub use peer_ping::{
     REASON_PEER_TIMEOUT, REASON_PEER_TOO_MANY_IN_FLIGHT, peer_ping_action_spec,
 };
 pub use perform_action::{ActionDispatch, PerformActionInput, perform_action};
-pub use post_commit_effects::{PostCommitEffect, PostCommitEffects};
+pub use post_commit_effects::{PostCommitEffect, PostCommitEffects, PostCommitRevocation};
 pub use protocol::PROTOCOL_ACTION_SPECS;
 pub use register_action_ws::{
     ActionWsOptions, DEFAULT_WS_MAX_MESSAGE_BYTES, DEFAULT_WS_OUTBOUND_QUEUE_BYTES,

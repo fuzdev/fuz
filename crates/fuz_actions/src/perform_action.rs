@@ -57,17 +57,19 @@
 //!    ([`fuz_auth::confirm_role_grants_active`]). Twin of the TS step 7.
 //! 9. **Post-commit drain** — `post_commit_effects` (audit listener fan-out,
 //!    WS broadcasts, log lines) runs **after** the tx commits: effects run
-//!    iff committed; revocation closes also run when the commit step fails.
+//!    iff committed; revocations (closes, and a consumer's own, such as a room
+//!    eviction) also run when the commit step fails.
 //!    On rollback the queue is dropped without running, including the
 //!    rollback a bare `COMMIT` hides: a handler that swallowed a failed
 //!    statement and returned `Ok` leaves the tx aborted, which
 //!    [`fuz_db::commit_checked`] detects and refuses (`internal_error`, logged
 //!    at `error` as the handler bug it is). A `COMMIT` that itself fails —
-//!    refused, or its answer lost — may have landed, so the queued revocation
-//!    closes run ([`PostCommitEffects::run_closes`], logged at `warn`) and the
-//!    rest is dropped; the answer is the same opaque `internal_error`. A close
-//!    queued as a raw effect thunk rather than through
-//!    [`fuz_auth::queue_connection_close`] is not covered.
+//!    refused, or its answer lost — may have landed, so the queued
+//!    revocations run ([`PostCommitEffects::run_revocations`], logged at
+//!    `warn`) and the rest is dropped; the answer is the same opaque
+//!    `internal_error`. A revocation queued as a raw effect thunk rather than
+//!    through [`fuz_auth::queue_connection_close`] or
+//!    [`PostCommitEffects::push_revocation`] is not covered.
 //!
 //! ## DEV-only output validation
 //!
@@ -659,7 +661,7 @@ async fn dispatch_in_tx<'a>(
     // Commit (or roll back) the handler's tx, then settle the post-commit
     // effects by outcome — a commit whose probe fails is a rollback like a
     // handler's `Err`; one whose `COMMIT` fails may have landed, which runs
-    // the revocation closes alone.
+    // the revocations alone.
     let settled = match outcome {
         Ok(output) => match fuz_db::commit_checked(tx).await {
             Ok(()) => Settled::Committed(output),
@@ -803,11 +805,11 @@ enum Settled {
 }
 
 /// Settle the post-commit effect queue by how the dispatch ended: drain (run)
-/// every queued effect and close on a commit, run only the revocation closes
+/// every queued effect and revocation on a commit, run only the revocations
 /// on a failed commit step, discard everything on a rollback.
 ///
-/// The contract is "effects run **iff** committed; revocation closes also run
-/// when the commit step fails". Shared by both dispatch paths
+/// The contract is "effects run **iff** committed; revocations also run when
+/// the commit step fails". Shared by both dispatch paths
 /// ([`dispatch_in_tx`], [`dispatch_pooled`]) so the decision lives in one
 /// place. The TS twin pins the same contract via
 /// `dispatch_with_post_commit_rollback` in `http/pending_effects.ts`.
@@ -834,13 +836,10 @@ async fn settle_effects(
             if !post_commit_effects.is_empty() {
                 on_settled();
             }
-            // a revocation that may have landed closes anyway; broadcasts and
+            // a revocation that may have landed runs anyway; broadcasts and
             // listener fan-out stay discarded
-            if post_commit_effects.run_closes() > 0 {
-                tracing::warn!(
-                    method,
-                    "commit failed: closing the revocation's connections anyway"
-                );
+            if post_commit_effects.run_revocations() > 0 {
+                tracing::warn!(method, "commit failed: running the revocations anyway");
             }
             post_commit_effects.clear();
             Err(e)
@@ -888,10 +887,17 @@ mod tests {
         }
     }
 
-    /// Settle a queue holding a revocation close and a broadcast stand-in as
-    /// `settled` reads, returning the closes and whether the broadcast ran.
-    async fn settle(settled: Settled) -> (Vec<ConnectionCloseTarget>, u32) {
+    /// Settle a queue holding a revocation close, a consumer's revocation (a
+    /// room eviction's stand-in), and a broadcast stand-in as `settled` reads,
+    /// returning the closes, and how many times the revocation and the
+    /// broadcast ran.
+    async fn settle(settled: Settled) -> (Vec<ConnectionCloseTarget>, u32, u32) {
         let effects = PostCommitEffects::new(Arc::default());
+        let evictions = Arc::new(AtomicU32::new(0));
+        let e = Arc::clone(&evictions);
+        effects.push_revocation(move || {
+            e.fetch_add(1, Ordering::SeqCst);
+        });
         let broadcasts = Arc::new(AtomicU32::new(0));
         let b = Arc::clone(&broadcasts);
         effects.queue_notify(Box::new(move || {
@@ -909,33 +915,41 @@ mod tests {
         let _ = settle_effects(&effects, "probe", settled, &|| {}).await;
         assert!(effects.is_empty(), "settling empties the queue");
         let closes = recording.0.lock().unwrap().clone();
-        (closes, broadcasts.load(Ordering::SeqCst))
+        (
+            closes,
+            evictions.load(Ordering::SeqCst),
+            broadcasts.load(Ordering::SeqCst),
+        )
     }
 
     #[tokio::test]
-    async fn a_commit_runs_the_closes_and_the_effects() {
-        let (closes, broadcasts) = settle(Settled::Committed(json!({"ok": true}).into())).await;
+    async fn a_commit_runs_the_revocations_and_the_effects() {
+        let (closes, evictions, broadcasts) =
+            settle(Settled::Committed(json!({"ok": true}).into())).await;
         assert_eq!(closes.len(), 1);
+        assert_eq!(evictions, 1);
         assert_eq!(broadcasts, 1);
     }
 
     #[tokio::test]
-    async fn a_failed_commit_step_runs_the_closes_and_drops_the_effects() {
+    async fn a_failed_commit_step_runs_the_revocations_and_drops_the_effects() {
         let error = fuz_http::internal_error("db tx commit failed");
-        let (closes, broadcasts) = settle(Settled::CommitFailed(error)).await;
+        let (closes, evictions, broadcasts) = settle(Settled::CommitFailed(error)).await;
         assert_eq!(
             closes,
             [ConnectionCloseTarget::Session("hash".to_owned())],
             "a revocation that may have landed closes"
         );
+        assert_eq!(evictions, 1, "and evicts");
         assert_eq!(broadcasts, 0, "no broadcast for rows that may not exist");
     }
 
     #[tokio::test]
-    async fn a_rollback_closes_nothing() {
+    async fn a_rollback_revokes_nothing() {
         let error = fuz_http::internal_error("handler failed");
-        let (closes, broadcasts) = settle(Settled::RolledBack(error)).await;
+        let (closes, evictions, broadcasts) = settle(Settled::RolledBack(error)).await;
         assert_eq!(closes, []);
+        assert_eq!(evictions, 0);
         assert_eq!(broadcasts, 0);
     }
 

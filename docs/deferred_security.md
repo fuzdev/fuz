@@ -176,7 +176,10 @@ credential-deadline closes — are ./crates.md (§ Spine cross-crate rules and t
   or a `role_grant` / `actor` row deleted outside the grant verbs, writes no
   row, so a socket admitted on it keeps receiving the endpoint's broadcasts.
 - **A commit whose answer is lost** — the server can't tell it from one that
-  failed, so the post-commit closes of a revocation that did land are dropped.
+  failed, so it runs the queued revocations (closes and room evictions)
+  anyway and drops every other effect: a change that did land never sends its
+  broadcasts or listener fan-out, and a revocation queued as a raw effect is
+  dropped with them.
 - **An exact re-check for an any-of role gate** — losing any listed role closes
   the account's sockets there, even if it holds another.
 - **Telling an evicted SSE stream why** — it ends with no frame, so a browser

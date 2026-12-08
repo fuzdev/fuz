@@ -884,10 +884,12 @@ callback `fuz_actions` supplies.
 The dispatch framework, top of the spine: `ActionSpec`, `ActionRegistry`,
 `ActionContext`, and `perform_action` (one enforcement order on HTTP and WS;
 a transaction iff `side_effects`, committed with `commit_checked`, post-commit
-effects drained only after it, and the queued revocation closes run too when
-the `COMMIT` itself fails; no client at all for a no-database handler, the
-only kind that can send its client a request), the `/rpc` router, the WS endpoint
-(`register_action_ws`), the protocol actions, and the `run_app` seams.
+effects drained only after it, and the queued revocations — closes, and a
+consumer's own (`push_revocation`, a room eviction's `queue_room_evict`) —
+run too when the `COMMIT` itself fails; no client at all for a no-database
+handler, the only kind that can send its client a request), the `/rpc`
+router, the WS endpoint (`register_action_ws`), the protocol actions, and the
+`run_app` seams.
 
 `fuz_actions::server` is the spine-consumer server toolkit — the twin of
 fuz_app's `server/app_backend.ts` + `server/app_server.ts`. Its module doc maps
@@ -930,11 +932,12 @@ keep:
   and the database, never the request's role grants, which the dispatcher
   loaded before the registry's reserve, so authority is read live inside
   the reserve window. The consumer evicts through the registry after its own
-  change commits. `watch_rooms` is the watch flow as a helper for a
-  consumer verb that watches many rooms at once: one reserve, one
-  `RoomWatchAuthorize` read for the batch, one all-or-none admit, answering
-  each room's occupancy or its absence; `room_watch` runs on it over one
-  room. `room_join` and `room_watch` carry the per-account
+  change commits, queued with `queue_room_evict`, a revocation that also
+  runs when the commit step fails. `watch_rooms` is the watch flow as a
+  helper for a consumer verb that watches many rooms at once: one reserve,
+  one `RoomWatchAuthorize` read for the batch, one all-or-none admit,
+  answering each room's occupancy or its absence; `room_watch` runs on it
+  over one room. `room_join` and `room_watch` carry the per-account
   rate-limit class (each runs the consumer's database authorizer); joins,
   sends, and state sets charge `RoomRateLimiter`, per connection, with a
   byte budget beside the count, charged at each payload's or state's
@@ -1277,10 +1280,13 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
   Duplicates (same closer, equal target) are queued once.
 - A commit step that fails — the `COMMIT` refused, or its answer lost
   (`DbError::CommitFailed`) — may have landed the revocation, so the queued
-  closes run then too, and only they: broadcasts and listener fan-out stay
-  dropped. A handler error, a refused audit row, or a failed `commit_checked`
-  probe (the `COMMIT` never sent) closes nothing. A close queued as a raw
-  effect rather than through `queue_connection_close` is not covered.
+  closes run then too, with the consumer's own revocations
+  (`PostCommitEffects::push_revocation`: a room eviction after a removal),
+  and only they: broadcasts and listener fan-out stay dropped. A handler
+  error, a refused audit row, or a failed `commit_checked` probe (the `COMMIT`
+  never sent) revokes nothing. A close or eviction queued as a raw effect
+  rather than through `queue_connection_close` or `push_revocation` is not
+  covered.
 - REST `/logout` and `/password` write their audit row in the revocation's
   transaction and close inline once it commits, then drain the row's listeners
   (the revocation guard repeats the close). A rollback — a refused audit row
