@@ -923,7 +923,9 @@ keep:
   `broadcast_filtered`.
 - `room` is the room verb set (`build_room_spec_set`, its seams on
   `RoomSpecSetOptions`): WS-only, actor-required specs without side
-  effects. A consumer's `RoomAuthorize` decides each join and watch, a deny
+  effects, taking any credential, or with `build_room_spec_set_admitting`
+  join and watch only the credentials its `CredentialGate` admits. A
+  consumer's `RoomAuthorize` decides each join and watch, a deny
   answering `room_not_found` like a missing room; it gets the caller's ids
   and the database, never the request's role grants, which the dispatcher
   loaded before the registry's reserve, so authority is read live inside

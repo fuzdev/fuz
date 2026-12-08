@@ -19,7 +19,7 @@ use super::{
     DEFAULT_ROOM_RATE_LIMIT, JSON_ESCAPE_MAX_EXPANSION, RoomAuthorize, RoomAuthorizeInput,
     RoomIdInput, RoomJoinInput, RoomRateLimitOptions, RoomRateLimited, RoomRateLimiter,
     RoomSendInput, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
-    check_limits, json_escaped_len, room_error,
+    build_room_spec_set_admitting, check_limits, json_escaped_len, room_error,
 };
 
 struct DenyAll;
@@ -91,6 +91,34 @@ fn the_specs_are_ws_only_actor_required_and_without_side_effects() {
         assert_eq!(spec.auth.actor, AuthAxis::Required);
         assert_eq!(spec.auth.roles, None);
         assert_eq!(spec.auth.credentials, CredentialGate::Any);
+    }
+    crate::ActionRegistry::compile(specs).expect("the specs compile");
+}
+
+#[test]
+fn admit_credentials_gate_join_and_watch_alone() {
+    let specs = build_room_spec_set_admitting(
+        RoomSpecSetOptions {
+            registry: Arc::new(RoomRegistry::new(
+                Arc::new(ConnectionRegistry::new()),
+                RoomRegistryOptions::default(),
+            )),
+            authorizer: Arc::new(DenyAll),
+            limiter: None,
+            join_extra: None,
+        },
+        CredentialGate::SESSION_ONLY,
+    )
+    .unwrap();
+    for spec in &specs {
+        let expected = if matches!(spec.method, "room_join" | "room_watch") {
+            CredentialGate::SESSION_ONLY
+        } else {
+            CredentialGate::Any
+        };
+        assert_eq!(spec.auth.credentials, expected, "{}", spec.method);
+        assert_eq!(spec.auth.account, AuthAxis::Required);
+        assert_eq!(spec.auth.actor, AuthAxis::Required);
     }
     crate::ActionRegistry::compile(specs).expect("the specs compile");
 }

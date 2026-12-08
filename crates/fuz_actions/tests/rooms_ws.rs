@@ -22,10 +22,11 @@ use std::time::Duration;
 use fuz_actions::room::{
     RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomRateLimitOptions, RoomRateLimiter,
     RoomSpecSetOptions, RoomVerdict, RoomWatchAuthorize, RoomWatchAuthorizeInput,
-    build_room_spec_set, watch_rooms,
+    build_room_spec_set_admitting, watch_rooms,
 };
 use fuz_actions::{ActionRegistry, ActionSpec, WsRouteState, action_handler, register_action_ws};
 use fuz_auth::actor_queries::{query_active_actor_holds_any_global_role, query_create_role_grant};
+use fuz_auth::token_scope::TokenScopeDocument;
 use fuz_auth::{
     AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode, RateLimiterOptions,
     SESSION_COOKIE_NAME,
@@ -36,7 +37,8 @@ use fuz_realtime::{
     RoomRegistryOptions, RoomScope,
 };
 use fuz_testing::{
-    TestEngine, TestingDbOptions, mint_session_cookie, seed_account_actor, testing_keyring,
+    TestEngine, TestingDbOptions, mint_api_token, mint_session_cookie, seed_account_actor,
+    testing_keyring,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -223,12 +225,14 @@ struct Server {
     authorize: Arc<SuiteAuthorize>,
 }
 
-/// The suite's limits: the room limiter's budgets, and the dispatcher's
-/// per-account attempts (`None` leaves the dispatcher's limiters off).
+/// The suite's limits: the room limiter's budgets, the dispatcher's
+/// per-account attempts (`None` leaves the dispatcher's limiters off), and
+/// the credentials join and watch take (`None` for any).
 #[derive(Default)]
 struct Limits {
     room: Option<RoomRateLimitOptions>,
     account_attempts: Option<u32>,
+    admit_credentials: Option<fuz_auth::CredentialGate>,
 }
 
 /// Serve the room verbs on the real WS endpoint over a fresh registry.
@@ -245,14 +249,19 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
     ));
     let authorize = Arc::new(SuiteAuthorize::default());
     let authorizer: Arc<dyn RoomAuthorize> = Arc::<SuiteAuthorize>::clone(&authorize);
-    let mut specs = build_room_spec_set(RoomSpecSetOptions {
-        registry: Arc::clone(&rooms),
-        authorizer,
-        limiter: limits
-            .room
-            .map(|options| Arc::new(RoomRateLimiter::new(options))),
-        join_extra: Some(Arc::new(|input| json!({"member": input.member_id}))),
-    })
+    let mut specs = build_room_spec_set_admitting(
+        RoomSpecSetOptions {
+            registry: Arc::clone(&rooms),
+            authorizer,
+            limiter: limits
+                .room
+                .map(|options| Arc::new(RoomRateLimiter::new(options))),
+            join_extra: Some(Arc::new(|input| json!({"member": input.member_id}))),
+        },
+        limits
+            .admit_credentials
+            .unwrap_or(fuz_auth::CredentialGate::Any),
+    )
     .unwrap();
     specs.push(test_watch_rooms_spec(
         Arc::clone(&rooms),
@@ -320,11 +329,29 @@ impl Socket {
     async fn open_as(pool: &Pool, addr: SocketAddr, account_id: Uuid, actor_id: Uuid) -> Self {
         let cookie =
             mint_session_cookie(pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
+        Self::upgrade(addr, actor_id, &format!("Cookie: {cookie}")).await
+    }
+
+    /// Seed an account and open an upgraded socket under a bearer API token
+    /// of its own.
+    async fn open_bearer(pool: &Pool, addr: SocketAddr, username: &str) -> Self {
+        let (account_id, actor_id) = seed_account_actor(pool, username).await;
+        let minted = mint_api_token(pool, account_id, &TokenScopeDocument::full()).await;
+        Self::upgrade(
+            addr,
+            actor_id,
+            &format!("Authorization: Bearer {}", minted.token),
+        )
+        .await
+    }
+
+    /// Upgrade a socket whose request carries the credential header `auth`.
+    async fn upgrade(addr: SocketAddr, actor_id: Uuid, auth: &str) -> Self {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let request = format!(
             "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
-             Cookie: {cookie}\r\n\r\n"
+             {auth}\r\n\r\n"
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut head = Vec::new();
@@ -729,6 +756,7 @@ async fn the_limiter_refuses_past_its_budget() {
                 window: Duration::from_secs(60),
             }),
             account_attempts: None,
+            admit_credentials: None,
         },
     )
     .await;
@@ -768,6 +796,7 @@ async fn joins_and_watches_share_the_account_budget() {
         Limits {
             room: None,
             account_attempts: Some(2),
+            admit_credentials: None,
         },
     )
     .await;
@@ -1028,6 +1057,49 @@ async fn a_batch_leaves_out_a_room_evicted_mid_authorizer() {
             .occupancy(&RoomId::parse("gate:x").unwrap())
             .is_none()
     );
+}
+
+/// Under a session-only admit gate, a bearer token's socket is refused join
+/// and watch with `credential_type_required`, while leave and unwatch, which
+/// act only on what its own join or watch granted, take it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_only_gate_refuses_a_token_join_and_watch() {
+    let pool = DB.open().await;
+    let server = serve(
+        &pool,
+        Limits {
+            admit_credentials: Some(fuz_auth::CredentialGate::SESSION_ONLY),
+            ..Limits::default()
+        },
+    )
+    .await;
+    let mut token = Socket::open_bearer(&pool, server.addr, "rooms_token").await;
+    let room = "ok:g1:gated";
+    for method in ["room_join", "room_watch"] {
+        let error = token.refused(method, json!({"room_id": room})).await;
+        assert_eq!(
+            reason(&error),
+            "credential_type_required",
+            "{method}: {error}"
+        );
+        assert_eq!(
+            error["data"]["required_credential_types"],
+            json!(["session"])
+        );
+    }
+    assert_eq!(
+        token.call("room_leave", json!({"room_id": room})).await,
+        json!({"left": false})
+    );
+    assert!(
+        server
+            .rooms
+            .occupancy(&RoomId::parse(room).unwrap())
+            .is_none()
+    );
+    // a session's socket joins as before
+    let mut session = Socket::open(&pool, server.addr, "rooms_session").await;
+    session.call("room_join", json!({"room_id": room})).await;
 }
 
 /// An authorizer answering a verdict count other than the batch's is a bug:

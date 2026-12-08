@@ -41,6 +41,12 @@
 //!   overflow. A join stays on it too, since its state and the seats it
 //!   moves fan out to every member; a watch fans out nothing, so it costs
 //!   only its account charge.
+//! - **Credentials.** Every verb takes any credential by default
+//!   ([`build_room_spec_set`]); [`build_room_spec_set_admitting`] narrows the
+//!   two that admit, `room_join` and `room_watch`, to a [`CredentialGate`] —
+//!   [`CredentialGate::SESSION_ONLY`] for rooms a leaked API token must not
+//!   hear or see into. The rest act only on what the connection's own join or
+//!   watch granted.
 //! - **`join_extra`**, a hook whose value the join answers as `extra`
 //!   (`null` without one) — for what a consumer mints per seat.
 //!   [`IceEnv::join_extra`] is the spine's: the ICE servers a mesh's peers
@@ -447,7 +453,30 @@ fn check_limits(
     Ok(())
 }
 
-/// Build the room verbs (module doc), ready to extend a consumer's registry.
+/// Build the room verbs (module doc), ready to extend a consumer's registry,
+/// every one taking any credential: [`build_room_spec_set_admitting`] with
+/// [`CredentialGate::Any`].
+///
+/// # Errors
+///
+/// [`RoomSpecSetError`], as [`build_room_spec_set_admitting`].
+pub fn build_room_spec_set(
+    options: RoomSpecSetOptions,
+) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
+    build_room_spec_set_admitting(options, CredentialGate::Any)
+}
+
+/// Build the room verbs (module doc), `room_join` and `room_watch` taking
+/// only the credentials `admit_credentials` admits.
+///
+/// Join and watch are the verbs that admit: a seat hears the room live and a
+/// watch sees who is in it, while leave, send, state set, and unwatch act
+/// only on a seat or watch the caller's own connection holds, which only
+/// those two grant, so they keep [`CredentialGate::Any`]. A consumer whose
+/// rooms an API token must not reach passes [`CredentialGate::SESSION_ONLY`]
+/// (a token can still open the socket): the dispatcher's credential gate then
+/// answers a token's join or watch `credential_type_required`, before any
+/// reserve.
 ///
 /// Each declares its id access ([`ActionSpec::id_access`]): `room_id` is
 /// `delegated` on join and watch (the consumer's [`RoomAuthorize`] decides),
@@ -460,8 +489,9 @@ fn check_limits(
 /// [`RoomSpecSetError`] when the limiter can never cover a request the
 /// registry's bounds admit: no request budget, or a byte budget below a
 /// max-size payload's or state's worst-case escaped charge.
-pub fn build_room_spec_set(
+pub fn build_room_spec_set_admitting(
     options: RoomSpecSetOptions,
+    admit_credentials: CredentialGate,
 ) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
     let RoomSpecSetOptions {
         registry,
@@ -481,36 +511,58 @@ pub fn build_room_spec_set(
     // join and watch run the consumer's database authorizer: the account
     // budget bounds them across every socket the account holds
     let account = Some(RateLimitClass::Account);
+    let admit = admit_credentials;
+    let any = CredentialGate::Any;
     Ok(vec![
-        room_spec(ROOM_JOIN_METHOD, account, &rooms, |rooms, params, ctx| {
-            Box::pin(async move { rooms.join(params, &ctx).await })
-        })
+        room_spec(
+            ROOM_JOIN_METHOD,
+            admit,
+            account,
+            &rooms,
+            |rooms, params, ctx| Box::pin(async move { rooms.join(params, &ctx).await }),
+        )
         .with_id_access(&[
             ("room_id", IdAccess::Delegated),
             ("rejoin_of", IdAccess::Own(IdAccessGrain::Actor)),
         ]),
-        room_spec(ROOM_LEAVE_METHOD, None, &rooms, |rooms, params, ctx| {
-            Box::pin(async move { rooms.leave(params, &ctx) })
-        })
+        room_spec(
+            ROOM_LEAVE_METHOD,
+            any,
+            None,
+            &rooms,
+            |rooms, params, ctx| Box::pin(async move { rooms.leave(params, &ctx) }),
+        )
         .with_id_access(&[("room_id", IdAccess::Own(IdAccessGrain::Connection))]),
-        room_spec(ROOM_SEND_METHOD, None, &rooms, |rooms, params, ctx| {
+        room_spec(ROOM_SEND_METHOD, any, None, &rooms, |rooms, params, ctx| {
             Box::pin(async move { rooms.send(params, &ctx) })
         })
         .with_id_access(&[
             ("room_id", IdAccess::Own(IdAccessGrain::Connection)),
             ("to", IdAccess::Bound { to: "room_id" }),
         ]),
-        room_spec(ROOM_STATE_SET_METHOD, None, &rooms, |rooms, params, ctx| {
-            Box::pin(async move { rooms.set_state(params, &ctx) })
-        })
+        room_spec(
+            ROOM_STATE_SET_METHOD,
+            any,
+            None,
+            &rooms,
+            |rooms, params, ctx| Box::pin(async move { rooms.set_state(params, &ctx) }),
+        )
         .with_id_access(&[("room_id", IdAccess::Own(IdAccessGrain::Connection))]),
-        room_spec(ROOM_WATCH_METHOD, account, &rooms, |rooms, params, ctx| {
-            Box::pin(async move { rooms.watch(params, &ctx).await })
-        })
+        room_spec(
+            ROOM_WATCH_METHOD,
+            admit,
+            account,
+            &rooms,
+            |rooms, params, ctx| Box::pin(async move { rooms.watch(params, &ctx).await }),
+        )
         .with_id_access(&[("room_id", IdAccess::Delegated)]),
-        room_spec(ROOM_UNWATCH_METHOD, None, &rooms, |rooms, params, ctx| {
-            Box::pin(async move { rooms.unwatch(params, &ctx) })
-        })
+        room_spec(
+            ROOM_UNWATCH_METHOD,
+            any,
+            None,
+            &rooms,
+            |rooms, params, ctx| Box::pin(async move { rooms.unwatch(params, &ctx) }),
+        )
         .with_id_access(&[("room_id", IdAccess::Own(IdAccessGrain::Connection))]),
     ])
 }
@@ -519,10 +571,11 @@ pub fn build_room_spec_set(
 type RoomHandleFn =
     for<'a> fn(Arc<Rooms>, Value, ActionContext<'a>) -> BoxFuture<'a, Result<Value, JsonrpcError>>;
 
-/// One room verb: WS-only, actor-required, no side effects, object input,
-/// under `rate_limit`.
+/// One room verb: WS-only, actor-required under `credentials`, no side
+/// effects, object input, under `rate_limit`.
 fn room_spec(
     method: &'static str,
+    credentials: CredentialGate,
     rate_limit: Option<RateLimitClass>,
     rooms: &Arc<Rooms>,
     handle: RoomHandleFn,
@@ -532,7 +585,7 @@ fn room_spec(
         Arc::new(move |params, ctx| handle(Arc::clone(&rooms), params, ctx));
     let spec = ActionSpec::read_only(
         method,
-        AuthSpec::authenticated(CredentialGate::Any),
+        AuthSpec::authenticated(credentials),
         InputShape::Object,
         handler,
     )
