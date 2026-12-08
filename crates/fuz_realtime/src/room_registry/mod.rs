@@ -72,6 +72,25 @@
 //! The admit seats the member unless it was refused meanwhile, its socket
 //! closed, or the room is full. A refused join displaces nothing.
 //!
+//! ## Batch watches
+//!
+//! A consumer that watches many rooms in one request — a tab following every
+//! group it belongs to — reserves them together
+//! ([`RoomRegistry::reserve_watches`]), authorizes them with one read, and
+//! admits them together ([`RoomRegistry::admit_watches`]), each under one
+//! lock. The bound on a connection's watches holds for the batch as a whole:
+//! the connection's watches plus the rooms the batch adds, each counted once
+//! and a room it already watches not at all, so a batch that would pass the
+//! bound refuses whole ([`RoomError::WatchLimit`]) and leaves nothing
+//! admitted, where one-by-one admits would stop partway; a batch holding more
+//! entries than the bound, repeats included, refuses at its reserve, so a
+//! repeat can't swell the watches in flight. A watch an eviction
+//! reached in flight (refused, or marked with the scope its verdict names) is
+//! left out and answered absent, as a denied room is, and the rest are
+//! admitted: the eviction is about that room's authority, not the batch's.
+//! A closed socket refuses the batch. The single-watch halves are the batch
+//! halves over one room.
+//!
 //! ## Exclusivity and the rejoin guard
 //!
 //! With [`RoomRegistryOptions::exclusive`] an actor holds one seat across
@@ -628,7 +647,8 @@ impl RoomRegistry {
         Ok(self.connections.send_to_each(&recipients, frame))
     }
 
-    /// Phase one of a watch, as [`Self::reserve_seat`] is of a join.
+    /// Phase one of a watch, as [`Self::reserve_seat`] is of a join:
+    /// [`Self::reserve_watches`] for one room.
     ///
     /// # Errors
     ///
@@ -640,38 +660,73 @@ impl RoomRegistry {
         actor_id: Uuid,
         room_id: RoomId,
     ) -> Result<PendingWatch, RoomError> {
-        let ticket = {
+        self.reserve_watches(connection_id, actor_id, vec![room_id])?
+            .pop()
+            .ok_or(RoomError::Evicted)
+    }
+
+    /// Phase one of a batch of watches on one connection, all or none
+    /// (module doc, "Batch watches"): each of `room_ids` in flight, in order,
+    /// under one lock.
+    ///
+    /// # Errors
+    ///
+    /// [`RoomError::ConnectionClosed`]; [`RoomError::WatchLimit`] when
+    /// `room_ids` holds more entries than the bound, repeats included, or the
+    /// connection's watches and the rooms the batch adds (each counted once,
+    /// a room already watched not at all) would pass the bound. Nothing is
+    /// reserved then.
+    pub fn reserve_watches(
+        self: &Arc<Self>,
+        connection_id: ConnectionId,
+        actor_id: Uuid,
+        room_ids: Vec<RoomId>,
+    ) -> Result<Vec<PendingWatch>, RoomError> {
+        let max = self.options.max_watches_per_connection;
+        let tickets: Vec<u64> = {
             let mut guard = self.state.lock();
             let state = &mut *guard;
-            let ticket = state.next_ticket();
-            let max = self.options.max_watches_per_connection;
             let conn = self.connection_entry(state, connection_id)?;
-            if !conn.watches.contains(&room_id) && conn.watches.len() >= max {
+            let added: HashSet<&RoomId> = room_ids
+                .iter()
+                .filter(|room_id| !conn.watches.contains(*room_id))
+                .collect();
+            if room_ids.len() > max || conn.watches.len() + added.len() > max {
                 return Err(RoomError::WatchLimit);
             }
-            conn.pending.insert(ticket);
-            state.pending.insert(
-                ticket,
-                Pending {
-                    kind: PendingKind::Watch,
-                    connection_id,
-                    actor_id,
-                    room_id: room_id.clone(),
-                    refused: None,
-                    poisoned: Vec::new(),
-                },
-            );
-            ticket
+            let tickets: Vec<u64> = room_ids.iter().map(|_| state.next_ticket()).collect();
+            if let Some(conn) = state.connections.get_mut(&connection_id) {
+                conn.pending.extend(&tickets);
+            }
+            for (ticket, room_id) in tickets.iter().zip(&room_ids) {
+                state.pending.insert(
+                    *ticket,
+                    Pending {
+                        kind: PendingKind::Watch,
+                        connection_id,
+                        actor_id,
+                        room_id: room_id.clone(),
+                        refused: None,
+                        poisoned: Vec::new(),
+                    },
+                );
+            }
+            tickets
         };
-        Ok(PendingWatch {
-            ticket: PendingTicket::new(self, ticket),
-            room_id,
-        })
+        Ok(tickets
+            .into_iter()
+            .zip(room_ids)
+            .map(|(ticket, room_id)| PendingWatch {
+                ticket: PendingTicket::new(self, ticket),
+                room_id,
+            })
+            .collect())
     }
 
     /// Phase two of a watch: from now on the connection hears the room's
     /// member events. Watching a room already watched answers its occupancy
-    /// again and takes the new scope.
+    /// again and takes the new scope. [`Self::admit_watches`] for one watch,
+    /// its absence answered [`RoomError::Evicted`].
     ///
     /// # Errors
     ///
@@ -683,50 +738,99 @@ impl RoomRegistry {
         pending: PendingWatch,
         scope: Option<RoomScope>,
     ) -> Result<RoomOccupancy, RoomError> {
-        let ticket = pending.ticket.take(self).ok_or(RoomError::Evicted)?;
+        self.admit_watches(vec![(pending, scope)])?
+            .pop()
+            .flatten()
+            .ok_or(RoomError::Evicted)
+    }
+
+    /// Phase two of a batch of watches, each with its verdict's scope: all
+    /// admitted or none, under one lock (module doc, "Batch watches").
+    /// Answers each watch's occupancy in the order given, `None` for one an
+    /// eviction refused or marked with its scope while it was in flight (or
+    /// another registry's), which leaves the rest admitted. Every watch
+    /// leaves flight, whatever the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`RoomError::ConnectionClosed`] when a watch's socket closed;
+    /// [`RoomError::WatchLimit`] when a connection's watches and the rooms
+    /// the batch's admitted watches add to it (each counted once, a room
+    /// already watched not at all) would pass the bound. Nothing is admitted
+    /// then.
+    pub fn admit_watches(
+        &self,
+        watches: Vec<(PendingWatch, Option<RoomScope>)>,
+    ) -> Result<Vec<Option<RoomOccupancy>>, RoomError> {
+        // another registry's ticket releases itself there on its drop
+        let tickets: Vec<(Option<u64>, Option<RoomScope>)> = watches
+            .into_iter()
+            .map(|(pending, scope)| (pending.ticket.take(self), scope))
+            .collect();
+        let max = self.options.max_watches_per_connection;
         let mut guard = self.state.lock();
         let state = &mut *guard;
-        let entry = state.take_pending(ticket).ok_or(RoomError::Evicted)?;
-        if !matches!(entry.kind, PendingKind::Watch) {
-            return Err(RoomError::Evicted);
+        // every watch leaves flight whatever the answer
+        let entries: Vec<Option<(Pending, Option<RoomScope>)>> = tickets
+            .into_iter()
+            .map(|(ticket, scope)| {
+                ticket
+                    .and_then(|ticket| state.take_pending(ticket))
+                    .map(|entry| (entry, scope))
+            })
+            .collect();
+
+        // the watches still admissible, and each connection's added rooms
+        let mut admitted: Vec<Option<(Pending, Option<RoomScope>)>> =
+            Vec::with_capacity(entries.len());
+        let mut added: HashMap<ConnectionId, HashSet<RoomId>> = HashMap::new();
+        for entry in entries {
+            let Some((entry, scope)) = entry else {
+                admitted.push(None);
+                continue;
+            };
+            if !matches!(entry.kind, PendingKind::Watch) {
+                admitted.push(None);
+                continue;
+            }
+            match entry.refused {
+                Some(RoomError::Evicted) => {
+                    admitted.push(None);
+                    continue;
+                }
+                Some(refused) => return Err(refused),
+                None => {}
+            }
+            if scope.as_ref().is_some_and(|s| entry.poisoned.contains(s)) {
+                admitted.push(None);
+                continue;
+            }
+            let conn = match state.connections.get(&entry.connection_id) {
+                Some(conn) if !conn.signal.is_cancelled() => conn,
+                _ => return Err(RoomError::ConnectionClosed),
+            };
+            if !conn.watches.contains(&entry.room_id) {
+                added
+                    .entry(entry.connection_id)
+                    .or_default()
+                    .insert(entry.room_id.clone());
+            }
+            admitted.push(Some((entry, scope)));
         }
-        if let Some(refused) = entry.refused {
-            return Err(refused);
+        for (connection_id, rooms) in &added {
+            let watching = state
+                .connections
+                .get(connection_id)
+                .map_or(0, |conn| conn.watches.len());
+            if watching + rooms.len() > max {
+                return Err(RoomError::WatchLimit);
+            }
         }
-        if scope.as_ref().is_some_and(|s| entry.poisoned.contains(s)) {
-            return Err(RoomError::Evicted);
-        }
-        let connection_id = entry.connection_id;
-        let room_id = entry.room_id;
-        let conn = match state.connections.get_mut(&connection_id) {
-            Some(conn) if !conn.signal.is_cancelled() => conn,
-            _ => return Err(RoomError::ConnectionClosed),
-        };
-        let watching = conn.watches.contains(&room_id);
-        if !watching && conn.watches.len() >= self.options.max_watches_per_connection {
-            return Err(RoomError::WatchLimit);
-        }
-        conn.watches.insert(room_id.clone());
-        let room = state.rooms.entry(room_id.clone()).or_default();
-        if let Some(watcher) = room
-            .watchers
-            .iter_mut()
-            .find(|watcher| watcher.connection_id == connection_id)
-        {
-            watcher.actor_id = entry.actor_id;
-            watcher.scope = scope;
-        } else {
-            room.watchers.push(Watcher {
-                connection_id,
-                actor_id: entry.actor_id,
-                scope,
-            });
-        }
-        Ok(RoomOccupancy {
-            room_id,
-            seq: room.seq,
-            members: room.members(),
-        })
+
+        Ok(admitted
+            .into_iter()
+            .map(|entry| entry.map(|(entry, scope)| state.watch(entry, scope)))
+            .collect())
     }
 
     /// Stop the connection's watch of the room. Idempotent; `true` when it
@@ -1354,6 +1458,40 @@ impl State {
     const fn next_ticket(&mut self) -> u64 {
         self.last_ticket += 1;
         self.last_ticket
+    }
+
+    /// Record the watch `entry` asked for under `scope`, on a live
+    /// connection the caller checked, and answer the room's occupancy.
+    fn watch(&mut self, entry: Pending, scope: Option<RoomScope>) -> RoomOccupancy {
+        let Pending {
+            connection_id,
+            actor_id,
+            room_id,
+            ..
+        } = entry;
+        if let Some(conn) = self.connections.get_mut(&connection_id) {
+            conn.watches.insert(room_id.clone());
+        }
+        let room = self.rooms.entry(room_id.clone()).or_default();
+        if let Some(watcher) = room
+            .watchers
+            .iter_mut()
+            .find(|watcher| watcher.connection_id == connection_id)
+        {
+            watcher.actor_id = actor_id;
+            watcher.scope = scope;
+        } else {
+            room.watchers.push(Watcher {
+                connection_id,
+                actor_id,
+                scope,
+            });
+        }
+        RoomOccupancy {
+            room_id,
+            seq: room.seq,
+            members: room.members(),
+        }
     }
 
     fn take_pending(&mut self, ticket: u64) -> Option<Pending> {

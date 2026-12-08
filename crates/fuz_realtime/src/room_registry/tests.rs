@@ -469,6 +469,207 @@ async fn a_watch_sees_the_members_without_joining_and_is_bounded() {
     h.watch(&watcher, &room("three")).unwrap();
 }
 
+/// The connection's watched rooms, sorted.
+fn watched(h: &Harness, client: &Client) -> Vec<String> {
+    let state = h.rooms.state.lock();
+    let mut rooms: Vec<String> = state
+        .connections
+        .get(&client.id)
+        .map_or_else(Vec::new, |conn| {
+            conn.watches.iter().map(|r| r.as_str().to_owned()).collect()
+        });
+    rooms.sort();
+    rooms
+}
+
+/// Reserve `ids` as one batch on `client`, then admit each under `scope`.
+fn watch_batch(
+    h: &Harness,
+    client: &Client,
+    ids: &[&str],
+    scope: Option<&str>,
+) -> Result<Vec<Option<super::RoomOccupancy>>, RoomError> {
+    let pending = h.rooms.reserve_watches(
+        client.id,
+        client.actor,
+        ids.iter().map(|id| room(id)).collect(),
+    )?;
+    h.rooms.admit_watches(
+        pending
+            .into_iter()
+            .map(|watch| (watch, scope.map(RoomScope::new)))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_batch_watch_admits_every_room_in_order() {
+    let h = Harness::default();
+    let (_, joined) = h.join_in(&room("b"));
+    let watcher = h.connect();
+    let occupancies = watch_batch(&h, &watcher, &["a", "b", "c"], None).unwrap();
+    let rooms: Vec<&str> = occupancies
+        .iter()
+        .map(|o| o.as_ref().unwrap().room_id.as_str())
+        .collect();
+    assert_eq!(rooms, ["a", "b", "c"]);
+    assert_eq!(
+        occupancies[1].as_ref().unwrap().members[0].member_id,
+        joined.member_id
+    );
+    assert_eq!(watched(&h, &watcher), ["a", "b", "c"]);
+    assert!(h.rooms.state.lock().pending.is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_watch_past_the_bound_admits_none() {
+    let h = Harness::new(RoomRegistryOptions {
+        max_watches_per_connection: 3,
+        ..RoomRegistryOptions::default()
+    });
+    let watcher = h.connect();
+    h.watch(&watcher, &room("held")).unwrap();
+
+    // the reserve refuses a batch that can't fit, before any read
+    assert_eq!(
+        watch_batch(&h, &watcher, &["a", "b", "c"], None).unwrap_err(),
+        RoomError::WatchLimit
+    );
+    assert_eq!(
+        watch_batch(&h, &watcher, &["a", "b", "c", "d"], None).unwrap_err(),
+        RoomError::WatchLimit,
+        "more rooms than a connection may watch"
+    );
+    assert_eq!(
+        watch_batch(&h, &watcher, &["held", "held", "held", "held"], None).unwrap_err(),
+        RoomError::WatchLimit,
+        "more entries than the bound, repeats included, though they add no room"
+    );
+    assert_eq!(watched(&h, &watcher), ["held"]);
+    assert!(h.rooms.state.lock().pending.is_empty());
+
+    // a room already watched counts nothing, and a repeat counts once
+    let occupancies = watch_batch(&h, &watcher, &["held", "a", "b"], None).unwrap();
+    assert!(occupancies.iter().all(Option::is_some));
+    assert_eq!(watched(&h, &watcher), ["a", "b", "held"]);
+    assert!(h.rooms.unwatch(watcher.id, &room("a")));
+    assert!(h.rooms.unwatch(watcher.id, &room("b")));
+    let occupancies = watch_batch(&h, &watcher, &["c", "c"], None).unwrap();
+    assert_eq!(occupancies.len(), 2);
+    assert!(occupancies.iter().all(Option::is_some));
+    assert_eq!(watched(&h, &watcher), ["c", "held"]);
+}
+
+#[tokio::test]
+async fn a_batch_admit_counts_the_watches_admitted_while_it_was_in_flight() {
+    let h = Harness::new(RoomRegistryOptions {
+        max_watches_per_connection: 3,
+        ..RoomRegistryOptions::default()
+    });
+    let watcher = h.connect();
+    // two batches reserve side by side, each fitting alone
+    let first = h
+        .rooms
+        .reserve_watches(watcher.id, watcher.actor, vec![room("a"), room("b")])
+        .unwrap();
+    let second = h
+        .rooms
+        .reserve_watches(watcher.id, watcher.actor, vec![room("c"), room("d")])
+        .unwrap();
+    let admit = |pending: Vec<super::PendingWatch>| {
+        h.rooms
+            .admit_watches(pending.into_iter().map(|w| (w, None)).collect())
+    };
+    assert_eq!(admit(first).unwrap().len(), 2);
+    assert_eq!(admit(second).unwrap_err(), RoomError::WatchLimit);
+    assert_eq!(
+        watched(&h, &watcher),
+        ["a", "b"],
+        "the second admitted none"
+    );
+    assert!(h.rooms.state.lock().pending.is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_leaves_out_a_watch_evicted_in_flight() {
+    let h = Harness::default();
+    let watcher = h.connect();
+    let pending = h
+        .rooms
+        .reserve_watches(
+            watcher.id,
+            watcher.actor,
+            vec![room("a"), room("b"), room("c")],
+        )
+        .unwrap();
+    // one room closed, one scope evicted, while the authorizer read
+    h.rooms.evict(
+        &RoomEvictTarget::Room(room("a")),
+        RoomEvictReason::RoomClosed,
+    );
+    h.rooms.evict(
+        &RoomEvictTarget::Scope(RoomScope::new("gone")),
+        RoomEvictReason::Evicted,
+    );
+    let scopes = ["kept", "gone", "kept"];
+    let occupancies = h
+        .rooms
+        .admit_watches(
+            pending
+                .into_iter()
+                .zip(scopes)
+                .map(|(watch, scope)| (watch, Some(RoomScope::new(scope))))
+                .collect(),
+        )
+        .unwrap();
+    let admitted: Vec<Option<&str>> = occupancies
+        .iter()
+        .map(|o| o.as_ref().map(|o| o.room_id.as_str()))
+        .collect();
+    assert_eq!(admitted, [None, None, Some("c")]);
+    assert_eq!(watched(&h, &watcher), ["c"]);
+    assert!(h.rooms.state.lock().pending.is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_on_a_closed_socket_admits_none() {
+    let h = Harness::default();
+    let watcher = h.connect();
+    let pending = h
+        .rooms
+        .reserve_watches(watcher.id, watcher.actor, vec![room("a"), room("b")])
+        .unwrap();
+    h.disconnect(&watcher).await;
+    assert_eq!(
+        h.rooms
+            .admit_watches(pending.into_iter().map(|w| (w, None)).collect())
+            .unwrap_err(),
+        RoomError::ConnectionClosed
+    );
+    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(!h.room_exists(&room("a")));
+    assert_eq!(
+        h.rooms
+            .reserve_watches(watcher.id, watcher.actor, vec![room("a")])
+            .unwrap_err(),
+        RoomError::ConnectionClosed
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_batch_leaves_nothing_in_flight() {
+    let h = Harness::default();
+    let watcher = h.connect();
+    let pending = h
+        .rooms
+        .reserve_watches(watcher.id, watcher.actor, vec![room("a"), room("b")])
+        .unwrap();
+    assert_eq!(h.rooms.state.lock().pending.len(), 2);
+    drop(pending);
+    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(watched(&h, &watcher).is_empty());
+}
+
 #[tokio::test]
 async fn a_full_room_refuses_and_a_verdict_lowers_the_cap() {
     let h = Harness::new(RoomRegistryOptions {
