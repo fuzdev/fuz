@@ -34,7 +34,7 @@ use crate::app_settings_schema::AppSettings;
 use crate::audit_emitter::AuditLogInput;
 use crate::audit_event_type::{AuditEventType, is_valid_audit_event_type_name};
 use crate::audit_log_queries::{
-    AUDIT_LOG_DEFAULT_LIMIT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
+    AUDIT_LOG_LIST_LIMIT_DEFAULT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
     AuditLogListFilters, query_audit_log_list_role_grant_history,
     query_audit_log_list_with_usernames,
 };
@@ -61,7 +61,7 @@ use crate::role_grant_offer_queries::{
     query_role_grant_offer_lock_for_account_removal, query_role_grant_offer_supersede_incoming,
     query_role_grant_offer_supersede_outgoing,
 };
-use fuz_db::list_page::ListPageHashId;
+use fuz_db::list_page::ListPageIdKind;
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, invalid_params, method_not_found, not_found, parse_optional_bool_param,
@@ -78,8 +78,8 @@ use crate::connection_closer::ConnectionCloseTarget;
 use crate::session_queries::{query_session_list_all_active, query_session_revoke_all_for_account};
 
 /// Default page size for `admin_account_list`. Mirrors TS
-/// `ADMIN_ACCOUNT_LIST_DEFAULT_LIMIT`.
-pub const ADMIN_ACCOUNT_LIST_DEFAULT_LIMIT: i64 = 50;
+/// `ADMIN_ACCOUNT_LIST_LIMIT_DEFAULT`.
+pub const ADMIN_ACCOUNT_LIST_LIMIT_DEFAULT: i64 = 50;
 /// Hard cap on `limit` for `admin_account_list`. Mirrors TS
 /// `ADMIN_ACCOUNT_LIST_LIMIT_MAX`.
 pub const ADMIN_ACCOUNT_LIST_LIMIT_MAX: i64 = 200;
@@ -717,8 +717,9 @@ async fn handle_invite_list(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(&params, keys::LIST_PAGE)?;
-    let page = parse_list_page_params::<uuid::Uuid>(
+    let page = parse_list_page_params(
         &params,
+        ListPageIdKind::Uuid,
         INVITE_LIST_LIMIT_DEFAULT,
         INVITE_LIST_LIMIT_MAX,
     )?;
@@ -1565,7 +1566,7 @@ async fn handle_admin_account_list(
     reject_unknown_keys(params, keys::ADMIN_ACCOUNT_LIST)?;
     let page = parse_pagination_params(
         params,
-        ADMIN_ACCOUNT_LIST_DEFAULT_LIMIT,
+        ADMIN_ACCOUNT_LIST_LIMIT_DEFAULT,
         ADMIN_ACCOUNT_LIST_LIMIT_MAX,
     )?;
     // Active-only unless the caller opts into tombstoned rows (admin UI
@@ -1591,8 +1592,9 @@ async fn handle_admin_session_list(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(&params, keys::LIST_PAGE)?;
-    let page = parse_list_page_params::<ListPageHashId>(
+    let page = parse_list_page_params(
         &params,
+        ListPageIdKind::Hash,
         ADMIN_SESSION_LIST_LIMIT_DEFAULT,
         ADMIN_SESSION_LIST_LIMIT_MAX,
     )?;
@@ -1612,7 +1614,11 @@ async fn handle_audit_log_list(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::AUDIT_LOG_LIST)?;
-    let page = parse_pagination_params(params, AUDIT_LOG_DEFAULT_LIMIT, AUDIT_LOG_LIST_LIMIT_MAX)?;
+    let page = parse_pagination_params(
+        params,
+        AUDIT_LOG_LIST_LIMIT_DEFAULT,
+        AUDIT_LOG_LIST_LIMIT_MAX,
+    )?;
     let filters = AuditLogListFilters {
         event_type: parse_event_type_filter(params)?,
         outcome: parse_optional_enum_param(
@@ -1654,7 +1660,11 @@ async fn handle_audit_log_role_grant_history(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::AUDIT_LOG_ROLE_GRANT_HISTORY)?;
-    let page = parse_pagination_params(params, AUDIT_LOG_DEFAULT_LIMIT, AUDIT_LOG_LIST_LIMIT_MAX)?;
+    let page = parse_pagination_params(
+        params,
+        AUDIT_LOG_LIST_LIMIT_DEFAULT,
+        AUDIT_LOG_LIST_LIMIT_MAX,
+    )?;
     let events = query_audit_log_list_role_grant_history(db, page.limit, page.offset)
         .await
         .map_err(|e| internal_error_with_source("audit_log_role_grant_history query failed", &e))?;

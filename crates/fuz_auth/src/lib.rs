@@ -220,7 +220,7 @@ pub use audit_event_type::{
 };
 pub use audit_listener::{AuditListenerFn, AuditListenerId};
 pub use audit_log_queries::{
-    AUDIT_LOG_DEFAULT_LIMIT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
+    AUDIT_LOG_LIST_LIMIT_DEFAULT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
     AuditLogListFilters, query_audit_log_delete_expired, query_audit_log_list_role_grant_history,
     query_audit_log_list_with_usernames,
 };

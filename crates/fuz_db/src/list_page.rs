@@ -3,34 +3,30 @@
 //! A paged list verb takes `{limit?, cursor?}` and answers `{items,
 //! next_cursor}`, newest first: `ORDER BY created_at DESC, id DESC`, each page
 //! after the last row of the one before. Unlike an offset, a row inserted or
-//! deleted between two fetches doesn't shift the next page, and a page costs
-//! the same at any depth.
+//! deleted between two fetches doesn't shift the next page.
 //!
 //! The cursor is server-minted and opaque by contract: `v1.<micros>.<id>`, the
 //! last row's `created_at` in microseconds since the epoch and its id, in the
 //! canonical form of the table's id kind ([`ListPageIdKind`]): a UUID for most
 //! tables, a 64-hex digest for `auth_session`. A verb parses only its own
-//! kind, so another table's cursor is malformed there. Wire
-//! timestamps are second precision and ids are random, so a client can't build
-//! a position from what it sees. A cursor is a position only: authorization
-//! stays in each query's `WHERE`, so a forged one reads nothing the caller
-//! couldn't page to. A malformed cursor is refused at params validation
-//! ([`ListPageCursor`]'s `Deserialize`).
+//! kind, so another table's cursor is malformed there. Wire timestamps are
+//! second precision and ids are random, so a client can't build a position
+//! from what it sees. A cursor is a position only: authorization stays in each
+//! query's `WHERE`, so a forged one reads nothing the caller couldn't page to.
+//! A malformed cursor is refused at params validation.
 //!
 //! The SQL spells the row-value comparison `(created_at, id) < ($1, $2)` out as
 //! `created_at < $1 OR (created_at = $1 AND id < $2)`, which pglet runs (it has
 //! no row-value comparison) and a `(created_at, id)` index still serves; the
 //! microseconds are minted and decoded with integer arithmetic, exact on every
-//! engine.
+//! engine. The position's id binds as text and is cast to the kind's type in
+//! the SQL, so one position type serves every kind.
 //!
 //! Twin of `fuz_app`'s `db/list_page.ts`: the cursor grammar, the SQL, and the
 //! page shape are the same. The TS twin selects the microseconds as text, since
 //! its drivers may read an `int8` as a float; here they decode as `i64`.
 
-use bytes::BytesMut;
-use serde::{Deserialize, Deserializer, Serialize};
-use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
-use uuid::Uuid;
+use serde::Serialize;
 
 /// The cursor format's version, its first segment.
 pub const LIST_PAGE_CURSOR_VERSION: &str = "v1";
@@ -48,23 +44,23 @@ pub const LIST_PAGE_HASH_CURSOR_LENGTH_MAX: usize = 86;
 const MICROS_DIGITS_MAX: usize = 18;
 
 /// The kind of id a paged table keys its rows by, which fixes the cursor's id
-/// grammar and the SQL type the id binds as. The twin's `ListPageIdKind`.
+/// grammar and the SQL type the id is cast to. The twin's `ListPageIdKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListPageIdKind {
-    /// A UUID, canonical lowercase hyphenated (`8-4-4-4-12`), bound as `uuid`.
+    /// A UUID, canonical lowercase hyphenated (`8-4-4-4-12`), cast to `uuid`.
     Uuid,
-    /// A 64-character lowercase hex digest (a session's token hash), bound as
-    /// `text`.
+    /// A 64-character lowercase hex digest (a session's token hash), compared
+    /// as `text`.
     Hash,
 }
 
 impl ListPageIdKind {
-    /// The SQL type a cursor's id binds as.
+    /// The cast a cursor's id, bound as text, takes in the after-predicate.
     #[must_use]
-    pub const fn sql_type(self) -> &'static str {
+    pub const fn sql_cast(self) -> &'static str {
         match self {
-            Self::Uuid => "uuid",
-            Self::Hash => "text",
+            Self::Uuid => "::text::uuid",
+            Self::Hash => "::text",
         }
     }
 
@@ -76,109 +72,40 @@ impl ListPageIdKind {
             Self::Hash => LIST_PAGE_HASH_CURSOR_LENGTH_MAX,
         }
     }
-}
 
-/// A paged table's id type: its kind, and its canonical text form both ways.
-pub trait ListPageId: Sized {
-    /// The id's kind.
-    const KIND: ListPageIdKind;
-
-    /// Read an id in its canonical form, or `None` for any other text.
-    fn parse_canonical(id: &str) -> Option<Self>;
-
-    /// The id's canonical form.
-    fn to_canonical(&self) -> String;
-}
-
-impl ListPageId for Uuid {
-    const KIND: ListPageIdKind = ListPageIdKind::Uuid;
-
-    fn parse_canonical(id: &str) -> Option<Self> {
-        if is_canonical_uuid(id) {
-            Self::parse_str(id).ok()
-        } else {
-            None
+    /// Whether `id` is this kind's canonical form.
+    #[must_use]
+    pub fn is_canonical(self, id: &str) -> bool {
+        match self {
+            Self::Uuid => is_canonical_uuid(id),
+            Self::Hash => id.len() == 64 && id.bytes().all(is_lower_hex),
         }
-    }
-
-    fn to_canonical(&self) -> String {
-        self.hyphenated().to_string()
-    }
-}
-
-/// A 64-character lowercase hex digest id, as `auth_session.id` holds; it
-/// binds and decodes as `text`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ListPageHashId(pub String);
-
-impl ListPageId for ListPageHashId {
-    const KIND: ListPageIdKind = ListPageIdKind::Hash;
-
-    fn parse_canonical(id: &str) -> Option<Self> {
-        (id.len() == 64 && id.bytes().all(is_lower_hex)).then(|| Self(id.to_owned()))
-    }
-
-    fn to_canonical(&self) -> String {
-        self.0.clone()
-    }
-}
-
-impl ToSql for ListPageHashId {
-    fn to_sql(
-        &self,
-        ty: &Type,
-        out: &mut BytesMut,
-    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
-        self.0.to_sql(ty, out)
-    }
-
-    fn accepts(ty: &Type) -> bool {
-        <String as ToSql>::accepts(ty)
-    }
-
-    to_sql_checked!();
-}
-
-impl<'a> FromSql<'a> for ListPageHashId {
-    fn from_sql(
-        ty: &Type,
-        raw: &'a [u8],
-    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        String::from_sql(ty, raw).map(Self)
-    }
-
-    fn accepts(ty: &Type) -> bool {
-        <String as FromSql>::accepts(ty)
     }
 }
 
 /// A position in a list: a row's `created_at` in microseconds since the epoch,
-/// and its id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListPagePosition<Id = Uuid> {
+/// and its id in its kind's canonical form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPagePosition {
     pub micros: i64,
-    pub id: Id,
+    pub id: String,
 }
 
-impl<Id: ListPageId> ListPagePosition<Id> {
+impl ListPagePosition {
     /// Mint the cursor for this position.
     #[must_use]
     pub fn encode(&self) -> String {
-        format!(
-            "{LIST_PAGE_CURSOR_VERSION}.{}.{}",
-            self.micros,
-            self.id.to_canonical()
-        )
+        format!("{LIST_PAGE_CURSOR_VERSION}.{}.{}", self.micros, self.id)
     }
 
     /// Read a cursor's position, or `None` when it isn't a `v1` cursor over
-    /// `Id`: the version, the microseconds (a non-negative decimal integer of
-    /// at most 18 digits, no leading zero), and the id in its kind's canonical
-    /// form — the TS twin's `LIST_PAGE_CURSOR_REGEX` and
+    /// `id_kind`: the version, the microseconds (a non-negative decimal integer
+    /// of at most 18 digits, no leading zero), and the id in the kind's
+    /// canonical form — the TS twin's `LIST_PAGE_CURSOR_REGEX` and
     /// `LIST_PAGE_HASH_CURSOR_REGEX`.
     #[must_use]
-    pub fn parse(cursor: &str) -> Option<Self> {
-        if cursor.len() > Id::KIND.cursor_length_max() {
+    pub fn parse(cursor: &str, id_kind: ListPageIdKind) -> Option<Self> {
+        if cursor.len() > id_kind.cursor_length_max() {
             return None;
         }
         let mut parts = cursor.split('.');
@@ -187,12 +114,15 @@ impl<Id: ListPageId> ListPagePosition<Id> {
         else {
             return None;
         };
-        if version != LIST_PAGE_CURSOR_VERSION || !is_canonical_micros(micros) {
+        if version != LIST_PAGE_CURSOR_VERSION
+            || !is_canonical_micros(micros)
+            || !id_kind.is_canonical(id)
+        {
             return None;
         }
         Some(Self {
             micros: micros.parse().ok()?,
-            id: Id::parse_canonical(id)?,
+            id: id.to_owned(),
         })
     }
 }
@@ -220,21 +150,6 @@ const fn is_lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || matches!(b, b'a'..=b'f')
 }
 
-/// A list page's cursor on the wire: a [`ListPagePosition`] that deserializes
-/// only from a well-formed cursor, so a malformed one is refused at params
-/// validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListPageCursor<Id = Uuid>(pub ListPagePosition<Id>);
-
-impl<'de, Id: ListPageId> Deserialize<'de> for ListPageCursor<Id> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let cursor = String::deserialize(deserializer)?;
-        ListPagePosition::parse(&cursor)
-            .map(Self)
-            .ok_or_else(|| serde::de::Error::custom("malformed list page cursor"))
-    }
-}
-
 /// A page of a list: up to `limit` items, and the cursor for the next page,
 /// `null` on the last. The twin's `list_page_output`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -258,7 +173,7 @@ pub fn list_page_order_sql(alias: &str) -> String {
 
 /// The predicate admitting the rows after a position in
 /// [`list_page_order_sql`]'s order, its `micros` bound to `$micros_param` (an
-/// `i64`) and its `id` to `$id_param`, cast to `id_kind`'s SQL type.
+/// `i64`) and its `id` to `$id_param` (text, cast to `id_kind`'s type).
 #[must_use]
 pub fn list_page_after_sql(
     alias: &str,
@@ -269,9 +184,9 @@ pub fn list_page_after_sql(
     let at = format!(
         "('1970-01-01T00:00:00Z'::timestamptz + ${micros_param}::bigint * interval '1 microsecond')"
     );
-    let id_type = id_kind.sql_type();
+    let cast = id_kind.sql_cast();
     format!(
-        "({alias}.created_at < {at} OR ({alias}.created_at = {at} AND {alias}.id < ${id_param}::{id_type}))"
+        "({alias}.created_at < {at} OR ({alias}.created_at = {at} AND {alias}.id < ${id_param}{cast}))"
     )
 }
 
@@ -279,10 +194,7 @@ pub fn list_page_after_sql(
 /// its position: the first `limit` become the items, and a row past them means
 /// there's a next page, which starts after the last item.
 #[must_use]
-pub fn to_list_page<T, Id: ListPageId>(
-    rows: Vec<(T, ListPagePosition<Id>)>,
-    limit: usize,
-) -> ListPage<T> {
+pub fn to_list_page<T>(rows: Vec<(T, ListPagePosition)>, limit: usize) -> ListPage<T> {
     let more = rows.len() > limit;
     let mut items = Vec::with_capacity(rows.len().min(limit));
     let mut last = None;
@@ -304,37 +216,37 @@ mod tests {
     const HASH: &str = "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702";
 
     fn uuid_cursor(cursor: &str) -> Option<ListPagePosition> {
-        ListPagePosition::parse(cursor)
+        ListPagePosition::parse(cursor, ListPageIdKind::Uuid)
     }
 
-    fn hash_cursor(cursor: &str) -> Option<ListPagePosition<ListPageHashId>> {
-        ListPagePosition::parse(cursor)
+    fn hash_cursor(cursor: &str) -> Option<ListPagePosition> {
+        ListPagePosition::parse(cursor, ListPageIdKind::Hash)
+    }
+
+    fn at(micros: i64, id: &str) -> ListPagePosition {
+        ListPagePosition {
+            micros,
+            id: id.to_owned(),
+        }
     }
 
     #[test]
     fn a_cursor_round_trips_its_position() {
         for micros in [0, 1_767_225_600_000_001, 999_999_999_999_999_999] {
-            let position = ListPagePosition {
-                micros,
-                id: Uuid::parse_str(ID).unwrap(),
-            };
-            assert_eq!(uuid_cursor(&position.encode()), Some(position));
-            let position = ListPagePosition {
-                micros,
-                id: ListPageHashId(HASH.to_owned()),
-            };
-            assert_eq!(hash_cursor(&position.encode()), Some(position));
+            assert_eq!(uuid_cursor(&at(micros, ID).encode()), Some(at(micros, ID)));
+            assert_eq!(
+                hash_cursor(&at(micros, HASH).encode()),
+                Some(at(micros, HASH))
+            );
         }
-        let longest = ListPagePosition {
-            micros: 999_999_999_999_999_999,
-            id: Uuid::parse_str(ID).unwrap(),
-        };
-        assert_eq!(longest.encode().len(), LIST_PAGE_CURSOR_LENGTH_MAX);
-        let longest = ListPagePosition {
-            micros: 999_999_999_999_999_999,
-            id: ListPageHashId(HASH.to_owned()),
-        };
-        assert_eq!(longest.encode().len(), LIST_PAGE_HASH_CURSOR_LENGTH_MAX);
+        assert_eq!(
+            at(999_999_999_999_999_999, ID).encode().len(),
+            LIST_PAGE_CURSOR_LENGTH_MAX
+        );
+        assert_eq!(
+            at(999_999_999_999_999_999, HASH).encode().len(),
+            LIST_PAGE_HASH_CURSOR_LENGTH_MAX
+        );
     }
 
     /// The TS twin's `list_page.test.ts` cases, word for word.
@@ -386,31 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_cursor_is_refused_at_deserialize() {
-        let ok: ListPageCursor =
-            serde_json::from_value(serde_json::json!(format!("v1.2.{ID}"))).unwrap();
-        assert_eq!(ok.0.micros, 2);
-        assert!(serde_json::from_value::<ListPageCursor>(serde_json::json!("v1.2.x")).is_err());
-        assert!(serde_json::from_value::<ListPageCursor>(serde_json::json!(2)).is_err());
-        let ok: ListPageCursor<ListPageHashId> =
-            serde_json::from_value(serde_json::json!(format!("v1.2.{HASH}"))).unwrap();
-        assert_eq!(ok.0.id.0, HASH);
-        assert!(
-            serde_json::from_value::<ListPageCursor<ListPageHashId>>(serde_json::json!(format!(
-                "v1.2.{ID}"
-            )))
-            .is_err()
-        );
-    }
-
-    #[test]
     fn a_page_takes_limit_rows_and_a_cursor_only_when_a_row_is_past_them() {
-        let id = Uuid::parse_str(ID).unwrap();
-        let rows = || {
-            [3, 2, 1]
-                .map(|n| (n, ListPagePosition { micros: n, id }))
-                .to_vec()
-        };
+        let rows = || [3, 2, 1].map(|n| (n, at(n, ID))).to_vec();
         assert_eq!(
             to_list_page(rows(), 2),
             ListPage {

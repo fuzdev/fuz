@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use fuz_db::list_page::{ListPageId, ListPagePosition};
+use fuz_db::list_page::{ListPageIdKind, ListPagePosition};
 use fuz_http::{
     JsonrpcError, SAFE_INTEGER_MAX, invalid_input_params, parse_optional_i64_param, parse_str_param,
 };
@@ -180,18 +180,18 @@ pub fn parse_pagination_params(
 
 /// Validated keyset page shape returned by [`parse_list_page_params`].
 #[derive(Debug, Clone)]
-pub struct ListPageParams<Id> {
+pub struct ListPageParams {
     /// `1..=max_limit` enforced by the parser.
     pub limit: i64,
     /// The position to read after, `None` for the first page.
-    pub after: Option<ListPagePosition<Id>>,
+    pub after: Option<ListPagePosition>,
 }
 
 /// Parse a keyset-paged read's `{limit?, cursor?}` (`fuz_db::list_page`).
 ///
 /// `limit` defaults to `default_limit` and is held to `[1, max_limit]`, as in
 /// [`parse_pagination_params`]; `cursor`, absent or `null` for the first page,
-/// must be a `v1` cursor over `Id`. Every refusal carries its field's declared
+/// must be a `v1` cursor over `id_kind`. Every refusal carries its field's declared
 /// reason: [`ERROR_LIMIT_INVALID`] or [`ERROR_CURSOR_INVALID`], as the twin's
 /// `list_page_input` fields declare them.
 ///
@@ -199,11 +199,12 @@ pub struct ListPageParams<Id> {
 ///
 /// `invalid_params` with the field's reason on a bad `limit` or a malformed
 /// `cursor`.
-pub fn parse_list_page_params<Id: ListPageId>(
+pub fn parse_list_page_params(
     params: &Value,
+    id_kind: ListPageIdKind,
     default_limit: i64,
     max_limit: i64,
-) -> Result<ListPageParams<Id>, JsonrpcError> {
+) -> Result<ListPageParams, JsonrpcError> {
     let limit = parse_optional_reasoned_i64_param(params, "limit", ERROR_LIMIT_INVALID)?
         .unwrap_or(default_limit);
     if limit < 1 || limit > max_limit {
@@ -217,7 +218,7 @@ pub fn parse_list_page_params<Id: ListPageId>(
         Some(cursor) => Some(
             cursor
                 .as_str()
-                .and_then(ListPagePosition::parse)
+                .and_then(|c| ListPagePosition::parse(c, id_kind))
                 .ok_or_else(|| {
                     invalid_input_params("'cursor' is malformed", Some(ERROR_CURSOR_INVALID))
                 })?,

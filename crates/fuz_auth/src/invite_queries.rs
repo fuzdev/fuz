@@ -9,7 +9,7 @@
 use serde::Serialize;
 
 use fuz_db::list_page::{
-    ListPage, ListPageId, ListPagePosition, list_page_after_sql, list_page_micros_sql,
+    ListPage, ListPageIdKind, ListPagePosition, list_page_after_sql, list_page_micros_sql,
     list_page_order_sql, to_list_page,
 };
 use fuz_db::{col, is_pg_unique_violation, iso8601_timestamp_expr, qualify_columns};
@@ -115,7 +115,10 @@ fn sql_list_invites_with_usernames(after: bool) -> String {
         columns = invite_columns("i"),
         micros = list_page_micros_sql("i"),
         filter = if after {
-            format!("WHERE {}", list_page_after_sql("i", 2, 3, uuid::Uuid::KIND))
+            format!(
+                "WHERE {}",
+                list_page_after_sql("i", 2, 3, ListPageIdKind::Uuid)
+            )
         } else {
             String::new()
         },
@@ -254,7 +257,7 @@ pub async fn query_invite_list_all_with_usernames(
             let invite = decode_invite_row(&row);
             let position = ListPagePosition {
                 micros: row.get(INVITE_COLUMNS.len() + 2),
-                id: invite.id,
+                id: invite.id.to_string(),
             };
             (
                 InviteWithUsernames {

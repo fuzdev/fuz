@@ -14,8 +14,8 @@ use crate::hash::hash_session_token;
 use crate::session_cookie::{SESSION_AGE_MAX, generate_session_token};
 use crate::session_schema::{AuthSessionRow, SessionListRow};
 use fuz_db::list_page::{
-    ListPage, ListPageHashId, ListPageId, ListPagePosition, list_page_after_sql,
-    list_page_micros_sql, list_page_order_sql, to_list_page,
+    ListPage, ListPageIdKind, ListPagePosition, list_page_after_sql, list_page_micros_sql,
+    list_page_order_sql, to_list_page,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
@@ -549,7 +549,7 @@ pub async fn query_session_revoke_all_for_account(
 pub async fn query_session_list_all_active(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
-    after: Option<&ListPagePosition<ListPageHashId>>,
+    after: Option<&ListPagePosition>,
 ) -> Result<ListPage<AdminSession>, tokio_postgres::Error> {
     let sql = format!(
         "SELECT {columns}, a.username, {micros}
@@ -563,7 +563,7 @@ pub async fn query_session_list_all_active(
         filter = if after.is_some() {
             format!(
                 " AND {}",
-                list_page_after_sql("s", 2, 3, ListPageHashId::KIND)
+                list_page_after_sql("s", 2, 3, ListPageIdKind::Hash)
             )
         } else {
             String::new()
@@ -585,7 +585,7 @@ pub async fn query_session_list_all_active(
             let session = decode_admin_session_row(row);
             let position = ListPagePosition {
                 micros: row.get(AUTH_SESSION_COLUMNS.len() + 1),
-                id: ListPageHashId(session.id.clone()),
+                id: session.id.clone(),
             };
             (session, position)
         })

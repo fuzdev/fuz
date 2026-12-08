@@ -69,8 +69,8 @@ pub(crate) fn decode_audit_log_row(row: &tokio_postgres::Row) -> AuditLogEvent {
 
 /// Default page size for [`query_audit_log_list_with_usernames`] and
 /// [`query_audit_log_list_role_grant_history`]. Mirrors TS
-/// `AUDIT_LOG_DEFAULT_LIMIT`.
-pub const AUDIT_LOG_DEFAULT_LIMIT: i64 = 50;
+/// `AUDIT_LOG_LIST_LIMIT_DEFAULT`.
+pub const AUDIT_LOG_LIST_LIMIT_DEFAULT: i64 = 50;
 
 /// Hard cap on `limit` for both `audit_log_list` and
 /// `audit_log_role_grant_history`. Mirrors TS `AUDIT_LOG_LIST_LIMIT_MAX`.

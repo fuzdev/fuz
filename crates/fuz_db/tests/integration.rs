@@ -1405,22 +1405,17 @@ async fn baseline_is_exempt_from_the_pool_timeouts() {
 
 /// One page of `page_probe`, newest first: the list-page SQL as a paged
 /// query uses it, over the table's id kind.
-async fn probe_page<Id>(
+async fn probe_page(
     client: &deadpool_postgres::Object,
+    id_kind: fuz_db::list_page::ListPageIdKind,
     limit: usize,
     cursor: Option<&str>,
-) -> fuz_db::list_page::ListPage<String>
-where
-    Id: fuz_db::list_page::ListPageId
-        + tokio_postgres::types::ToSql
-        + Sync
-        + for<'a> tokio_postgres::types::FromSql<'a>,
-{
+) -> fuz_db::list_page::ListPage<String> {
     use fuz_db::list_page::{
         ListPagePosition, list_page_after_sql, list_page_micros_sql, list_page_order_sql,
         to_list_page,
     };
-    let after = cursor.map(ListPagePosition::<Id>::parse);
+    let after = cursor.map(|c| ListPagePosition::parse(c, id_kind));
     assert!(
         after.as_ref().is_none_or(Option::is_some),
         "a minted cursor parses"
@@ -1428,10 +1423,10 @@ where
     let after = after.flatten();
     let fetch = i64::try_from(limit + 1).unwrap();
     let sql = format!(
-        "SELECT p.id, {micros} FROM page_probe p {filter} ORDER BY {order} LIMIT $1",
+        "SELECT p.id::text, {micros} FROM page_probe p {filter} ORDER BY {order} LIMIT $1",
         micros = list_page_micros_sql("p"),
         filter = if after.is_some() {
-            format!("WHERE {}", list_page_after_sql("p", 2, 3, Id::KIND))
+            format!("WHERE {}", list_page_after_sql("p", 2, 3, id_kind))
         } else {
             String::new()
         },
@@ -1447,9 +1442,9 @@ where
     let rows = rows
         .iter()
         .map(|r| {
-            let id: Id = r.get(0);
+            let id: String = r.get(0);
             (
-                id.to_canonical(),
+                id.clone(),
                 ListPagePosition {
                     micros: r.get(1),
                     id,
@@ -1460,17 +1455,15 @@ where
     to_list_page(rows, limit)
 }
 
-/// Walk `page_probe` at several page sizes over rows that share a
-/// `created_at` to the microsecond, and rows one microsecond apart, asserting
-/// each walk visits every row once, newest first, ties by id.
-async fn walk_page_probe<Id>(client: &deadpool_postgres::Object, ids: &[String])
-where
-    Id: fuz_db::list_page::ListPageId
-        + tokio_postgres::types::ToSql
-        + Sync
-        + for<'a> tokio_postgres::types::FromSql<'a>,
-{
-    let id_type = Id::KIND.sql_type();
+/// Walk `page_probe`, its ids of `id_type`, at several page sizes over rows
+/// that share a `created_at` to the microsecond, and rows one microsecond
+/// apart, asserting each walk visits every row once, newest first, ties by id.
+async fn walk_page_probe(
+    client: &deadpool_postgres::Object,
+    id_kind: fuz_db::list_page::ListPageIdKind,
+    id_type: &str,
+    ids: &[String],
+) {
     client
         .batch_execute(&format!(
             "CREATE TABLE page_probe (id {id_type} PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL)"
@@ -1506,7 +1499,7 @@ where
         let mut seen = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..10 {
-            let page = probe_page::<Id>(client, limit, cursor.as_deref()).await;
+            let page = probe_page(client, id_kind, limit, cursor.as_deref()).await;
             assert!(page.items.len() <= limit);
             seen.extend(page.items);
             cursor = page.next_cursor;
@@ -1526,7 +1519,13 @@ async fn a_list_page_walk_visits_every_row_once_in_order() {
     let pool = DB.open().await;
     let client = pool.get().await.unwrap();
     let ids: Vec<String> = (0..7).map(|_| uuid::Uuid::new_v4().to_string()).collect();
-    walk_page_probe::<uuid::Uuid>(&client, &ids).await;
+    walk_page_probe(
+        &client,
+        fuz_db::list_page::ListPageIdKind::Uuid,
+        "uuid",
+        &ids,
+    )
+    .await;
 }
 
 /// The same walk over digest-keyed rows, as `auth_session`'s are.
@@ -1544,5 +1543,11 @@ async fn a_list_page_walk_over_digest_ids_visits_every_row_once_in_order() {
             )
         })
         .collect();
-    walk_page_probe::<fuz_db::list_page::ListPageHashId>(&client, &ids).await;
+    walk_page_probe(
+        &client,
+        fuz_db::list_page::ListPageIdKind::Hash,
+        "text",
+        &ids,
+    )
+    .await;
 }
