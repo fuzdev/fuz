@@ -103,6 +103,9 @@ time = { version = "0.3", features = ["formatting"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tar = "0.4"
 hmac = "0.12"
+# HMAC-SHA1 for the TURN REST credential (`fuz_actions::room`), the scheme
+# coturn's `use-auth-secret` checks. Already in the graph through tungstenite.
+sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
 zeroize = "1"

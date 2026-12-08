@@ -24,6 +24,9 @@ tokio-util.workspace = true
 futures.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
+base64.workspace = true
+hmac.workspace = true
+sha1.workspace = true
 
 [dev-dependencies]
 # Dev-only: the shared test-database harness (`fuz_testing::fresh_test_db`). A

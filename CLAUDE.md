@@ -344,7 +344,7 @@ shipped).
 - `fuz_realtime` — WS + SSE transport, and rooms over the WS registry.
 - `fuz_actions` — `ActionSpec` / `perform_action`, the top of the spine,
   `server`, the toolkit a spine server's `run_app` composes, and `room`, the
-  room verbs.
+  room verbs and their ICE servers.
 - `fuz_cell` / `fuz_cell_actions` — cell storage and authz / the cell RPC verbs.
 - `fuz_fact` / `fuz_fact_serving` — the content-addressed byte store / its sole
   authz'd reader.
@@ -386,8 +386,10 @@ answered from the empty pool).
 For `fuz`, `fuzd`, and `scripts/install.sh`. The spine servers' shared
 variables (`FUZ_ALLOWED_ORIGINS`, `FUZ_ALLOW_ORIGIN_WILDCARDS`, the cookie
 keys, a per-server trusted-proxy var, …) are read by consumer servers and
-`testing_spine_stub`; `fuz_http::server_env` has the list and rules, and the
-stub's own test knobs are its rustdoc's.
+`testing_spine_stub`; `fuz_http::server_env` has the list and rules, the
+room ICE servers' (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`,
+`FUZ_TURN_TTL_SECONDS`) are `fuz_actions::room`'s, and the stub's own test
+knobs are its rustdoc's.
 
 - `FUZ_HOME` (default `~/.fuz`) — the root; empty reads as unset, relative is
   refused, and the default needs an absolute `HOME` (rules:

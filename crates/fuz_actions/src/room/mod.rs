@@ -38,6 +38,9 @@
 //!   only its account charge.
 //! - **`join_extra`**, a hook whose value the join answers as `extra`
 //!   (`null` without one) — for what a consumer mints per seat.
+//!   [`IceEnv::join_extra`] is the spine's: the ICE servers a mesh's peers
+//!   connect through, read from the env, with a TURN credential per seat
+//!   (`ice`'s module doc).
 //!
 //! ## A join, step by step
 //!
@@ -61,6 +64,7 @@
 //! out, each with the room's `seq` (`fuz_realtime`'s `room_registry` module
 //! doc says what it promises).
 
+mod ice;
 mod rate_limit;
 
 use std::sync::Arc;
@@ -83,6 +87,11 @@ use crate::action_context::ActionContext;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
 
+pub use ice::{
+    DEFAULT_TURN_TTL_SECONDS, ICE_URLS_VAR, IceEnv, TURN_SECRET_MIN_BYTES, TURN_SECRET_VAR,
+    TURN_TTL_SECONDS_MAX, TURN_TTL_SECONDS_MIN, TURN_TTL_SECONDS_VAR, TurnCredential, TurnRelay,
+    TurnSecret, turn_credential,
+};
 pub use rate_limit::{
     DEFAULT_ROOM_RATE_LIMIT, JSON_ESCAPE_MAX_EXPANSION, RoomRateLimitOptions, RoomRateLimited,
     RoomRateLimiter, json_escaped_len,
@@ -203,14 +212,10 @@ pub trait RoomAuthorize: Send + Sync {
     ) -> BoxFuture<'a, Result<RoomVerdict, JsonrpcError>>;
 }
 
-/// What [`RoomJoinExtra`] gets for an admitted seat.
+/// What [`RoomJoinExtra`] gets for an admitted seat: the seat, never the
+/// caller's authority (the seat was admitted on the authorizer's live read).
 #[derive(Debug, Clone, Copy)]
 pub struct RoomJoinExtraInput<'a> {
-    /// The request's context as the dispatcher resolved it, before the
-    /// reserve: its `role_grants` may predate an eviction, so derive nothing
-    /// from them that needs current authority (the seat itself was admitted
-    /// on the authorizer's live read).
-    pub auth: &'a RequestActorContext,
     pub room_id: &'a RoomId,
     pub member_id: MemberId,
 }
@@ -512,7 +517,6 @@ impl Rooms {
             .map_err(room_error)?;
         let extra = self.join_extra.as_ref().map_or(Value::Null, |extra| {
             extra(&RoomJoinExtraInput {
-                auth,
                 room_id: &input.room_id,
                 member_id: joined.member_id,
             })

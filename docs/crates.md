@@ -67,7 +67,8 @@ command. `fuz`/`fuzd` must not depend on it **(audited)**.
 at publish and at manifest read). A domain-free spine server — the auth /
 account / admin / audit / role-grant-offer surface, the cell verbs, the room
 verbs (an exclusive registry, `TestRoomAuthorize` deciding by the room id's
-prefix, cleared by `_testing_reset`), and cell-gated fact serving — its own
+prefix, cleared by `_testing_reset`, joins answering the `TEST_ROOM_ICE_*`
+env), and cell-gated fact serving — its own
 `run_app` over the `fuz_actions::server` toolkit, with `fuz_testing`'s hasher
 and every `_testing_*` spec. Default port 1177; its command line is the
 harness's `--port <port>`, no arguments, or `--help` / `-h`. Driven by
@@ -929,7 +930,12 @@ keep:
   byte budget beside the count, charged at each payload's or state's
   JSON-escaped length and sized under the outbound queue a room-wide send
   fills in every member; `build_room_spec_set` refuses a limiter that can
-  never cover a max-size payload or state. `_testing_action_manifest` lists
+  never cover a max-size payload or state. A join answers the consumer's
+  `join_extra` as `extra`; `IceEnv` is the spine's, the ICE servers a mesh
+  connects through, read from `FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, and
+  `FUZ_TURN_TTL_SECONDS` beside `BaseServerEnv`, minting a TURN REST
+  credential (coturn's `use-auth-secret`) per seat, the member id its user.
+  The secret never reaches `Debug` or an error. `_testing_action_manifest` lists
   WS-only domain specs with `transport: "ws"` and omits the key for the
   rest, so a mount without one dumps only the keys every entry carries.
 - WS upgrade admission: § Spine cross-crate rules.

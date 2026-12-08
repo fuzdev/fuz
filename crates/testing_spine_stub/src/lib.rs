@@ -5,7 +5,8 @@
 //! the unified RPC dispatcher (`/api/rpc`) and WS endpoint (`/api/ws`)
 //! carrying the protocol (`heartbeat` WS-only, `peer/ping` on both) +
 //! account + admin + role-grant-offer action families, the WS-only room
-//! verbs (over an exclusive registry, gated by [`TestRoomAuthorize`]), plus
+//! verbs (over an exclusive registry, gated by [`TestRoomAuthorize`], joins
+//! answering the [`TEST_ROOM_ICE_URLS`] ICE servers), plus
 //! the opt-in `actor_lookup` + `actor_search` specs, audit emission with the
 //! revocation guard, and every `fuz_testing` `_testing_*` spec — plus the
 //! `fuz_cell_actions` cell verbs (CRUD + clone + grant ACL + field / item
@@ -313,6 +314,38 @@ impl fuz_actions::room::RoomAuthorize for TestRoomAuthorize {
             Ok(Self::verdict(room_id, input.access, holds_admin))
         })
     }
+}
+
+/// The ICE URLs the stub's room joins answer, as `FUZ_ICE_URLS` would list
+/// them: one STUN URL, then two TURN URLs.
+///
+/// The hosts are `.invalid`: nothing ever connects. Value for value the TS twin, `fuz_app`'s `test_room_ice`,
+/// whose `turn_credential` the rooms cross suite checks this stub's against.
+pub const TEST_ROOM_ICE_URLS: &str = "stun:stun.test.invalid:3478,\
+    turn:turn.test.invalid:3478?transport=udp,turns:turn.test.invalid:5349?transport=tcp";
+/// The test relay's shared secret ([`TEST_ROOM_ICE_URLS`]).
+pub const TEST_ROOM_ICE_SECRET: &str = "testing-spine-turn-secret-0123456789";
+/// The test credential's life, in seconds ([`TEST_ROOM_ICE_URLS`]).
+pub const TEST_ROOM_ICE_TTL_SECONDS: &str = "3600";
+
+/// The stub's ICE env, read from the `TEST_ROOM_ICE_*` constants through the
+/// spine's own reader.
+///
+/// # Errors
+///
+/// [`StartupError::Config`] if the constants stop parsing (a broken fixture).
+pub fn test_room_ice_env() -> Result<fuz_actions::room::IceEnv, StartupError> {
+    use fuz_actions::room::{ICE_URLS_VAR, TURN_SECRET_VAR, TURN_TTL_SECONDS_VAR};
+    fuz_actions::room::IceEnv::from_vars(&|var| {
+        match var {
+            ICE_URLS_VAR => Some(TEST_ROOM_ICE_URLS),
+            TURN_SECRET_VAR => Some(TEST_ROOM_ICE_SECRET),
+            TURN_TTL_SECONDS_VAR => Some(TEST_ROOM_ICE_TTL_SECONDS),
+            _ => None,
+        }
+        .map(str::to_owned)
+    })
+    .map_err(|e| StartupError::Config(format!("test room ICE env: {e}")))
 }
 
 /// The stub's room registry: exclusive — one seat per actor, the newest
@@ -825,7 +858,8 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // manifest reports them `transport: "ws"`. The test authorizer's rules
     // ride the room id; the limiter stays on at the spine's defaults, which no
     // cross case nears unless it means to (it is per connection, so a fresh
-    // socket starts with a full budget).
+    // socket starts with a full budget). Joins answer the test ICE env
+    // (`TEST_ROOM_ICE_*`), whose `extra` the rooms suite pins.
     let rooms = stub_room_registry(Arc::clone(&backend.realtime));
     specs.extend(
         fuz_actions::room::build_room_spec_set(fuz_actions::room::RoomSpecSetOptions {
@@ -834,7 +868,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             limiter: Some(Arc::new(fuz_actions::room::RoomRateLimiter::new(
                 fuz_actions::room::DEFAULT_ROOM_RATE_LIMIT,
             ))),
-            join_extra: None,
+            join_extra: Some(test_room_ice_env()?.join_extra()),
         })
         .map_err(|e| StartupError::Config(format!("room verbs: {e}")))?,
     );
@@ -1113,6 +1147,21 @@ mod tests {
         for room_id in ["admin", "open:a", "administrator:a", "x:admin:a"] {
             assert!(!TestRoomAuthorize::reads_admin(room_id), "{room_id}");
         }
+    }
+
+    #[test]
+    fn the_test_ice_env_lists_one_stun_and_two_turn_urls() {
+        let env = test_room_ice_env().unwrap();
+        assert_eq!(env.stun_urls, ["stun:stun.test.invalid:3478"]);
+        let turn = env.turn.unwrap();
+        assert_eq!(
+            turn.urls,
+            [
+                "turn:turn.test.invalid:3478?transport=udp",
+                "turns:turn.test.invalid:5349?transport=tcp"
+            ]
+        );
+        assert_eq!(turn.ttl_seconds, 3600);
     }
 
     #[test]

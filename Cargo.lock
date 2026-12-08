@@ -767,6 +767,7 @@ name = "fuz_actions"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "deadpool-postgres",
  "futures",
  "fuz_auth",
@@ -775,9 +776,11 @@ dependencies = [
  "fuz_realtime",
  "fuz_sys",
  "fuz_testing",
+ "hmac 0.12.1",
  "parking_lot",
  "serde",
  "serde_json",
+ "sha1",
  "thiserror",
  "tokio",
  "tokio-postgres",

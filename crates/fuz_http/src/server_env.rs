@@ -7,7 +7,8 @@
 //! var name is the one per-consumer part
 //! ([`ServerEnvOptions::trusted_proxies_var`]). A consumer with vars of its own
 //! reads them beside this through the same lookup and keeps them in its own
-//! struct.
+//! struct; the room ICE servers' (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`,
+//! `FUZ_TURN_TTL_SECONDS`) are read that way, by `fuz_actions::room::IceEnv`.
 //!
 //! Read through [`BaseServerEnv::from_vars`], which takes the var lookup, so a
 //! test injects a map instead of mutating process env. The process env is
