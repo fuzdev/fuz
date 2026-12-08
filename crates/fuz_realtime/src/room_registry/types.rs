@@ -70,6 +70,25 @@ impl RoomId {
         Ok(Self(raw.to_owned()))
     }
 
+    /// The room keyed by `id`, in the wire's lowercase hyphenated form — the
+    /// key a consumer gives a room named by a row's id (a space, a group).
+    /// Infallible: that form is 36 printable ASCII characters, inside the
+    /// bounds [`Self::parse`] checks.
+    #[must_use]
+    pub fn from_uuid(id: uuid::Uuid) -> Self {
+        Self(id.hyphenated().to_string())
+    }
+
+    /// The UUID this id names when it is one in the form
+    /// [`Self::from_uuid`] writes, and `None` for any other text — an
+    /// uppercase or unhyphenated UUID included, so a row has one room key.
+    #[must_use]
+    pub fn to_uuid(&self) -> Option<uuid::Uuid> {
+        uuid::Uuid::parse_str(&self.0)
+            .ok()
+            .filter(|id| id.hyphenated().to_string() == self.0)
+    }
+
     /// The id as text.
     #[must_use]
     pub fn as_str(&self) -> &str {

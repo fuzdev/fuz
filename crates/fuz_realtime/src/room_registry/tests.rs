@@ -191,6 +191,25 @@ fn room_ids_are_bounded_printable_ascii() {
     }
 }
 
+#[test]
+fn a_uuid_is_one_room_key() {
+    let id = Uuid::from_u128(0x0123_4567_89ab_4cde_8f01_2345_6789_abcd);
+    let key = RoomId::from_uuid(id);
+    assert_eq!(key.as_str(), "01234567-89ab-4cde-8f01-23456789abcd");
+    assert_eq!(RoomId::parse(key.as_str()), Ok(key.clone()));
+    assert_eq!(key.to_uuid(), Some(id));
+    // another spelling of the same UUID is another room, naming none
+    for other in [
+        "01234567-89AB-4CDE-8F01-23456789ABCD",
+        "0123456789ab4cde8f0123456789abcd",
+        "{01234567-89ab-4cde-8f01-23456789abcd}",
+        "urn:uuid:01234567-89ab-4cde-8f01-23456789abcd",
+        "line",
+    ] {
+        assert_eq!(room(other).to_uuid(), None, "{other}");
+    }
+}
+
 #[tokio::test]
 async fn a_join_answers_the_room_and_tells_the_others() {
     let h = Harness::default();
