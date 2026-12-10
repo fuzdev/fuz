@@ -2,7 +2,7 @@
 
 <img src="static/logo.svg" alt="a friendly brown spider facing you" align="right" width="192" height="192">
 
-> the fuz CLI, fuzd daemon, and Rust crates beneath the Fuz stack's servers 🗝 pre-alpha
+> the fuz CLI, fuzd daemon, and Rust crates beneath the Fuz stack's servers 🕸 pre-alpha
 
 > ⚠️ **Not ready for production.** There is no release channel, and APIs, CLI
 > surfaces, wire protocols, and on-disk formats break without notice.
