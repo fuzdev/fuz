@@ -1754,7 +1754,7 @@ async fn an_hour_ago(client: &impl deadpool_postgres::GenericClient) -> String {
 async fn sweep_orphans_past_an_hour(pool: &Pool) -> Vec<String> {
     let client = pool.get().await.unwrap();
     let cutoff = an_hour_ago(&client).await;
-    query_orphan_facts_delete(&client, &cutoff)
+    query_orphan_facts_delete(&client, &[], &cutoff)
         .await
         .unwrap()
         .into_iter()
@@ -1878,7 +1878,9 @@ async fn a_write_waits_out_a_sweep_and_is_refused_its_fact() {
     let mut sweep_client = pool.get().await.unwrap();
     let sweep = sweep_client.transaction().await.unwrap();
     let cutoff = an_hour_ago(&sweep).await;
-    let swept = query_orphan_facts_delete(&sweep, &cutoff).await.unwrap();
+    let swept = query_orphan_facts_delete(&sweep, &[], &cutoff)
+        .await
+        .unwrap();
     assert_eq!(swept.len(), 1);
     assert_eq!(swept[0].hash, photo);
     let sweep_pid = fuz_testing::backend_pid(&sweep).await;

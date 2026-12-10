@@ -33,6 +33,12 @@ pub async fn fresh_db() -> TestDb {
     DB.open().await
 }
 
+/// [`fresh_db`] on `PostgreSQL` only, for a test that observes a lock wait.
+#[allow(dead_code, reason = "each test binary uses only part of this module")]
+pub async fn fresh_postgres_db() -> TestDb {
+    DB.postgres_only().open().await
+}
+
 /// Insert a `cell` stub row referencing `hash` (active unless `deleted` is
 /// true), so the orphan predicate sees the fact as live.
 #[allow(dead_code, reason = "each test binary uses only part of this module")]

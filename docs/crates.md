@@ -1032,8 +1032,9 @@ effects, and must only read through it; nothing enforces that
 (`CellDataValidator` is pure and takes none). **Fact refs are
 possession-gated**: a non-admin write introducing a ref to a fact its acting
 actor holds no `fact_holder` row for is 403 `cell_ref_not_held`, answered from
-holder rows alone (no existence oracle), in SQL with no runtime `fuz_fact`
-dependency.
+holder rows alone (no existence oracle), through `fuz_fact`'s public lock and
+possession reads (`query_fact_lock_key_share`, `query_fact_holder_unheld`),
+which an app's own typed references to facts run too.
 
 ### `fuz_fact` / `fuz_fact_serving`
 
@@ -1044,6 +1045,9 @@ fuz_actions}` **(audited)**), so bytes reach a client only through
 `fact_holder` row on every put. Its migrations run after `fuz_auth`'s
 (`fact_holder` references `actor`). Every long-running disk-CAS consumer spawns
 `spawn_orphan_temp_sweeper` beside its server and joins it on shutdown.
+The orphan queries count a fact as referenced by a live cell's `refs` or by a
+row of any `FactReferenceColumn` the caller passes (an app's typed reference:
+a foreign key to `fact(hash)`, indexed; identifiers refused unless valid).
 
 - **A fact id is `blake3:` + 64 lowercase hex**, the TS `FactHashSchema`
   grammar. Every ingress (a route segment, an RPC param, a cell field naming a

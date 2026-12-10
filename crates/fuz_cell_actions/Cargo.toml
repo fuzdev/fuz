@@ -11,6 +11,10 @@ fuz_cell.workspace = true
 fuz_actions.workspace = true
 fuz_auth.workspace = true
 fuz_db.workspace = true
+# The fact lock and possession reads ref admission runs (`fuz_fact`'s public
+# `fact_holder_queries` / `fact_queries`), shared with an app's own typed
+# references to facts.
+fuz_fact.workspace = true
 fuz_http.workspace = true
 futures.workspace = true
 serde_json.workspace = true
@@ -25,8 +29,6 @@ deadpool-postgres.workspace = true
 fuz_testing.workspace = true
 fuz_realtime.workspace = true
 tracing.workspace = true
-# Dev-only: the fact chain + `PgFactStore` puts the ref-admission cases seed.
-fuz_fact.workspace = true
 tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
 
 [lints]

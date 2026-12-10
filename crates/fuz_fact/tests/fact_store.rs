@@ -10,11 +10,12 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{fresh_db, held_put, insert_cell_ref, system_put};
+use common::{fresh_db, fresh_postgres_db, held_put, insert_cell_ref, system_put};
 use fuz_crypto::ContentHash;
 use fuz_fact::{
-    FactContent, FactError, FactStore, PgFactStore, PutOptions, fact_disk_path, mint_fact_file_url,
-    query_orphan_facts_delete, query_orphan_facts_list, write_fact_atomic,
+    FactContent, FactError, FactReferenceColumn, FactStore, PgFactStore, PutOptions,
+    fact_disk_path, mint_fact_file_url, query_orphan_facts_delete, query_orphan_facts_list,
+    write_fact_atomic,
 };
 
 #[tokio::test]
@@ -133,14 +134,14 @@ async fn orphan_predicate_tracks_cell_refs() {
     let a = store.put(b"fact A", system_put()).await.unwrap();
 
     // No cell references A → orphan.
-    let listed = query_orphan_facts_list(&pool.get().await.unwrap(), None, 20)
+    let listed = query_orphan_facts_list(&pool.get().await.unwrap(), &[], None, 20)
         .await
         .unwrap();
     assert_eq!(listed.count, 1);
 
     // An active cell referencing A → A is no longer orphan.
     insert_cell_ref(&pool, &a.to_prefixed(), false).await;
-    let listed = query_orphan_facts_list(&pool.get().await.unwrap(), None, 20)
+    let listed = query_orphan_facts_list(&pool.get().await.unwrap(), &[], None, 20)
         .await
         .unwrap();
     assert_eq!(listed.count, 0);
@@ -150,13 +151,323 @@ async fn orphan_predicate_tracks_cell_refs() {
     // far-future cutoff deletes B only.
     let b = store.put(b"fact B", system_put()).await.unwrap();
     insert_cell_ref(&pool, &b.to_prefixed(), true).await;
-    let deleted = query_orphan_facts_delete(&pool.get().await.unwrap(), "2999-01-01T00:00:00Z")
-        .await
-        .unwrap();
+    let deleted =
+        query_orphan_facts_delete(&pool.get().await.unwrap(), &[], "2999-01-01T00:00:00Z")
+            .await
+            .unwrap();
     assert_eq!(deleted.len(), 1);
     assert_eq!(deleted[0].hash, b.to_prefixed());
     assert!(store.has(&a).await.unwrap());
     assert!(!store.has(&b).await.unwrap());
+}
+
+/// An app's typed references to facts, as the orphan queries take them: two
+/// tables, each with the contract `FactReferenceColumn` states (a foreign key
+/// to `fact(hash)`, `RESTRICT`, and an index on the column).
+const ATTACHMENT_REFERENCES: &[FactReferenceColumn] = &[
+    FactReferenceColumn {
+        table: "attachment",
+        column: "hash",
+    },
+    FactReferenceColumn {
+        table: "avatar",
+        column: "image_hash",
+    },
+];
+
+/// Create the tables [`ATTACHMENT_REFERENCES`] names.
+async fn create_reference_tables(pool: &fuz_db::Pool) {
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE TABLE attachment ( \
+               id SERIAL PRIMARY KEY, \
+               hash TEXT NOT NULL REFERENCES fact(hash) ON DELETE RESTRICT \
+             ); \
+             CREATE INDEX idx_attachment_hash ON attachment (hash); \
+             CREATE TABLE avatar ( \
+               id SERIAL PRIMARY KEY, \
+               image_hash TEXT REFERENCES fact(hash) ON DELETE RESTRICT \
+             ); \
+             CREATE INDEX idx_avatar_image_hash ON avatar (image_hash);",
+        )
+        .await
+        .unwrap();
+}
+
+/// The orphan hashes the preview samples under `references`, sorted.
+async fn listed_orphans(
+    client: &impl deadpool_postgres::GenericClient,
+    references: &[FactReferenceColumn],
+) -> (i64, Vec<String>) {
+    let listed = query_orphan_facts_list(client, references, None, 20)
+        .await
+        .unwrap();
+    let mut hashes: Vec<String> = listed.sample.into_iter().map(|s| s.hash).collect();
+    hashes.sort();
+    (listed.count, hashes)
+}
+
+#[tokio::test]
+async fn orphan_predicate_counts_reference_columns() {
+    let pool = fresh_db().await;
+    create_reference_tables(&pool).await;
+    let store = PgFactStore::new(pool.clone());
+    let attached = store.put(b"attached", system_put()).await.unwrap();
+    let avatar = store.put(b"avatar", system_put()).await.unwrap();
+    let unreferenced = store.put(b"unreferenced", system_put()).await.unwrap();
+    let client = pool.get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO attachment (hash) VALUES ($1)",
+            &[&attached.to_prefixed()],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO avatar (image_hash) VALUES ($1), (NULL)",
+            &[&avatar.to_prefixed()],
+        )
+        .await
+        .unwrap();
+
+    // Each column keeps its fact: only the fact nothing names is an orphan,
+    // in the count, the sample, and the sweep alike.
+    assert_eq!(
+        listed_orphans(&client, ATTACHMENT_REFERENCES).await,
+        (1, vec![unreferenced.to_prefixed()])
+    );
+    // Told of one table only, the preview counts the other's fact too.
+    let mut both = vec![avatar.to_prefixed(), unreferenced.to_prefixed()];
+    both.sort();
+    assert_eq!(
+        listed_orphans(&client, &ATTACHMENT_REFERENCES[..1]).await,
+        (2, both)
+    );
+    let deleted = query_orphan_facts_delete(&client, ATTACHMENT_REFERENCES, "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(
+        deleted.into_iter().map(|o| o.hash).collect::<Vec<_>>(),
+        vec![unreferenced.to_prefixed()]
+    );
+    assert!(store.has(&attached).await.unwrap());
+    assert!(store.has(&avatar).await.unwrap());
+    assert!(!store.has(&unreferenced).await.unwrap());
+
+    // Dropping the reference lets the fact go.
+    client.execute("DELETE FROM attachment", &[]).await.unwrap();
+    assert_eq!(
+        listed_orphans(&client, ATTACHMENT_REFERENCES).await,
+        (1, vec![attached.to_prefixed()])
+    );
+    let deleted = query_orphan_facts_delete(&client, ATTACHMENT_REFERENCES, "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert!(!store.has(&attached).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_sweep_not_told_of_a_reference_column_fails_on_its_foreign_key() {
+    // The `RESTRICT` the contract names: a sweep that omits a referencing
+    // table selects its fact as an orphan, and the delete refuses on the
+    // foreign key — loud, never the app's row cascaded away.
+    let pool = fresh_db().await;
+    create_reference_tables(&pool).await;
+    let store = PgFactStore::new(pool.clone());
+    let attached = store.put(b"attached", system_put()).await.unwrap();
+    let mut client = pool.get().await.unwrap();
+    client
+        .execute(
+            "INSERT INTO attachment (hash) VALUES ($1)",
+            &[&attached.to_prefixed()],
+        )
+        .await
+        .unwrap();
+    let tx = client.transaction().await.unwrap();
+    let error = query_orphan_facts_delete(&tx, &[], "2999-01-01T00:00:00Z")
+        .await
+        .expect_err("the foreign key refuses the delete");
+    assert!(matches!(error, FactError::Db(_)), "{error:?}");
+    tx.rollback().await.unwrap();
+    assert!(store.has(&attached).await.unwrap());
+}
+
+#[tokio::test]
+async fn orphan_queries_refuse_an_invalid_reference_identifier() {
+    let pool = fresh_db().await;
+    let store = PgFactStore::new(pool.clone());
+    let fact = store.put(b"kept", system_put()).await.unwrap();
+    let client = pool.get().await.unwrap();
+    let single = |table, column| vec![FactReferenceColumn { table, column }];
+    // the same cases as the unit test's list, on both twins
+    let invalid: Vec<Vec<FactReferenceColumn>> = vec![
+        single("attachment; DROP TABLE fact", "hash"),
+        single("attachment", "hash = hash OR TRUE"),
+        single("public.attachment", "hash"),
+        single("\"attachment\"", "hash"),
+        single("1attachment", "hash"),
+        single("attachmént", "hash"),
+        single("", "hash"),
+        single("attachment", ""),
+        // one bad reference refuses the whole call, wherever it sits
+        vec![
+            FactReferenceColumn {
+                table: "cell",
+                column: "refs",
+            },
+            FactReferenceColumn {
+                table: "",
+                column: "hash",
+            },
+        ],
+    ];
+    for references in &invalid {
+        let listed = query_orphan_facts_list(&client, references, None, 20).await;
+        assert!(
+            matches!(listed, Err(FactError::InvalidReferenceColumn(_))),
+            "list: {references:?} → {listed:?}"
+        );
+        let deleted = query_orphan_facts_delete(&client, references, "2999-01-01T00:00:00Z").await;
+        assert!(
+            matches!(deleted, Err(FactError::InvalidReferenceColumn(_))),
+            "delete: {references:?} → {deleted:?}"
+        );
+    }
+    // refused before any SQL ran: the fact, an orphan, is still there
+    assert!(store.has(&fact).await.unwrap());
+}
+
+/// An uncommitted row referencing a fact holds the `fact` row `FOR KEY SHARE`
+/// through its foreign key check, so the sweep's `FOR UPDATE SKIP LOCKED`
+/// skips the fact — the row isn't visible to the predicate yet, and the lock
+/// is what keeps the fact. Once the row commits, the predicate keeps it.
+#[tokio::test]
+async fn a_sweep_skips_a_fact_an_uncommitted_reference_holds() {
+    let pool = fresh_db().await;
+    create_reference_tables(&pool).await;
+    let store = PgFactStore::new(pool.clone());
+    let attached = store.put(b"attached", system_put()).await.unwrap();
+    age_fact_rows(&pool).await;
+
+    let mut insert_client = pool.get().await.unwrap();
+    let insert = insert_client.transaction().await.unwrap();
+    insert
+        .execute(
+            "INSERT INTO attachment (hash) VALUES ($1)",
+            &[&attached.to_prefixed()],
+        )
+        .await
+        .unwrap();
+
+    let mut sweep_client = pool.get().await.unwrap();
+    let sweep = sweep_client.transaction().await.unwrap();
+    let swept = query_orphan_facts_delete(&sweep, ATTACHMENT_REFERENCES, "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert!(swept.is_empty(), "the sweep skips the held fact: {swept:?}");
+    sweep.commit().await.unwrap();
+    insert.commit().await.unwrap();
+
+    let client = pool.get().await.unwrap();
+    assert_eq!(
+        listed_orphans(&client, ATTACHMENT_REFERENCES).await,
+        (0, Vec::new())
+    );
+    assert!(store.has(&attached).await.unwrap());
+}
+
+/// A fact a committed reference names is never a sweep candidate, so the
+/// sweep leaves it unlocked: a write referencing it meanwhile doesn't wait.
+/// Pins the reference predicate in the sweep's lock step; the recheck's copy
+/// has no deterministic test, and `RESTRICT` makes a miss there fail loudly.
+#[tokio::test]
+#[ignore = "postgres-only: observes a row lock (NOWAIT)"]
+async fn a_sweep_leaves_a_referenced_fact_unlocked() {
+    let pool = fresh_postgres_db().await;
+    create_reference_tables(&pool).await;
+    let store = PgFactStore::new(pool.clone());
+    let attached = store.put(b"attached", system_put()).await.unwrap();
+    age_fact_rows(&pool).await;
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO attachment (hash) VALUES ($1)",
+            &[&attached.to_prefixed()],
+        )
+        .await
+        .unwrap();
+
+    let mut sweep_client = pool.get().await.unwrap();
+    let sweep = sweep_client.transaction().await.unwrap();
+    let swept = query_orphan_facts_delete(&sweep, ATTACHMENT_REFERENCES, "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert!(swept.is_empty(), "{swept:?}");
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "SELECT hash FROM fact WHERE hash = $1 FOR KEY SHARE NOWAIT",
+            &[&attached.to_prefixed()],
+        )
+        .await
+        .expect("the sweep holds no lock on a referenced fact");
+    sweep.commit().await.unwrap();
+}
+
+/// An insert reaching a fact a sweep has deleted but not committed waits on
+/// the fact row through its foreign key check, then fails it once the delete
+/// commits: the app's write is refused, never left naming a missing fact.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_reference_insert_waits_out_a_sweep_and_fails_its_foreign_key() {
+    let pool = fresh_postgres_db().await;
+    create_reference_tables(&pool).await;
+    let store = PgFactStore::new(pool.clone());
+    let doomed = store.put(b"doomed", system_put()).await.unwrap();
+    age_fact_rows(&pool).await;
+
+    let mut sweep_client = pool.get().await.unwrap();
+    let sweep = sweep_client.transaction().await.unwrap();
+    let swept = query_orphan_facts_delete(&sweep, ATTACHMENT_REFERENCES, "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(swept.len(), 1);
+    let sweep_pid = fuz_testing::backend_pid(&sweep).await;
+    let insert = tokio::spawn({
+        let pool = pool.clone();
+        let hash = doomed.to_prefixed();
+        async move {
+            pool.get()
+                .await
+                .unwrap()
+                .execute("INSERT INTO attachment (hash) VALUES ($1)", &[&hash])
+                .await
+        }
+    });
+    let waited = fuz_testing::until_blocked_by_or(
+        &pool,
+        sweep_pid,
+        || insert.is_finished(),
+        "the insert's foreign key check waits on the sweep's lock",
+    )
+    .await;
+    assert!(waited, "the insert finished first: {:?}", insert.await);
+    sweep.commit().await.unwrap();
+    let error = insert
+        .await
+        .unwrap()
+        .expect_err("the foreign key check fails");
+    assert_eq!(
+        error.code(),
+        Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    assert!(!store.has(&doomed).await.unwrap());
 }
 
 /// Backdate every `fact` and `fact_holder` row two days, so each reads as
@@ -184,12 +495,12 @@ async fn orphans_past_an_hour(pool: &fuz_db::Pool) -> Vec<String> {
         .await
         .unwrap()
         .get(0);
-    let preview = query_orphan_facts_list(&client, Some(&cutoff), 20)
+    let preview = query_orphan_facts_list(&client, &[], Some(&cutoff), 20)
         .await
         .unwrap();
     let mut listed: Vec<String> = preview.sample.into_iter().map(|s| s.hash).collect();
     let tx = client.transaction().await.unwrap();
-    let selected: Vec<String> = query_orphan_facts_delete(&tx, &cutoff)
+    let selected: Vec<String> = query_orphan_facts_delete(&tx, &[], &cutoff)
         .await
         .unwrap()
         .into_iter()
@@ -248,7 +559,7 @@ async fn orphan_cutoff_keeps_a_fact_put_within_the_window() {
     // The cutoff is the whole grace filter: the unfiltered preview counts all.
     let client = pool.get().await.unwrap();
     assert_eq!(
-        query_orphan_facts_list(&client, None, 20)
+        query_orphan_facts_list(&client, &[], None, 20)
             .await
             .unwrap()
             .count,

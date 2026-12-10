@@ -4,16 +4,19 @@
 //! makes.
 //!
 //! `fact_holder` belongs to `fuz_fact`'s migration chain, which writes it on
-//! every put that names a holder. This crate reads it in SQL only, without a
-//! `fuz_fact` dependency — the way `fuz_fact`'s orphan queries read the `cell`
-//! table — so a consumer that mounts the cell verbs but stores no facts links
-//! no fact store.
+//! every put that names a holder. The probe, the lock, and the possession read
+//! are `fuz_fact`'s public queries (`query_fact_holder_table_exists`,
+//! `query_fact_lock_key_share`, `query_fact_holder_unheld`), shared with an
+//! app's own typed references to facts; this module is the cell-specific
+//! gate over them.
 
 use fuz_auth::{ROLE_ADMIN, RequestActorContext};
 use fuz_cell::cell_queries::extract_refs;
+use fuz_fact::{
+    query_fact_holder_table_exists, query_fact_holder_unheld, query_fact_lock_key_share,
+};
 use fuz_http::JsonrpcError;
 use serde_json::Value;
-use uuid::Uuid;
 
 use crate::cell_action_specs::ERROR_CELL_REF_NOT_HELD;
 
@@ -78,11 +81,9 @@ pub async fn require_new_refs_held<C: deadpool_postgres::GenericClient + ?Sized>
         return Ok(());
     }
     let is_admin = auth.has_scoped_role(ROLE_ADMIN, None);
-    let fact_chain_present: bool = client
-        .query_one("SELECT to_regclass('fact_holder') IS NOT NULL", &[])
+    let fact_chain_present = query_fact_holder_table_exists(client)
         .await
-        .map_err(|e| fuz_http::internal_error_with_source("fact_holder probe failed", &e))?
-        .get(0);
+        .map_err(|e| fuz_http::internal_error_with_source("fact_holder probe failed", &e))?;
     if !fact_chain_present {
         return if is_admin { Ok(()) } else { Err(not_held()) };
     }
@@ -106,44 +107,4 @@ fn not_held() -> JsonrpcError {
         "cell data references a fact the caller does not hold",
         Some(ERROR_CELL_REF_NOT_HELD),
     )
-}
-
-/// Lock the `fact` rows stored under `hashes` `FOR KEY SHARE`, in hash order,
-/// in one statement; a hash with no row locks nothing. The caller has checked
-/// the fact chain exists.
-async fn query_fact_lock_key_share<C: deadpool_postgres::GenericClient + ?Sized>(
-    client: &C,
-    hashes: &[String],
-) -> Result<(), deadpool_postgres::tokio_postgres::Error> {
-    client
-        .execute(
-            "SELECT hash FROM fact WHERE hash = ANY($1::text[]) ORDER BY hash FOR KEY SHARE",
-            &[&hashes],
-        )
-        .await?;
-    Ok(())
-}
-
-/// The subset of `hashes` that `actor_id` does **not** hold, in input order.
-///
-/// Answered from `fact_holder` alone: a hash with no stored fact and a stored
-/// fact the actor never put read the same. Hashes are the stored ref strings,
-/// compared as text. The caller has checked the table exists and passes a
-/// non-empty list.
-async fn query_fact_holder_unheld<C: deadpool_postgres::GenericClient + ?Sized>(
-    client: &C,
-    actor_id: Uuid,
-    hashes: &[String],
-) -> Result<Vec<String>, deadpool_postgres::tokio_postgres::Error> {
-    let rows = client
-        .query(
-            "SELECT h.hash FROM unnest($2::text[]) WITH ORDINALITY AS h(hash, ord) \
-             WHERE NOT EXISTS ( \
-               SELECT 1 FROM fact_holder fh WHERE fh.actor_id = $1 AND fh.hash = h.hash \
-             ) \
-             ORDER BY h.ord",
-            &[&actor_id, &hashes],
-        )
-        .await?;
-    Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
 }

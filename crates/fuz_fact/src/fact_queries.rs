@@ -266,6 +266,36 @@ pub async fn query_get_fact_refs<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
+/// Lock the `fact` rows stored under `hashes` `FOR KEY SHARE`, in hash order,
+/// in one statement; a hash with no row locks nothing.
+///
+/// The lock a write takes on each fact it is about to reference, before it
+/// reads possession ([`crate::query_fact_holder_unheld`]), held to its
+/// commit: it is the weakest lock that conflicts with the orphan sweep's
+/// `FOR UPDATE` ([`query_orphan_facts_delete`]), so the sweep skips a fact a
+/// write holds, a write that reaches a fact the sweep holds waits and then
+/// finds it (and its holders) gone, and writes naming one fact don't wait on
+/// each other. Cell ref admission (`fuz_cell_actions`) takes it on each new
+/// ref; an app's typed reference takes it before its possession read. The
+/// caller has checked the fact chain exists. Hashes are the stored strings,
+/// compared as text.
+///
+/// # Errors
+///
+/// [`FactError::Db`] on query failure.
+pub async fn query_fact_lock_key_share<C: GenericClient + ?Sized>(
+    client: &C,
+    hashes: &[String],
+) -> Result<(), FactError> {
+    client
+        .execute(
+            "SELECT hash FROM fact WHERE hash = ANY($1::text[]) ORDER BY hash FOR KEY SHARE",
+            &[&hashes],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Drop a fact row. Cascades `fact_ref` rows via the `source_hash` FK. Returns
 /// the deleted row's `(size, external_url)` for disk unlink + byte tallying, or
 /// `None` when no row matched (idempotent).
@@ -319,17 +349,93 @@ pub struct OrphanFactSample {
     pub external_url: Option<String>,
 }
 
-/// Correlated `NOT EXISTS` over `cell` — a fact is orphaned when no active
-/// (non-tombstone) cell's `refs` array contains its hash. Spliced into the
-/// orphan queries (the count, the sample, and the sweep's lock and its
-/// delete) so the predicate lives in one place; each query keeps its own
-/// `older_than` filter, which pairs `fact.created_at` with
-/// [`ORPHAN_FACT_NOT_RECENTLY_HELD`].
-const ORPHAN_FACT_NOT_REFERENCED: &str = "NOT EXISTS ( \
+/// A table column that references facts by hash — an app's own typed
+/// reference to a fact, outside `cell.refs` (an attachment row, say), which the
+/// orphan queries must count as keeping the fact alive.
+///
+/// Each one adds `AND NOT EXISTS (SELECT 1 FROM <table> r WHERE r.<column> =
+/// f.hash)` beside the live-cell clause, in every place the orphan predicate
+/// is spliced: the count and the sample of [`query_orphan_facts_list`], and
+/// the lock and the recheck-and-delete of [`query_orphan_facts_delete`].
+/// Identifiers can't be bound as parameters, so `table` and `column` are
+/// interpolated; each query refuses the whole call with
+/// [`FactError::InvalidReferenceColumn`] before it runs any SQL when either fails
+/// [`fuz_db::is_valid_sql_identifier`] — never quoted, never guessed at.
+///
+/// # The contract a referencing table meets
+///
+/// - **A foreign key from `column` to `fact(hash)`.** It is the lock the
+///   sweep meets: inserting a referencing row takes the `fact` row `FOR KEY
+///   SHARE` for its FK check and holds it to the insert's commit. The sweep
+///   takes its candidates `FOR UPDATE SKIP LOCKED`, which conflicts, so a
+///   fact an uncommitted row is referencing is skipped; and an insert that
+///   reaches a fact the sweep holds waits, then fails its FK check once the
+///   delete commits — loud, never a reference to a missing fact. A table
+///   without the FK takes no lock, and a sweep can delete a fact under a
+///   referencing row it can't yet see. `ON DELETE RESTRICT` (or the default
+///   `NO ACTION`) is the right action: the sweep never deletes a fact a
+///   committed row references, so the action only fires for a sweep that
+///   wasn't told about the table, which then fails rather than cascading the
+///   app's rows away.
+/// - **An index on `column`.** The predicate probes it once per `fact` row.
+/// - **The stored `blake3:<hex>` form**, as `fact.hash` holds it (the FK
+///   requires the same type and value).
+///
+/// Any row keeps its fact, a soft-deleted one included: the predicate reads
+/// presence alone, so a table whose tombstones should let their facts go
+/// deletes the row (or nulls the column) when it tombstones it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactReferenceColumn {
+    /// The referencing table, unqualified (it resolves on the search path).
+    /// Unquoted, so it folds to lowercase and can't be a reserved word.
+    pub table: &'static str,
+    /// The column holding the referenced fact's hash.
+    pub column: &'static str,
+}
+
+impl FactReferenceColumn {
+    /// Check both identifiers against [`fuz_db::is_valid_sql_identifier`],
+    /// the check every orphan query runs before it interpolates them.
+    fn validate(&self) -> Result<(), FactError> {
+        fuz_db::assert_valid_sql_identifier(self.table)
+            .map_err(FactError::InvalidReferenceColumn)?;
+        fuz_db::assert_valid_sql_identifier(self.column)
+            .map_err(FactError::InvalidReferenceColumn)?;
+        Ok(())
+    }
+}
+
+/// Correlated `NOT EXISTS` over `cell` — no active (non-tombstone) cell's
+/// `refs` array contains the fact's hash. Always the first clause of
+/// [`orphan_fact_not_referenced_sql`].
+const ORPHAN_FACT_NOT_IN_LIVE_CELL: &str = "NOT EXISTS ( \
        SELECT 1 FROM cell c \
        WHERE c.refs @> ARRAY[f.hash]::text[] \
          AND c.deleted_at IS NULL \
      )";
+
+/// The orphan predicate's reference half: a fact is orphaned when no active
+/// cell's `refs` contains its hash and no row of any of `references` names
+/// it. Spliced into the orphan queries (the count, the sample, and the
+/// sweep's lock and its delete) so the predicate is built in one place; each
+/// query keeps its own `older_than` filter, which pairs `fact.created_at`
+/// with [`ORPHAN_FACT_NOT_RECENTLY_HELD`].
+///
+/// # Errors
+///
+/// [`FactError::InvalidReferenceColumn`] when a reference names an invalid
+/// identifier.
+fn orphan_fact_not_referenced_sql(references: &[FactReferenceColumn]) -> Result<String, FactError> {
+    let mut clauses = vec![ORPHAN_FACT_NOT_IN_LIVE_CELL.to_owned()];
+    for reference in references {
+        reference.validate()?;
+        let FactReferenceColumn { table, column } = reference;
+        clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM {table} r WHERE r.{column} = f.hash)"
+        ));
+    }
+    Ok(clauses.join(" AND "))
+}
 
 /// The grace-window half of the orphan cutoff: no `fact_holder` row was
 /// recorded (or refreshed) at or after `$1`. A dedup put adds no `fact` row,
@@ -346,13 +452,18 @@ const ORPHAN_FACT_NOT_RECENTLY_HELD: &str = "NOT EXISTS ( \
      )";
 
 /// Compute the orphan-fact set: rows in `fact` no active (non-tombstone)
-/// `cell.refs` array contains.
+/// `cell.refs` array contains and no row of `references` names.
+///
+/// `references` are the app's own typed references to facts
+/// ([`FactReferenceColumn`]); pass `&[]` when cells are its only fact
+/// consumer.
 ///
 /// The `cell` join is deliberately app-coupled — `fact` lives in `fuz_facts`
 /// and `cell.refs` in `fuz_cell` — but `fuz_fact` references the `cell` *table*
 /// only in this SQL string, never the `fuz_cell` *crate* (the layering rule
-/// holds). The orphan predicate only makes sense in apps routing content
-/// through cells; the cell layer is the only fact consumer today.
+/// holds). Every app that runs the orphan queries carries the `cell` table;
+/// one that references facts elsewhere too names those columns in
+/// `references`.
 ///
 /// `older_than` (RFC3339, or `None` to skip the filter) is the grace cutoff: a
 /// fact passes it when both its `created_at` and every `fact_holder` row's are
@@ -361,18 +472,21 @@ const ORPHAN_FACT_NOT_RECENTLY_HELD: &str = "NOT EXISTS ( \
 ///
 /// # Errors
 ///
-/// [`FactError::Db`] on query failure.
+/// [`FactError::InvalidReferenceColumn`] when a reference names an invalid
+/// identifier, before any query runs; [`FactError::Db`] on query failure.
 pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
     client: &C,
+    references: &[FactReferenceColumn],
     older_than: Option<&str>,
     sample_limit: i64,
 ) -> Result<OrphanFactsListResult, FactError> {
+    let not_referenced = orphan_fact_not_referenced_sql(references)?;
     let summary = client
         .query_one(
             &format!(
                 "SELECT COUNT(*)::bigint AS count, COALESCE(SUM(size), 0)::bigint AS total \
                  FROM fact f \
-                 WHERE {ORPHAN_FACT_NOT_REFERENCED} \
+                 WHERE {not_referenced} \
                  AND ($1::text::timestamptz IS NULL \
                       OR (f.created_at < $1::text::timestamptz AND {ORPHAN_FACT_NOT_RECENTLY_HELD}))"
             ),
@@ -384,7 +498,7 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
             &format!(
                 "SELECT hash, size, {}, external_url \
                  FROM fact f \
-                 WHERE {ORPHAN_FACT_NOT_REFERENCED} \
+                 WHERE {not_referenced} \
                  AND ($1::text::timestamptz IS NULL \
                       OR (f.created_at < $1::text::timestamptz AND {ORPHAN_FACT_NOT_RECENTLY_HELD})) \
                  ORDER BY f.created_at ASC, f.hash ASC \
@@ -412,7 +526,10 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
 /// Delete the orphan facts past the `older_than` grace cutoff (RFC3339),
 /// returning the deleted rows in hash order.
 ///
-/// The admin sweep's one query, run on the caller's transaction. The caller
+/// `references` are the app's own typed references to facts, as for
+/// [`query_orphan_facts_list`]; pass the same set to both, or the preview and
+/// the sweep disagree. The admin sweep's one query, run on the caller's
+/// transaction. The caller
 /// unlinks each returned row's disk file once that transaction commits.
 ///
 /// `older_than` is required: bulk delete is always operator-scoped to a time
@@ -440,6 +557,14 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
 /// 3. rechecks the orphan predicates and deletes in a fresh statement, whose
 ///    snapshot sees every write that committed while the locks were taken.
 ///
+/// A referencing row of one of `references` meets the sweep the same way,
+/// through its foreign key to `fact(hash)` (the contract on
+/// [`FactReferenceColumn`]): its insert's FK check takes the `fact` row `FOR
+/// KEY SHARE`, so step 1 skips a fact an uncommitted row names, and an insert
+/// reaching a fact step 1 locked waits, then fails its FK check once the
+/// delete commits. An app that checks possession before its insert takes the
+/// lock first itself ([`query_fact_lock_key_share`]), as admission does.
+///
 /// A write that locked a fact first commits its ref before the sweep reads
 /// it, or the sweep skips the fact; a write that reaches a fact the sweep
 /// holds waits, then finds the row and its holders gone, and admission
@@ -448,17 +573,20 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
 ///
 /// # Errors
 ///
-/// [`FactError::Db`] on query failure.
+/// [`FactError::InvalidReferenceColumn`] when a reference names an invalid
+/// identifier, before any query runs; [`FactError::Db`] on query failure.
 pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
     client: &C,
+    references: &[FactReferenceColumn],
     older_than: &str,
 ) -> Result<Vec<OrphanFact>, FactError> {
+    let not_referenced = orphan_fact_not_referenced_sql(references)?;
     // the subqueries are their own query level, so only `fact` rows lock
     let locked: Vec<String> = client
         .query(
             &format!(
                 "SELECT f.hash FROM fact f \
-                 WHERE {ORPHAN_FACT_NOT_REFERENCED} \
+                 WHERE {not_referenced} \
                  AND f.created_at < $1::text::timestamptz \
                  AND {ORPHAN_FACT_NOT_RECENTLY_HELD} \
                  ORDER BY f.hash \
@@ -492,7 +620,7 @@ pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
                 "DELETE FROM fact WHERE hash IN ( \
                    SELECT f.hash FROM fact f \
                    WHERE f.hash = ANY($2::text[]) \
-                   AND {ORPHAN_FACT_NOT_REFERENCED} \
+                   AND {not_referenced} \
                    AND f.created_at < $1::text::timestamptz \
                    AND {ORPHAN_FACT_NOT_RECENTLY_HELD} \
                  ) \
@@ -542,5 +670,62 @@ mod tests {
             fact_meta_columns(),
             format!("fact.external_url, fact.content_type, fact.size, {created_at}")
         );
+    }
+
+    #[test]
+    fn reference_columns_render_beside_the_cell_clause() {
+        assert_eq!(
+            orphan_fact_not_referenced_sql(&[]).unwrap(),
+            ORPHAN_FACT_NOT_IN_LIVE_CELL
+        );
+        let references = [
+            FactReferenceColumn {
+                table: "attachment",
+                column: "hash",
+            },
+            FactReferenceColumn {
+                table: "_Avatar2",
+                column: "image_hash",
+            },
+        ];
+        assert_eq!(
+            orphan_fact_not_referenced_sql(&references).unwrap(),
+            format!(
+                "{ORPHAN_FACT_NOT_IN_LIVE_CELL} \
+                 AND NOT EXISTS (SELECT 1 FROM attachment r WHERE r.hash = f.hash) \
+                 AND NOT EXISTS (SELECT 1 FROM _Avatar2 r WHERE r.image_hash = f.hash)"
+            )
+        );
+    }
+
+    #[test]
+    fn reference_columns_refuse_invalid_identifiers() {
+        // the same cases as the integration suites' lists, on both twins
+        for (table, column) in [
+            ("attachment; DROP TABLE fact", "hash"),
+            ("attachment", "hash = hash OR TRUE"),
+            ("public.attachment", "hash"),
+            ("\"attachment\"", "hash"),
+            ("1attachment", "hash"),
+            ("attachmént", "hash"),
+            ("", "hash"),
+            ("attachment", ""),
+        ] {
+            let reference = FactReferenceColumn { table, column };
+            assert!(
+                matches!(
+                    reference.validate(),
+                    Err(FactError::InvalidReferenceColumn(_))
+                ),
+                "{reference:?}"
+            );
+            assert!(
+                matches!(
+                    orphan_fact_not_referenced_sql(&[reference]),
+                    Err(FactError::InvalidReferenceColumn(_))
+                ),
+                "{reference:?}"
+            );
+        }
     }
 }

@@ -29,6 +29,11 @@ pub enum FactError {
     /// `i64`.
     #[error("payload too large")]
     PayloadTooLarge,
+    /// A [`crate::FactReferenceColumn`] passed to an orphan query names an
+    /// identifier that fails [`fuz_db::is_valid_sql_identifier`]; refused
+    /// before any SQL runs.
+    #[error("invalid fact reference column")]
+    InvalidReferenceColumn(#[source] fuz_db::DbError),
     /// An internal invariant was violated (e.g. an unparseable stored
     /// `external_url`, or a disk-backed row read with no facts dir configured).
     #[error("internal error: {0}")]

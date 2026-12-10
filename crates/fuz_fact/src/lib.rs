@@ -20,6 +20,17 @@
 //! `fuz_cell` *crate*, and `fact_holder` FKs into the auth schema's `actor`
 //! *table*, never the `fuz_auth` *crate*, so the rule holds.)
 //!
+//! ## Typed references and possession
+//!
+//! A fact is kept alive by a live cell's `refs` or by a row of any
+//! [`FactReferenceColumn`] the app passes the orphan queries — its own typed
+//! references, each a foreign key to `fact(hash)`. A write that introduces a
+//! reference to a fact checks the acting actor holds it: it locks the fact
+//! ([`query_fact_lock_key_share`], the lock the orphan sweep meets), then
+//! reads possession ([`query_fact_holder_unheld`]). Cell ref admission in
+//! `fuz_cell_actions` is that check for cells; an app's typed reference runs
+//! the same two queries.
+//!
 //! ## Hashing
 //!
 //! Fact addresses are [`fuz_crypto::ContentHash`] (blake3) — the workspace's
@@ -54,12 +65,15 @@ pub use disk::{
     parse_fact_file_url, spawn_orphan_temp_sweeper, sweep_orphan_temps, write_fact_atomic,
 };
 pub use error::FactError;
-pub use fact_holder_queries::{FACT_HOLDER_COLUMNS, query_put_fact_holder};
+pub use fact_holder_queries::{
+    FACT_HOLDER_COLUMNS, query_fact_holder_table_exists, query_fact_holder_unheld,
+    query_put_fact_holder,
+};
 pub use fact_queries::{
-    FactDeleted, FactMetaRow, FactRow, OrphanFact, OrphanFactSample, OrphanFactsListResult,
-    PutFactInput, query_delete_fact, query_get_fact, query_get_fact_meta, query_get_fact_refs,
-    query_has_fact, query_orphan_facts_delete, query_orphan_facts_list, query_put_fact,
-    query_put_fact_refs,
+    FactDeleted, FactMetaRow, FactReferenceColumn, FactRow, OrphanFact, OrphanFactSample,
+    OrphanFactsListResult, PutFactInput, query_delete_fact, query_fact_lock_key_share,
+    query_get_fact, query_get_fact_meta, query_get_fact_refs, query_has_fact,
+    query_orphan_facts_delete, query_orphan_facts_list, query_put_fact, query_put_fact_refs,
 };
 pub use fact_store::{FactContent, FactMeta, FactStore, PgFactStore, PutOptions, PutStreamOutcome};
 pub use migrations::{
