@@ -33,9 +33,10 @@
 //!   meets the authorizer reading afresh.
 //! - **Publish** is the consumer calling [`RoomRegistry::publish`] after its
 //!   own write commits, likewise from `post_commit_effects`: its own
-//!   notification to every seat and watch in the room, never one already
-//!   evicted. No verb reaches it; a client hears it only by holding a seat or
-//!   a watch.
+//!   notification to every seat and watch in the room, or, through
+//!   [`RoomRegistry::publish_to_actors`], to the named actors' alone, never
+//!   one already evicted. No verb reaches it; a client hears it only by
+//!   holding a seat or a watch.
 //! - **Rate limits.** `room_join` and `room_watch` carry the spine's
 //!   per-account class ([`RateLimitClass::Account`]): each runs the
 //!   consumer's database authorizer, and one account may hold many sockets.

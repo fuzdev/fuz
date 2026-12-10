@@ -283,8 +283,12 @@ pub enum RoomLeftReason {
     /// The member's actor was seated elsewhere (exclusive registries), or its
     /// connection rejoined the room.
     Moved,
-    /// The consumer evicted the member.
+    /// The consumer removed the member's actor from the group the room
+    /// belongs to.
     Evicted,
+    /// The member's actor keeps its place in the group but lost access to
+    /// this one room.
+    AccessEnded,
     /// The consumer closed the room.
     RoomClosed,
 }
@@ -296,7 +300,11 @@ pub enum RoomLeftReason {
 pub enum RoomSeatLostReason {
     /// A newer seat took over; `moved_to` names its room.
     Moved,
+    /// [`RoomEvictReason::Evicted`].
     Evicted,
+    /// [`RoomEvictReason::AccessEnded`].
+    AccessEnded,
+    /// [`RoomEvictReason::RoomClosed`].
     RoomClosed,
 }
 
@@ -304,8 +312,12 @@ pub enum RoomSeatLostReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomEvictReason {
-    /// The actor lost its access (removed from the group, say).
+    /// The actor was removed from the group the room belongs to (a member
+    /// removed or banned, say), and with it from every room of the group.
     Evicted,
+    /// The actor keeps its place in the group but lost access to this one
+    /// room (a space it can no longer see, say).
+    AccessEnded,
     /// The room itself is gone (its space deleted, say).
     RoomClosed,
 }
@@ -314,6 +326,7 @@ impl From<RoomEvictReason> for RoomLeftReason {
     fn from(reason: RoomEvictReason) -> Self {
         match reason {
             RoomEvictReason::Evicted => Self::Evicted,
+            RoomEvictReason::AccessEnded => Self::AccessEnded,
             RoomEvictReason::RoomClosed => Self::RoomClosed,
         }
     }
@@ -323,6 +336,7 @@ impl From<RoomEvictReason> for RoomSeatLostReason {
     fn from(reason: RoomEvictReason) -> Self {
         match reason {
             RoomEvictReason::Evicted => Self::Evicted,
+            RoomEvictReason::AccessEnded => Self::AccessEnded,
             RoomEvictReason::RoomClosed => Self::RoomClosed,
         }
     }
@@ -338,6 +352,11 @@ pub enum RoomEvictTarget {
         actor_id: uuid::Uuid,
         scope: RoomScope,
     },
+    /// An actor's seats and watches in one room, whatever their scope.
+    ActorInRoom {
+        actor_id: uuid::Uuid,
+        room_id: RoomId,
+    },
     /// Every seat and watch of a room.
     Room(RoomId),
     /// Every seat and watch admitted under a scope.
@@ -351,13 +370,16 @@ pub struct RoomEvicted {
     pub seats: usize,
     /// Watches removed.
     pub watches: usize,
-    /// Joins and watches in flight it reached: refused outright by an actor
-    /// or room target, marked by a scope target (refused at admission only
-    /// if their verdict names the scope).
+    /// Joins and watches in flight it reached: refused outright by an actor,
+    /// actor-in-room, or room target (a join or watch in flight already
+    /// names its actor and room), marked by a scope or actor-in-scope target
+    /// (refused at admission only if their verdict names the scope).
     pub pending: usize,
 }
 
-/// Why [`RoomRegistry::publish`](super::RoomRegistry::publish) sent nothing.
+/// Why [`RoomRegistry::publish`](super::RoomRegistry::publish) or
+/// [`RoomRegistry::publish_to_actors`](super::RoomRegistry::publish_to_actors)
+/// sent nothing.
 /// Both are the caller's bug, never the room's state: a missing room is a
 /// count of `0`, not an error.
 #[derive(Debug, thiserror::Error)]

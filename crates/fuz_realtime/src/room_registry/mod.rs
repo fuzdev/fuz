@@ -126,11 +126,11 @@
 //!
 //! [`RoomRegistry::evict`] is the consumer's call when its own authority
 //! changes, made after the change commits: by actor, by actor within a
-//! scope, by room, or by scope ([`RoomEvictTarget`]), covering seats, watches,
-//! and joins in flight alike, so an evicted actor keeps neither a seat nor
-//! a watch. Its socket still hears the room while another actor of the same
-//! account is seated there or holds the watch, on that actor's own
-//! authority.
+//! scope, by actor within a room, by room, or by scope ([`RoomEvictTarget`]),
+//! covering seats, watches, and joins in flight alike, so an evicted actor
+//! keeps neither a seat nor a watch. Its socket still hears the room while
+//! another actor of the same account is seated there or holds the watch, on
+//! that actor's own authority.
 //!
 //! ## Publish
 //!
@@ -152,6 +152,16 @@
 //! evicting request's effect drain. A connection may also hear a publish
 //! before its own join's or watch's answer arrives; a published notification
 //! that needs ordering carries its own.
+//!
+//! [`RoomRegistry::publish_to_actors`] is the same publish narrowed to the
+//! seats and watches whose admitted actor the consumer names — for a room
+//! whose audience is wider than who may read a given notification (one push
+//! room per group, some of whose notifications only part of the group may
+//! see). It reaches a connection once if any seat or watch on it is a named
+//! actor's, so a connection also holding another actor's seat or watch
+//! hears it too: the filter is by actor, and a connection is one account's.
+//! It runs under the same lock and keeps every guarantee above.
+//!
 //! A consumer's method must not start with [`ROOM_RESERVED_METHOD_PREFIX`],
 //! the spine's own notifications' (`room_member_joined` and the rest), which
 //! the publish refuses, so a client never reads a published frame as a room
@@ -624,23 +634,44 @@ impl RoomRegistry {
         method: &str,
         params: &impl Serialize,
     ) -> Result<usize, RoomPublishError> {
-        if method.starts_with(ROOM_RESERVED_METHOD_PREFIX) {
-            return Err(RoomPublishError::ReservedMethod {
-                method: method.to_owned(),
-            });
-        }
         // serialized before the lock: the frame is the caller's, not the room's
-        let frame = serde_json::to_string(&fuz_http::JsonrpcNotification {
-            jsonrpc: fuz_http::JSONRPC_VERSION,
-            method,
-            params,
-        })
-        .map_err(RoomPublishError::Serialize)?;
+        let frame = publish_frame(method, params)?;
         let state = self.state.lock();
         let Some(room) = state.rooms.get(room_id) else {
             return Ok(0);
         };
         let recipients = room.recipients(None);
+        if recipients.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.connections.send_to_each(&recipients, frame))
+    }
+
+    /// [`Self::publish`] to the room's connections holding a seat or watch
+    /// admitted as one of `actor_ids`, once per connection (module doc,
+    /// "Publish"). Returns how many connections took the frame; a missing
+    /// room, or an empty `actor_ids`, sends nothing and answers `0`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::publish`], checked before the set is read, so an empty set
+    /// still refuses a reserved method; either way nothing is sent.
+    pub fn publish_to_actors(
+        &self,
+        room_id: &RoomId,
+        actor_ids: &HashSet<Uuid>,
+        method: &str,
+        params: &impl Serialize,
+    ) -> Result<usize, RoomPublishError> {
+        let frame = publish_frame(method, params)?;
+        if actor_ids.is_empty() {
+            return Ok(0);
+        }
+        let state = self.state.lock();
+        let Some(room) = state.rooms.get(room_id) else {
+            return Ok(0);
+        };
+        let recipients = room.actor_recipients(actor_ids);
         if recipients.is_empty() {
             return Ok(0);
         }
@@ -873,6 +904,11 @@ impl RoomRegistry {
                 RoomEvictTarget::Actor(actor_id) if pending.actor_id == *actor_id => {
                     pending.refused = Some(RoomError::Evicted);
                 }
+                RoomEvictTarget::ActorInRoom { actor_id, room_id }
+                    if pending.actor_id == *actor_id && pending.room_id == *room_id =>
+                {
+                    pending.refused = Some(RoomError::Evicted);
+                }
                 RoomEvictTarget::Room(room_id) if pending.room_id == *room_id => {
                     pending.refused = Some(RoomError::Evicted);
                 }
@@ -888,7 +924,9 @@ impl RoomRegistry {
         }
 
         let rooms: Vec<RoomId> = match target {
-            RoomEvictTarget::Room(room_id) => vec![room_id.clone()],
+            RoomEvictTarget::Room(room_id) | RoomEvictTarget::ActorInRoom { room_id, .. } => {
+                vec![room_id.clone()]
+            }
             _ => state.rooms.keys().cloned().collect(),
         };
         for room_id in rooms {
@@ -1142,6 +1180,21 @@ impl Drop for PendingTicket {
     }
 }
 
+/// A publish's frame, `method` with `params`, or why it can't be sent.
+fn publish_frame(method: &str, params: &impl Serialize) -> Result<String, RoomPublishError> {
+    if method.starts_with(ROOM_RESERVED_METHOD_PREFIX) {
+        return Err(RoomPublishError::ReservedMethod {
+            method: method.to_owned(),
+        });
+    }
+    serde_json::to_string(&fuz_http::JsonrpcNotification {
+        jsonrpc: fuz_http::JSONRPC_VERSION,
+        method,
+        params,
+    })
+    .map_err(RoomPublishError::Serialize)
+}
+
 /// Whether an eviction `target` names a seat or watch of `actor_id`, admitted
 /// under `scope`, in `room_id`.
 fn target_matches(
@@ -1156,6 +1209,10 @@ fn target_matches(
             actor_id: target_actor,
             scope: target_scope,
         } => actor_id == *target_actor && scope == Some(target_scope),
+        RoomEvictTarget::ActorInRoom {
+            actor_id: target_actor,
+            room_id: target_room,
+        } => actor_id == *target_actor && room_id == target_room,
         RoomEvictTarget::Room(target_room) => room_id == target_room,
         RoomEvictTarget::Scope(target_scope) => scope == Some(target_scope),
     }
@@ -1433,6 +1490,26 @@ impl Room {
     fn recipients(&self, except: Option<MemberId>) -> Vec<ConnectionId> {
         let mut ids = self.member_connections(except);
         ids.extend(self.watchers.iter().map(|watcher| watcher.connection_id));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// The connections a filtered publish goes to: each seat's and each
+    /// watcher's whose actor is one of `actor_ids`.
+    fn actor_recipients(&self, actor_ids: &HashSet<Uuid>) -> Vec<ConnectionId> {
+        let mut ids: Vec<ConnectionId> = self
+            .seats
+            .iter()
+            .filter(|seat| actor_ids.contains(&seat.actor_id))
+            .map(|seat| seat.connection_id)
+            .chain(
+                self.watchers
+                    .iter()
+                    .filter(|watcher| actor_ids.contains(&watcher.actor_id))
+                    .map(|watcher| watcher.connection_id),
+            )
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         ids
