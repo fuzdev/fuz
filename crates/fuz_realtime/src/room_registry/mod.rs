@@ -132,6 +132,17 @@
 //! another actor of the same account is seated there or holds the watch, on
 //! that actor's own authority.
 //!
+//! One target is narrower: an actor's seats in one room
+//! ([`RoomEvictTarget::ActorSeatsInRoom`]) ends those seats on every
+//! connection and refuses the actor's joins in flight to the room, while its
+//! watches there, and its watches in flight, stay. It is for a seat the actor
+//! holds by its own choice beside a watch held on the consumer's authority
+//! (a member who stops appearing online in a group whose room their tabs
+//! watch), so taking the choice back ends the seats and leaves the room's
+//! stream. The seats hear `room_seat_lost` and the room `room_member_left`
+//! with the caller's reason, as for any eviction; no watch hears
+//! `room_watch_ended`.
+//!
 //! ## Publish
 //!
 //! [`RoomRegistry::publish`] is the consumer's own notification to a room —
@@ -882,7 +893,8 @@ impl RoomRegistry {
     }
 
     /// Remove the seats and watches `target` names, and refuse its joins and
-    /// watches in flight (module doc, "Eviction"). Each removed seat hears
+    /// watches in flight (module doc, "Eviction"); an actor-seats-in-room
+    /// target names seats and joins alone. Each removed seat hears
     /// `room_seat_lost`, its room `room_member_left`, each removed watch
     /// `room_watch_ended`, all with `reason`.
     ///
@@ -909,6 +921,13 @@ impl RoomRegistry {
                 {
                     pending.refused = Some(RoomError::Evicted);
                 }
+                RoomEvictTarget::ActorSeatsInRoom { actor_id, room_id }
+                    if pending.actor_id == *actor_id
+                        && pending.room_id == *room_id
+                        && matches!(pending.kind, PendingKind::Seat { .. }) =>
+                {
+                    pending.refused = Some(RoomError::Evicted);
+                }
                 RoomEvictTarget::Room(room_id) if pending.room_id == *room_id => {
                     pending.refused = Some(RoomError::Evicted);
                 }
@@ -924,9 +943,9 @@ impl RoomRegistry {
         }
 
         let rooms: Vec<RoomId> = match target {
-            RoomEvictTarget::Room(room_id) | RoomEvictTarget::ActorInRoom { room_id, .. } => {
-                vec![room_id.clone()]
-            }
+            RoomEvictTarget::Room(room_id)
+            | RoomEvictTarget::ActorInRoom { room_id, .. }
+            | RoomEvictTarget::ActorSeatsInRoom { room_id, .. } => vec![room_id.clone()],
             _ => state.rooms.keys().cloned().collect(),
         };
         for room_id in rooms {
@@ -939,11 +958,18 @@ impl RoomRegistry {
                 .filter(|seat| target_matches(target, seat.actor_id, seat.scope.as_ref(), &room_id))
                 .map(|seat| seat.member_id)
                 .collect();
+            let ends_watches = !matches!(target, RoomEvictTarget::ActorSeatsInRoom { .. });
             let watchers: Vec<ConnectionId> = room
                 .watchers
                 .iter()
                 .filter(|watcher| {
-                    target_matches(target, watcher.actor_id, watcher.scope.as_ref(), &room_id)
+                    ends_watches
+                        && target_matches(
+                            target,
+                            watcher.actor_id,
+                            watcher.scope.as_ref(),
+                            &room_id,
+                        )
                 })
                 .map(|watcher| watcher.connection_id)
                 .collect();
@@ -1210,6 +1236,11 @@ fn target_matches(
             scope: target_scope,
         } => actor_id == *target_actor && scope == Some(target_scope),
         RoomEvictTarget::ActorInRoom {
+            actor_id: target_actor,
+            room_id: target_room,
+        }
+        // matches watches too: `evict` skips watches for this target
+        | RoomEvictTarget::ActorSeatsInRoom {
             actor_id: target_actor,
             room_id: target_room,
         } => actor_id == *target_actor && room_id == target_room,

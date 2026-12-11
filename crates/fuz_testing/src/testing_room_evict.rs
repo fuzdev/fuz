@@ -52,6 +52,13 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
                 room_id: room_id(target)?,
             }
         }
+        "actor_seats_in_room" => {
+            fuz_http::reject_unknown_keys(target, &["kind", "actor_id", "room_id"])?;
+            RoomEvictTarget::ActorSeatsInRoom {
+                actor_id: fuz_http::parse_uuid_param(target, "actor_id")?,
+                room_id: room_id(target)?,
+            }
+        }
         "room" => {
             fuz_http::reject_unknown_keys(target, &["kind", "room_id"])?;
             RoomEvictTarget::Room(room_id(target)?)
@@ -91,8 +98,9 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
 ///
 /// - `target` — what to evict, a strict object on `kind`:
 ///   `{kind: "actor", actor_id}`, `{kind: "actor_in_scope", actor_id, scope}`,
-///   `{kind: "actor_in_room", actor_id, room_id}`, `{kind: "room", room_id}`,
-///   or `{kind: "scope", scope}` — the
+///   `{kind: "actor_in_room", actor_id, room_id}`,
+///   `{kind: "actor_seats_in_room", actor_id, room_id}`,
+///   `{kind: "room", room_id}`, or `{kind: "scope", scope}` — the
 ///   [`RoomEvictTarget`] arms. `actor_id` is a wire UUID, `room_id` a
 ///   [`RoomId`], `scope` any string.
 /// - `reason` — `"evicted"`, `"access_ended"`, or `"room_closed"`
@@ -167,6 +175,17 @@ mod tests {
             )
         );
         assert_eq!(
+            parsed(json!({
+                "target": {"kind": "actor_seats_in_room", "actor_id": actor, "room_id": "open:a"},
+                "reason": "access_ended"
+            }))
+            .unwrap(),
+            RoomEvictTarget::ActorSeatsInRoom {
+                actor_id: actor.parse().unwrap(),
+                room_id: RoomId::parse("open:a").unwrap(),
+            }
+        );
+        assert_eq!(
             parsed(
                 json!({"target": {"kind": "room", "room_id": "open:a"}, "reason": "room_closed"})
             )
@@ -201,6 +220,7 @@ mod tests {
             json!({"target": {"kind": "room", "room_id": "has space"}, "reason": "evicted"}),
             json!({"target": {"kind": "actor_in_room", "actor_id": actor}, "reason": "evicted"}),
             json!({"target": {"kind": "actor_in_room", "room_id": "open:a"}, "reason": "evicted"}),
+            json!({"target": {"kind": "actor_seats_in_room", "actor_id": actor}, "reason": "evicted"}),
             json!({
                 "target": {"kind": "actor_in_room", "actor_id": actor, "room_id": "open:a", "scope": "g1"},
                 "reason": "evicted"

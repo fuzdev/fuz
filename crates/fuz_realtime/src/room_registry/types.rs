@@ -357,6 +357,15 @@ pub enum RoomEvictTarget {
         actor_id: uuid::Uuid,
         room_id: RoomId,
     },
+    /// An actor's seats in one room, whatever their scope, and its joins in
+    /// flight to it; its watches there stay. For a consumer that seats an
+    /// actor on a choice the actor can take back (appearing online, say)
+    /// while the same connections watch the room on an authority that
+    /// stands.
+    ActorSeatsInRoom {
+        actor_id: uuid::Uuid,
+        room_id: RoomId,
+    },
     /// Every seat and watch of a room.
     Room(RoomId),
     /// Every seat and watch admitted under a scope.
@@ -372,8 +381,9 @@ pub struct RoomEvicted {
     pub watches: usize,
     /// Joins and watches in flight it reached: refused outright by an actor,
     /// actor-in-room, or room target (a join or watch in flight already
-    /// names its actor and room), marked by a scope or actor-in-scope target
-    /// (refused at admission only if their verdict names the scope).
+    /// names its actor and room), and joins alone by an actor-seats-in-room
+    /// target; marked by a scope or actor-in-scope target (refused at
+    /// admission only if their verdict names the scope).
     pub pending: usize,
 }
 
