@@ -889,7 +889,7 @@ fn cancelled() -> JsonrpcError {
 /// The answer for a registry refusal.
 fn room_error(error: RoomError) -> JsonrpcError {
     match error {
-        RoomError::Evicted => room_not_found(),
+        RoomError::Revoked => room_not_found(),
         // the socket is closing; nothing will read this
         RoomError::ConnectionClosed => cancelled(),
         RoomError::JoinSuperseded => fuz_http::conflict(

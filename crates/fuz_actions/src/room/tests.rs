@@ -250,11 +250,11 @@ fn the_inputs_are_strict() {
 fn each_refusal_names_its_reason() {
     use JsonrpcErrorCode::{Conflict, InvalidParams, NotFound, RequestCancelled};
     use RoomError::{
-        ConnectionClosed, Evicted, Full, JoinSuperseded, MemberNotFound, NotJoined,
-        PayloadTooLarge, SeatMoved, StateTooLarge, WatchLimit,
+        ConnectionClosed, Full, JoinSuperseded, MemberNotFound, NotJoined, PayloadTooLarge,
+        Revoked, SeatMoved, StateTooLarge, WatchLimit,
     };
     let cases = [
-        (Evicted, NotFound, Some("room_not_found")),
+        (Revoked, NotFound, Some("room_not_found")),
         (Full, Conflict, Some("room_full")),
         (JoinSuperseded, Conflict, Some("room_join_superseded")),
         (SeatMoved, Conflict, Some("room_seat_moved")),

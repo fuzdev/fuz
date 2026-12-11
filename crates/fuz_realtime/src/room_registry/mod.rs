@@ -369,7 +369,7 @@ impl RoomRegistry {
     ///
     /// # Errors
     ///
-    /// [`RoomError::StateTooLarge`]; [`RoomError::Evicted`],
+    /// [`RoomError::StateTooLarge`]; [`RoomError::Revoked`],
     /// [`RoomError::JoinSuperseded`], or [`RoomError::ConnectionClosed`] when
     /// the join was refused in flight or its socket closed;
     /// [`RoomError::SeatMoved`] for a rejoin of a moved seat;
@@ -380,7 +380,7 @@ impl RoomRegistry {
         pending: PendingSeat,
         admit: RoomSeatAdmit,
     ) -> Result<RoomJoined, RoomError> {
-        let ticket = pending.ticket.take(self).ok_or(RoomError::Evicted)?;
+        let ticket = pending.ticket.take(self).ok_or(RoomError::Revoked)?;
         let RoomSeatAdmit {
             scope,
             max_members,
@@ -399,13 +399,13 @@ impl RoomRegistry {
         {
             return Err(RoomError::StateTooLarge);
         }
-        let entry = entry.ok_or(RoomError::Evicted)?;
+        let entry = entry.ok_or(RoomError::Revoked)?;
         let PendingKind::Seat {
             member_id,
             rejoin_of,
         } = entry.kind
         else {
-            return Err(RoomError::Evicted);
+            return Err(RoomError::Revoked);
         };
         if let Some(refused) = entry.refused {
             return Err(refused);
@@ -418,7 +418,7 @@ impl RoomRegistry {
             _ => return Err(RoomError::ConnectionClosed),
         };
         if scope.as_ref().is_some_and(|s| entry.poisoned.contains(s)) {
-            return Err(RoomError::Evicted);
+            return Err(RoomError::Revoked);
         }
         let now = Instant::now();
         if exclusive
@@ -715,7 +715,7 @@ impl RoomRegistry {
     ) -> Result<PendingWatch, RoomError> {
         self.reserve_watches(connection_id, actor_id, vec![room_id])?
             .pop()
-            .ok_or(RoomError::Evicted)
+            .ok_or(RoomError::Revoked)
     }
 
     /// Phase one of a batch of watches on one connection, all or none
@@ -779,11 +779,11 @@ impl RoomRegistry {
     /// Phase two of a watch: from now on the connection hears the room's
     /// member events. Watching a room already watched answers its occupancy
     /// again and takes the new scope. [`Self::admit_watches`] for one watch,
-    /// its absence answered [`RoomError::Evicted`].
+    /// its absence answered [`RoomError::Revoked`].
     ///
     /// # Errors
     ///
-    /// [`RoomError::Evicted`] or [`RoomError::ConnectionClosed`] when the
+    /// [`RoomError::Revoked`] or [`RoomError::ConnectionClosed`] when the
     /// watch was refused in flight or its socket closed;
     /// [`RoomError::WatchLimit`].
     pub fn admit_watch(
@@ -794,7 +794,7 @@ impl RoomRegistry {
         self.admit_watches(vec![(pending, scope)])?
             .pop()
             .flatten()
-            .ok_or(RoomError::Evicted)
+            .ok_or(RoomError::Revoked)
     }
 
     /// Phase two of a batch of watches, each with its verdict's scope: all
@@ -847,7 +847,7 @@ impl RoomRegistry {
                 continue;
             }
             match entry.refused {
-                Some(RoomError::Evicted) => {
+                Some(RoomError::Revoked) => {
                     admitted.push(None);
                     continue;
                 }
@@ -924,15 +924,15 @@ impl RoomRegistry {
             }
             match target {
                 RoomEvictTarget::Actor(actor_id) if pending.actor_id == *actor_id => {
-                    pending.refused = Some(RoomError::Evicted);
+                    pending.refused = Some(RoomError::Revoked);
                 }
                 RoomEvictTarget::ActorInRoom { actor_id, room_id }
                     if pending.actor_id == *actor_id && pending.room_id == *room_id =>
                 {
-                    pending.refused = Some(RoomError::Evicted);
+                    pending.refused = Some(RoomError::Revoked);
                 }
                 RoomEvictTarget::Room(room_id) if pending.room_id == *room_id => {
-                    pending.refused = Some(RoomError::Evicted);
+                    pending.refused = Some(RoomError::Revoked);
                 }
                 RoomEvictTarget::ActorInScope { actor_id, scope }
                     if pending.actor_id == *actor_id =>
@@ -1000,7 +1000,7 @@ impl RoomRegistry {
                 && pending.room_id == *room_id
                 && matches!(pending.kind, PendingKind::Seat { .. })
             {
-                pending.refused = Some(RoomError::Evicted);
+                pending.refused = Some(RoomError::Revoked);
                 withdrawn.pending += 1;
             }
         }
@@ -1034,7 +1034,7 @@ impl RoomRegistry {
     }
 
     /// Drop every room, seat, watch, and tombstone, telling no one, and
-    /// refuse every join and watch in flight ([`RoomError::Evicted`]). For a
+    /// refuse every join and watch in flight ([`RoomError::Revoked`]). For a
     /// test server's reset between cases; the connections' disconnect
     /// waiters stay armed.
     pub fn clear(&self) {
@@ -1045,7 +1045,7 @@ impl RoomRegistry {
         state.tombstones.clear();
         for pending in state.pending.values_mut() {
             if pending.refused.is_none() {
-                pending.refused = Some(RoomError::Evicted);
+                pending.refused = Some(RoomError::Revoked);
             }
         }
         for conn in state.connections.values_mut() {
@@ -1465,7 +1465,7 @@ impl Pending {
             return;
         }
         if self.poisoned.len() >= MAX_POISONED_SCOPES {
-            self.refused = Some(RoomError::Evicted);
+            self.refused = Some(RoomError::Revoked);
         } else {
             self.poisoned.push(scope.clone());
         }

@@ -1060,7 +1060,7 @@ async fn an_eviction_reaches_a_join_in_flight() {
         );
         assert_eq!(
             h.rooms.admit_seat(pending, in_scope()).unwrap_err(),
-            RoomError::Evicted,
+            RoomError::Revoked,
             "{target:?}"
         );
         assert!(!h.room_exists(&line));
@@ -1364,7 +1364,7 @@ async fn a_withdrawal_refuses_only_joins_in_flight() {
         h.rooms
             .admit_seat(join, RoomSeatAdmit::default())
             .unwrap_err(),
-        RoomError::Evicted
+        RoomError::Revoked
     );
     h.rooms.admit_watch(watch, None).unwrap();
     h.rooms
@@ -1447,12 +1447,12 @@ async fn an_admit_on_another_registry_is_refused() {
     let pending = h.reserve(&a, &line).unwrap();
     assert_eq!(
         other.rooms.admit_seat(pending, RoomSeatAdmit::default()),
-        Err(RoomError::Evicted)
+        Err(RoomError::Revoked)
     );
     let pending = h.rooms.reserve_watch(a.id, a.actor, line).unwrap();
     assert_eq!(
         other.rooms.admit_watch(pending, None).map(|_| ()),
-        Err(RoomError::Evicted)
+        Err(RoomError::Revoked)
     );
     let state = h.rooms.state.lock();
     assert!(state.pending.is_empty());
@@ -1757,7 +1757,7 @@ async fn clear_drops_everything_and_refuses_what_is_in_flight() {
         h.rooms
             .admit_seat(pending, RoomSeatAdmit::default())
             .unwrap_err(),
-        RoomError::Evicted
+        RoomError::Revoked
     );
     let state = h.rooms.state.lock();
     assert!(state.tombstones.by_actor.is_empty());

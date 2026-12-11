@@ -411,9 +411,11 @@ pub enum RoomError {
     /// The connection is gone or closing, so nothing is seated on it.
     #[error("the connection is closed")]
     ConnectionClosed,
-    /// An eviction or a withdrawal reached the join or watch while it was in flight.
-    #[error("the room was closed to this join while it was in flight")]
-    Evicted,
+    /// The join or watch can't be admitted: an eviction (or, for a join, a
+    /// withdrawal) or a clear reached it in flight, or its ticket was already
+    /// spent or withdrawn.
+    #[error("the join or watch was revoked before it was admitted")]
+    Revoked,
     /// The connection left the room while its join was in flight.
     #[error("the join was superseded by a leave")]
     JoinSuperseded,
