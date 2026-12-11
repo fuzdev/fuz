@@ -6,17 +6,17 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// The notification a room's members and watchers get when a member is
-/// seated: `{room_id, seq, member}`.
+/// The notification a room's members and watchers get when a member joins
+/// the room: `{room_id, seq, member}`.
 pub const ROOM_MEMBER_JOINED_METHOD: &str = "room_member_joined";
-/// The notification a room's members and watchers get when a member's seat
-/// ends: `{room_id, seq, member_id}`.
+/// The notification a room's members and watchers get when a member leaves
+/// the room: `{room_id, seq, member_id}`, `member_id` its id in the room.
 ///
 /// It says who left, never why: only the seat's own connection hears why the
 /// server ended it (`room_seat_lost`).
 pub const ROOM_MEMBER_LEFT_METHOD: &str = "room_member_left";
 /// The notification a room's members and watchers get when a member sets its
-/// state: `{room_id, seq, member_id, state}`.
+/// state: `{room_id, seq, member_id, state}`, `member_id` its id in the room.
 pub const ROOM_MEMBER_STATE_METHOD: &str = "room_member_state";
 /// A member's payload, to its addressee or to the room minus its sender:
 /// `{room_id, seq, from, to, payload}`, `to` null for a room-wide send.
@@ -143,8 +143,12 @@ pub enum RoomIdError {
     Character,
 }
 
-/// One seat's id — random per join, so a client addresses members without
-/// ever seeing a connection id, and a rejoin gets a new one.
+/// A member's id in the room — random, so a client addresses members without
+/// ever seeing a connection id.
+///
+/// By default each seat is a member of its own, so every join, a rejoin
+/// included, gets a new one; the id names the member, not the seat or
+/// connection behind it.
 ///
 /// A UUID on the wire (lowercase, hyphenated).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -244,7 +248,8 @@ impl Default for RoomRegistryOptions {
     }
 }
 
-/// One seated member, as members and watchers see it.
+/// One member of a room, as members and watchers see it, by its id in the
+/// room (`member_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoomMember {
     pub member_id: MemberId,
@@ -253,9 +258,11 @@ pub struct RoomMember {
     pub state: Option<String>,
 }
 
-/// What an admitted join answers: the seat, and the room as of `seq` — the
-/// seq of the joiner's own `room_member_joined`, so a client drops every
-/// buffered event at or below it.
+/// What an admitted join answers: the seat, and the room as of `seq`.
+///
+/// `member_id` is the caller's id in the room, and `seq` the seq of the
+/// joiner's own `room_member_joined`, so a client drops every buffered event
+/// at or below it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoomJoined {
     pub room_id: RoomId,
@@ -267,7 +274,7 @@ pub struct RoomJoined {
 }
 
 /// What an admitted watch answers, and what [`crate::RoomRegistry::occupancy`]
-/// reads: the room's members as of `seq`.
+/// reads: the room's members as of `seq`, each by its id in the room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoomOccupancy {
     pub room_id: RoomId,

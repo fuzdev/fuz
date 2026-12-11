@@ -81,9 +81,9 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
 ///
 /// Calls a backend's room registry's [`RoomRegistry::evict`], as a consumer
 /// does after its own authority change commits, so the cross suites pin
-/// eviction on both spines without a consumer's domain to drive it. A test
-/// binary mounting the room verbs (`fuz_actions::room`) mounts this beside
-/// them, over the same registry.
+/// eviction on both spines without a consumer's domain to drive it. Built
+/// only by [`crate::create_testing_room_action_specs`], with the other room
+/// backdoors.
 ///
 /// ## Wire
 ///

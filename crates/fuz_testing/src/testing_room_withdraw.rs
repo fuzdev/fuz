@@ -35,8 +35,8 @@ fn parse_input(params: &Value) -> Result<(Uuid, RoomId), JsonrpcError> {
 /// Calls a backend's room registry's [`RoomRegistry::withdraw_seats`], as a
 /// consumer does after the actor takes back a seat it chose, so the cross
 /// suites pin withdrawal on both spines without a consumer's domain to drive
-/// it. A test binary mounting the room verbs (`fuz_actions::room`) mounts
-/// this beside them, over the same registry.
+/// it. Built only by [`crate::create_testing_room_action_specs`], with the
+/// other room backdoors.
 ///
 /// ## Wire
 ///

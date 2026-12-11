@@ -42,8 +42,8 @@
 //! `<expiry>:<user>`, the expiry in Unix seconds, and the credential is
 //! `base64(HMAC-SHA1(secret, username))`, standard alphabet, padded. The relay
 //! recomputes it and refuses a username whose expiry has passed. The room's
-//! `<user>` is the seat's member id, opaque and per seat, so the relay's logs
-//! name no account.
+//! `<user>` is the member's id in the room (by default one per seat), opaque,
+//! so the relay's logs name no account.
 //!
 //! ## The answer ([`IceEnv::ice_servers`])
 //!
@@ -284,8 +284,8 @@ impl IceEnv {
     }
 
     /// The join's `extra` for each admitted seat: `{ice_servers}`, the
-    /// seat's member id as the TURN user, at the system clock. An env with
-    /// no URLs answers `{ice_servers: []}`.
+    /// member's id in the room as the TURN user, at the system clock. An env
+    /// with no URLs answers `{ice_servers: []}`.
     #[must_use]
     pub fn join_extra(self) -> RoomJoinExtra {
         Arc::new(move |input: &RoomJoinExtraInput<'_>| {

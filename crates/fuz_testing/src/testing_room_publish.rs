@@ -64,10 +64,9 @@ fn parse_input(params: &Value) -> Result<PublishInput<'_>, JsonrpcError> {
 /// when the call names `actor_ids`, as a consumer does after its own write
 /// commits, so the cross suites pin who a publish reaches (every seat and
 /// watch, or the named actors' alone, once per connection, and no one
-/// evicted before it) on both spines
-/// without a consumer's domain to drive it. A test binary mounting the room
-/// verbs (`fuz_actions::room`) mounts this beside them, over the same
-/// registry.
+/// evicted before it) on both spines without a consumer's domain to drive
+/// it. Built only by [`crate::create_testing_room_action_specs`], with the
+/// other room backdoors.
 ///
 /// ## Wire
 ///

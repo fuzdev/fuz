@@ -898,24 +898,13 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // its byte budget deterministically (over HTTP it refuses: there is no
     // connection to queue onto).
     specs.push(fuz_testing::create_testing_flood_notifications_action_spec());
-    // `_testing_room_evict` — evict from the room registry the room verbs run
-    // on, as a consumer does after an authority change commits, so the rooms
-    // cross suite pins eviction (seats and watches alike) on both spines.
-    specs.push(fuz_testing::create_testing_room_evict_action_spec(
-        Arc::clone(&rooms),
-    ));
-    // `_testing_room_withdraw` — withdraw an actor's seats in a room of that
-    // registry, as a consumer does when the actor takes back a seat it chose,
-    // so the rooms cross suite pins that its watches stay on both spines.
-    specs.push(fuz_testing::create_testing_room_withdraw_action_spec(
-        Arc::clone(&rooms),
-    ));
-    // `_testing_room_publish` — publish a server notification to a room of
-    // that registry, as a consumer does after a write commits, so the rooms
-    // cross suite pins who a publish reaches on both spines.
-    specs.push(fuz_testing::create_testing_room_publish_action_spec(
-        Arc::clone(&rooms),
-    ));
+    // `_testing_room_evict`, `_testing_room_withdraw`, and
+    // `_testing_room_publish` — evict, withdraw an actor's seats, and publish
+    // in the room registry the room verbs run on, as a consumer does after its
+    // own writes commit, so the rooms cross suite pins eviction (seats and
+    // watches alike), withdrawal (its watches stay), and who a publish reaches
+    // on both spines.
+    specs.extend(fuz_testing::create_testing_room_action_specs(rooms));
     // `_testing_mint_session` — forge an expired-by-construction server-side
     // session (backdated `auth_session` row behind a still-valid cookie) on any
     // account: a dead session no wire path leaves, as the database-invariant

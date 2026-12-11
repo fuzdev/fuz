@@ -58,10 +58,10 @@
 //!   tokio's sleep ceiling, and checks the wall clock on each wake-up, so a
 //!   host suspend does not hold a connection past its credential.
 //! - [`room_registry`] — rooms over the WS registry ([`RoomRegistry`]):
-//!   seats keyed by a consumer's room id, each with a random [`MemberId`],
-//!   relayed payloads, member state, occupancy watches (one at a time or a
-//!   batch admitted all or none), a two-phase join an eviction can reach
-//!   mid-authorizer, an optional one-seat-per-actor rule
+//!   seats keyed by a consumer's room id, members by their id in the room (a
+//!   random [`MemberId`]), relayed payloads, member state, occupancy watches
+//!   (one at a time or a batch admitted all or none), a two-phase join an
+//!   eviction can reach mid-authorizer, an optional one-seat-per-actor rule
 //!   with its rejoin guard, and one disconnect waiter per connection on its
 //!   socket token. Every event fans out under the registry's lock with a
 //!   per-room `seq`. The verbs over it are `fuz_actions`' `room` module.

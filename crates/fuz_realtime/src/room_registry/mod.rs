@@ -3,17 +3,19 @@
 //!
 //! A room is a key ([`RoomId`]) the consumer chooses — e.g. a voice room
 //! keyed by a space id — holding **seats** and **watches**. A seat is one
-//! actor's membership on one connection, with a random [`MemberId`] that
-//! clients address each other by (a connection id never reaches the wire)
-//! and a small client-encoded state string. Seats are keyed by connection
-//! and actor: a connection whose requests act as different actors of one
-//! account (the dispatcher's `acting` selector) holds a seat per actor, and
-//! a leave, send, or state set touches only the acting actor's own seat; an
-//! event skips the seat that caused it, not its connection. A watch sees the
-//! members without joining; it is one per connection and room, whichever
-//! actor last asked for it. The registry relays opaque payloads between
-//! members and knows nothing of what they carry. Rooms live in memory and
-//! die with the process: a restart drops every room and clients rejoin.
+//! actor's place in the room on one connection, through which a member sits
+//! there: each member has its id in the room, a random [`MemberId`] that
+//! clients address each other by (a connection id never reaches the wire),
+//! and a small client-encoded state string. By default each seat is a member
+//! of its own. Seats are keyed by connection and actor: a connection whose
+//! requests act as different actors of one account (the dispatcher's
+//! `acting` selector) holds a seat per actor, and a leave, send, or state set
+//! touches only the acting actor's own seat; an event skips the seat that
+//! caused it, not its connection. A watch sees the members without joining;
+//! it is one per connection and room, whichever actor last asked for it. The
+//! registry relays opaque payloads between members and knows nothing of what
+//! they carry. Rooms live in memory and die with the process: a restart drops
+//! every room and clients rejoin.
 //!
 //! The action specs over it — the verbs, the authorizer hook, the
 //! per-connection limiter — are `fuz_actions`' `room` module; this crate

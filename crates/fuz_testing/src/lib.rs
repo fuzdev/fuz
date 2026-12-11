@@ -310,6 +310,7 @@ mod testing_reset;
 mod testing_room_evict;
 mod testing_room_publish;
 mod testing_room_withdraw;
+mod testing_rooms;
 mod testing_schema_snapshot;
 mod testing_server;
 mod testing_shorten_credential_expiry;
@@ -384,11 +385,8 @@ pub use testing_put_fact::create_testing_put_fact_action_spec;
 pub use testing_reset::{
     BoxFutureResetResult, ResetStateFn, TestingResetOptions, create_testing_reset_action_spec,
 };
-pub use testing_room_evict::create_testing_room_evict_action_spec;
-pub use testing_room_publish::{
-    TESTING_ROOM_PUBLISHED_METHOD, create_testing_room_publish_action_spec,
-};
-pub use testing_room_withdraw::create_testing_room_withdraw_action_spec;
+pub use testing_room_publish::TESTING_ROOM_PUBLISHED_METHOD;
+pub use testing_rooms::create_testing_room_action_specs;
 pub use testing_schema_snapshot::create_testing_schema_snapshot_action_spec;
 pub use testing_server::{
     TestAppBackendOptions, assert_strict_server_argv, census_app_backend, inert_app_backend,
@@ -420,8 +418,7 @@ mod auth_gate_tests {
         create_testing_flood_notifications_action_spec,
         create_testing_migration_tracker_action_spec, create_testing_mint_session_action_spec,
         create_testing_origin_check_action_spec, create_testing_put_fact_action_spec,
-        create_testing_reset_action_spec, create_testing_room_evict_action_spec,
-        create_testing_room_publish_action_spec, create_testing_room_withdraw_action_spec,
+        create_testing_reset_action_spec, create_testing_room_action_specs,
         create_testing_schema_snapshot_action_spec,
         create_testing_shorten_credential_expiry_action_spec,
     };
@@ -441,7 +438,7 @@ mod auth_gate_tests {
     /// action takes the assembled mount; an empty slice suffices here (the
     /// tests read only its `.method` / `.auth`, not the manifest it serves).
     fn all_testing_specs() -> Vec<fuz_actions::ActionSpec> {
-        vec![
+        let mut specs = vec![
             create_testing_reset_action_spec(TestingResetOptions {
                 password_hasher: Arc::new(TestingArgon2idHasher),
                 keyring: test_keyring(),
@@ -459,20 +456,15 @@ mod auth_gate_tests {
             create_testing_origin_check_action_spec(),
             create_testing_credential_read_action_spec(test_keyring(), "__Host-fuz_session"),
             create_testing_shorten_credential_expiry_action_spec(),
-            create_testing_room_evict_action_spec(Arc::new(fuz_realtime::RoomRegistry::new(
-                Arc::new(fuz_realtime::ConnectionRegistry::new()),
-                fuz_realtime::RoomRegistryOptions::default(),
-            ))),
-            create_testing_room_publish_action_spec(Arc::new(fuz_realtime::RoomRegistry::new(
-                Arc::new(fuz_realtime::ConnectionRegistry::new()),
-                fuz_realtime::RoomRegistryOptions::default(),
-            ))),
-            create_testing_room_withdraw_action_spec(Arc::new(fuz_realtime::RoomRegistry::new(
-                Arc::new(fuz_realtime::ConnectionRegistry::new()),
-                fuz_realtime::RoomRegistryOptions::default(),
-            ))),
             create_testing_action_manifest_action_spec(&[]),
-        ]
+        ];
+        specs.extend(create_testing_room_action_specs(Arc::new(
+            fuz_realtime::RoomRegistry::new(
+                Arc::new(fuz_realtime::ConnectionRegistry::new()),
+                fuz_realtime::RoomRegistryOptions::default(),
+            ),
+        )));
+        specs
     }
 
     #[test]

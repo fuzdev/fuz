@@ -391,8 +391,9 @@ pub async fn watch_rooms(
     Ok(watched)
 }
 
-/// What [`RoomJoinExtra`] gets for an admitted seat: the seat, never the
-/// caller's authority (the seat was admitted on the authorizer's live read).
+/// What [`RoomJoinExtra`] gets for an admitted seat: the room and the seated
+/// member's id in it, never the caller's authority (the seat was admitted on
+/// the authorizer's live read).
 #[derive(Debug, Clone, Copy)]
 pub struct RoomJoinExtraInput<'a> {
     pub room_id: &'a RoomId,

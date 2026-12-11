@@ -863,11 +863,11 @@ callback `fuz_actions` supplies.
 - `RealtimeCloser` fans each close to both registries; it's the closer every
   consumer mounting the audit stream binds, and the closer it passes
   `serve_with_shutdown`.
-- `RoomRegistry` (`room_registry`) — rooms over one `ConnectionRegistry`: seats
-  with random member ids (a connection id never reaches the wire), relayed
-  payloads, member state, and watches, all in memory; seats are keyed by
-  connection and actor, so under `acting` each actor's seat operations touch
-  only its own. What a change must keep: one lock over rooms and indexes, every
+- `RoomRegistry` (`room_registry`) — rooms over one `ConnectionRegistry`:
+  seats, members by their random ids in the room (a connection id never
+  reaches the wire), relayed payloads, member state, and watches, all in
+  memory; seats are keyed by connection and actor, so under `acting` each
+  actor's seat operations touch only its own. What a change must keep: one lock over rooms and indexes, every
   event queued under it with a per-room `seq` (lock order: rooms, then
   connections, which never calls back); the two-phase join (reserve before the
   consumer's authorizer, admit after), so an eviction reaches a join in flight;
