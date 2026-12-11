@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::{InputShape, JsonrpcError, invalid_input_params};
-use fuz_realtime::{RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry, RoomScope};
+use fuz_realtime::{EvictReason, RealtimeScope, RoomEvictTarget, RoomId, RoomRegistry};
 use serde_json::{Value, json};
 
 /// The spec's wire method.
@@ -16,7 +16,7 @@ const TESTING_ROOM_EVICT_METHOD: &str = "_testing_room_evict";
 const TESTING_ROOM_EVICT_KEYS: &[&str] = &["target", "reason"];
 
 /// Read `params` as the twin's input schema reads it (module doc, "Wire").
-fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), JsonrpcError> {
+fn parse_input(params: &Value) -> Result<(RoomEvictTarget, EvictReason), JsonrpcError> {
     if !params.is_object() {
         return Err(invalid_input_params("params must be an object", None));
     }
@@ -26,8 +26,8 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
         .filter(|target| target.is_object())
         .ok_or_else(|| invalid_input_params("target (object) is required", None))?;
     let kind = fuz_http::parse_str_param(target, "kind")?;
-    let scope = |target: &Value| -> Result<RoomScope, JsonrpcError> {
-        fuz_http::parse_str_param(target, "scope").map(RoomScope::new)
+    let scope = |target: &Value| -> Result<RealtimeScope, JsonrpcError> {
+        fuz_http::parse_str_param(target, "scope").map(RealtimeScope::new)
     };
     let room_id = |target: &Value| -> Result<RoomId, JsonrpcError> {
         let raw = fuz_http::parse_str_param(target, "room_id")?;
@@ -63,9 +63,9 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
         _ => return Err(invalid_input_params("target.kind is unknown", None)),
     };
     let reason = match params.get("reason").and_then(Value::as_str) {
-        Some("removed") => RoomEvictReason::Removed,
-        Some("access_ended") => RoomEvictReason::AccessEnded,
-        Some("room_closed") => RoomEvictReason::RoomClosed,
+        Some("removed") => EvictReason::Removed,
+        Some("access_ended") => EvictReason::AccessEnded,
+        Some("room_closed") => EvictReason::RoomClosed,
         _ => {
             return Err(invalid_input_params(
                 "reason must be \"removed\", \"access_ended\", or \"room_closed\"",
@@ -96,7 +96,7 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
 ///   [`RoomEvictTarget`] arms. `actor_id` is a wire UUID, `room_id` a
 ///   [`RoomId`], `scope` any string.
 /// - `reason` — `"removed"`, `"access_ended"`, or `"room_closed"`
-///   ([`RoomEvictReason`]).
+///   ([`EvictReason`]).
 ///
 /// Anything else is `invalid_params` with no reason, as the TS twin's input
 /// schema refuses it. The result is the registry's count,
@@ -149,7 +149,7 @@ mod tests {
             .unwrap(),
             RoomEvictTarget::ActorInScope {
                 actor_id: actor.parse().unwrap(),
-                scope: RoomScope::new("g1"),
+                scope: RealtimeScope::new("g1"),
             }
         );
         assert_eq!(
@@ -163,7 +163,7 @@ mod tests {
                     actor_id: actor.parse().unwrap(),
                     room_id: RoomId::parse("open:a").unwrap(),
                 },
-                RoomEvictReason::AccessEnded
+                EvictReason::AccessEnded
             )
         );
         assert_eq!(
@@ -179,8 +179,8 @@ mod tests {
             )
             .unwrap(),
             (
-                RoomEvictTarget::Scope(RoomScope::new("g1")),
-                RoomEvictReason::RoomClosed
+                RoomEvictTarget::Scope(RealtimeScope::new("g1")),
+                EvictReason::RoomClosed
             )
         );
     }

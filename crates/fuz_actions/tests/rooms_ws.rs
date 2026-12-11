@@ -33,8 +33,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_realtime::{
-    ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry,
-    RoomRegistryOptions, RoomScope,
+    ConnectionRegistry, EvictReason, RealtimeScope, RoomEvictTarget, RoomId, RoomRegistry,
+    RoomRegistryOptions,
 };
 use fuz_testing::{
     TestEngine, TestingDbOptions, mint_api_token, mint_session_cookie, seed_account_actor,
@@ -113,7 +113,7 @@ impl RoomAuthorize for SuiteAuthorize {
             if let Some(rest) = id.strip_prefix("ok:") {
                 let scope = rest.split(':').next().unwrap_or_default();
                 return Ok(RoomVerdict::Allow {
-                    scope: Some(RoomScope::new(scope)),
+                    scope: Some(RealtimeScope::new(scope)),
                     max_members: None,
                 });
             }
@@ -180,7 +180,7 @@ impl RoomWatchAuthorize for SuiteAuthorize {
                         None => return RoomVerdict::Deny,
                     };
                     RoomVerdict::Allow {
-                        scope: Some(RoomScope::new(scope)),
+                        scope: Some(RealtimeScope::new(scope)),
                         max_members: None,
                     }
                 })
@@ -659,8 +659,8 @@ async fn watches_and_evictions_over_the_socket() {
     );
 
     let evicted = server.rooms.evict(
-        &RoomEvictTarget::Scope(RoomScope::new("g1")),
-        RoomEvictReason::Removed,
+        &RoomEvictTarget::Scope(RealtimeScope::new("g1")),
+        EvictReason::Removed,
     );
     assert_eq!((evicted.seats, evicted.watches), (1, 1));
     assert_eq!(
@@ -1038,8 +1038,8 @@ async fn a_batch_leaves_out_a_room_evicted_mid_authorizer() {
         .expect("the batch reaches its authorizer");
     // the verdict will admit `gate:x` under `g1`, the scope evicted meanwhile
     let evicted = server.rooms.evict(
-        &RoomEvictTarget::Scope(RoomScope::new("g1")),
-        RoomEvictReason::Removed,
+        &RoomEvictTarget::Scope(RealtimeScope::new("g1")),
+        EvictReason::Removed,
     );
     assert_eq!(evicted.pending, 2, "both watches in flight are marked");
     server.authorize.release.notify_one();
@@ -1123,8 +1123,8 @@ async fn a_wrong_verdict_count_watches_none() {
             .is_none()
     );
     let evicted = server.rooms.evict(
-        &RoomEvictTarget::Scope(RoomScope::new("g1")),
-        RoomEvictReason::Removed,
+        &RoomEvictTarget::Scope(RealtimeScope::new("g1")),
+        EvictReason::Removed,
     );
     assert_eq!(evicted.pending, 0, "nothing in flight");
 }

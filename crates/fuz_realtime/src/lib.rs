@@ -136,13 +136,13 @@ pub use peer::{
 pub use realtime_closer::RealtimeCloser;
 pub use room_registry::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
-    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MAX_POISONED_SCOPES, MemberId, PendingSeat,
-    PendingWatch, ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD,
-    ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD, ROOM_REJOIN_TOMBSTONE_TTL,
-    ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_RESERVED_METHOD_PREFIX, ROOM_SEAT_LOST_METHOD,
-    ROOM_WATCH_ENDED_METHOD, RoomError, RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId,
-    RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomPublishError, RoomRegistry,
-    RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatLostReason, RoomSeatRequest,
+    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, EvictReason, MAX_POISONED_SCOPES, MemberId,
+    PendingSeat, PendingWatch, ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD,
+    ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD,
+    ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_RESERVED_METHOD_PREFIX,
+    ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RealtimeScope, RoomError, RoomEvictTarget,
+    RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomPublishError,
+    RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatLostReason, RoomSeatRequest,
     RoomTopology, RoomWatchEndedReason, RoomWithdrawn,
 };
 pub use sse::{

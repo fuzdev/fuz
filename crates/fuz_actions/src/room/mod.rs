@@ -17,7 +17,7 @@
 //! - **[`RoomAuthorize`]** decides each join and watch: [`RoomVerdict::Deny`]
 //!   answers `room_not_found`, the same as a room that doesn't exist, so a
 //!   caller learns nothing of rooms it can't enter; [`RoomVerdict::Allow`]
-//!   carries the [`RoomScope`] the seat or watch is admitted under, for
+//!   carries the [`RealtimeScope`] the seat or watch is admitted under, for
 //!   eviction, and an optional member cap below the registry's. It gets the
 //!   caller's ids and the database, not the request's role grants: authority
 //!   is read through the database inside the reserve window (the trait doc).
@@ -111,8 +111,8 @@ use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError};
 use fuz_realtime::{
-    ConnectionId, MemberId, RoomError, RoomEvictReason, RoomEvictTarget, RoomId, RoomJoined,
-    RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatRequest,
+    ConnectionId, EvictReason, MemberId, RealtimeScope, RoomError, RoomEvictTarget, RoomId,
+    RoomJoined, RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -211,7 +211,7 @@ pub enum RoomVerdict {
     /// Admitted under `scope` (eviction's handle on it); `max_members`
     /// lowers the registry's cap for this join, and a watch ignores it.
     Allow {
-        scope: Option<RoomScope>,
+        scope: Option<RealtimeScope>,
         max_members: Option<usize>,
     },
 }
@@ -404,7 +404,7 @@ pub fn queue_room_evict(
     effects: &PostCommitEffects,
     registry: &Arc<RoomRegistry>,
     target: RoomEvictTarget,
-    reason: RoomEvictReason,
+    reason: EvictReason,
 ) {
     let registry = Arc::clone(registry);
     effects.push_revocation(move || {

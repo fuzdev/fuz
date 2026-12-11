@@ -230,12 +230,12 @@ use crate::hub::watchers::{self, WatchBudget, Watchers};
 
 pub use types::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
-    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MemberId, ROOM_ID_MAX_LENGTH,
+    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, EvictReason, MemberId, ROOM_ID_MAX_LENGTH,
     ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD,
     ROOM_MESSAGE_METHOD, ROOM_RESERVED_METHOD_PREFIX, ROOM_SEAT_LOST_METHOD,
-    ROOM_WATCH_ENDED_METHOD, RoomError, RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId,
+    ROOM_WATCH_ENDED_METHOD, RealtimeScope, RoomError, RoomEvictTarget, RoomEvicted, RoomId,
     RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomPublishError, RoomRegistryOptions,
-    RoomScope, RoomSeatLostReason, RoomTopology, RoomWatchEndedReason, RoomWithdrawn,
+    RoomSeatLostReason, RoomTopology, RoomWatchEndedReason, RoomWithdrawn,
 };
 
 /// How long an exclusive registry remembers a seat that ended without a
@@ -275,7 +275,7 @@ pub struct RoomSeatRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoomSeatAdmit {
     /// The authority the seat is admitted under, for eviction.
-    pub scope: Option<RoomScope>,
+    pub scope: Option<RealtimeScope>,
     /// This join's member cap, below the registry's; `None` keeps the
     /// registry's.
     pub max_members: Option<usize>,
@@ -766,7 +766,7 @@ impl RoomRegistry {
     pub fn admit_watch(
         &self,
         pending: PendingWatch,
-        scope: Option<RoomScope>,
+        scope: Option<RealtimeScope>,
     ) -> Result<RoomOccupancy, RoomError> {
         self.admit_watches(vec![(pending, scope)])?
             .pop()
@@ -790,10 +790,10 @@ impl RoomRegistry {
     /// then.
     pub fn admit_watches(
         &self,
-        watches: Vec<(PendingWatch, Option<RoomScope>)>,
+        watches: Vec<(PendingWatch, Option<RealtimeScope>)>,
     ) -> Result<Vec<Option<RoomOccupancy>>, RoomError> {
         // another registry's ticket releases itself there on its drop
-        let tickets: Vec<(Option<u64>, Option<RoomScope>)> = watches
+        let tickets: Vec<(Option<u64>, Option<RealtimeScope>)> = watches
             .into_iter()
             .map(|(pending, scope)| (pending.ticket.take(self), scope))
             .collect();
@@ -801,7 +801,7 @@ impl RoomRegistry {
         let mut guard = self.state.lock();
         let state = &mut *guard;
         // every watch leaves flight whatever the answer
-        let entries: Vec<Option<(Pending, Option<RoomScope>)>> = tickets
+        let entries: Vec<Option<(Pending, Option<RealtimeScope>)>> = tickets
             .into_iter()
             .map(|(ticket, scope)| {
                 ticket
@@ -811,7 +811,7 @@ impl RoomRegistry {
             .collect();
 
         // the watches still admissible, and each connection's added rooms
-        let mut admitted: Vec<Option<(Pending, Option<RoomScope>)>> =
+        let mut admitted: Vec<Option<(Pending, Option<RealtimeScope>)>> =
             Vec::with_capacity(entries.len());
         let mut budget: WatchBudget<RoomId> = WatchBudget::default();
         for entry in entries {
@@ -884,7 +884,7 @@ impl RoomRegistry {
     /// marks it instead, and its admit refuses when its verdict's scope is
     /// that one; a join marked by more scopes than a small bound is refused
     /// outright.
-    pub fn evict(&self, target: &RoomEvictTarget, reason: RoomEvictReason) -> RoomEvicted {
+    pub fn evict(&self, target: &RoomEvictTarget, reason: EvictReason) -> RoomEvicted {
         let out = Fanout(&self.connections);
         let target = EvictTarget::from(target);
         let mut guard = self.state.lock();
@@ -1230,7 +1230,7 @@ struct Seat {
     member_id: MemberId,
     connection_id: ConnectionId,
     actor_id: Uuid,
-    scope: Option<RoomScope>,
+    scope: Option<RealtimeScope>,
     state: Option<String>,
 }
 
@@ -1315,7 +1315,7 @@ enum Departure<'a> {
     /// A newer seat took over, in room `to`: the moved seat hears where.
     Moved { to: &'a RoomId },
     /// The consumer evicted: seats and watchers hear why.
-    Evicted(RoomEvictReason),
+    Evicted(EvictReason),
     /// The consumer withdrew the actor's seats: the seats hear it.
     Withdrawn,
 }
@@ -1408,7 +1408,7 @@ impl State {
 
     /// Record the watch `entry` asked for under `scope`, on a live
     /// connection the caller checked, and answer the room's occupancy.
-    fn watch(&mut self, entry: Pending, scope: Option<RoomScope>) -> RoomOccupancy {
+    fn watch(&mut self, entry: Pending, scope: Option<RealtimeScope>) -> RoomOccupancy {
         let Pending {
             connection_id,
             actor_id,

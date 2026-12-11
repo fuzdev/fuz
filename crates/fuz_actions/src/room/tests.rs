@@ -142,7 +142,7 @@ async fn a_queued_eviction_runs_on_a_commit_and_a_failed_commit_step() {
             &effects,
             &rooms,
             fuz_realtime::RoomEvictTarget::Room(line.clone()),
-            fuz_realtime::RoomEvictReason::RoomClosed,
+            fuz_realtime::EvictReason::RoomClosed,
         );
     };
 

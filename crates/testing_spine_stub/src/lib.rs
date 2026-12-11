@@ -263,7 +263,7 @@ impl TestRoomAuthorize {
     ) -> fuz_actions::room::RoomVerdict {
         use fuz_actions::room::{RoomAccess, RoomVerdict};
         let allow = |scope: Option<&str>, max_members: Option<usize>| RoomVerdict::Allow {
-            scope: scope.map(fuz_realtime::RoomScope::new),
+            scope: scope.map(fuz_realtime::RealtimeScope::new),
             max_members,
         };
         let Some((kind, rest)) = room_id.split_once(':') else {
@@ -1110,7 +1110,7 @@ mod tests {
         // the live read's answer, for the `admin:` rule
         let (member, admin) = (false, true);
         let allow = |scope: Option<&str>, max_members| RoomVerdict::Allow {
-            scope: scope.map(fuz_realtime::RoomScope::new),
+            scope: scope.map(fuz_realtime::RealtimeScope::new),
             max_members,
         };
         for (auth, room_id, access, expected) in [

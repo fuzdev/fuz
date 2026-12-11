@@ -10,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    MemberId, ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR, RoomError,
-    RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined,
-    RoomPublishError, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatRequest,
+    EvictReason, MemberId, ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR,
+    RealtimeScope, RoomError, RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined,
+    RoomPublishError, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatRequest,
     RoomWithdrawn,
 };
 use crate::{
@@ -499,7 +499,7 @@ fn watch_batch(
     h.rooms.admit_watches(
         pending
             .into_iter()
-            .map(|watch| (watch, scope.map(RoomScope::new)))
+            .map(|watch| (watch, scope.map(RealtimeScope::new)))
             .collect(),
     )
 }
@@ -605,13 +605,11 @@ async fn a_batch_leaves_out_a_watch_evicted_in_flight() {
         )
         .unwrap();
     // one room closed, one scope evicted, while the authorizer read
+    h.rooms
+        .evict(&RoomEvictTarget::Room(room("a")), EvictReason::RoomClosed);
     h.rooms.evict(
-        &RoomEvictTarget::Room(room("a")),
-        RoomEvictReason::RoomClosed,
-    );
-    h.rooms.evict(
-        &RoomEvictTarget::Scope(RoomScope::new("gone")),
-        RoomEvictReason::Removed,
+        &RoomEvictTarget::Scope(RealtimeScope::new("gone")),
+        EvictReason::Removed,
     );
     let scopes = ["kept", "gone", "kept"];
     let occupancies = h
@@ -620,7 +618,7 @@ async fn a_batch_leaves_out_a_watch_evicted_in_flight() {
             pending
                 .into_iter()
                 .zip(scopes)
-                .map(|(watch, scope)| (watch, Some(RoomScope::new(scope))))
+                .map(|(watch, scope)| (watch, Some(RealtimeScope::new(scope))))
                 .collect(),
         )
         .unwrap();
@@ -1029,7 +1027,7 @@ async fn an_eviction_reaches_a_join_in_flight() {
     let h = Harness::default();
     let line = room("line");
     let a = h.connect();
-    let scope = RoomScope::new("group-1");
+    let scope = RealtimeScope::new("group-1");
     let in_scope = || RoomSeatAdmit {
         scope: Some(scope.clone()),
         ..RoomSeatAdmit::default()
@@ -1049,7 +1047,7 @@ async fn an_eviction_reaches_a_join_in_flight() {
         },
     ] {
         let pending = h.reserve(&a, &line).unwrap();
-        let evicted = h.rooms.evict(&target, RoomEvictReason::Removed);
+        let evicted = h.rooms.evict(&target, EvictReason::Removed);
         assert_eq!(
             evicted,
             RoomEvicted {
@@ -1069,15 +1067,15 @@ async fn an_eviction_reaches_a_join_in_flight() {
     // a scope eviction leaves a join admitted under another scope alone
     let pending = h.reserve(&a, &line).unwrap();
     h.rooms.evict(
-        &RoomEvictTarget::Scope(RoomScope::new("group-2")),
-        RoomEvictReason::Removed,
+        &RoomEvictTarget::Scope(RealtimeScope::new("group-2")),
+        EvictReason::Removed,
     );
     h.rooms.admit_seat(pending, in_scope()).unwrap();
     // and an eviction of another actor leaves it alone outright
     let b = h.connect();
     let pending = h.reserve(&b, &line).unwrap();
     h.rooms
-        .evict(&RoomEvictTarget::Actor(a.actor), RoomEvictReason::Removed);
+        .evict(&RoomEvictTarget::Actor(a.actor), EvictReason::Removed);
     h.rooms.admit_seat(pending, in_scope()).unwrap();
     // an actor-in-room eviction leaves the actor's join to another room, and
     // another actor's join to the room, alone
@@ -1090,7 +1088,7 @@ async fn an_eviction_reaches_a_join_in_flight() {
             actor_id: a.actor,
             room_id: line,
         },
-        RoomEvictReason::AccessEnded,
+        EvictReason::AccessEnded,
     );
     assert_eq!(evicted.pending, 0);
     h.rooms.admit_seat(elsewhere, in_scope()).unwrap();
@@ -1123,7 +1121,7 @@ async fn an_actor_in_room_eviction_ends_only_that_room() {
             actor_id: actor,
             room_id: line.clone(),
         },
-        RoomEvictReason::AccessEnded,
+        EvictReason::AccessEnded,
     );
     assert_eq!(
         evicted,
@@ -1379,7 +1377,7 @@ async fn a_withdrawal_refuses_only_joins_in_flight() {
 async fn an_eviction_covers_seats_and_watches() {
     let h = Harness::default();
     let line = room("line");
-    let scope = RoomScope::new("group");
+    let scope = RealtimeScope::new("group");
     let actor = Uuid::new_v4();
     // the evicted actor sits in the room on one socket and watches it on another
     let mut seated = h.connect_as(actor);
@@ -1411,7 +1409,7 @@ async fn an_eviction_covers_seats_and_watches() {
             actor_id: actor,
             scope,
         },
-        RoomEvictReason::Removed,
+        EvictReason::Removed,
     );
     assert_eq!(
         evicted,
@@ -1474,7 +1472,7 @@ async fn closing_a_room_ends_every_seat_and_watch() {
 
     let evicted = h.rooms.evict(
         &RoomEvictTarget::Room(line.clone()),
-        RoomEvictReason::RoomClosed,
+        EvictReason::RoomClosed,
     );
     assert_eq!((evicted.seats, evicted.watches), (2, 1));
     for client in [&mut a, &mut b] {
@@ -1663,13 +1661,12 @@ async fn a_watch_is_held_for_the_actor_that_last_asked() {
 
     let first = h
         .rooms
-        .evict(&RoomEvictTarget::Actor(tab.actor), RoomEvictReason::Removed);
+        .evict(&RoomEvictTarget::Actor(tab.actor), EvictReason::Removed);
     assert_eq!(first.watches, 0, "the earlier asker no longer holds it");
     assert!(frames(&mut tab).is_empty());
-    let second = h.rooms.evict(
-        &RoomEvictTarget::Actor(second_actor),
-        RoomEvictReason::Removed,
-    );
+    let second = h
+        .rooms
+        .evict(&RoomEvictTarget::Actor(second_actor), EvictReason::Removed);
     assert_eq!(second.watches, 1);
     assert_eq!(frames(&mut tab)[0]["method"], "room_watch_ended");
     assert!(!h.room_exists(&line));
@@ -1820,7 +1817,7 @@ async fn a_publish_reaches_each_seat_and_watcher_once() {
 
 #[tokio::test]
 async fn a_publish_after_an_eviction_skips_the_evicted() {
-    let scope = RoomScope::new("group");
+    let scope = RealtimeScope::new("group");
     let targets = |actor: Uuid, line: &RoomId| {
         [
             RoomEvictTarget::Actor(actor),
@@ -1862,7 +1859,7 @@ async fn a_publish_after_an_eviction_skips_the_evicted() {
         // a member outside the scope, whom only the room target reaches
         let (mut stays, _) = h.join_in(&line);
 
-        h.rooms.evict(&target, RoomEvictReason::Removed);
+        h.rooms.evict(&target, EvictReason::Removed);
         for client in [&mut seated, &mut watching, &mut stays] {
             frames(client);
         }
@@ -2059,7 +2056,7 @@ async fn a_publish_to_actors_after_an_eviction_skips_the_evicted() {
             actor_id: a.actor,
             room_id: line.clone(),
         },
-        RoomEvictReason::AccessEnded,
+        EvictReason::AccessEnded,
     );
     for client in [&mut a, &mut a_watching, &mut b] {
         frames(client);

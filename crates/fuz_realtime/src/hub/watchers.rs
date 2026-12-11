@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::fanout::Fanout;
 use super::target::EvictTarget;
 use crate::connection::ConnectionId;
-use crate::room_registry::RoomScope;
+use crate::room_registry::RealtimeScope;
 
 /// One connection's watch of a key.
 #[derive(Debug)]
@@ -28,7 +28,7 @@ pub struct Watcher {
     /// The actor that last asked for it.
     pub actor_id: Uuid,
     /// The authority it was admitted under, for eviction.
-    pub scope: Option<RoomScope>,
+    pub scope: Option<RealtimeScope>,
 }
 
 /// A key's watchers, one per connection, in the order they first watched.
@@ -38,7 +38,12 @@ pub struct Watchers(Vec<Watcher>);
 impl Watchers {
     /// Record the connection's watch, or take the new actor and scope for
     /// the watch it already holds.
-    pub fn admit(&mut self, connection_id: ConnectionId, actor_id: Uuid, scope: Option<RoomScope>) {
+    pub fn admit(
+        &mut self,
+        connection_id: ConnectionId,
+        actor_id: Uuid,
+        scope: Option<RealtimeScope>,
+    ) {
         if let Some(watcher) = self
             .0
             .iter_mut()
@@ -163,7 +168,7 @@ mod tests {
         let mut watchers = Watchers::default();
         let conn = ConnectionId::new(1);
         let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
-        let scope = RoomScope::new("group");
+        let scope = RealtimeScope::new("group");
         watchers.admit(conn, first, None);
         watchers.admit(ConnectionId::new(2), first, None);
         watchers.admit(conn, second, Some(scope.clone()));

@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::target::EvictTarget;
 use crate::connection::ConnectionId;
-use crate::room_registry::RoomScope;
+use crate::room_registry::RealtimeScope;
 
 /// Why an entry in flight will be refused at its admit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,17 +47,17 @@ pub struct FlightEntry<K, T> {
     /// Why it will be refused at admission, once something refused it.
     pub refused: Option<FlightRefusal>,
     /// Scopes evicted while it was in flight.
-    poisoned: Vec<RoomScope>,
+    poisoned: Vec<RealtimeScope>,
 }
 
 impl<K, T> FlightEntry<K, T> {
     /// Whether `scope`, its verdict's, was evicted while it was in flight.
-    pub fn poisoned_by(&self, scope: Option<&RoomScope>) -> bool {
+    pub fn poisoned_by(&self, scope: Option<&RealtimeScope>) -> bool {
         scope.is_some_and(|scope| self.poisoned.contains(scope))
     }
 
     /// Mark it with an evicted scope, refusing it once it holds `max` marks.
-    fn poison(&mut self, scope: &RoomScope, max: usize) {
+    fn poison(&mut self, scope: &RealtimeScope, max: usize) {
         if self.poisoned.contains(scope) {
             return;
         }
@@ -359,7 +359,9 @@ mod tests {
     fn evict_refuses_by_actor_and_key_and_marks_by_scope() {
         let mut flight: Flight<&str, ()> = Flight::new(2);
         let actor = Uuid::new_v4();
-        let scopes: Vec<RoomScope> = (0..3).map(|i| RoomScope::new(format!("s{i}"))).collect();
+        let scopes: Vec<RealtimeScope> = (0..3)
+            .map(|i| RealtimeScope::new(format!("s{i}")))
+            .collect();
         let ticket = flight.insert(connection(), actor, "a", ());
         assert_eq!(flight.evict(&EvictTarget::Key(&"b")), 0);
         assert_eq!(flight.evict(&EvictTarget::Scope(&scopes[0])), 1);

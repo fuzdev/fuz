@@ -187,9 +187,9 @@ impl fmt::Display for MemberId {
 /// the actor in. Eviction targets it: when that authority changes, the
 /// consumer evicts the scope, or an actor within it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RoomScope(String);
+pub struct RealtimeScope(String);
 
-impl RoomScope {
+impl RealtimeScope {
     /// Tag a scope.
     #[must_use]
     pub fn new(scope: impl Into<String>) -> Self {
@@ -289,11 +289,11 @@ pub struct RoomOccupancy {
 pub enum RoomSeatLostReason {
     /// A newer seat took over; `moved_to` names its room.
     Moved,
-    /// [`RoomEvictReason::Removed`].
+    /// [`EvictReason::Removed`].
     Removed,
-    /// [`RoomEvictReason::AccessEnded`].
+    /// [`EvictReason::AccessEnded`].
     AccessEnded,
-    /// [`RoomEvictReason::RoomClosed`].
+    /// [`EvictReason::RoomClosed`].
     RoomClosed,
     /// The consumer took back the seat's showing, which the actor chose
     /// ([`crate::RoomRegistry::withdraw_seats`]): nothing to rejoin.
@@ -301,15 +301,15 @@ pub enum RoomSeatLostReason {
 }
 
 /// Why the server ended a watch, as `room_watch_ended` tells the watcher's
-/// own connection: an eviction's reason ([`RoomEvictReason`]).
+/// own connection: an eviction's reason ([`EvictReason`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomWatchEndedReason {
-    /// [`RoomEvictReason::Removed`].
+    /// [`EvictReason::Removed`].
     Removed,
-    /// [`RoomEvictReason::AccessEnded`].
+    /// [`EvictReason::AccessEnded`].
     AccessEnded,
-    /// [`RoomEvictReason::RoomClosed`].
+    /// [`EvictReason::RoomClosed`].
     RoomClosed,
 }
 
@@ -317,7 +317,7 @@ pub enum RoomWatchEndedReason {
 /// removed seat hears as its [`RoomSeatLostReason`] and each removed watch as
 /// its [`RoomWatchEndedReason`]; the room hears none of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoomEvictReason {
+pub enum EvictReason {
     /// The actor was removed from the group the room belongs to (a member
     /// removed or banned, say), and with it from every room of the group.
     Removed,
@@ -328,22 +328,22 @@ pub enum RoomEvictReason {
     RoomClosed,
 }
 
-impl From<RoomEvictReason> for RoomSeatLostReason {
-    fn from(reason: RoomEvictReason) -> Self {
+impl From<EvictReason> for RoomSeatLostReason {
+    fn from(reason: EvictReason) -> Self {
         match reason {
-            RoomEvictReason::Removed => Self::Removed,
-            RoomEvictReason::AccessEnded => Self::AccessEnded,
-            RoomEvictReason::RoomClosed => Self::RoomClosed,
+            EvictReason::Removed => Self::Removed,
+            EvictReason::AccessEnded => Self::AccessEnded,
+            EvictReason::RoomClosed => Self::RoomClosed,
         }
     }
 }
 
-impl From<RoomEvictReason> for RoomWatchEndedReason {
-    fn from(reason: RoomEvictReason) -> Self {
+impl From<EvictReason> for RoomWatchEndedReason {
+    fn from(reason: EvictReason) -> Self {
         match reason {
-            RoomEvictReason::Removed => Self::Removed,
-            RoomEvictReason::AccessEnded => Self::AccessEnded,
-            RoomEvictReason::RoomClosed => Self::RoomClosed,
+            EvictReason::Removed => Self::Removed,
+            EvictReason::AccessEnded => Self::AccessEnded,
+            EvictReason::RoomClosed => Self::RoomClosed,
         }
     }
 }
@@ -356,7 +356,7 @@ pub enum RoomEvictTarget {
     /// An actor's seats and watches admitted under one scope.
     ActorInScope {
         actor_id: uuid::Uuid,
-        scope: RoomScope,
+        scope: RealtimeScope,
     },
     /// An actor's seats and watches in one room, whatever their scope.
     ActorInRoom {
@@ -366,7 +366,7 @@ pub enum RoomEvictTarget {
     /// Every seat and watch of a room.
     Room(RoomId),
     /// Every seat and watch admitted under a scope.
-    Scope(RoomScope),
+    Scope(RealtimeScope),
 }
 
 /// What one [`crate::RoomRegistry::evict`] removed.

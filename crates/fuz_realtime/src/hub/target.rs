@@ -9,7 +9,7 @@
 
 use uuid::Uuid;
 
-use crate::room_registry::RoomScope;
+use crate::room_registry::RealtimeScope;
 
 /// What an eviction removes, over a registry's key `K`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,20 +19,20 @@ pub enum EvictTarget<'a, K> {
     /// An actor's holdings admitted under one scope.
     ActorInScope {
         actor_id: Uuid,
-        scope: &'a RoomScope,
+        scope: &'a RealtimeScope,
     },
     /// An actor's holdings at one key, whatever their scope.
     ActorInKey { actor_id: Uuid, key: &'a K },
     /// Every holding at a key.
     Key(&'a K),
     /// Every holding admitted under a scope.
-    Scope(&'a RoomScope),
+    Scope(&'a RealtimeScope),
 }
 
 impl<K: PartialEq> EvictTarget<'_, K> {
     /// Whether the target names a holding of `actor_id`, admitted under
     /// `scope`, at `key`.
-    pub fn matches(&self, actor_id: Uuid, scope: Option<&RoomScope>, key: &K) -> bool {
+    pub fn matches(&self, actor_id: Uuid, scope: Option<&RealtimeScope>, key: &K) -> bool {
         match *self {
             Self::Actor(target_actor) => actor_id == target_actor,
             Self::ActorInScope {
@@ -65,8 +65,8 @@ mod tests {
     fn matches_by_actor_key_and_scope() {
         let actor = Uuid::new_v4();
         let other = Uuid::new_v4();
-        let scope = RoomScope::new("group");
-        let elsewhere = RoomScope::new("elsewhere");
+        let scope = RealtimeScope::new("group");
+        let elsewhere = RealtimeScope::new("elsewhere");
         let key = "a";
         let target = EvictTarget::ActorInScope {
             actor_id: actor,
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn key_is_the_one_key_named() {
-        let scope = RoomScope::new("group");
+        let scope = RealtimeScope::new("group");
         let key = "a";
         assert_eq!(EvictTarget::Key(&key).key(), Some(&key));
         let in_key = EvictTarget::ActorInKey {
