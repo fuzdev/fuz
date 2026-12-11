@@ -119,8 +119,8 @@
 //! connection's socket token — the token every close path cancels, read
 //! crate-privately from [`ConnectionRegistry`] — and the connection keeps it
 //! for its life, however many joins and leaves it makes. When the token
-//! fires, the waiter releases every seat (`room_member_left` with reason
-//! `disconnected`), watch, and join in flight the connection holds.
+//! fires, the waiter releases every seat (the room hears `room_member_left`),
+//! watch, and join in flight the connection holds.
 //!
 //! ## Eviction
 //!
@@ -132,16 +132,27 @@
 //! another actor of the same account is seated there or holds the watch, on
 //! that actor's own authority.
 //!
-//! One target is narrower: an actor's seats in one room
-//! ([`RoomEvictTarget::ActorSeatsInRoom`]) ends those seats on every
-//! connection and refuses the actor's joins in flight to the room, while its
-//! watches there, and its watches in flight, stay. It is for a seat the actor
-//! holds by its own choice beside a watch held on the consumer's authority
-//! (a member who stops appearing online in a group whose room their tabs
-//! watch), so taking the choice back ends the seats and leaves the room's
-//! stream. The seats hear `room_seat_lost` and the room `room_member_left`
-//! with the caller's reason, as for any eviction; no watch hears
-//! `room_watch_ended`.
+//! [`RoomRegistry::withdraw_seats`] is narrower, and no eviction: it ends an
+//! actor's seats in one room on every connection and refuses the actor's
+//! joins in flight to the room, while its watches there, and its watches in
+//! flight, stay. It is for a seat the actor holds by its own choice beside a
+//! watch held on the consumer's authority (a member who stops appearing
+//! online in a group whose room their tabs watch), so taking the choice back
+//! ends the seats and leaves the room's stream. It takes no reason: each
+//! seat hears `room_seat_lost` with reason `withdrawn`, which a client never
+//! rejoins on.
+//!
+//! ## Who hears why
+//!
+//! A departure tells the room who left and nothing more: `room_member_left`
+//! carries no reason, whether the member left, its socket closed, it moved
+//! to another room, or the consumer evicted or withdrew it. Why — a move and
+//! its `moved_to`, an eviction's reason, a withdrawal — goes only to the
+//! connection that lost the seat (`room_seat_lost`, [`RoomSeatLostReason`])
+//! or the watch (`room_watch_ended`, [`RoomWatchEndedReason`]), so a room
+//! never learns of a member's moderation, its hiding, or a room it moved to.
+//! A member's own leave, unwatch, and disconnect tell its connection
+//! nothing: it asked, or it is gone.
 //!
 //! ## Publish
 //!
@@ -210,8 +221,8 @@ pub use types::{
     ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD,
     ROOM_MESSAGE_METHOD, ROOM_RESERVED_METHOD_PREFIX, ROOM_SEAT_LOST_METHOD,
     ROOM_WATCH_ENDED_METHOD, RoomError, RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId,
-    RoomIdError, RoomJoined, RoomLeftReason, RoomMember, RoomOccupancy, RoomPublishError,
-    RoomRegistryOptions, RoomScope, RoomSeatLostReason, RoomTopology,
+    RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomPublishError, RoomRegistryOptions,
+    RoomScope, RoomSeatLostReason, RoomTopology, RoomWatchEndedReason, RoomWithdrawn,
 };
 
 /// How long an exclusive registry remembers a seat that ended without a
@@ -353,8 +364,8 @@ impl RoomRegistry {
     ///
     /// Moves the actor's own seat in the room on this connection, and on an
     /// exclusive registry the actor's seat anywhere, to this one: each hears
-    /// `room_seat_lost` with reason `moved`, its room `room_member_left` with
-    /// reason `moved`. Then the room hears `room_member_joined`.
+    /// `room_seat_lost` with reason `moved`, its room `room_member_left`. Then
+    /// the room hears `room_member_joined`.
     ///
     /// # Errors
     ///
@@ -893,10 +904,9 @@ impl RoomRegistry {
     }
 
     /// Remove the seats and watches `target` names, and refuse its joins and
-    /// watches in flight (module doc, "Eviction"); an actor-seats-in-room
-    /// target names seats and joins alone. Each removed seat hears
-    /// `room_seat_lost`, its room `room_member_left`, each removed watch
-    /// `room_watch_ended`, all with `reason`.
+    /// watches in flight (module doc, "Eviction"). Each removed seat hears
+    /// `room_seat_lost` and each removed watch `room_watch_ended`, with
+    /// `reason`; the room hears `room_member_left`, with no reason.
     ///
     /// A join in flight has no scope until its verdict, so a scope target
     /// marks it instead, and its admit refuses when its verdict's scope is
@@ -921,13 +931,6 @@ impl RoomRegistry {
                 {
                     pending.refused = Some(RoomError::Evicted);
                 }
-                RoomEvictTarget::ActorSeatsInRoom { actor_id, room_id }
-                    if pending.actor_id == *actor_id
-                        && pending.room_id == *room_id
-                        && matches!(pending.kind, PendingKind::Seat { .. }) =>
-                {
-                    pending.refused = Some(RoomError::Evicted);
-                }
                 RoomEvictTarget::Room(room_id) if pending.room_id == *room_id => {
                     pending.refused = Some(RoomError::Evicted);
                 }
@@ -943,9 +946,9 @@ impl RoomRegistry {
         }
 
         let rooms: Vec<RoomId> = match target {
-            RoomEvictTarget::Room(room_id)
-            | RoomEvictTarget::ActorInRoom { room_id, .. }
-            | RoomEvictTarget::ActorSeatsInRoom { room_id, .. } => vec![room_id.clone()],
+            RoomEvictTarget::Room(room_id) | RoomEvictTarget::ActorInRoom { room_id, .. } => {
+                vec![room_id.clone()]
+            }
             _ => state.rooms.keys().cloned().collect(),
         };
         for room_id in rooms {
@@ -958,18 +961,11 @@ impl RoomRegistry {
                 .filter(|seat| target_matches(target, seat.actor_id, seat.scope.as_ref(), &room_id))
                 .map(|seat| seat.member_id)
                 .collect();
-            let ends_watches = !matches!(target, RoomEvictTarget::ActorSeatsInRoom { .. });
             let watchers: Vec<ConnectionId> = room
                 .watchers
                 .iter()
                 .filter(|watcher| {
-                    ends_watches
-                        && target_matches(
-                            target,
-                            watcher.actor_id,
-                            watcher.scope.as_ref(),
-                            &room_id,
-                        )
+                    target_matches(target, watcher.actor_id, watcher.scope.as_ref(), &room_id)
                 })
                 .map(|watcher| watcher.connection_id)
                 .collect();
@@ -981,6 +977,48 @@ impl RoomRegistry {
             state.remove(out, &room_id, &seats, &watchers, Departure::Evicted(reason));
         }
         evicted
+    }
+
+    /// End `actor_id`'s seats in `room_id` on every connection, whatever their
+    /// scope, and refuse its joins in flight to the room, keeping its watches
+    /// there and its watches in flight (module doc, "Eviction"). Each removed
+    /// seat hears `room_seat_lost` with reason `withdrawn`, the room
+    /// `room_member_left`.
+    ///
+    /// For a seat the actor holds by its own choice, which the consumer takes
+    /// back when the actor does (a member hiding from a roster), made after
+    /// that change commits, as an eviction is.
+    pub fn withdraw_seats(&self, actor_id: Uuid, room_id: &RoomId) -> RoomWithdrawn {
+        let out = Out(&self.connections);
+        let mut guard = self.state.lock();
+        let state = &mut *guard;
+        let mut withdrawn = RoomWithdrawn::default();
+
+        for pending in state.pending.values_mut() {
+            if pending.refused.is_none()
+                && pending.actor_id == actor_id
+                && pending.room_id == *room_id
+                && matches!(pending.kind, PendingKind::Seat { .. })
+            {
+                pending.refused = Some(RoomError::Evicted);
+                withdrawn.pending += 1;
+            }
+        }
+
+        let Some(room) = state.rooms.get(room_id) else {
+            return withdrawn;
+        };
+        let seats: Vec<MemberId> = room
+            .seats
+            .iter()
+            .filter(|seat| seat.actor_id == actor_id)
+            .map(|seat| seat.member_id)
+            .collect();
+        if !seats.is_empty() {
+            withdrawn.seats = seats.len();
+            state.remove(out, room_id, &seats, &[], Departure::Withdrawn);
+        }
+        withdrawn
     }
 
     /// The room's members as of its current `seq`, or `None` when no room
@@ -1238,11 +1276,6 @@ fn target_matches(
         RoomEvictTarget::ActorInRoom {
             actor_id: target_actor,
             room_id: target_room,
-        }
-        // matches watches too: `evict` skips watches for this target
-        | RoomEvictTarget::ActorSeatsInRoom {
-            actor_id: target_actor,
-            room_id: target_room,
         } => actor_id == *target_actor && room_id == target_room,
         RoomEvictTarget::Room(target_room) => room_id == target_room,
         RoomEvictTarget::Scope(target_scope) => scope == Some(target_scope),
@@ -1295,7 +1328,6 @@ struct MemberLeftParams<'a> {
     room_id: &'a RoomId,
     seq: u64,
     member_id: MemberId,
-    reason: RoomLeftReason,
 }
 
 #[derive(Serialize)]
@@ -1326,7 +1358,7 @@ struct SeatLostParams<'a> {
 #[derive(Serialize)]
 struct WatchEndedParams<'a> {
     room_id: &'a RoomId,
-    reason: RoomEvictReason,
+    reason: RoomWatchEndedReason,
 }
 
 // -- state --------------------------------------------------------------------
@@ -1449,10 +1481,10 @@ enum PendingKind {
     Watch,
 }
 
-/// Why seats and watches leave a room: what [`State::remove`] tells the
-/// room, each removed seat, and each removed watcher. The room hears each
-/// removed seat as `room_member_left`; a removed watch is told only on an
-/// eviction.
+/// Why seats and watches leave a room: what [`State::remove`] tells each
+/// removed seat and each removed watcher. The room hears each removed seat
+/// as `room_member_left`, with no reason (module doc, "Who hears why"); a
+/// removed watch is told only on an eviction.
 #[derive(Debug, Clone, Copy)]
 enum Departure<'a> {
     /// The member left, or the connection stopped watching: only the room
@@ -1464,33 +1496,26 @@ enum Departure<'a> {
     Moved { to: &'a RoomId },
     /// The consumer evicted: seats and watchers hear why.
     Evicted(RoomEvictReason),
+    /// The consumer withdrew the actor's seats: the seats hear it.
+    Withdrawn,
 }
 
 impl<'a> Departure<'a> {
-    /// The reason `room_member_left` gives the room.
-    fn left(self) -> RoomLeftReason {
-        match self {
-            Self::Left => RoomLeftReason::Left,
-            Self::Disconnected => RoomLeftReason::Disconnected,
-            Self::Moved { .. } => RoomLeftReason::Moved,
-            Self::Evicted(reason) => reason.into(),
-        }
-    }
-
     /// What `room_seat_lost` tells a removed seat's connection, if it hears.
     fn seat_lost(self) -> Option<(RoomSeatLostReason, Option<&'a RoomId>)> {
         match self {
             Self::Left | Self::Disconnected => None,
             Self::Moved { to } => Some((RoomSeatLostReason::Moved, Some(to))),
             Self::Evicted(reason) => Some((reason.into(), None)),
+            Self::Withdrawn => Some((RoomSeatLostReason::Withdrawn, None)),
         }
     }
 
     /// What `room_watch_ended` tells a removed watcher, if it hears.
-    const fn watch_ended(self) -> Option<RoomEvictReason> {
+    fn watch_ended(self) -> Option<RoomWatchEndedReason> {
         match self {
-            Self::Evicted(reason) => Some(reason),
-            Self::Left | Self::Disconnected | Self::Moved { .. } => None,
+            Self::Evicted(reason) => Some(reason.into()),
+            Self::Left | Self::Disconnected | Self::Moved { .. } | Self::Withdrawn => None,
         }
     }
 }
@@ -1621,7 +1646,6 @@ impl State {
         watchers: &[ConnectionId],
         why: Departure<'_>,
     ) -> Vec<Seat> {
-        let left = why.left();
         let seat_lost = why.seat_lost();
         let watch_ended = why.watch_ended();
         let Some(room) = self.rooms.get_mut(room_id) else {
@@ -1648,7 +1672,6 @@ impl State {
                     room_id,
                     seq,
                     member_id: seat.member_id,
-                    reason: left,
                 },
             );
             if let Some((reason, moved_to)) = seat_lost {

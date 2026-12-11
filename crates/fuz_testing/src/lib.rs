@@ -309,6 +309,7 @@ mod testing_put_fact;
 mod testing_reset;
 mod testing_room_evict;
 mod testing_room_publish;
+mod testing_room_withdraw;
 mod testing_schema_snapshot;
 mod testing_server;
 mod testing_shorten_credential_expiry;
@@ -387,6 +388,7 @@ pub use testing_room_evict::create_testing_room_evict_action_spec;
 pub use testing_room_publish::{
     TESTING_ROOM_PUBLISHED_METHOD, create_testing_room_publish_action_spec,
 };
+pub use testing_room_withdraw::create_testing_room_withdraw_action_spec;
 pub use testing_schema_snapshot::create_testing_schema_snapshot_action_spec;
 pub use testing_server::{
     TestAppBackendOptions, assert_strict_server_argv, census_app_backend, inert_app_backend,
@@ -419,7 +421,8 @@ mod auth_gate_tests {
         create_testing_migration_tracker_action_spec, create_testing_mint_session_action_spec,
         create_testing_origin_check_action_spec, create_testing_put_fact_action_spec,
         create_testing_reset_action_spec, create_testing_room_evict_action_spec,
-        create_testing_room_publish_action_spec, create_testing_schema_snapshot_action_spec,
+        create_testing_room_publish_action_spec, create_testing_room_withdraw_action_spec,
+        create_testing_schema_snapshot_action_spec,
         create_testing_shorten_credential_expiry_action_spec,
     };
 
@@ -464,6 +467,10 @@ mod auth_gate_tests {
                 Arc::new(fuz_realtime::ConnectionRegistry::new()),
                 fuz_realtime::RoomRegistryOptions::default(),
             ))),
+            create_testing_room_withdraw_action_spec(Arc::new(fuz_realtime::RoomRegistry::new(
+                Arc::new(fuz_realtime::ConnectionRegistry::new()),
+                fuz_realtime::RoomRegistryOptions::default(),
+            ))),
             create_testing_action_manifest_action_spec(&[]),
         ]
     }
@@ -484,7 +491,7 @@ mod auth_gate_tests {
     #[test]
     fn every_testing_spec_carries_the_daemon_token_gate() {
         let specs = all_testing_specs();
-        assert_eq!(specs.len(), 14, "every _testing_* spec must be covered");
+        assert_eq!(specs.len(), 15, "every _testing_* spec must be covered");
         for spec in &specs {
             assert!(
                 spec.method.starts_with("_testing_"),

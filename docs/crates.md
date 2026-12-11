@@ -873,7 +873,11 @@ callback `fuz_actions` supplies.
   consumer's authorizer, admit after), so an eviction reaches a join in flight;
   the batch watch halves (`reserve_watches`, `admit_watches`), all or none
   against the per-connection watch bound, a watch evicted in flight left out;
-  eviction covering seats, watches, and joins in flight; one disconnect waiter
+  eviction covering seats, watches, and joins in flight, and the narrower
+  `withdraw_seats` (an actor's seats and joins in one room, its watches kept);
+  a departure telling the room only who left (`room_member_left` carries no
+  reason), and why only to the connection that lost the seat or watch
+  (`room_seat_lost`, `room_watch_ended`); one disconnect waiter
   per connection on its socket token, which the registry reads crate-privately;
   on an exclusive registry, one seat per actor with the newest admitted winning,
   and the rejoin tombstone that keeps a dead seat from taking back its actor's
@@ -885,7 +889,8 @@ The dispatch framework, top of the spine: `ActionSpec`, `ActionRegistry`,
 `ActionContext`, and `perform_action` (one enforcement order on HTTP and WS;
 a transaction iff `side_effects`, committed with `commit_checked`, post-commit
 effects drained only after it, and the queued revocations — closes, and a
-consumer's own (`push_revocation`, a room eviction's `queue_room_evict`) —
+consumer's own (`push_revocation`, a room eviction's `queue_room_evict`, a
+withdrawal's `queue_room_withdraw`) —
 run too when the `COMMIT` itself fails; no client at all for a no-database
 handler, the only kind that can send its client a request), the `/rpc`
 router, the WS endpoint (`register_action_ws`), the protocol actions, and the
@@ -933,8 +938,9 @@ keep:
   loaded before the registry's reserve, so authority is read live inside
   the reserve window. The consumer evicts through the registry after its own
   change commits, queued with `queue_room_evict`, a revocation that also
-  runs when the commit step fails. `watch_rooms` is the watch flow as a
-  helper for a consumer verb that watches many rooms at once: one reserve,
+  runs when the commit step fails; `queue_room_withdraw` queues the
+  narrower withdrawal of a seat the actor chose the same way.
+  `watch_rooms` is the watch flow as a helper for a consumer verb that watches many rooms at once: one reserve,
   one `RoomWatchAuthorize` read for the batch, one all-or-none admit,
   answering each room's occupancy or its absence; `room_watch` runs on it
   over one room. `room_join` and `room_watch` carry the per-account

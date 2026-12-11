@@ -904,6 +904,12 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     specs.push(fuz_testing::create_testing_room_evict_action_spec(
         Arc::clone(&rooms),
     ));
+    // `_testing_room_withdraw` — withdraw an actor's seats in a room of that
+    // registry, as a consumer does when the actor takes back a seat it chose,
+    // so the rooms cross suite pins that its watches stay on both spines.
+    specs.push(fuz_testing::create_testing_room_withdraw_action_spec(
+        Arc::clone(&rooms),
+    ));
     // `_testing_room_publish` — publish a server notification to a room of
     // that registry, as a consumer does after a write commits, so the rooms
     // cross suite pins who a publish reaches on both spines.

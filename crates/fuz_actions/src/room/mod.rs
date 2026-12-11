@@ -30,7 +30,15 @@
 //!   until its socket closed. Evicting for a change that didn't land ends
 //!   those seats and watches as a landed one would; what an eviction means
 //!   (rejoin, or end and say why) is the client's to decide, and a rejoin
-//!   meets the authorizer reading afresh.
+//!   meets the authorizer reading afresh. Only the evicted connection hears
+//!   why (`room_seat_lost`, `room_watch_ended`); the room hears only that a
+//!   member left.
+//! - **Withdrawal** is the narrower call for a seat the actor holds by its
+//!   own choice beside a watch on the consumer's authority:
+//!   [`RoomRegistry::withdraw_seats`] ends the actor's seats in one room and
+//!   its joins in flight there, keeping its watches, each seat told
+//!   `room_seat_lost` with reason `withdrawn`. [`queue_room_withdraw`] queues
+//!   it as [`queue_room_evict`] does an eviction, a revocation.
 //! - **Publish** is the consumer calling [`RoomRegistry::publish`] after its
 //!   own write commits, likewise from `post_commit_effects`: its own
 //!   notification to every seat and watch in the room, or, through
@@ -409,6 +417,25 @@ pub fn queue_room_evict(
     let registry = Arc::clone(registry);
     effects.push_revocation(move || {
         registry.evict(&target, reason);
+    });
+}
+
+/// Queue a withdrawal of `actor_id`'s seats in `room_id` from `registry` on
+/// `effects` ([`RoomRegistry::withdraw_seats`]).
+///
+/// It runs once the request's transaction commits, and also when its commit
+/// step fails, as [`queue_room_evict`] does; a rollback drops it. How a
+/// consumer's verb that takes back a seat the actor chose — a member hiding
+/// from a roster — ends those seats while the actor's watches stay.
+pub fn queue_room_withdraw(
+    effects: &PostCommitEffects,
+    registry: &Arc<RoomRegistry>,
+    actor_id: Uuid,
+    room_id: RoomId,
+) {
+    let registry = Arc::clone(registry);
+    effects.push_revocation(move || {
+        registry.withdraw_seats(actor_id, &room_id);
     });
 }
 

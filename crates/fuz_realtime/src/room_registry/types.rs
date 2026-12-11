@@ -10,7 +10,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// seated: `{room_id, seq, member}`.
 pub const ROOM_MEMBER_JOINED_METHOD: &str = "room_member_joined";
 /// The notification a room's members and watchers get when a member's seat
-/// ends: `{room_id, seq, member_id, reason}` ([`RoomLeftReason`]).
+/// ends: `{room_id, seq, member_id}`.
+///
+/// It says who left, never why: only the seat's own connection hears why the
+/// server ended it (`room_seat_lost`).
 pub const ROOM_MEMBER_LEFT_METHOD: &str = "room_member_left";
 /// The notification a room's members and watchers get when a member sets its
 /// state: `{room_id, seq, member_id, state}`.
@@ -22,7 +25,7 @@ pub const ROOM_MESSAGE_METHOD: &str = "room_message";
 /// seat: `{room_id, member_id, reason, moved_to}` ([`RoomSeatLostReason`]).
 pub const ROOM_SEAT_LOST_METHOD: &str = "room_seat_lost";
 /// The notification a watcher gets when the server ends its watch:
-/// `{room_id, reason}` ([`RoomEvictReason`]).
+/// `{room_id, reason}` ([`RoomWatchEndedReason`]).
 pub const ROOM_WATCH_ENDED_METHOD: &str = "room_watch_ended";
 /// The prefix of the spine's own room notifications (the `ROOM_*_METHOD`
 /// constants).
@@ -272,49 +275,45 @@ pub struct RoomOccupancy {
     pub members: Vec<RoomMember>,
 }
 
-/// Why a member left, as `room_member_left` says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RoomLeftReason {
-    /// The member left.
-    Left,
-    /// The member's socket closed.
-    Disconnected,
-    /// The member's actor was seated elsewhere (exclusive registries), or its
-    /// connection rejoined the room.
-    Moved,
-    /// The consumer removed the member's actor from the group the room
-    /// belongs to.
-    Evicted,
-    /// The member's actor keeps its place in the group but lost access to
-    /// this one room.
-    AccessEnded,
-    /// The consumer closed the room.
-    RoomClosed,
-}
-
 /// Why the server ended a seat, as `room_seat_lost` tells the seat's own
-/// connection.
+/// connection, and no one else: the room hears only that the member left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomSeatLostReason {
     /// A newer seat took over; `moved_to` names its room.
     Moved,
-    /// [`RoomEvictReason::Evicted`].
-    Evicted,
+    /// [`RoomEvictReason::Removed`].
+    Removed,
+    /// [`RoomEvictReason::AccessEnded`].
+    AccessEnded,
+    /// [`RoomEvictReason::RoomClosed`].
+    RoomClosed,
+    /// The consumer took back the seat's showing, which the actor chose
+    /// ([`crate::RoomRegistry::withdraw_seats`]): nothing to rejoin.
+    Withdrawn,
+}
+
+/// Why the server ended a watch, as `room_watch_ended` tells the watcher's
+/// own connection: an eviction's reason ([`RoomEvictReason`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomWatchEndedReason {
+    /// [`RoomEvictReason::Removed`].
+    Removed,
     /// [`RoomEvictReason::AccessEnded`].
     AccessEnded,
     /// [`RoomEvictReason::RoomClosed`].
     RoomClosed,
 }
 
-/// Why the consumer evicts — the reason members, seats, and watches are told.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// Why the consumer evicts ([`crate::RoomRegistry::evict`]), which each
+/// removed seat hears as its [`RoomSeatLostReason`] and each removed watch as
+/// its [`RoomWatchEndedReason`]; the room hears none of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomEvictReason {
     /// The actor was removed from the group the room belongs to (a member
     /// removed or banned, say), and with it from every room of the group.
-    Evicted,
+    Removed,
     /// The actor keeps its place in the group but lost access to this one
     /// room (a space it can no longer see, say).
     AccessEnded,
@@ -322,20 +321,20 @@ pub enum RoomEvictReason {
     RoomClosed,
 }
 
-impl From<RoomEvictReason> for RoomLeftReason {
+impl From<RoomEvictReason> for RoomSeatLostReason {
     fn from(reason: RoomEvictReason) -> Self {
         match reason {
-            RoomEvictReason::Evicted => Self::Evicted,
+            RoomEvictReason::Removed => Self::Removed,
             RoomEvictReason::AccessEnded => Self::AccessEnded,
             RoomEvictReason::RoomClosed => Self::RoomClosed,
         }
     }
 }
 
-impl From<RoomEvictReason> for RoomSeatLostReason {
+impl From<RoomEvictReason> for RoomWatchEndedReason {
     fn from(reason: RoomEvictReason) -> Self {
         match reason {
-            RoomEvictReason::Evicted => Self::Evicted,
+            RoomEvictReason::Removed => Self::Removed,
             RoomEvictReason::AccessEnded => Self::AccessEnded,
             RoomEvictReason::RoomClosed => Self::RoomClosed,
         }
@@ -357,15 +356,6 @@ pub enum RoomEvictTarget {
         actor_id: uuid::Uuid,
         room_id: RoomId,
     },
-    /// An actor's seats in one room, whatever their scope, and its joins in
-    /// flight to it; its watches there stay. For a consumer that seats an
-    /// actor on a choice the actor can take back (appearing online, say)
-    /// while the same connections watch the room on an authority that
-    /// stands.
-    ActorSeatsInRoom {
-        actor_id: uuid::Uuid,
-        room_id: RoomId,
-    },
     /// Every seat and watch of a room.
     Room(RoomId),
     /// Every seat and watch admitted under a scope.
@@ -381,9 +371,17 @@ pub struct RoomEvicted {
     pub watches: usize,
     /// Joins and watches in flight it reached: refused outright by an actor,
     /// actor-in-room, or room target (a join or watch in flight already
-    /// names its actor and room), and joins alone by an actor-seats-in-room
-    /// target; marked by a scope or actor-in-scope target (refused at
-    /// admission only if their verdict names the scope).
+    /// names its actor and room); marked by a scope or actor-in-scope target
+    /// (refused at admission only if their verdict names the scope).
+    pub pending: usize,
+}
+
+/// What one [`crate::RoomRegistry::withdraw_seats`] removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RoomWithdrawn {
+    /// Seated members removed.
+    pub seats: usize,
+    /// Joins in flight it refused.
     pub pending: usize,
 }
 
@@ -413,7 +411,7 @@ pub enum RoomError {
     /// The connection is gone or closing, so nothing is seated on it.
     #[error("the connection is closed")]
     ConnectionClosed,
-    /// An eviction reached the join or watch while it was in flight.
+    /// An eviction or a withdrawal reached the join or watch while it was in flight.
     #[error("the room was closed to this join while it was in flight")]
     Evicted,
     /// The connection left the room while its join was in flight.

@@ -161,6 +161,46 @@ async fn a_queued_eviction_runs_on_a_commit_and_a_failed_commit_step() {
     assert!(!seated(), "a commit evicts");
 }
 
+#[tokio::test]
+async fn a_queued_withdrawal_runs_on_a_commit_and_a_failed_commit_step() {
+    let connections = Arc::new(ConnectionRegistry::new());
+    let rooms = Arc::new(RoomRegistry::new(
+        Arc::clone(&connections),
+        RoomRegistryOptions::default(),
+    ));
+    let line = RoomId::parse("line").unwrap();
+    let socket = open(&connections);
+    let watch = rooms
+        .reserve_watch(socket.id, socket.actor, line.clone())
+        .unwrap();
+    rooms.admit_watch(watch, None).unwrap();
+    let seated = || {
+        rooms
+            .occupancy(&line)
+            .is_some_and(|occupancy| !occupancy.members.is_empty())
+    };
+    let effects = crate::PostCommitEffects::new(Arc::default());
+    let queue = || super::queue_room_withdraw(&effects, &rooms, socket.actor, line.clone());
+
+    join(&rooms, &socket, &line);
+    queue();
+    effects.clear();
+    assert!(seated(), "a rollback withdraws nothing");
+
+    queue();
+    assert_eq!(effects.run_revocations(), 1);
+    assert!(!seated(), "a failed commit step withdraws");
+
+    join(&rooms, &socket, &line);
+    queue();
+    effects.drain_all().await;
+    assert!(!seated(), "a commit withdraws");
+    assert!(
+        rooms.occupancy(&line).is_some(),
+        "the watch stays, so the room does"
+    );
+}
+
 #[test]
 fn the_inputs_are_strict() {
     let parse_send = |params: Value| {
@@ -392,7 +432,7 @@ async fn a_full_burst_stays_under_half_a_readers_queue() {
     // each frame a member's requests put in the reader's queue, empty of
     // content: a join (state `null`, longer than any empty state), a state
     // set, an addressed send (a `to`, longer than `null`), a moved seat's
-    // `room_seat_lost`, and a disconnect (the longest leave reason)
+    // `room_seat_lost`, and a disconnect (a `room_member_left`)
     let mut fixed = Vec::new();
     join(&rooms, &sender, &room_id);
     fixed.push(next_frame_len(&mut reader).await);

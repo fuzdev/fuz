@@ -13,6 +13,7 @@ use super::{
     MemberId, ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR, RoomError,
     RoomEvictReason, RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined,
     RoomPublishError, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatRequest,
+    RoomWithdrawn,
 };
 use crate::{
     ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, connection_channel,
@@ -282,7 +283,7 @@ async fn a_leave_tells_the_others_and_an_empty_room_is_deleted() {
     let heard = frames(&mut a);
     assert_eq!(
         heard[0]["params"],
-        json!({"room_id": "line", "seq": 3, "member_id": joined_b.member_id, "reason": "left"})
+        json!({"room_id": "line", "seq": 3, "member_id": joined_b.member_id})
     );
 
     assert!(h.rooms.leave(a.id, a.actor, &line));
@@ -610,7 +611,7 @@ async fn a_batch_leaves_out_a_watch_evicted_in_flight() {
     );
     h.rooms.evict(
         &RoomEvictTarget::Scope(RoomScope::new("gone")),
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     let scopes = ["kept", "gone", "kept"];
     let occupancies = h
@@ -758,7 +759,7 @@ async fn an_exclusive_join_moves_the_actors_seat() {
     );
     assert_eq!(
         frames(&mut other)[0]["params"],
-        json!({"room_id": "first", "seq": 3, "member_id": old.member_id, "reason": "moved"})
+        json!({"room_id": "first", "seq": 3, "member_id": old.member_id})
     );
     assert_eq!(h.rooms.occupancy(&first).unwrap().members.len(), 1);
     assert_eq!(member_ids(&new), [new.member_id]);
@@ -916,7 +917,7 @@ async fn a_seat_lost_to_a_disconnect_is_rejoined() {
     h.disconnect(&old_tab).await;
     assert_eq!(
         frames(&mut other)[0]["params"],
-        json!({"room_id": "line", "seq": 3, "member_id": old.member_id, "reason": "disconnected"})
+        json!({"room_id": "line", "seq": 3, "member_id": old.member_id})
     );
     let new_tab = h.connect_as(actor);
     h.join_with(
@@ -1040,10 +1041,6 @@ async fn an_eviction_reaches_a_join_in_flight() {
             actor_id: a.actor,
             room_id: line.clone(),
         },
-        RoomEvictTarget::ActorSeatsInRoom {
-            actor_id: a.actor,
-            room_id: line.clone(),
-        },
         RoomEvictTarget::Room(line.clone()),
         RoomEvictTarget::Scope(scope.clone()),
         RoomEvictTarget::ActorInScope {
@@ -1052,7 +1049,7 @@ async fn an_eviction_reaches_a_join_in_flight() {
         },
     ] {
         let pending = h.reserve(&a, &line).unwrap();
-        let evicted = h.rooms.evict(&target, RoomEvictReason::Evicted);
+        let evicted = h.rooms.evict(&target, RoomEvictReason::Removed);
         assert_eq!(
             evicted,
             RoomEvicted {
@@ -1073,14 +1070,14 @@ async fn an_eviction_reaches_a_join_in_flight() {
     let pending = h.reserve(&a, &line).unwrap();
     h.rooms.evict(
         &RoomEvictTarget::Scope(RoomScope::new("group-2")),
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     h.rooms.admit_seat(pending, in_scope()).unwrap();
     // and an eviction of another actor leaves it alone outright
     let b = h.connect();
     let pending = h.reserve(&b, &line).unwrap();
     h.rooms
-        .evict(&RoomEvictTarget::Actor(a.actor), RoomEvictReason::Evicted);
+        .evict(&RoomEvictTarget::Actor(a.actor), RoomEvictReason::Removed);
     h.rooms.admit_seat(pending, in_scope()).unwrap();
     // an actor-in-room eviction leaves the actor's join to another room, and
     // another actor's join to the room, alone
@@ -1153,11 +1150,14 @@ async fn an_actor_in_room_eviction_ends_only_that_room() {
             }})
         ]
     );
+    // the room hears who left, never why
     let heard = frames(&mut stays);
     assert_eq!(heard.len(), 1);
     assert_eq!(heard[0]["method"], "room_member_left");
-    assert_eq!(heard[0]["params"]["member_id"], json!(line_seat.member_id));
-    assert_eq!(heard[0]["params"]["reason"], "access_ended");
+    assert_eq!(
+        heard[0]["params"],
+        json!({"room_id": "line", "seq": 3, "member_id": line_seat.member_id})
+    );
 
     let line_members = h.rooms.occupancy(&line).unwrap().members;
     assert_eq!(line_members.len(), 1);
@@ -1177,12 +1177,12 @@ async fn an_actor_in_room_eviction_ends_only_that_room() {
     assert_eq!(methods(&mut watching), ["room_member_state"]);
 }
 
-/// An actor-seats-in-room eviction ends the actor's seats in that room on
-/// every connection, telling each seat and the room the caller's reason, and
-/// leaves the actor's watches there: they hear the seats leave, and keep
-/// hearing the room's events and publishes. No watch ends.
+/// A withdrawal ends the actor's seats in that room on every connection,
+/// telling each seat `withdrawn` and the room only that it left, and leaves
+/// the actor's watches there: they hear the seats leave, and keep hearing
+/// the room's events and publishes. No watch ends.
 #[tokio::test]
-async fn an_actor_seats_in_room_eviction_keeps_the_watches() {
+async fn a_withdrawal_keeps_the_watches() {
     let h = Harness::default();
     let line = room("line");
     let other = room("other");
@@ -1203,30 +1203,23 @@ async fn an_actor_seats_in_room_eviction_keeps_the_watches() {
         frames(client);
     }
 
-    let evicted = h.rooms.evict(
-        &RoomEvictTarget::ActorSeatsInRoom {
-            actor_id: actor,
-            room_id: line.clone(),
-        },
-        RoomEvictReason::AccessEnded,
-    );
+    let withdrawn = h.rooms.withdraw_seats(actor, &line);
     assert_eq!(
-        evicted,
-        RoomEvicted {
+        withdrawn,
+        RoomWithdrawn {
             seats: 2,
-            watches: 0,
             pending: 0
         }
     );
     let left = |member_id: MemberId, seq: u64| {
         json!({"jsonrpc": "2.0", "method": "room_member_left", "params": {
-            "room_id": "line", "seq": seq, "member_id": member_id, "reason": "access_ended"
+            "room_id": "line", "seq": seq, "member_id": member_id
         }})
     };
     let lost = |member_id: MemberId| {
         json!({"jsonrpc": "2.0", "method": "room_seat_lost", "params": {
             "room_id": "line", "member_id": member_id,
-            "reason": "access_ended", "moved_to": null
+            "reason": "withdrawn", "moved_to": null
         }})
     };
     let seq = stays_seat.seq;
@@ -1313,11 +1306,11 @@ async fn an_actor_seats_in_room_eviction_keeps_the_watches() {
     h.join(&first, &line).unwrap();
 }
 
-/// An actor-seats-in-room eviction that takes a room's only seats leaves the
-/// room standing on its watches: empty of members, its `seq` carrying on,
-/// and a publish still reaching the watch.
+/// A withdrawal that takes a room's only seats leaves the room standing on
+/// its watches: empty of members, its `seq` carrying on, and a publish still
+/// reaching the watch.
 #[tokio::test]
-async fn an_actor_seats_in_room_eviction_keeps_a_room_of_watches() {
+async fn a_withdrawal_keeps_a_room_of_watches() {
     let h = Harness::default();
     let line = room("line");
     let mut a = h.connect();
@@ -1325,18 +1318,12 @@ async fn an_actor_seats_in_room_eviction_keeps_a_room_of_watches() {
     let joined = h.join(&a, &line).unwrap();
     frames(&mut a);
 
-    let evicted = h.rooms.evict(
-        &RoomEvictTarget::ActorSeatsInRoom {
-            actor_id: a.actor,
-            room_id: line.clone(),
-        },
-        RoomEvictReason::AccessEnded,
-    );
+    let withdrawn = h.rooms.withdraw_seats(a.actor, &line);
     assert_eq!(
-        evicted,
-        RoomEvicted {
+        withdrawn,
+        RoomWithdrawn {
             seats: 1,
-            ..RoomEvicted::default()
+            ..RoomWithdrawn::default()
         }
     );
     assert_eq!(methods(&mut a), ["room_member_left", "room_seat_lost"]);
@@ -1350,11 +1337,11 @@ async fn an_actor_seats_in_room_eviction_keeps_a_room_of_watches() {
     assert_eq!(b_joined.seq, joined.seq + 2);
 }
 
-/// An actor-seats-in-room eviction refuses the actor's joins in flight to
-/// that room alone: its watch in flight there, its join to another room,
-/// and another actor's join to the room are admitted.
+/// A withdrawal refuses the actor's joins in flight to that room alone: its
+/// watch in flight there, its join to another room, and another actor's
+/// join to the room are admitted.
 #[tokio::test]
-async fn an_actor_seats_in_room_eviction_refuses_only_joins_in_flight() {
+async fn a_withdrawal_refuses_only_joins_in_flight() {
     let h = Harness::default();
     let line = room("line");
     let other = room("other");
@@ -1365,18 +1352,12 @@ async fn an_actor_seats_in_room_eviction_refuses_only_joins_in_flight() {
     let elsewhere = h.reserve(&a, &other).unwrap();
     let neighbour = h.reserve(&b, &line).unwrap();
 
-    let evicted = h.rooms.evict(
-        &RoomEvictTarget::ActorSeatsInRoom {
-            actor_id: a.actor,
-            room_id: line,
-        },
-        RoomEvictReason::AccessEnded,
-    );
+    let withdrawn = h.rooms.withdraw_seats(a.actor, &line);
     assert_eq!(
-        evicted,
-        RoomEvicted {
+        withdrawn,
+        RoomWithdrawn {
             pending: 1,
-            ..RoomEvicted::default()
+            ..RoomWithdrawn::default()
         }
     );
     assert_eq!(
@@ -1430,7 +1411,7 @@ async fn an_eviction_covers_seats_and_watches() {
             actor_id: actor,
             scope,
         },
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     assert_eq!(
         evicted,
@@ -1442,15 +1423,15 @@ async fn an_eviction_covers_seats_and_watches() {
     );
     assert_eq!(
         frames(&mut seated)[0]["params"],
-        json!({"room_id": "line", "member_id": joined.member_id, "reason": "evicted", "moved_to": null})
+        json!({"room_id": "line", "member_id": joined.member_id, "reason": "removed", "moved_to": null})
     );
     assert_eq!(
         frames(&mut watching)[0],
-        json!({"jsonrpc": "2.0", "method": "room_watch_ended", "params": {"room_id": "line", "reason": "evicted"}})
+        json!({"jsonrpc": "2.0", "method": "room_watch_ended", "params": {"room_id": "line", "reason": "removed"}})
     );
     assert_eq!(
         frames(&mut stays)[0]["params"],
-        json!({"room_id": "line", "seq": 3, "member_id": joined.member_id, "reason": "evicted"})
+        json!({"room_id": "line", "seq": 3, "member_id": joined.member_id})
     );
     assert_eq!(h.rooms.occupancy(&line).unwrap().members.len(), 1);
 }
@@ -1611,8 +1592,8 @@ async fn a_disconnect_releases_every_seat_and_watch() {
     assert_eq!(
         left,
         [
-            json!({"room_id": "first", "seq": 3, "member_id": in_first.member_id, "reason": "disconnected"}),
-            json!({"room_id": "second", "seq": 3, "member_id": in_second.member_id, "reason": "disconnected"}),
+            json!({"room_id": "first", "seq": 3, "member_id": in_first.member_id}),
+            json!({"room_id": "second", "seq": 3, "member_id": in_second.member_id}),
         ]
     );
     assert!(!h.room_exists(&watched));
@@ -1651,11 +1632,10 @@ async fn a_disconnect_releases_every_actors_seat() {
     frames(&mut other);
 
     h.disconnect(&tab).await;
-    let reasons: Vec<Value> = frames(&mut other)
-        .into_iter()
-        .map(|f| f["params"]["reason"].clone())
-        .collect();
-    assert_eq!(reasons, [json!("disconnected"), json!("disconnected")]);
+    assert_eq!(
+        methods(&mut other),
+        ["room_member_left", "room_member_left"]
+    );
     assert_eq!(h.rooms.occupancy(&line).unwrap().members.len(), 1);
     assert!(
         !h.rooms
@@ -1683,12 +1663,12 @@ async fn a_watch_is_held_for_the_actor_that_last_asked() {
 
     let first = h
         .rooms
-        .evict(&RoomEvictTarget::Actor(tab.actor), RoomEvictReason::Evicted);
+        .evict(&RoomEvictTarget::Actor(tab.actor), RoomEvictReason::Removed);
     assert_eq!(first.watches, 0, "the earlier asker no longer holds it");
     assert!(frames(&mut tab).is_empty());
     let second = h.rooms.evict(
         &RoomEvictTarget::Actor(second_actor),
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     assert_eq!(second.watches, 1);
     assert_eq!(frames(&mut tab)[0]["method"], "room_watch_ended");
@@ -1882,7 +1862,7 @@ async fn a_publish_after_an_eviction_skips_the_evicted() {
         // a member outside the scope, whom only the room target reaches
         let (mut stays, _) = h.join_in(&line);
 
-        h.rooms.evict(&target, RoomEvictReason::Evicted);
+        h.rooms.evict(&target, RoomEvictReason::Removed);
         for client in [&mut seated, &mut watching, &mut stays] {
             frames(client);
         }

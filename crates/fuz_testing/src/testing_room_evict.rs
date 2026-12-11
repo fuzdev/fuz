@@ -52,13 +52,6 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
                 room_id: room_id(target)?,
             }
         }
-        "actor_seats_in_room" => {
-            fuz_http::reject_unknown_keys(target, &["kind", "actor_id", "room_id"])?;
-            RoomEvictTarget::ActorSeatsInRoom {
-                actor_id: fuz_http::parse_uuid_param(target, "actor_id")?,
-                room_id: room_id(target)?,
-            }
-        }
         "room" => {
             fuz_http::reject_unknown_keys(target, &["kind", "room_id"])?;
             RoomEvictTarget::Room(room_id(target)?)
@@ -70,12 +63,12 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
         _ => return Err(invalid_input_params("target.kind is unknown", None)),
     };
     let reason = match params.get("reason").and_then(Value::as_str) {
-        Some("evicted") => RoomEvictReason::Evicted,
+        Some("removed") => RoomEvictReason::Removed,
         Some("access_ended") => RoomEvictReason::AccessEnded,
         Some("room_closed") => RoomEvictReason::RoomClosed,
         _ => {
             return Err(invalid_input_params(
-                "reason must be \"evicted\", \"access_ended\", or \"room_closed\"",
+                "reason must be \"removed\", \"access_ended\", or \"room_closed\"",
                 None,
             ));
         }
@@ -99,11 +92,10 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, RoomEvictReason), Jso
 /// - `target` — what to evict, a strict object on `kind`:
 ///   `{kind: "actor", actor_id}`, `{kind: "actor_in_scope", actor_id, scope}`,
 ///   `{kind: "actor_in_room", actor_id, room_id}`,
-///   `{kind: "actor_seats_in_room", actor_id, room_id}`,
 ///   `{kind: "room", room_id}`, or `{kind: "scope", scope}` — the
 ///   [`RoomEvictTarget`] arms. `actor_id` is a wire UUID, `room_id` a
 ///   [`RoomId`], `scope` any string.
-/// - `reason` — `"evicted"`, `"access_ended"`, or `"room_closed"`
+/// - `reason` — `"removed"`, `"access_ended"`, or `"room_closed"`
 ///   ([`RoomEvictReason`]).
 ///
 /// Anything else is `invalid_params` with no reason, as the TS twin's input
@@ -145,14 +137,14 @@ mod tests {
         let actor = "0b4f5b0e-1c8a-4d63-9a51-1f0c2a3b4c5d";
         let parsed = |params: Value| parse_input(&params).map(|(target, _)| target);
         assert_eq!(
-            parsed(json!({"target": {"kind": "actor", "actor_id": actor}, "reason": "evicted"}))
+            parsed(json!({"target": {"kind": "actor", "actor_id": actor}, "reason": "removed"}))
                 .unwrap(),
             RoomEvictTarget::Actor(actor.parse().unwrap())
         );
         assert_eq!(
             parsed(json!({
                 "target": {"kind": "actor_in_scope", "actor_id": actor, "scope": "g1"},
-                "reason": "evicted"
+                "reason": "removed"
             }))
             .unwrap(),
             RoomEvictTarget::ActorInScope {
@@ -173,17 +165,6 @@ mod tests {
                 },
                 RoomEvictReason::AccessEnded
             )
-        );
-        assert_eq!(
-            parsed(json!({
-                "target": {"kind": "actor_seats_in_room", "actor_id": actor, "room_id": "open:a"},
-                "reason": "access_ended"
-            }))
-            .unwrap(),
-            RoomEvictTarget::ActorSeatsInRoom {
-                actor_id: actor.parse().unwrap(),
-                room_id: RoomId::parse("open:a").unwrap(),
-            }
         );
         assert_eq!(
             parsed(
@@ -210,24 +191,29 @@ mod tests {
         for params in [
             json!(null),
             json!([]),
-            json!({"reason": "evicted"}),
+            json!({"reason": "removed"}),
             json!({"target": {"kind": "scope", "scope": "g1"}}),
             json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "moved"}),
-            json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "evicted", "x": 1}),
-            json!({"target": {"kind": "scope", "scope": "g1", "x": 1}, "reason": "evicted"}),
-            json!({"target": {"kind": "scope", "actor_id": actor}, "reason": "evicted"}),
-            json!({"target": {"kind": "actor", "actor_id": "nope"}, "reason": "evicted"}),
-            json!({"target": {"kind": "room", "room_id": "has space"}, "reason": "evicted"}),
-            json!({"target": {"kind": "actor_in_room", "actor_id": actor}, "reason": "evicted"}),
-            json!({"target": {"kind": "actor_in_room", "room_id": "open:a"}, "reason": "evicted"}),
-            json!({"target": {"kind": "actor_seats_in_room", "actor_id": actor}, "reason": "evicted"}),
+            json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "removed", "x": 1}),
+            json!({"target": {"kind": "scope", "scope": "g1", "x": 1}, "reason": "removed"}),
+            json!({"target": {"kind": "scope", "actor_id": actor}, "reason": "removed"}),
+            json!({"target": {"kind": "actor", "actor_id": "nope"}, "reason": "removed"}),
+            json!({"target": {"kind": "room", "room_id": "has space"}, "reason": "removed"}),
+            json!({"target": {"kind": "actor_in_room", "actor_id": actor}, "reason": "removed"}),
+            json!({"target": {"kind": "actor_in_room", "room_id": "open:a"}, "reason": "removed"}),
+            json!({
+                "target": {"kind": "actor_seats_in_room", "actor_id": actor, "room_id": "open:a"},
+                "reason": "removed"
+            }),
+            json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "evicted"}),
+            json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "withdrawn"}),
             json!({
                 "target": {"kind": "actor_in_room", "actor_id": actor, "room_id": "open:a", "scope": "g1"},
-                "reason": "evicted"
+                "reason": "removed"
             }),
             json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "access-ended"}),
-            json!({"target": {"kind": "everyone"}, "reason": "evicted"}),
-            json!({"target": "scope", "reason": "evicted"}),
+            json!({"target": {"kind": "everyone"}, "reason": "removed"}),
+            json!({"target": "scope", "reason": "removed"}),
         ] {
             assert!(parse_input(&params).is_err(), "{params}");
         }

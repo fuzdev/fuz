@@ -543,7 +543,7 @@ async fn members_join_relay_set_state_and_leave_over_the_socket() {
     );
     assert_eq!(
         b.heard("room_member_left").await,
-        json!({"room_id": room, "seq": 6, "member_id": member_a, "reason": "left"})
+        json!({"room_id": room, "seq": 6, "member_id": member_a})
     );
     assert_eq!(
         a.call("room_leave", json!({"room_id": room})).await,
@@ -618,8 +618,8 @@ async fn refusals_answer_their_reasons() {
     );
 }
 
-/// A socket that closes is released: its room hears `room_member_left` with
-/// reason `disconnected`.
+/// A socket that closes is released: its room hears `room_member_left`, which
+/// says who left and never why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_socket_leaves_its_rooms() {
     let pool = DB.open().await;
@@ -634,7 +634,7 @@ async fn a_closed_socket_leaves_its_rooms() {
     drop(b);
     assert_eq!(
         a.heard("room_member_left").await,
-        json!({"room_id": room, "seq": 3, "member_id": member_b, "reason": "disconnected"})
+        json!({"room_id": room, "seq": 3, "member_id": member_b})
     );
 }
 
@@ -660,16 +660,16 @@ async fn watches_and_evictions_over_the_socket() {
 
     let evicted = server.rooms.evict(
         &RoomEvictTarget::Scope(RoomScope::new("g1")),
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     assert_eq!((evicted.seats, evicted.watches), (1, 1));
     assert_eq!(
         member.heard("room_seat_lost").await,
-        json!({"room_id": room, "member_id": member_id, "reason": "evicted", "moved_to": null})
+        json!({"room_id": room, "member_id": member_id, "reason": "removed", "moved_to": null})
     );
     assert_eq!(
         watcher.heard("room_watch_ended").await,
-        json!({"room_id": room, "reason": "evicted"})
+        json!({"room_id": room, "reason": "removed"})
     );
     assert!(
         server
@@ -1039,7 +1039,7 @@ async fn a_batch_leaves_out_a_room_evicted_mid_authorizer() {
     // the verdict will admit `gate:x` under `g1`, the scope evicted meanwhile
     let evicted = server.rooms.evict(
         &RoomEvictTarget::Scope(RoomScope::new("g1")),
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     assert_eq!(evicted.pending, 2, "both watches in flight are marked");
     server.authorize.release.notify_one();
@@ -1124,7 +1124,7 @@ async fn a_wrong_verdict_count_watches_none() {
     );
     let evicted = server.rooms.evict(
         &RoomEvictTarget::Scope(RoomScope::new("g1")),
-        RoomEvictReason::Evicted,
+        RoomEvictReason::Removed,
     );
     assert_eq!(evicted.pending, 0, "nothing in flight");
 }
