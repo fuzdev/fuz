@@ -1,0 +1,541 @@
+//! The presence verbs over `fuz_realtime`'s [`PresenceRegistry`]: watch,
+//! unwatch, hold, and release, as a spec set a consumer mounts with its own
+//! authorizer.
+//!
+//! A presence set's watchers hear the set's publishes and who is present (the
+//! registry's module doc). The spine owns the verbs and the consumer supplies
+//! the authorizer, as with the room verbs: [`build_presence_spec_set`]
+//! returns the specs, each [`ActionSpec::ws_only`] (a watch or a hold belongs
+//! to a socket; over HTTP they answer `method_not_found`), actor-required, and
+//! without side effects — the registry is memory, so no transaction opens.
+//! Every verb takes a batch, `{set_ids}`, since a tab follows every group it
+//! belongs to at once:
+//!
+//! - **`presence_watch`** watches each set the authorizer allows and answers
+//!   each one's snapshot (`{snapshots}`, in the order named);
+//! - **`presence_hold`** holds each set the authorizer allows, answering the
+//!   sets held (`{set_ids}`): a set the connection holds already as the
+//!   acting actor is answered held with no read, and the rest are reserved,
+//!   read once, and admitted;
+//! - **`presence_unwatch`** and **`presence_release`** end the connection's
+//!   own watches and holds of the sets named, answering the sets they ended.
+//!
+//! A set the caller may not watch or hold, one an eviction reached in flight,
+//! and one whose cap refused a new actor, are simply absent from the answer
+//! (the IDOR mask), never an error. A batch names at most
+//! [`PresenceSpecSetOptions::max_set_ids_per_request`] ids, repeats included
+//! (`presence_set_ids_too_many` past it), and each set once in its answer.
+//!
+//! ## The consumer's seams ([`PresenceSpecSetOptions`])
+//!
+//! - **[`PresenceAuthorize`]** decides a batch with one read, for a watch or
+//!   a hold ([`PresenceAccess`]): [`PresenceVerdict::Allow`] carries the
+//!   [`RealtimeScope`] the watch or hold is admitted under, for eviction, and
+//!   for a hold an optional cap on actors present below the registry's. It
+//!   gets the caller's ids and the database, never the request's role
+//!   grants, and reads inside the reserve window (the trait doc), as
+//!   `room_join`'s authorizer does.
+//! - **Credentials** ([`PresenceSpecSetOptions::admit_credentials`],
+//!   required): the [`CredentialGate`] of the two verbs that admit,
+//!   `presence_watch` and `presence_hold` — [`CredentialGate::SESSION_ONLY`]
+//!   for sets a leaked API token must not hear or show itself in. Unwatch
+//!   and release take any credential: they act only on what the connection's
+//!   own watch or hold granted.
+//! - **Rate limits.** `presence_watch` and `presence_hold` carry the spine's
+//!   per-account class ([`RateLimitClass::Account`]), charged once per
+//!   request however many sets it names: each runs the authorizer's one read.
+//!   A hold makes at most one event per set it adds, and a watch none.
+//! - **Bounds** are the registry's: a batch that would pass the connection's
+//!   watches or holds refuses whole (`presence_watch_limit`,
+//!   `presence_hold_limit`), admitting none.
+//! - **Server-side operations are no verbs.** The consumer calls
+//!   [`PresenceRegistry::evict`] after its own authority change commits,
+//!   queued with [`queue_presence_evict`], and [`PresenceRegistry::withdraw`]
+//!   when the actor takes back a hold it chose, queued with
+//!   [`queue_presence_withdraw`] — each a revocation on the handler's
+//!   `post_commit_effects` ([`PostCommitEffects::push_revocation`]), which
+//!   runs on a commit and when the commit step fails, since that commit may
+//!   have landed. It publishes with [`PresenceRegistry::publish`] and
+//!   [`PresenceRegistry::publish_to_actors`] after its own write commits.
+//!
+//! ## A batch, step by step
+//!
+//! The dispatcher's account charge; parse, bound, and dedupe; for a hold,
+//! the sets already held set aside; the registry's reserve (the batch is now
+//! reachable by evictions); the authorizer's one read; then the request's own
+//! signal — a client `cancel` drops it here, answering `request_cancelled` —
+//! and the registry's admit. A socket closing mid-authorizer drops the
+//! request future, and with it the batch in flight.
+//!
+//! ## Wire
+//!
+//! Refusals carry `data.reason`: the `ERROR_PRESENCE_*` constants. The
+//! notifications are the `PRESENCE_*_METHOD` constants `fuz_realtime` fans
+//! out (its `presence_registry` module doc says what each promises).
+
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass};
+use fuz_db::ActionDb;
+use fuz_http::{InputShape, JsonrpcError};
+use fuz_realtime::{
+    EvictReason, PresenceError, PresenceEvictTarget, PresenceHoldAdmit, PresenceRegistry,
+    PresenceSetId, RealtimeScope,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::action_context::ActionContext;
+use crate::action_registry::ActionHandler;
+use crate::action_spec::ActionSpec;
+use crate::hub_flow::{admit_in_place, caller, cancelled};
+use crate::post_commit_effects::PostCommitEffects;
+
+/// Watch sets: `{set_ids}` → `{snapshots}`, each admitted set's snapshot in
+/// the order named.
+pub const PRESENCE_WATCH_METHOD: &str = "presence_watch";
+/// Stop watching sets: `{set_ids}` → `{set_ids}`, the sets it was watching.
+pub const PRESENCE_UNWATCH_METHOD: &str = "presence_unwatch";
+/// Hold sets as the acting actor: `{set_ids}` → `{set_ids}`, the sets held.
+pub const PRESENCE_HOLD_METHOD: &str = "presence_hold";
+/// End the acting actor's holds of sets on this connection: `{set_ids}` →
+/// `{set_ids}`, the sets whose hold it ended or refused in flight.
+pub const PRESENCE_RELEASE_METHOD: &str = "presence_release";
+
+/// The batch would pass the connection's bound on watches.
+pub const ERROR_PRESENCE_WATCH_LIMIT: &str = "presence_watch_limit";
+/// The batch would pass the connection's bound on holds.
+pub const ERROR_PRESENCE_HOLD_LIMIT: &str = "presence_hold_limit";
+/// The batch names more set ids than the verbs take.
+pub const ERROR_PRESENCE_SET_IDS_TOO_MANY: &str = "presence_set_ids_too_many";
+
+/// Default [`PresenceSpecSetOptions::max_set_ids_per_request`].
+pub const DEFAULT_PRESENCE_MAX_SET_IDS_PER_REQUEST: usize = 256;
+
+/// Which access an authorizer decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresenceAccess {
+    /// A watch: the caller hears the set's publishes and who is present.
+    Watch,
+    /// A hold: the caller's actor is present in the set, seen by its
+    /// watchers.
+    Hold,
+}
+
+/// What [`PresenceAuthorize`] decides on: who asks, for which sets and
+/// access. The caller's identity, never its authority (the room verbs'
+/// `RoomAuthorizeInput` says why).
+#[derive(Debug, Clone, Copy)]
+pub struct PresenceAuthorizeInput<'a> {
+    pub actor_id: Uuid,
+    pub account_id: Uuid,
+    /// The sets, in the batch's order, each once.
+    pub set_ids: &'a [PresenceSetId],
+    pub access: PresenceAccess,
+}
+
+/// An authorizer's answer for one set: the twin of the room verbs'
+/// `RoomVerdict`, its cap counting actors present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresenceVerdict {
+    /// Absent from the answer, as a missing set is.
+    Deny,
+    /// Admitted under `scope` (eviction's handle on it); `max_present` lowers
+    /// the registry's cap for a hold that would make its actor present, and a
+    /// watch ignores it.
+    Allow {
+        scope: Option<RealtimeScope>,
+        max_present: Option<usize>,
+    },
+}
+
+/// The consumer's decision on a batch of watches or holds, with one read.
+///
+/// Runs between the registry's reserve and admit, so an eviction landing
+/// while it reads still reaches the batch. It reads through `db`, the
+/// request's pooled client (the specs have no side effects, so there is no
+/// transaction), under READ COMMITTED, and must only read. **Authority is
+/// read through `db`, inside the reserve window, never from the request**:
+/// the dispatcher's role grants predate the reserve, and a verdict on them
+/// could admit an actor an eviction already missed. It answers one verdict
+/// per set, in `input.set_ids`' order; a list of another length is a bug,
+/// answered `internal_error` and admitting none. A set it doesn't know is a
+/// [`PresenceVerdict::Deny`].
+///
+/// **Object-safe** — dispatched as `Arc<dyn PresenceAuthorize>`, async
+/// through a [`BoxFuture`] per the spine's dyn-trait carve-out.
+pub trait PresenceAuthorize: Send + Sync {
+    /// Decide each of `input.set_ids` for the caller.
+    ///
+    /// # Errors
+    ///
+    /// A hard failure (a query that failed), answered as it is.
+    fn authorize<'a>(
+        &'a self,
+        input: &'a PresenceAuthorizeInput<'a>,
+        db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<Vec<PresenceVerdict>, JsonrpcError>>;
+}
+
+/// Queue an eviction of `target` from `registry` with `reason` on `effects`
+/// ([`PresenceRegistry::evict`]).
+///
+/// It runs once the request's transaction commits, and also when its commit
+/// step fails (module doc); a rollback drops it. How a consumer's verb that
+/// takes authority away — a member removed, a group deleted — ends the holds
+/// and watches admitted on it.
+pub fn queue_presence_evict(
+    effects: &PostCommitEffects,
+    registry: &Arc<PresenceRegistry>,
+    target: PresenceEvictTarget,
+    reason: EvictReason,
+) {
+    let registry = Arc::clone(registry);
+    effects.push_revocation(move || {
+        registry.evict(&target, reason);
+    });
+}
+
+/// Queue a withdrawal of `actor_id`'s holds of `set_id` from `registry` on
+/// `effects` ([`PresenceRegistry::withdraw`]).
+///
+/// It runs once the request's transaction commits, and also when its commit
+/// step fails, as [`queue_presence_evict`] does; a rollback drops it. How a
+/// consumer's verb that takes back a hold the actor chose — a member hiding
+/// from a roster — ends those holds while the actor's watches stay.
+pub fn queue_presence_withdraw(
+    effects: &PostCommitEffects,
+    registry: &Arc<PresenceRegistry>,
+    actor_id: Uuid,
+    set_id: PresenceSetId,
+) {
+    let registry = Arc::clone(registry);
+    effects.push_revocation(move || {
+        registry.withdraw(actor_id, &set_id);
+    });
+}
+
+/// The consumer's seams into [`build_presence_spec_set`].
+pub struct PresenceSpecSetOptions {
+    /// The registry, over the connection registry of the WebSocket endpoint
+    /// the specs are mounted on.
+    pub registry: Arc<PresenceRegistry>,
+    pub authorizer: Arc<dyn PresenceAuthorize>,
+    /// The credentials `presence_watch` and `presence_hold` take; the other
+    /// verbs take any. Required, with no default, since it is a security
+    /// axis each consumer decides.
+    pub admit_credentials: CredentialGate,
+    /// The most set ids one request names, repeats included
+    /// ([`DEFAULT_PRESENCE_MAX_SET_IDS_PER_REQUEST`] is the spine's).
+    pub max_set_ids_per_request: NonZeroUsize,
+}
+
+impl std::fmt::Debug for PresenceSpecSetOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresenceSpecSetOptions")
+            .field("registry", &self.registry.options())
+            .field("admit_credentials", &self.admit_credentials)
+            .field("max_set_ids_per_request", &self.max_set_ids_per_request)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Build the presence verbs (module doc), ready to extend a consumer's
+/// registry.
+///
+/// `presence_watch` and `presence_hold` take only the credentials
+/// [`PresenceSpecSetOptions::admit_credentials`] admits, on the per-account
+/// rate-limit class.
+///
+/// Each declares its id access ([`ActionSpec::id_access`]): `set_ids[]` is
+/// `delegated` on watch and hold (the consumer's [`PresenceAuthorize`]
+/// decides), and `own:connection` on unwatch and release.
+#[must_use]
+pub fn build_presence_spec_set(options: PresenceSpecSetOptions) -> Vec<ActionSpec> {
+    let PresenceSpecSetOptions {
+        registry,
+        authorizer,
+        admit_credentials,
+        max_set_ids_per_request,
+    } = options;
+    let presence = Arc::new(Presence {
+        registry,
+        authorizer,
+        max_set_ids: max_set_ids_per_request.get(),
+    });
+    let account = Some(RateLimitClass::Account);
+    let any = CredentialGate::Any;
+    vec![
+        presence_spec(
+            PRESENCE_WATCH_METHOD,
+            admit_credentials,
+            account,
+            &presence,
+            |presence, params, ctx| Box::pin(async move { presence.watch(params, &ctx).await }),
+        )
+        .with_id_access(ADMIT_ID_ACCESS),
+        presence_spec(
+            PRESENCE_UNWATCH_METHOD,
+            any,
+            None,
+            &presence,
+            |presence, params, ctx| Box::pin(async move { presence.unwatch(params, &ctx) }),
+        )
+        .with_id_access(OWN_ID_ACCESS),
+        presence_spec(
+            PRESENCE_HOLD_METHOD,
+            admit_credentials,
+            account,
+            &presence,
+            |presence, params, ctx| Box::pin(async move { presence.hold(params, &ctx).await }),
+        )
+        .with_id_access(ADMIT_ID_ACCESS),
+        presence_spec(
+            PRESENCE_RELEASE_METHOD,
+            any,
+            None,
+            &presence,
+            |presence, params, ctx| Box::pin(async move { presence.release(params, &ctx) }),
+        )
+        .with_id_access(OWN_ID_ACCESS),
+    ]
+}
+
+/// The id access of the verbs that admit: the authorizer decides.
+const ADMIT_ID_ACCESS: &[(&str, IdAccess)] = &[("set_ids[]", IdAccess::Delegated)];
+/// The id access of the verbs that end: the connection's own.
+const OWN_ID_ACCESS: &[(&str, IdAccess)] =
+    &[("set_ids[]", IdAccess::Own(IdAccessGrain::Connection))];
+
+/// A presence verb's body, given the shared state.
+type PresenceHandleFn = for<'a> fn(
+    Arc<Presence>,
+    Value,
+    ActionContext<'a>,
+) -> BoxFuture<'a, Result<Value, JsonrpcError>>;
+
+/// One presence verb: WS-only, actor-required under `credentials`, no side
+/// effects, object input, under `rate_limit`.
+fn presence_spec(
+    method: &'static str,
+    credentials: CredentialGate,
+    rate_limit: Option<RateLimitClass>,
+    presence: &Arc<Presence>,
+    handle: PresenceHandleFn,
+) -> ActionSpec {
+    let presence = Arc::clone(presence);
+    let handler: ActionHandler =
+        Arc::new(move |params, ctx| handle(Arc::clone(&presence), params, ctx));
+    let spec = ActionSpec::read_only(
+        method,
+        AuthSpec::authenticated(credentials),
+        InputShape::Object,
+        handler,
+    )
+    .with_ws_only();
+    match rate_limit {
+        Some(class) => spec.with_rate_limit(class),
+        None => spec,
+    }
+}
+
+/// The specs' shared state.
+struct Presence {
+    registry: Arc<PresenceRegistry>,
+    authorizer: Arc<dyn PresenceAuthorize>,
+    max_set_ids: usize,
+}
+
+// -- inputs (mirror the TS twin's schemas) ---------------------------------------
+
+/// Every presence verb's input.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresenceSetIdsInput {
+    set_ids: Vec<PresenceSetId>,
+    /// Read by the dispatcher's authorization phase.
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+// -- handlers -------------------------------------------------------------------
+
+impl Presence {
+    /// Parse a verb's input: at most `max_set_ids` ids, each once, in the
+    /// order first named.
+    fn set_ids(&self, params: Value) -> Result<Vec<PresenceSetId>, JsonrpcError> {
+        let input: PresenceSetIdsInput = fuz_http::parse_strict_params(params)?;
+        to_bounded_set_ids(input.set_ids, self.max_set_ids)
+    }
+
+    async fn watch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
+        let set_ids = self.set_ids(params)?;
+        let (auth, connection_id) = caller(ctx, PRESENCE_WATCH_METHOD)?;
+        if set_ids.is_empty() {
+            return Ok(json!({ "snapshots": [] }));
+        }
+        let pending = self
+            .registry
+            .reserve_watches(connection_id, auth.actor.id, set_ids.clone())
+            .map_err(presence_error)?;
+        let input = PresenceAuthorizeInput {
+            actor_id: auth.actor.id,
+            account_id: auth.account.id,
+            set_ids: &set_ids,
+            access: PresenceAccess::Watch,
+        };
+        let verdicts = self.authorize(PRESENCE_WATCH_METHOD, &input, ctx).await?;
+        // the allowed watches at their places in the batch; dropping a denied
+        // one withdraws it
+        let entries = pending
+            .into_iter()
+            .zip(verdicts)
+            .map(|(watch, verdict)| match verdict {
+                PresenceVerdict::Allow { scope, .. } => Some((watch, scope)),
+                PresenceVerdict::Deny => None,
+            });
+        let snapshots: Vec<_> = admit_in_place(entries, |allowed| {
+            self.registry.admit_watches(allowed).map_err(presence_error)
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
+        Ok(json!({ "snapshots": snapshots }))
+    }
+
+    fn unwatch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
+        let set_ids = self.set_ids(params)?;
+        let (_, connection_id) = caller(ctx, PRESENCE_UNWATCH_METHOD)?;
+        let unwatched: Vec<PresenceSetId> = set_ids
+            .into_iter()
+            .filter(|set_id| self.registry.unwatch(connection_id, set_id))
+            .collect();
+        Ok(json!({ "set_ids": unwatched }))
+    }
+
+    async fn hold(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
+        let set_ids = self.set_ids(params)?;
+        let (auth, connection_id) = caller(ctx, PRESENCE_HOLD_METHOD)?;
+        let actor_id = auth.actor.id;
+        // a set this connection holds already as the actor is answered held,
+        // with no read, so a repeat tells the set nothing
+        let mut held: HashSet<PresenceSetId> = HashSet::new();
+        let mut rest: Vec<PresenceSetId> = Vec::new();
+        for set_id in &set_ids {
+            if self.registry.holds(connection_id, actor_id, set_id) {
+                held.insert(set_id.clone());
+            } else {
+                rest.push(set_id.clone());
+            }
+        }
+        if !rest.is_empty() {
+            let pending = self
+                .registry
+                .reserve_holds(connection_id, actor_id, rest.clone())
+                .map_err(presence_error)?;
+            let input = PresenceAuthorizeInput {
+                actor_id,
+                account_id: auth.account.id,
+                set_ids: &rest,
+                access: PresenceAccess::Hold,
+            };
+            let verdicts = self.authorize(PRESENCE_HOLD_METHOD, &input, ctx).await?;
+            let entries = pending
+                .into_iter()
+                .zip(verdicts)
+                .map(|(hold, verdict)| match verdict {
+                    PresenceVerdict::Allow { scope, max_present } => {
+                        Some((hold, PresenceHoldAdmit { scope, max_present }))
+                    }
+                    PresenceVerdict::Deny => None,
+                });
+            let admitted = admit_in_place(entries, |allowed| {
+                self.registry.admit_holds(allowed).map_err(presence_error)
+            })?;
+            held.extend(admitted.into_iter().flatten().map(|held| held.set_id));
+        }
+        let answered: Vec<PresenceSetId> = set_ids
+            .into_iter()
+            .filter(|set_id| held.contains(set_id))
+            .collect();
+        Ok(json!({ "set_ids": answered }))
+    }
+
+    fn release(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
+        let set_ids = self.set_ids(params)?;
+        let (auth, connection_id) = caller(ctx, PRESENCE_RELEASE_METHOD)?;
+        let released: Vec<PresenceSetId> = set_ids
+            .into_iter()
+            .filter(|set_id| self.registry.leave(connection_id, auth.actor.id, set_id))
+            .collect();
+        Ok(json!({ "set_ids": released }))
+    }
+
+    /// The authorizer's verdicts for `input`, checked to be one per set, and
+    /// the request still live.
+    async fn authorize(
+        &self,
+        method: &str,
+        input: &PresenceAuthorizeInput<'_>,
+        ctx: &ActionContext<'_>,
+    ) -> Result<Vec<PresenceVerdict>, JsonrpcError> {
+        let verdicts = self.authorizer.authorize(input, &ctx.db).await?;
+        if verdicts.len() != input.set_ids.len() {
+            tracing::error!(
+                method,
+                sets = input.set_ids.len(),
+                verdicts = verdicts.len(),
+                "a presence authorizer answered a verdict count other than the batch's"
+            );
+            return Err(fuz_http::internal_error("presence authorization failed"));
+        }
+        if ctx.signal.is_cancelled() {
+            return Err(cancelled());
+        }
+        Ok(verdicts)
+    }
+}
+
+/// `set_ids` bounded at `max`, repeats included, then each once in the order
+/// first named.
+fn to_bounded_set_ids(
+    set_ids: Vec<PresenceSetId>,
+    max: usize,
+) -> Result<Vec<PresenceSetId>, JsonrpcError> {
+    if set_ids.len() > max {
+        return Err(fuz_http::invalid_params(
+            &format!("set_ids names at most {max} sets"),
+            Some(ERROR_PRESENCE_SET_IDS_TOO_MANY),
+        ));
+    }
+    let mut seen: HashSet<PresenceSetId> = HashSet::with_capacity(set_ids.len());
+    Ok(set_ids
+        .into_iter()
+        .filter(|set_id| seen.insert(set_id.clone()))
+        .collect())
+}
+
+/// The answer for a registry refusal.
+fn presence_error(error: PresenceError) -> JsonrpcError {
+    match error {
+        // the socket is closing; nothing will read this
+        PresenceError::ConnectionClosed => cancelled(),
+        PresenceError::WatchLimit => {
+            fuz_http::conflict("too many watches", Some(ERROR_PRESENCE_WATCH_LIMIT))
+        }
+        PresenceError::HoldLimit => {
+            fuz_http::conflict("too many holds", Some(ERROR_PRESENCE_HOLD_LIMIT))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

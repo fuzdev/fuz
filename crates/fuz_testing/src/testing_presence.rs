@@ -1,0 +1,333 @@
+//! The presence backdoors, `_testing_presence_evict`,
+//! `_testing_presence_withdraw`, and `_testing_presence_publish`, built
+//! together.
+//!
+//! The overview is on [`create_testing_presence_action_specs`].
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use fuz_actions::{ActionSpec, action_handler};
+use fuz_http::{InputShape, JsonrpcError, internal_error_with_source, invalid_input_params};
+use fuz_realtime::{
+    EvictReason, PresenceEvictTarget, PresenceRegistry, PresenceSetId, RealtimeScope,
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const TESTING_PRESENCE_EVICT_METHOD: &str = "_testing_presence_evict";
+const TESTING_PRESENCE_WITHDRAW_METHOD: &str = "_testing_presence_withdraw";
+const TESTING_PRESENCE_PUBLISH_METHOD: &str = "_testing_presence_publish";
+
+/// The notification method every publish through `_testing_presence_publish`
+/// sends.
+pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published";
+
+/// Build the presence backdoors over `registry`, the one the binary's
+/// presence verbs run on, in the order of the TS twin's
+/// `PRESENCE_TESTING_BACKDOOR_METHODS`:
+///
+/// - `_testing_presence_evict` — `{target, reason}` →
+///   `{holds, watches, pending}`: [`PresenceRegistry::evict`]. `target` is a
+///   strict object on `kind`: `{kind: "actor", actor_id}`,
+///   `{kind: "actor_in_scope", actor_id, scope}`,
+///   `{kind: "actor_in_set", actor_id, set_id}`, `{kind: "set", set_id}`, or
+///   `{kind: "scope", scope}` ([`PresenceEvictTarget`]); `reason` is
+///   `"removed"`, `"access_ended"`, or `"room_closed"` ([`EvictReason`]).
+/// - `_testing_presence_withdraw` — `{actor_id, set_id}` →
+///   `{holds, pending}`: [`PresenceRegistry::withdraw`].
+/// - `_testing_presence_publish` — `{set_id, params, actor_ids?}` →
+///   `{sent}`: [`PresenceRegistry::publish`] with
+///   [`TESTING_PRESENCE_PUBLISHED_METHOD`] and `params` as given, or
+///   [`PresenceRegistry::publish_to_actors`] when `actor_ids` is present.
+///
+/// They let the cross suites drive what a consumer does to a presence
+/// registry after its own writes commit, on both spines, without a
+/// consumer's domain to drive it. Each input is strict, anything else
+/// `invalid_params` with no reason, as the TS twin's input schemas refuse
+/// it. Without side effects, like the presence verbs: the registry is
+/// memory. Gated on the daemon-token credential, matching `_testing_reset`.
+/// A binary mounting the presence verbs mounts these beside them. Mirrors
+/// `fuz_app`'s TS `create_testing_presence_actions`.
+#[must_use]
+pub fn create_testing_presence_action_specs(registry: Arc<PresenceRegistry>) -> Vec<ActionSpec> {
+    let evict = {
+        let registry = Arc::clone(&registry);
+        action_handler(move |params, _ctx| {
+            let registry = Arc::clone(&registry);
+            Box::pin(async move {
+                let (target, reason) = parse_evict(&params)?;
+                let evicted = registry.evict(&target, reason);
+                Ok(json!({
+                    "holds": evicted.holds,
+                    "watches": evicted.watches,
+                    "pending": evicted.pending,
+                }))
+            })
+        })
+    };
+    let withdraw = {
+        let registry = Arc::clone(&registry);
+        action_handler(move |params, _ctx| {
+            let registry = Arc::clone(&registry);
+            Box::pin(async move {
+                let (actor_id, set_id) = parse_withdraw(&params)?;
+                let withdrawn = registry.withdraw(actor_id, &set_id);
+                Ok(json!({ "holds": withdrawn.holds, "pending": withdrawn.pending }))
+            })
+        })
+    };
+    let publish = action_handler(move |params, _ctx| {
+        let registry = Arc::clone(&registry);
+        Box::pin(async move {
+            let (set_id, published, actor_ids) = parse_publish(&params)?;
+            // the method is a constant outside the reserved prefix, and a JSON
+            // value always serializes, so neither refusal can reach here
+            let sent = actor_ids
+                .map_or_else(
+                    || registry.publish(&set_id, TESTING_PRESENCE_PUBLISHED_METHOD, published),
+                    |actor_ids| {
+                        registry.publish_to_actors(
+                            &set_id,
+                            &actor_ids,
+                            TESTING_PRESENCE_PUBLISHED_METHOD,
+                            published,
+                        )
+                    },
+                )
+                .map_err(|e| internal_error_with_source(TESTING_PRESENCE_PUBLISH_METHOD, &e))?;
+            Ok(json!({ "sent": sent }))
+        })
+    });
+    [
+        (TESTING_PRESENCE_EVICT_METHOD, evict),
+        (TESTING_PRESENCE_WITHDRAW_METHOD, withdraw),
+        (TESTING_PRESENCE_PUBLISH_METHOD, publish),
+    ]
+    .into_iter()
+    .map(|(method, handler)| {
+        ActionSpec::read_only(
+            method,
+            crate::TESTING_ACTION_AUTH,
+            InputShape::Object,
+            handler,
+        )
+    })
+    .collect()
+}
+
+/// Read `params` as a strict object with `keys`.
+fn strict<'a>(params: &'a Value, keys: &[&str]) -> Result<&'a Value, JsonrpcError> {
+    if !params.is_object() {
+        return Err(invalid_input_params("params must be an object", None));
+    }
+    fuz_http::reject_unknown_keys(params, keys)?;
+    Ok(params)
+}
+
+fn set_id_param(params: &Value) -> Result<PresenceSetId, JsonrpcError> {
+    let raw = fuz_http::parse_str_param(params, "set_id")?;
+    PresenceSetId::parse(raw).map_err(|e| invalid_input_params(&format!("set_id: {e}"), None))
+}
+
+fn parse_evict(params: &Value) -> Result<(PresenceEvictTarget, EvictReason), JsonrpcError> {
+    let params = strict(params, &["target", "reason"])?;
+    let target = params
+        .get("target")
+        .filter(|target| target.is_object())
+        .ok_or_else(|| invalid_input_params("target (object) is required", None))?;
+    let kind = fuz_http::parse_str_param(target, "kind")?;
+    let scope = |target: &Value| -> Result<RealtimeScope, JsonrpcError> {
+        fuz_http::parse_str_param(target, "scope").map(RealtimeScope::new)
+    };
+    let target = match kind {
+        "actor" => {
+            fuz_http::reject_unknown_keys(target, &["kind", "actor_id"])?;
+            PresenceEvictTarget::Actor(fuz_http::parse_uuid_param(target, "actor_id")?)
+        }
+        "actor_in_scope" => {
+            fuz_http::reject_unknown_keys(target, &["kind", "actor_id", "scope"])?;
+            PresenceEvictTarget::ActorInScope {
+                actor_id: fuz_http::parse_uuid_param(target, "actor_id")?,
+                scope: scope(target)?,
+            }
+        }
+        "actor_in_set" => {
+            fuz_http::reject_unknown_keys(target, &["kind", "actor_id", "set_id"])?;
+            PresenceEvictTarget::ActorInSet {
+                actor_id: fuz_http::parse_uuid_param(target, "actor_id")?,
+                set_id: set_id_param(target)?,
+            }
+        }
+        "set" => {
+            fuz_http::reject_unknown_keys(target, &["kind", "set_id"])?;
+            PresenceEvictTarget::Set(set_id_param(target)?)
+        }
+        "scope" => {
+            fuz_http::reject_unknown_keys(target, &["kind", "scope"])?;
+            PresenceEvictTarget::Scope(scope(target)?)
+        }
+        _ => return Err(invalid_input_params("target.kind is unknown", None)),
+    };
+    let reason = match params.get("reason").and_then(Value::as_str) {
+        Some("removed") => EvictReason::Removed,
+        Some("access_ended") => EvictReason::AccessEnded,
+        Some("room_closed") => EvictReason::RoomClosed,
+        _ => {
+            return Err(invalid_input_params(
+                "reason must be \"removed\", \"access_ended\", or \"room_closed\"",
+                None,
+            ));
+        }
+    };
+    Ok((target, reason))
+}
+
+fn parse_withdraw(params: &Value) -> Result<(Uuid, PresenceSetId), JsonrpcError> {
+    let params = strict(params, &["actor_id", "set_id"])?;
+    Ok((
+        fuz_http::parse_uuid_param(params, "actor_id")?,
+        set_id_param(params)?,
+    ))
+}
+
+/// What one publish names: the set, the params, and, for a filtered
+/// publish, the actors it reaches.
+type PublishInput<'a> = (PresenceSetId, &'a Value, Option<HashSet<Uuid>>);
+
+fn parse_publish(params: &Value) -> Result<PublishInput<'_>, JsonrpcError> {
+    let params = strict(params, &["set_id", "params", "actor_ids"])?;
+    let set_id = set_id_param(params)?;
+    let published = params
+        .get("params")
+        .filter(|published| published.is_object())
+        .ok_or_else(|| invalid_input_params("params (object) is required", None))?;
+    let actor_ids = match params.get("actor_ids") {
+        None => None,
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|raw| fuz_http::is_valid_uuid(raw))
+                        .and_then(|raw| Uuid::parse_str(raw).ok())
+                        .ok_or_else(|| invalid_input_params("actor_ids: not a uuid", None))
+                })
+                .collect::<Result<HashSet<Uuid>, JsonrpcError>>()?,
+        ),
+        Some(_) => return Err(invalid_input_params("actor_ids must be an array", None)),
+    };
+    Ok((set_id, published, actor_ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTOR: &str = "0b4f5b0e-1c8a-4d63-9a51-1f0c2a3b4c5d";
+
+    fn set(id: &str) -> PresenceSetId {
+        PresenceSetId::parse(id).unwrap()
+    }
+
+    #[test]
+    fn the_presence_backdoors_in_order() {
+        let registry = Arc::new(PresenceRegistry::new(
+            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            fuz_realtime::PresenceRegistryOptions::default(),
+        ));
+        let methods: Vec<_> = create_testing_presence_action_specs(registry)
+            .iter()
+            .map(|spec| spec.method)
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "_testing_presence_evict",
+                "_testing_presence_withdraw",
+                "_testing_presence_publish"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_evict_input_reads_each_target_and_reason() {
+        let actor: Uuid = ACTOR.parse().unwrap();
+        let parsed = |target: Value, reason: &str| {
+            parse_evict(&json!({"target": target, "reason": reason})).unwrap()
+        };
+        assert_eq!(
+            parsed(json!({"kind": "actor", "actor_id": ACTOR}), "removed"),
+            (PresenceEvictTarget::Actor(actor), EvictReason::Removed)
+        );
+        assert_eq!(
+            parsed(
+                json!({"kind": "actor_in_scope", "actor_id": ACTOR, "scope": "g"}),
+                "access_ended"
+            ),
+            (
+                PresenceEvictTarget::ActorInScope {
+                    actor_id: actor,
+                    scope: RealtimeScope::new("g")
+                },
+                EvictReason::AccessEnded
+            )
+        );
+        assert_eq!(
+            parsed(
+                json!({"kind": "actor_in_set", "actor_id": ACTOR, "set_id": "s"}),
+                "room_closed"
+            )
+            .0,
+            PresenceEvictTarget::ActorInSet {
+                actor_id: actor,
+                set_id: set("s")
+            }
+        );
+        assert_eq!(
+            parsed(json!({"kind": "set", "set_id": "s"}), "removed").0,
+            PresenceEvictTarget::Set(set("s"))
+        );
+        assert_eq!(
+            parsed(json!({"kind": "scope", "scope": "g"}), "removed").0,
+            PresenceEvictTarget::Scope(RealtimeScope::new("g"))
+        );
+    }
+
+    #[test]
+    fn the_inputs_are_strict() {
+        for params in [
+            json!(null),
+            json!({}),
+            json!({"target": {"kind": "actor", "actor_id": ACTOR}}),
+            json!({"target": {"kind": "room", "room_id": "s"}, "reason": "removed"}),
+            json!({"target": {"kind": "set", "set_id": "has space"}, "reason": "removed"}),
+            json!({"target": {"kind": "set", "set_id": "s", "x": 1}, "reason": "removed"}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "withdrawn"}),
+        ] {
+            assert!(parse_evict(&params).is_err(), "{params}");
+        }
+        assert!(parse_withdraw(&json!({"actor_id": ACTOR, "set_id": "s"})).is_ok());
+        for params in [
+            json!({"actor_id": ACTOR}),
+            json!({"set_id": "s"}),
+            json!({"actor_id": ACTOR, "set_id": "s", "reason": "withdrawn"}),
+        ] {
+            assert!(parse_withdraw(&params).is_err(), "{params}");
+        }
+        let input = json!({"set_id": "s", "params": {"n": 1}, "actor_ids": [ACTOR]});
+        let (set_id, published, actor_ids) = parse_publish(&input).unwrap();
+        assert_eq!(set_id, set("s"));
+        assert_eq!(published, &json!({"n": 1}));
+        assert_eq!(actor_ids, Some([ACTOR.parse().unwrap()].into()));
+        for params in [
+            json!({"set_id": "s"}),
+            json!({"set_id": "s", "params": []}),
+            json!({"set_id": "s", "params": {}, "actor_ids": null}),
+            json!({"set_id": "s", "params": {}, "actor_ids": ["nope"]}),
+            json!({"set_id": "s", "params": {}, "x": 1}),
+        ] {
+            assert!(parse_publish(&params).is_err(), "{params}");
+        }
+    }
+}

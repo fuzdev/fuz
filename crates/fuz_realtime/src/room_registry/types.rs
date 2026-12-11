@@ -6,6 +6,8 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::hub::key::{KeyError, check_key};
+
 /// The notification a room's members and watchers get when a member joins
 /// the room: `{room_id, seq, member}`.
 pub const ROOM_MEMBER_JOINED_METHOD: &str = "room_member_joined";
@@ -117,15 +119,12 @@ impl<'de> Deserialize<'de> for RoomId {
     }
 }
 
-/// The bounds of a [`RoomId`].
+/// The bounds of a [`RoomId`], a presence set id's too.
 fn check_room_id(raw: &str) -> Result<(), RoomIdError> {
-    if raw.is_empty() || raw.len() > ROOM_ID_MAX_LENGTH {
-        return Err(RoomIdError::Length);
-    }
-    if !raw.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(RoomIdError::Character);
-    }
-    Ok(())
+    check_key(raw, ROOM_ID_MAX_LENGTH).map_err(|e| match e {
+        KeyError::Length => RoomIdError::Length,
+        KeyError::Character => RoomIdError::Character,
+    })
 }
 
 impl fmt::Display for RoomId {

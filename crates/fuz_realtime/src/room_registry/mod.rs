@@ -222,11 +222,12 @@ use uuid::Uuid;
 
 use crate::connection::ConnectionId;
 use crate::connection_registry::ConnectionRegistry;
+use crate::hub::batch::{self, BatchBudget};
 use crate::hub::fanout::{self, Fanout, FrameError};
 use crate::hub::flight::{Flight, FlightEntry, FlightRefusal, FlightTicket, ForgetTicket};
 use crate::hub::target::EvictTarget;
 use crate::hub::waiter::{ReleaseConnection, Waiters};
-use crate::hub::watchers::{self, WatchBudget, Watchers};
+use crate::hub::watchers::{self, Watchers};
 
 pub use types::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
@@ -728,7 +729,13 @@ impl RoomRegistry {
             let mut guard = self.state.lock();
             let state = &mut *guard;
             let conn = self.connection_entry(state, connection_id)?;
-            if !watchers::watch_batch_fits(&conn.watches, &room_ids, max) {
+            let watching = &conn.watches;
+            if !batch::batch_fits(
+                watching.len(),
+                |room| watching.contains(room),
+                &room_ids,
+                max,
+            ) {
                 return Err(RoomError::WatchLimit);
             }
             room_ids
@@ -811,37 +818,24 @@ impl RoomRegistry {
             .collect();
 
         // the watches still admissible, and each connection's added rooms
-        let mut admitted: Vec<Option<(Pending, Option<RealtimeScope>)>> =
-            Vec::with_capacity(entries.len());
-        let mut budget: WatchBudget<RoomId> = WatchBudget::default();
-        for entry in entries {
-            let Some((entry, scope)) = entry else {
-                admitted.push(None);
-                continue;
-            };
-            if !matches!(entry.kind, PendingKind::Watch) {
-                admitted.push(None);
-                continue;
-            }
-            match entry.refused {
-                Some(FlightRefusal::Revoked) => {
-                    admitted.push(None);
-                    continue;
+        let mut budget: BatchBudget<RoomId> = BatchBudget::default();
+        let admitted = batch::admissible(
+            entries,
+            Option::as_ref,
+            |kind| matches!(kind, PendingKind::Watch),
+            |entry| match state.connections.get(&entry.connection_id) {
+                Some(conn) if !conn.signal.is_cancelled() => {
+                    budget.add(
+                        entry.connection_id,
+                        conn.watches.contains(&entry.key),
+                        &entry.key,
+                    );
+                    true
                 }
-                Some(refused) => return Err(refusal_error(refused)),
-                None => {}
-            }
-            if entry.poisoned_by(scope.as_ref()) {
-                admitted.push(None);
-                continue;
-            }
-            let conn = match state.connections.get(&entry.connection_id) {
-                Some(conn) if !conn.signal.is_cancelled() => conn,
-                _ => return Err(RoomError::ConnectionClosed),
-            };
-            budget.add(entry.connection_id, &conn.watches, &entry.key);
-            admitted.push(Some((entry, scope)));
-        }
+                _ => false,
+            },
+        )
+        .map_err(refusal_error)?;
         let watching = |connection_id: ConnectionId| {
             state
                 .connections

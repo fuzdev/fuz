@@ -65,6 +65,13 @@
 //!   with its rejoin guard, and one disconnect waiter per connection on its
 //!   socket token. Every event fans out under the registry's lock with a
 //!   per-room `seq`. The verbs over it are `fuz_actions`' `room` module.
+//! - [`presence_registry`] — presence sets over the WS registry
+//!   ([`PresenceRegistry`]): a set's watchers hear the set's publishes and
+//!   who is present. An actor is present while it holds the set on any
+//!   connection, so a second tab adds a hold where a room's newer join takes
+//!   over the seat; batches of holds and watches run the same two phases,
+//!   and every event fans out under the registry's lock with a per-set
+//!   `seq`. The verbs over it are `fuz_actions`' `presence` module.
 //! - [`RealtimeCloser`] — the `ConnectionCloser` a consumer with both
 //!   transports binds: each close fans to the WS and SSE registries, so a
 //!   revocation handler's direct close reaches open streams without waiting
@@ -107,8 +114,9 @@ pub mod realtime_closer;
 // === audit-log SSE route ===
 pub mod audit_stream;
 
-// === rooms over the WS registry ===
+// === rooms and presence sets over the WS registry ===
 mod hub;
+pub mod presence_registry;
 pub mod room_registry;
 
 // -- Public API re-exports ---------------------------------------------------
@@ -132,6 +140,15 @@ pub use peer::{
     ActionPeer, ConnectionPeer, DEFAULT_MAX_IN_FLIGHT_PEER_REQUESTS_PER_CONNECTION,
     DEFAULT_PEER_REQUEST_TIMEOUT, NoopActionPeer, PeerError, PeerRequestId, PendingPeerRequests,
     noop_action_peer,
+};
+pub use presence_registry::{
+    DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
+    DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
+    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIX, PRESENCE_SET_ID_MAX_LENGTH,
+    PRESENCE_WATCH_ENDED_METHOD, PendingHold, PendingPresenceWatch, PresenceError,
+    PresenceEvictTarget, PresenceEvicted, PresenceHeld, PresenceHoldAdmit, PresenceHoldLostReason,
+    PresenceMember, PresencePublishError, PresenceRegistry, PresenceRegistryOptions, PresenceSetId,
+    PresenceSetIdError, PresenceSnapshot, PresenceWatchEndedReason, PresenceWithdrawn,
 };
 pub use realtime_closer::RealtimeCloser;
 pub use room_registry::{

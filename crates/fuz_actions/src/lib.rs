@@ -73,6 +73,17 @@
 //! [`room::watch_rooms`] is the watch flow for a consumer's own verb that
 //! watches many rooms in one request.
 //!
+//! ## Presence
+//!
+//! [`presence`] is the same kind of spec set over `fuz_realtime`'s
+//! `PresenceRegistry`: the WS-only `presence_*` verbs (watch, unwatch, hold,
+//! release), each over a batch of sets, with the consumer's
+//! [`presence::PresenceAuthorize`] deciding each batch with one read. A
+//! set's watchers hear the set's publishes and who is present; the
+//! consumer evicts, withdraws, and publishes through the registry, queued
+//! with [`presence::queue_presence_evict`] and
+//! [`presence::queue_presence_withdraw`].
+//!
 //! ## Protocol actions
 //!
 //! [`heartbeat`] and [`peer_ping`] are the protocol specs every consumer
@@ -109,8 +120,9 @@ pub mod rpc_router;
 pub mod register_action_ws;
 pub mod ws_dispatch;
 
-// === rooms over the WS registry ===
+// === rooms and presence sets over the WS registry ===
 mod hub_flow;
+pub mod presence;
 pub mod room;
 
 // === spine-consumer server toolkit ===

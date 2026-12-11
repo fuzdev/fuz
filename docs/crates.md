@@ -68,7 +68,8 @@ at publish and at manifest read). A domain-free spine server — the auth /
 account / admin / audit / role-grant-offer surface, the cell verbs, the room
 verbs (an exclusive registry, `TestRoomAuthorize` deciding by the room id's
 prefix, cleared by `_testing_reset`, joins answering the `TEST_ROOM_ICE_*`
-env), and cell-gated fact serving — its own
+env), the presence verbs (`TestPresenceAuthorize` deciding by the set id's
+prefix, cleared by `_testing_reset`), and cell-gated fact serving — its own
 `run_app` over the `fuz_actions::server` toolkit, with `fuz_testing`'s hasher
 and every `_testing_*` spec. Default port 1177; its command line is the
 harness's `--port <port>`, no arguments, or `--help` / `-h`. Driven by
@@ -883,10 +884,30 @@ callback `fuz_actions` supplies.
   and the rejoin tombstone that keeps a dead seat from taking back its actor's
   newer one. The verbs are `fuz_actions`'. The registry is composed of
   crate-private building blocks (`hub`: the work in flight, the eviction
-  target, the disconnect waiter, the watchers and their bound, the fan-out),
-  each with its own state the registry holds under its one lock; what is a
-  room's alone (seats, members, `seq`, exclusivity, tombstones) stays in
-  `room_registry`.
+  target, the disconnect waiter, the watchers, a batch's bound and its
+  admissible entries, the key's bounds, the fan-out), each with its own
+  state the registry holds under its one lock; what is a room's alone
+  (seats, members, `seq`, exclusivity, tombstones) stays in `room_registry`.
+- `PresenceRegistry` (`presence_registry`) — presence sets over one
+  `ConnectionRegistry`, composed of the same blocks: a set's watchers hear
+  the set's publishes and who is present. A hold is an actor's place in a
+  set on one connection, keyed by connection and actor, and an actor is
+  present while it has any hold, so a person's tabs are one member (where a
+  room's newer join takes over the seat). What a change must keep: one lock,
+  every event queued under it with a per-set `seq` bumped by
+  `presence_joined` and `presence_left` alone; an actor's first hold joining
+  and its last hold's end leaving, a call ending several of its holds in a
+  set leaving once, so nothing on the wire counts holds; the cap counting
+  actors, a verdict's `max_present` lowering it only for a new actor; the
+  two phases for batches of holds and of watches, each all or none against
+  its per-connection bound, an entry evicted in flight left out; a scope
+  eviction matching each hold by its own scope; `withdraw` (an actor's holds
+  in one set, its watches kept); the set told only who left, why told only
+  to each connection whose hold or watch the server ended
+  (`presence_hold_lost` once per connection and actor, naming the actor;
+  `presence_watch_ended`); a disconnect releasing
+  everything; publish and `publish_to_actors` reaching watches alone, under
+  the lock evict takes. The verbs are `fuz_actions::presence`'.
 
 ### `fuz_actions`
 
@@ -963,6 +984,20 @@ keep:
   The secret never reaches `Debug` or an error. `_testing_action_manifest` lists
   WS-only domain specs with `transport: "ws"` and omits the key for the
   rest, so a mount without one dumps only the keys every entry carries.
+- `presence` is the presence verb set (`build_presence_spec_set`, its seams
+  on `PresenceSpecSetOptions`): `presence_watch`, `presence_unwatch`,
+  `presence_hold`, and `presence_release`, WS-only, actor-required specs
+  without side effects, each taking a batch (`set_ids`, at most
+  `max_set_ids_per_request`, repeats included, then each set once). Watch
+  and hold take only the credentials `admit_credentials` admits and carry
+  the per-account rate-limit class, charged once per request; a consumer's
+  `PresenceAuthorize` decides a batch with one read, live inside the
+  reserve window, a denied set absent from the answer. A hold the
+  connection has already as the actor is answered with no read. A batch
+  past a connection's bound refuses whole (`presence_watch_limit`,
+  `presence_hold_limit`). The consumer evicts and withdraws through the
+  registry after its own change commits, queued with `queue_presence_evict`
+  and `queue_presence_withdraw`, revocations like the room ones.
 - WS upgrade admission: § Spine cross-crate rules.
 
 ### `fuz_cell` / `fuz_cell_actions`

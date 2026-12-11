@@ -6,7 +6,8 @@
 //! carrying the protocol (`heartbeat` WS-only, `peer/ping` on both) +
 //! account + admin + role-grant-offer action families, the WS-only room
 //! verbs (over an exclusive registry, gated by [`TestRoomAuthorize`], joins
-//! answering the [`TEST_ROOM_ICE_URLS`] ICE servers), plus
+//! answering the [`TEST_ROOM_ICE_URLS`] ICE servers), the WS-only presence
+//! verbs (gated by [`TestPresenceAuthorize`]), plus
 //! the opt-in `actor_lookup` + `actor_search` specs, audit emission with the
 //! revocation guard, and every `fuz_testing` `_testing_*` spec — plus the
 //! `fuz_cell_actions` cell verbs (CRUD + clone + grant ACL + field / item
@@ -316,6 +317,71 @@ impl fuz_actions::room::RoomAuthorize for TestRoomAuthorize {
     }
 }
 
+/// Test [`fuz_actions::presence::PresenceAuthorize`] policy the presence
+/// cross suite drives: each set id's prefix decides, so a case picks its rule
+/// by naming its set.
+///
+/// - `open:<rest>` — watch and hold, no scope, the registry's cap;
+/// - `scoped:<scope>:<rest>` — watch and hold under the scope `<scope>`;
+/// - `pair:<rest>` — watch and hold, at most two actors present;
+/// - `zero:<rest>` — watch and hold, a cap of 0, so a hold makes no one new
+///   present;
+/// - `watch:<rest>` — watch only; a hold is denied;
+/// - anything else — denied (absent from the answer).
+///
+/// A test policy, not a model: it reads nothing. Rule for rule the TS twin,
+/// `fuz_app`'s `test_presence_authorize`; the presence cross suite runs
+/// against both. A cross-language test contract.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TestPresenceAuthorize;
+
+impl TestPresenceAuthorize {
+    /// The verdict for `set_id`, as the type doc lists.
+    #[must_use]
+    pub fn verdict(
+        set_id: &str,
+        access: fuz_actions::presence::PresenceAccess,
+    ) -> fuz_actions::presence::PresenceVerdict {
+        use fuz_actions::presence::{PresenceAccess, PresenceVerdict};
+        let allow = |scope: Option<&str>, max_present: Option<usize>| PresenceVerdict::Allow {
+            scope: scope.map(fuz_realtime::RealtimeScope::new),
+            max_present,
+        };
+        let Some((kind, rest)) = set_id.split_once(':') else {
+            return PresenceVerdict::Deny;
+        };
+        match kind {
+            "open" => allow(None, None),
+            "scoped" => rest
+                .split_once(':')
+                .filter(|(scope, _)| !scope.is_empty())
+                .map_or(PresenceVerdict::Deny, |(scope, _)| allow(Some(scope), None)),
+            "pair" => allow(None, Some(2)),
+            "zero" => allow(None, Some(0)),
+            "watch" if access == PresenceAccess::Watch => allow(None, None),
+            _ => PresenceVerdict::Deny,
+        }
+    }
+}
+
+impl fuz_actions::presence::PresenceAuthorize for TestPresenceAuthorize {
+    fn authorize<'a>(
+        &'a self,
+        input: &'a fuz_actions::presence::PresenceAuthorizeInput<'a>,
+        _db: &'a fuz_db::ActionDb<'a>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Vec<fuz_actions::presence::PresenceVerdict>, fuz_http::JsonrpcError>,
+    > {
+        let verdicts = input
+            .set_ids
+            .iter()
+            .map(|set_id| Self::verdict(set_id.as_str(), input.access))
+            .collect();
+        Box::pin(async move { Ok(verdicts) })
+    }
+}
+
 /// The ICE URLs the stub's room joins answer, as `FUZ_ICE_URLS` would list
 /// them: one STUN URL, then two TURN URLs.
 ///
@@ -360,6 +426,17 @@ pub fn stub_room_registry(
             exclusive: true,
             ..fuz_realtime::RoomRegistryOptions::default()
         },
+    ))
+}
+
+/// The stub's presence registry, at the spine's default bounds.
+#[must_use]
+pub fn stub_presence_registry(
+    connections: Arc<fuz_realtime::ConnectionRegistry>,
+) -> Arc<fuz_realtime::PresenceRegistry> {
+    Arc::new(fuz_realtime::PresenceRegistry::new(
+        connections,
+        fuz_realtime::PresenceRegistryOptions::default(),
     ))
 }
 
@@ -874,18 +951,36 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         })
         .map_err(|e| StartupError::Config(format!("room verbs: {e}")))?,
     );
+    // The presence verbs over the same WS registry, over the test presence
+    // authorizer (twin of fuz_app's `test_presence_authorize`): the set id's
+    // prefix picks the rule.
+    let presence = stub_presence_registry(Arc::clone(&backend.realtime));
+    specs.extend(fuz_actions::presence::build_presence_spec_set(
+        fuz_actions::presence::PresenceSpecSetOptions {
+            registry: Arc::clone(&presence),
+            authorizer: Arc::new(TestPresenceAuthorize),
+            admit_credentials: fuz_auth::CredentialGate::Any,
+            max_set_ids_per_request: std::num::NonZeroUsize::new(
+                fuz_actions::presence::DEFAULT_PRESENCE_MAX_SET_IDS_PER_REQUEST,
+            )
+            .unwrap_or(std::num::NonZeroUsize::MIN),
+        },
+    ));
     // `_testing_reset`, its domain-state callback emptying every cell and
     // fact table on the reset's own transaction (before the auth-table wipe +
     // fresh-keeper re-seed), so a test never sees another test's cells or
     // facts — the set the TS spine binary empties — and dropping every room,
     // silently, so no seat or watch outlives its test; `_testing_drain_effects`;
-    // and `_testing_db_invariants`, the per-test invariant read.
+    // and `_testing_db_invariants`, the per-test invariant read. The reset
+    // drops every presence set too.
     let truncate = fuz_testing::truncate_reset_state(
         &[fuz_cell::CELL_DROP_TABLES, fuz_fact::FACT_DROP_TABLES].concat(),
     );
     let reset_rooms = Arc::clone(&rooms);
+    let reset_presence = Arc::clone(&presence);
     let reset_state: fuz_testing::ResetStateFn = Arc::new(move |db| {
         reset_rooms.clear();
+        reset_presence.clear();
         truncate(db)
     });
     specs.extend(fuz_testing::testing_reset_specs(
@@ -905,6 +1000,10 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // watches alike), withdrawal (its watches stay), and who a publish reaches
     // on both spines.
     specs.extend(fuz_testing::create_testing_room_action_specs(rooms));
+    // `_testing_presence_evict`, `_testing_presence_withdraw`, and
+    // `_testing_presence_publish`, the same seams over the presence registry,
+    // for the presence cross suite.
+    specs.extend(fuz_testing::create_testing_presence_action_specs(presence));
     // `_testing_mint_session` — forge an expired-by-construction server-side
     // session (backdated `auth_session` row behind a still-valid cookie) on any
     // account: a dead session no wire path leaves, as the database-invariant
@@ -1149,6 +1248,37 @@ mod tests {
         assert!(TestRoomAuthorize::reads_admin("admin:"));
         for room_id in ["admin", "open:a", "administrator:a", "x:admin:a"] {
             assert!(!TestRoomAuthorize::reads_admin(room_id), "{room_id}");
+        }
+    }
+
+    /// The rules the TS twin repeats, row by row.
+    #[test]
+    fn the_test_presence_authorizer_reads_the_set_id() {
+        use fuz_actions::presence::{PresenceAccess, PresenceVerdict};
+        let allow = |scope: Option<&str>, max_present| PresenceVerdict::Allow {
+            scope: scope.map(fuz_realtime::RealtimeScope::new),
+            max_present,
+        };
+        let (watch, hold) = (PresenceAccess::Watch, PresenceAccess::Hold);
+        for (set_id, access, expected) in [
+            ("open:a", hold, allow(None, None)),
+            ("open:", watch, allow(None, None)),
+            ("scoped:g1:a", hold, allow(Some("g1"), None)),
+            ("scoped:g1:", watch, allow(Some("g1"), None)),
+            ("scoped::a", hold, PresenceVerdict::Deny),
+            ("scoped:g1", hold, PresenceVerdict::Deny),
+            ("pair:a", hold, allow(None, Some(2))),
+            ("zero:a", hold, allow(None, Some(0))),
+            ("watch:a", watch, allow(None, None)),
+            ("watch:a", hold, PresenceVerdict::Deny),
+            ("other:a", watch, PresenceVerdict::Deny),
+            ("open", hold, PresenceVerdict::Deny),
+        ] {
+            assert_eq!(
+                TestPresenceAuthorize::verdict(set_id, access),
+                expected,
+                "{set_id} {access:?}"
+            );
         }
     }
 

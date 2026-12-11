@@ -305,6 +305,7 @@ mod testing_flood_notifications;
 mod testing_migration_tracker;
 mod testing_mint_session;
 mod testing_origin_check;
+mod testing_presence;
 mod testing_put_fact;
 mod testing_reset;
 mod testing_room_evict;
@@ -381,6 +382,9 @@ pub use testing_flood_notifications::{
 pub use testing_migration_tracker::create_testing_migration_tracker_action_spec;
 pub use testing_mint_session::create_testing_mint_session_action_spec;
 pub use testing_origin_check::create_testing_origin_check_action_spec;
+pub use testing_presence::{
+    TESTING_PRESENCE_PUBLISHED_METHOD, create_testing_presence_action_specs,
+};
 pub use testing_put_fact::create_testing_put_fact_action_spec;
 pub use testing_reset::{
     BoxFutureResetResult, ResetStateFn, TestingResetOptions, create_testing_reset_action_spec,
@@ -417,9 +421,9 @@ mod auth_gate_tests {
         create_testing_db_invariants_action_spec, create_testing_drain_effects_action_spec,
         create_testing_flood_notifications_action_spec,
         create_testing_migration_tracker_action_spec, create_testing_mint_session_action_spec,
-        create_testing_origin_check_action_spec, create_testing_put_fact_action_spec,
-        create_testing_reset_action_spec, create_testing_room_action_specs,
-        create_testing_schema_snapshot_action_spec,
+        create_testing_origin_check_action_spec, create_testing_presence_action_specs,
+        create_testing_put_fact_action_spec, create_testing_reset_action_spec,
+        create_testing_room_action_specs, create_testing_schema_snapshot_action_spec,
         create_testing_shorten_credential_expiry_action_spec,
     };
 
@@ -464,6 +468,12 @@ mod auth_gate_tests {
                 fuz_realtime::RoomRegistryOptions::default(),
             ),
         )));
+        specs.extend(create_testing_presence_action_specs(Arc::new(
+            fuz_realtime::PresenceRegistry::new(
+                Arc::new(fuz_realtime::ConnectionRegistry::new()),
+                fuz_realtime::PresenceRegistryOptions::default(),
+            ),
+        )));
         specs
     }
 
@@ -483,7 +493,7 @@ mod auth_gate_tests {
     #[test]
     fn every_testing_spec_carries_the_daemon_token_gate() {
         let specs = all_testing_specs();
-        assert_eq!(specs.len(), 15, "every _testing_* spec must be covered");
+        assert_eq!(specs.len(), 18, "every _testing_* spec must be covered");
         for spec in &specs {
             assert!(
                 spec.method.starts_with("_testing_"),

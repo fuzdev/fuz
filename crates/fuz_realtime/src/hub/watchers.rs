@@ -1,17 +1,11 @@
 //! Watchers: who follows a key without holding a place there, one per
-//! connection, and the bound on how many keys a connection watches.
+//! connection.
 //!
 //! A watch is the connection's, whichever actor last asked for it: watching
-//! a key again takes the new actor and scope. The bound holds for a batch as
-//! a whole, at its reserve ([`watch_batch_fits`]) and again at its admit
-//! ([`WatchBudget`]): the connection's watches plus the keys the batch adds,
-//! each counted once and a key it already watches not at all, so a batch
-//! that would pass it refuses whole, where one-by-one admits would stop
-//! partway; a batch holding more entries than the bound, repeats included,
-//! refuses at its reserve, so a repeat can't swell the watches in flight.
+//! a key again takes the new actor and scope. The bound on a connection's
+//! watches is a batch's ([`super::batch`]).
 
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::collections::HashSet;
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -117,48 +111,6 @@ pub fn tell_watches_ended<P: Serialize>(
     }
 }
 
-/// Whether a batch reserving watches of `keys` fits a connection already
-/// watching `watching` under the bound `max` (module doc).
-pub fn watch_batch_fits<K: Eq + Hash>(watching: &HashSet<K>, keys: &[K], max: usize) -> bool {
-    let added: HashSet<&K> = keys.iter().filter(|key| !watching.contains(*key)).collect();
-    keys.len() <= max && watching.len() + added.len() <= max
-}
-
-/// The keys a batch's admitted watches add to each connection, checked
-/// against the bound once the batch is read (module doc).
-#[derive(Debug)]
-pub struct WatchBudget<K> {
-    added: HashMap<ConnectionId, HashSet<K>>,
-}
-
-impl<K> Default for WatchBudget<K> {
-    fn default() -> Self {
-        Self {
-            added: HashMap::new(),
-        }
-    }
-}
-
-impl<K: Eq + Hash + Clone> WatchBudget<K> {
-    /// Count a watch of `key` on a connection already watching `watching`.
-    pub fn add(&mut self, connection_id: ConnectionId, watching: &HashSet<K>, key: &K) {
-        if !watching.contains(key) {
-            self.added
-                .entry(connection_id)
-                .or_default()
-                .insert(key.clone());
-        }
-    }
-
-    /// Whether every connection's watches, `watching` of each, plus what the
-    /// batch adds stay within `max`.
-    pub fn fits(&self, max: usize, watching: impl Fn(ConnectionId) -> usize) -> bool {
-        self.added
-            .iter()
-            .all(|(connection_id, keys)| watching(*connection_id) + keys.len() <= max)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,30 +138,5 @@ mod tests {
         assert!(!watchers.is_empty());
         watchers.remove(&[ConnectionId::new(2)]);
         assert!(watchers.is_empty());
-    }
-
-    #[test]
-    fn a_reserve_counts_each_added_key_once_and_every_entry() {
-        let watching = HashSet::from(["a"]);
-        assert!(watch_batch_fits(&watching, &["a", "b"], 2));
-        assert!(!watch_batch_fits(&watching, &["b", "c"], 2));
-        // a repeat adds nothing but still counts against the batch's length
-        assert!(watch_batch_fits(&HashSet::new(), &["b", "b"], 2));
-        assert!(!watch_batch_fits(&HashSet::new(), &["b", "b", "b"], 2));
-    }
-
-    #[test]
-    fn an_admit_counts_what_each_connection_adds() {
-        let (one, two) = (ConnectionId::new(1), ConnectionId::new(2));
-        let watching = HashSet::from(["a"]);
-        let mut budget = WatchBudget::default();
-        budget.add(one, &watching, &"a");
-        budget.add(one, &watching, &"b");
-        budget.add(one, &watching, &"b");
-        budget.add(two, &HashSet::new(), &"b");
-        let counts = |id: ConnectionId| usize::from(id == one);
-        assert!(budget.fits(2, counts));
-        budget.add(one, &watching, &"c");
-        assert!(!budget.fits(2, counts));
     }
 }
