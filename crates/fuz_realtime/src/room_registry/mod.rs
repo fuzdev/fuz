@@ -21,6 +21,13 @@
 //! per-connection limiter — are `fuz_actions`' `room` module; this crate
 //! holds the state and the fan-out, and no `ActionSpec` knowledge.
 //!
+//! The registry is composed of the crate's building blocks for a registry
+//! over the connection registry (`crate::hub`): the work in flight, the
+//! eviction target, the disconnect waiter, the watchers, and the fan-out.
+//! What is a room's alone lives here: the seats and their members, the
+//! room's `seq` and its events, exclusivity and the rejoin guard, and the
+//! one lock and its state.
+//!
 //! ## One lock, one order
 //!
 //! Rooms, seats, watches, joins in flight, and the per-connection and
@@ -204,8 +211,7 @@ mod tests;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -216,6 +222,11 @@ use uuid::Uuid;
 
 use crate::connection::ConnectionId;
 use crate::connection_registry::ConnectionRegistry;
+use crate::hub::fanout::{self, Fanout, FrameError};
+use crate::hub::flight::{Flight, FlightEntry, FlightRefusal, FlightTicket, ForgetTicket};
+use crate::hub::target::EvictTarget;
+use crate::hub::waiter::{ReleaseConnection, Waiters};
+use crate::hub::watchers::{self, WatchBudget, Watchers};
 
 pub use types::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
@@ -283,8 +294,8 @@ pub struct RoomRegistry {
     connections: Arc<ConnectionRegistry>,
     options: RoomRegistryOptions,
     state: Mutex<State>,
-    /// Disconnect waiters alive — one per connection that ever reserved.
-    live_waiters: Arc<AtomicUsize>,
+    /// Disconnect waiters — one per connection that ever reserved.
+    waiters: Waiters,
 }
 
 impl RoomRegistry {
@@ -294,8 +305,8 @@ impl RoomRegistry {
         Self {
             connections,
             options,
-            state: Mutex::new(State::default()),
-            live_waiters: Arc::new(AtomicUsize::new(0)),
+            state: Mutex::new(State::new()),
+            waiters: Waiters::default(),
         }
     }
 
@@ -335,28 +346,19 @@ impl RoomRegistry {
             {
                 return Err(RoomError::SeatMoved);
             }
-            let ticket = state.next_ticket();
-            self.connection_entry(state, connection_id)?
-                .pending
-                .insert(ticket);
-            state.pending.insert(
-                ticket,
-                Pending {
-                    kind: PendingKind::Seat {
-                        member_id,
-                        rejoin_of,
-                    },
-                    connection_id,
-                    actor_id,
-                    room_id: room_id.clone(),
-                    refused: None,
-                    poisoned: Vec::new(),
+            self.connection_entry(state, connection_id)?;
+            state.flight.insert(
+                connection_id,
+                actor_id,
+                room_id.clone(),
+                PendingKind::Seat {
+                    member_id,
+                    rejoin_of,
                 },
-            );
-            ticket
+            )
         };
         Ok(PendingSeat {
-            ticket: PendingTicket::new(self, ticket),
+            ticket: FlightTicket::new(self, ticket),
             member_id,
             room_id,
         })
@@ -389,12 +391,12 @@ impl RoomRegistry {
             state: member_state,
         } = admit;
         let exclusive = self.options.exclusive;
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
 
         let mut guard = self.state.lock();
         let state = &mut *guard;
         // the join leaves flight whatever the answer
-        let entry = state.take_pending(ticket);
+        let entry = state.flight.take(ticket);
         if member_state
             .as_ref()
             .is_some_and(|s| s.len() > self.options.max_state_bytes)
@@ -410,16 +412,17 @@ impl RoomRegistry {
             return Err(RoomError::Revoked);
         };
         if let Some(refused) = entry.refused {
-            return Err(refused);
+            return Err(refusal_error(refused));
         }
+        let poisoned = entry.poisoned_by(scope.as_ref());
         let connection_id = entry.connection_id;
         let actor_id = entry.actor_id;
-        let room_id = entry.room_id;
+        let room_id = entry.key;
         let own_seat = match state.connections.get(&connection_id) {
             Some(conn) if !conn.signal.is_cancelled() => conn.seat(&room_id, actor_id),
             _ => return Err(RoomError::ConnectionClosed),
         };
-        if scope.as_ref().is_some_and(|s| entry.poisoned.contains(s)) {
+        if poisoned {
             return Err(RoomError::Revoked);
         }
         let now = Instant::now();
@@ -512,31 +515,22 @@ impl RoomRegistry {
     /// the same connection is untouched. Idempotent; `true` when it ended or
     /// refused anything.
     pub fn leave(&self, connection_id: ConnectionId, actor_id: Uuid, room_id: &RoomId) -> bool {
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
         let mut guard = self.state.lock();
         let state = &mut *guard;
         let Some(conn) = state.connections.get(&connection_id) else {
             return false;
         };
         let seat = conn.seat(room_id, actor_id);
-        let tickets: Vec<u64> = conn.pending.iter().copied().collect();
-        let mut left = false;
-        for ticket in tickets {
-            if let Some(pending) = state.pending.get_mut(&ticket)
-                && pending.room_id == *room_id
-                && pending.actor_id == actor_id
-                && matches!(pending.kind, PendingKind::Seat { .. })
-                && pending.refused.is_none()
-            {
-                pending.refused = Some(RoomError::JoinSuperseded);
-                left = true;
-            }
-        }
+        let superseded = state.flight.refuse_on_connection(
+            connection_id,
+            FlightRefusal::Superseded,
+            |pending| pending.is_join(actor_id, room_id),
+        );
         if let Some(seat) = seat {
             state.remove(out, room_id, &[seat], &[], Departure::Left);
-            left = true;
         }
-        left
+        superseded > 0 || seat.is_some()
     }
 
     /// Relay `payload` from `actor_id`'s seat in the room on the connection to
@@ -560,7 +554,7 @@ impl RoomRegistry {
         if payload.len() > self.options.max_payload_bytes {
             return Err(RoomError::PayloadTooLarge);
         }
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
         let mut guard = self.state.lock();
         let state = &mut *guard;
         let from = state
@@ -612,7 +606,7 @@ impl RoomRegistry {
         if member_state.len() > self.options.max_state_bytes {
             return Err(RoomError::StateTooLarge);
         }
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
         let mut guard = self.state.lock();
         let state = &mut *guard;
         let member_id = state
@@ -664,11 +658,7 @@ impl RoomRegistry {
         let Some(room) = state.rooms.get(room_id) else {
             return Ok(0);
         };
-        let recipients = room.recipients(None);
-        if recipients.is_empty() {
-            return Ok(0);
-        }
-        Ok(self.connections.send_to_each(&recipients, frame))
+        Ok(Fanout(&self.connections).send_frame(&room.recipients(None), frame))
     }
 
     /// [`Self::publish`] to the room's connections holding a seat or watch
@@ -695,11 +685,7 @@ impl RoomRegistry {
         let Some(room) = state.rooms.get(room_id) else {
             return Ok(0);
         };
-        let recipients = room.actor_recipients(actor_ids);
-        if recipients.is_empty() {
-            return Ok(0);
-        }
-        Ok(self.connections.send_to_each(&recipients, frame))
+        Ok(Fanout(&self.connections).send_frame(&room.actor_recipients(actor_ids), frame))
     }
 
     /// Phase one of a watch, as [`Self::reserve_seat`] is of a join:
@@ -742,37 +728,26 @@ impl RoomRegistry {
             let mut guard = self.state.lock();
             let state = &mut *guard;
             let conn = self.connection_entry(state, connection_id)?;
-            let added: HashSet<&RoomId> = room_ids
-                .iter()
-                .filter(|room_id| !conn.watches.contains(*room_id))
-                .collect();
-            if room_ids.len() > max || conn.watches.len() + added.len() > max {
+            if !watchers::watch_batch_fits(&conn.watches, &room_ids, max) {
                 return Err(RoomError::WatchLimit);
             }
-            let tickets: Vec<u64> = room_ids.iter().map(|_| state.next_ticket()).collect();
-            if let Some(conn) = state.connections.get_mut(&connection_id) {
-                conn.pending.extend(&tickets);
-            }
-            for (ticket, room_id) in tickets.iter().zip(&room_ids) {
-                state.pending.insert(
-                    *ticket,
-                    Pending {
-                        kind: PendingKind::Watch,
+            room_ids
+                .iter()
+                .map(|room_id| {
+                    state.flight.insert(
                         connection_id,
                         actor_id,
-                        room_id: room_id.clone(),
-                        refused: None,
-                        poisoned: Vec::new(),
-                    },
-                );
-            }
-            tickets
+                        room_id.clone(),
+                        PendingKind::Watch,
+                    )
+                })
+                .collect()
         };
         Ok(tickets
             .into_iter()
             .zip(room_ids)
             .map(|(ticket, room_id)| PendingWatch {
-                ticket: PendingTicket::new(self, ticket),
+                ticket: FlightTicket::new(self, ticket),
                 room_id,
             })
             .collect())
@@ -830,7 +805,7 @@ impl RoomRegistry {
             .into_iter()
             .map(|(ticket, scope)| {
                 ticket
-                    .and_then(|ticket| state.take_pending(ticket))
+                    .and_then(|ticket| state.flight.take(ticket))
                     .map(|entry| (entry, scope))
             })
             .collect();
@@ -838,7 +813,7 @@ impl RoomRegistry {
         // the watches still admissible, and each connection's added rooms
         let mut admitted: Vec<Option<(Pending, Option<RoomScope>)>> =
             Vec::with_capacity(entries.len());
-        let mut added: HashMap<ConnectionId, HashSet<RoomId>> = HashMap::new();
+        let mut budget: WatchBudget<RoomId> = WatchBudget::default();
         for entry in entries {
             let Some((entry, scope)) = entry else {
                 admitted.push(None);
@@ -849,14 +824,14 @@ impl RoomRegistry {
                 continue;
             }
             match entry.refused {
-                Some(RoomError::Revoked) => {
+                Some(FlightRefusal::Revoked) => {
                     admitted.push(None);
                     continue;
                 }
-                Some(refused) => return Err(refused),
+                Some(refused) => return Err(refusal_error(refused)),
                 None => {}
             }
-            if scope.as_ref().is_some_and(|s| entry.poisoned.contains(s)) {
+            if entry.poisoned_by(scope.as_ref()) {
                 admitted.push(None);
                 continue;
             }
@@ -864,22 +839,17 @@ impl RoomRegistry {
                 Some(conn) if !conn.signal.is_cancelled() => conn,
                 _ => return Err(RoomError::ConnectionClosed),
             };
-            if !conn.watches.contains(&entry.room_id) {
-                added
-                    .entry(entry.connection_id)
-                    .or_default()
-                    .insert(entry.room_id.clone());
-            }
+            budget.add(entry.connection_id, &conn.watches, &entry.key);
             admitted.push(Some((entry, scope)));
         }
-        for (connection_id, rooms) in &added {
-            let watching = state
+        let watching = |connection_id: ConnectionId| {
+            state
                 .connections
-                .get(connection_id)
-                .map_or(0, |conn| conn.watches.len());
-            if watching + rooms.len() > max {
-                return Err(RoomError::WatchLimit);
-            }
+                .get(&connection_id)
+                .map_or(0, |conn| conn.watches.len())
+        };
+        if !budget.fits(max, watching) {
+            return Err(RoomError::WatchLimit);
         }
 
         Ok(admitted
@@ -892,7 +862,7 @@ impl RoomRegistry {
     /// was watching. A watch still in flight is untouched — a client stops
     /// one by cancelling its request.
     pub fn unwatch(&self, connection_id: ConnectionId, room_id: &RoomId) -> bool {
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
         let mut guard = self.state.lock();
         let state = &mut *guard;
         let watching = state
@@ -915,43 +885,18 @@ impl RoomRegistry {
     /// that one; a join marked by more scopes than a small bound is refused
     /// outright.
     pub fn evict(&self, target: &RoomEvictTarget, reason: RoomEvictReason) -> RoomEvicted {
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
+        let target = EvictTarget::from(target);
         let mut guard = self.state.lock();
         let state = &mut *guard;
-        let mut evicted = RoomEvicted::default();
+        let mut evicted = RoomEvicted {
+            pending: state.flight.evict(&target),
+            ..RoomEvicted::default()
+        };
 
-        for pending in state.pending.values_mut() {
-            if pending.refused.is_some() {
-                continue;
-            }
-            match target {
-                RoomEvictTarget::Actor(actor_id) if pending.actor_id == *actor_id => {
-                    pending.refused = Some(RoomError::Revoked);
-                }
-                RoomEvictTarget::ActorInRoom { actor_id, room_id }
-                    if pending.actor_id == *actor_id && pending.room_id == *room_id =>
-                {
-                    pending.refused = Some(RoomError::Revoked);
-                }
-                RoomEvictTarget::Room(room_id) if pending.room_id == *room_id => {
-                    pending.refused = Some(RoomError::Revoked);
-                }
-                RoomEvictTarget::ActorInScope { actor_id, scope }
-                    if pending.actor_id == *actor_id =>
-                {
-                    pending.poison(scope);
-                }
-                RoomEvictTarget::Scope(scope) => pending.poison(scope),
-                _ => continue,
-            }
-            evicted.pending += 1;
-        }
-
-        let rooms: Vec<RoomId> = match target {
-            RoomEvictTarget::Room(room_id) | RoomEvictTarget::ActorInRoom { room_id, .. } => {
-                vec![room_id.clone()]
-            }
-            _ => state.rooms.keys().cloned().collect(),
+        let rooms: Vec<RoomId> = match target.key() {
+            Some(room_id) => vec![room_id.clone()],
+            None => state.rooms.keys().cloned().collect(),
         };
         for room_id in rooms {
             let Some(room) = state.rooms.get(&room_id) else {
@@ -960,17 +905,10 @@ impl RoomRegistry {
             let seats: Vec<MemberId> = room
                 .seats
                 .iter()
-                .filter(|seat| target_matches(target, seat.actor_id, seat.scope.as_ref(), &room_id))
+                .filter(|seat| target.matches(seat.actor_id, seat.scope.as_ref(), &room_id))
                 .map(|seat| seat.member_id)
                 .collect();
-            let watchers: Vec<ConnectionId> = room
-                .watchers
-                .iter()
-                .filter(|watcher| {
-                    target_matches(target, watcher.actor_id, watcher.scope.as_ref(), &room_id)
-                })
-                .map(|watcher| watcher.connection_id)
-                .collect();
+            let watchers: Vec<ConnectionId> = room.watchers.matching(&target, &room_id);
             if seats.is_empty() && watchers.is_empty() {
                 continue;
             }
@@ -991,21 +929,17 @@ impl RoomRegistry {
     /// back when the actor does (a member hiding from a roster), made after
     /// that change commits, as an eviction is.
     pub fn withdraw_seats(&self, actor_id: Uuid, room_id: &RoomId) -> RoomWithdrawn {
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
         let mut guard = self.state.lock();
         let state = &mut *guard;
-        let mut withdrawn = RoomWithdrawn::default();
-
-        for pending in state.pending.values_mut() {
-            if pending.refused.is_none()
-                && pending.actor_id == actor_id
-                && pending.room_id == *room_id
-                && matches!(pending.kind, PendingKind::Seat { .. })
-            {
-                pending.refused = Some(RoomError::Revoked);
-                withdrawn.pending += 1;
-            }
-        }
+        let mut withdrawn = RoomWithdrawn {
+            pending: state
+                .flight
+                .refuse_where(FlightRefusal::Revoked, |pending| {
+                    pending.is_join(actor_id, room_id)
+                }),
+            ..RoomWithdrawn::default()
+        };
 
         let Some(room) = state.rooms.get(room_id) else {
             return withdrawn;
@@ -1045,11 +979,7 @@ impl RoomRegistry {
         state.rooms.clear();
         state.seat_of_actor.clear();
         state.tombstones.clear();
-        for pending in state.pending.values_mut() {
-            if pending.refused.is_none() {
-                pending.refused = Some(RoomError::Revoked);
-            }
-        }
+        state.flight.refuse_where(FlightRefusal::Revoked, |_| true);
         for conn in state.connections.values_mut() {
             conn.seats.clear();
             conn.watches.clear();
@@ -1073,54 +1003,38 @@ impl RoomRegistry {
                 }
             }
             Entry::Vacant(entry) => {
+                // the connection's one disconnect waiter (module doc, "Disconnect")
                 let signal = self
-                    .connections
-                    .socket_signal(connection_id)
-                    .filter(|signal| !signal.is_cancelled())
+                    .waiters
+                    .arm(self, &self.connections, connection_id)
                     .ok_or(RoomError::ConnectionClosed)?;
-                self.arm_waiter(connection_id, signal.clone());
                 Ok(entry.insert(ConnectionRooms {
                     signal,
                     seats: HashMap::new(),
                     watches: HashSet::new(),
-                    pending: HashSet::new(),
                 }))
             }
         }
     }
 
-    /// Spawn the connection's one disconnect waiter (module doc,
-    /// "Disconnect"). It holds the registry weakly, so it never keeps a
-    /// dropped registry alive.
-    fn arm_waiter(self: &Arc<Self>, connection_id: ConnectionId, signal: CancellationToken) {
-        let registry: Weak<Self> = Arc::downgrade(self);
-        let live = LiveWaiter::new(&self.live_waiters);
-        tokio::spawn(async move {
-            let _live = live;
-            signal.cancelled().await;
-            if let Some(registry) = registry.upgrade() {
-                registry.release_connection(connection_id);
-            }
-        });
+    /// Disconnect waiters alive.
+    #[cfg(test)]
+    fn live_waiters(&self) -> usize {
+        self.waiters.live()
     }
+}
 
-    /// Release everything a closed connection holds: its seats
-    /// (`room_member_left` with reason `disconnected`), watches, and joins
-    /// and watches in flight.
+impl ReleaseConnection for RoomRegistry {
+    /// Release everything a closed connection holds: its seats (the room
+    /// hears `room_member_left`), watches, and joins and watches in flight.
     fn release_connection(&self, connection_id: ConnectionId) {
-        let out = Out(&self.connections);
+        let out = Fanout(&self.connections);
         let mut guard = self.state.lock();
         let state = &mut *guard;
         let Some(conn) = state.connections.remove(&connection_id) else {
             return;
         };
-        for ticket in &conn.pending {
-            if let Some(pending) = state.pending.get_mut(ticket)
-                && pending.refused.is_none()
-            {
-                pending.refused = Some(RoomError::ConnectionClosed);
-            }
-        }
+        state.flight.release_connection(connection_id);
         for room_id in &conn.watches {
             state.remove(out, room_id, &[], &[connection_id], Departure::Disconnected);
         }
@@ -1139,16 +1053,12 @@ impl RoomRegistry {
             }
         }
     }
+}
 
+impl ForgetTicket for RoomRegistry {
     /// Remove a join or watch in flight that its owner let go of.
-    fn forget_pending(&self, ticket: u64) {
-        self.state.lock().take_pending(ticket);
-    }
-
-    /// Disconnect waiters alive.
-    #[cfg(test)]
-    fn live_waiters(&self) -> usize {
-        self.live_waiters.load(Ordering::SeqCst)
+    fn forget_ticket(&self, ticket: u64) {
+        self.state.lock().flight.take(ticket);
     }
 }
 
@@ -1157,7 +1067,7 @@ impl RoomRegistry {
 /// request, a socket closed mid-authorizer — removes it.
 #[must_use = "admit it with `RoomRegistry::admit_seat`; dropping it withdraws the join"]
 pub struct PendingSeat {
-    ticket: PendingTicket,
+    ticket: FlightTicket<RoomRegistry>,
     member_id: MemberId,
     room_id: RoomId,
 }
@@ -1189,7 +1099,7 @@ impl std::fmt::Debug for PendingSeat {
 /// [`RoomRegistry::admit_watch`]. Dropping it removes it.
 #[must_use = "admit it with `RoomRegistry::admit_watch`; dropping it withdraws the watch"]
 pub struct PendingWatch {
-    ticket: PendingTicket,
+    ticket: FlightTicket<RoomRegistry>,
     room_id: RoomId,
 }
 
@@ -1209,109 +1119,39 @@ impl std::fmt::Debug for PendingWatch {
     }
 }
 
-/// The ticket of a join or watch in flight, held for its admit: dropped
-/// unadmitted, it removes its entry from the registry that issued it.
-struct PendingTicket {
-    registry: Arc<RoomRegistry>,
-    ticket: u64,
-    armed: bool,
-}
-
-impl PendingTicket {
-    fn new(registry: &Arc<RoomRegistry>, ticket: u64) -> Self {
-        Self {
-            registry: Arc::clone(registry),
-            ticket,
-            armed: true,
-        }
-    }
-
-    /// Hand the ticket to `registry`'s admit, which removes the entry
-    /// itself — or `None` when another registry issued it, which then
-    /// removes its own entry on the drop.
-    fn take(mut self, registry: &RoomRegistry) -> Option<u64> {
-        if !std::ptr::eq(Arc::as_ptr(&self.registry), registry) {
-            return None;
-        }
-        self.armed = false;
-        Some(self.ticket)
-    }
-}
-
-impl Drop for PendingTicket {
-    fn drop(&mut self) {
-        if self.armed {
-            self.registry.forget_pending(self.ticket);
-        }
-    }
-}
-
 /// A publish's frame, `method` with `params`, or why it can't be sent.
 fn publish_frame(method: &str, params: &impl Serialize) -> Result<String, RoomPublishError> {
-    if method.starts_with(ROOM_RESERVED_METHOD_PREFIX) {
-        return Err(RoomPublishError::ReservedMethod {
+    fanout::publish_frame(ROOM_RESERVED_METHOD_PREFIX, method, params).map_err(|e| match e {
+        FrameError::ReservedMethod => RoomPublishError::ReservedMethod {
             method: method.to_owned(),
-        });
-    }
-    serde_json::to_string(&fuz_http::JsonrpcNotification {
-        jsonrpc: fuz_http::JSONRPC_VERSION,
-        method,
-        params,
+        },
+        FrameError::Serialize(e) => RoomPublishError::Serialize(e),
     })
-    .map_err(RoomPublishError::Serialize)
 }
 
-/// Whether an eviction `target` names a seat or watch of `actor_id`, admitted
-/// under `scope`, in `room_id`.
-fn target_matches(
-    target: &RoomEvictTarget,
-    actor_id: Uuid,
-    scope: Option<&RoomScope>,
-    room_id: &RoomId,
-) -> bool {
-    match target {
-        RoomEvictTarget::Actor(target_actor) => actor_id == *target_actor,
-        RoomEvictTarget::ActorInScope {
-            actor_id: target_actor,
-            scope: target_scope,
-        } => actor_id == *target_actor && scope == Some(target_scope),
-        RoomEvictTarget::ActorInRoom {
-            actor_id: target_actor,
-            room_id: target_room,
-        } => actor_id == *target_actor && room_id == target_room,
-        RoomEvictTarget::Room(target_room) => room_id == target_room,
-        RoomEvictTarget::Scope(target_scope) => scope == Some(target_scope),
+/// The registry's refusal for a join or watch refused in flight.
+const fn refusal_error(refusal: FlightRefusal) -> RoomError {
+    match refusal {
+        FlightRefusal::Revoked => RoomError::Revoked,
+        FlightRefusal::Superseded => RoomError::JoinSuperseded,
+        FlightRefusal::ConnectionClosed => RoomError::ConnectionClosed,
     }
 }
 
-/// Counts one disconnect waiter while it lives.
-struct LiveWaiter(Arc<AtomicUsize>);
-
-impl LiveWaiter {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(Arc::clone(count))
-    }
-}
-
-impl Drop for LiveWaiter {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// The fan-out: queue one notification for each connection, never waiting.
-#[derive(Clone, Copy)]
-struct Out<'a>(&'a ConnectionRegistry);
-
-impl Out<'_> {
-    fn send<T: Serialize>(self, ids: &[ConnectionId], method: &str, params: &T) {
-        if ids.is_empty() {
-            return;
-        }
-        let frame = fuz_http::notification(method, params);
-        if !frame.is_empty() {
-            self.0.send_to_each(ids, frame);
+impl<'a> From<&'a RoomEvictTarget> for EvictTarget<'a, RoomId> {
+    fn from(target: &'a RoomEvictTarget) -> Self {
+        match target {
+            RoomEvictTarget::Actor(actor_id) => Self::Actor(*actor_id),
+            RoomEvictTarget::ActorInScope { actor_id, scope } => Self::ActorInScope {
+                actor_id: *actor_id,
+                scope,
+            },
+            RoomEvictTarget::ActorInRoom { actor_id, room_id } => Self::ActorInKey {
+                actor_id: *actor_id,
+                key: room_id,
+            },
+            RoomEvictTarget::Room(room_id) => Self::Key(room_id),
+            RoomEvictTarget::Scope(scope) => Self::Scope(scope),
         }
     }
 }
@@ -1365,13 +1205,12 @@ struct WatchEndedParams<'a> {
 
 // -- state --------------------------------------------------------------------
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
     rooms: HashMap<RoomId, Room>,
     connections: HashMap<ConnectionId, ConnectionRooms>,
-    /// Joins and watches in flight, by ticket.
-    pending: HashMap<u64, Pending>,
-    last_ticket: u64,
+    /// Joins and watches in flight.
+    flight: Flight<RoomId, PendingKind>,
     /// Each actor's one seat, on an exclusive registry.
     seat_of_actor: HashMap<Uuid, (RoomId, MemberId)>,
     /// Seats ended without a leave, on an exclusive registry.
@@ -1383,8 +1222,7 @@ struct Room {
     seq: u64,
     /// In seating order.
     seats: Vec<Seat>,
-    /// One per connection.
-    watchers: Vec<Watcher>,
+    watchers: Watchers,
 }
 
 #[derive(Debug)]
@@ -1396,13 +1234,6 @@ struct Seat {
     state: Option<String>,
 }
 
-#[derive(Debug)]
-struct Watcher {
-    connection_id: ConnectionId,
-    actor_id: Uuid,
-    scope: Option<RoomScope>,
-}
-
 /// What one connection holds.
 #[derive(Debug)]
 struct ConnectionRooms {
@@ -1412,7 +1243,6 @@ struct ConnectionRooms {
     /// act as several actors of the account.
     seats: HashMap<RoomId, HashMap<Uuid, MemberId>>,
     watches: HashSet<RoomId>,
-    pending: HashSet<u64>,
 }
 
 impl ConnectionRooms {
@@ -1449,31 +1279,10 @@ impl ConnectionRooms {
     }
 }
 
-#[derive(Debug)]
-struct Pending {
-    kind: PendingKind,
-    connection_id: ConnectionId,
-    actor_id: Uuid,
-    room_id: RoomId,
-    /// Why it will be refused at admission, once something refused it.
-    refused: Option<RoomError>,
-    /// Scopes evicted while it was in flight.
-    poisoned: Vec<RoomScope>,
-}
+/// A join or watch in flight.
+type Pending = FlightEntry<RoomId, PendingKind>;
 
-impl Pending {
-    fn poison(&mut self, scope: &RoomScope) {
-        if self.poisoned.contains(scope) {
-            return;
-        }
-        if self.poisoned.len() >= MAX_POISONED_SCOPES {
-            self.refused = Some(RoomError::Revoked);
-        } else {
-            self.poisoned.push(scope.clone());
-        }
-    }
-}
-
+/// What a room's entry in flight is.
 #[derive(Debug)]
 enum PendingKind {
     Seat {
@@ -1481,6 +1290,15 @@ enum PendingKind {
         rejoin_of: Option<MemberId>,
     },
     Watch,
+}
+
+impl Pending {
+    /// Whether it is `actor_id`'s join of `room_id`.
+    fn is_join(&self, actor_id: Uuid, room_id: &RoomId) -> bool {
+        self.key == *room_id
+            && self.actor_id == actor_id
+            && matches!(self.kind, PendingKind::Seat { .. })
+    }
 }
 
 /// Why seats and watches leave a room: what [`State::remove`] tells each
@@ -1546,53 +1364,46 @@ impl Room {
     /// The connections a member event goes to: every member's but the seat
     /// `except`'s, and every watcher's.
     fn recipients(&self, except: Option<MemberId>) -> Vec<ConnectionId> {
-        let mut ids = self.member_connections(except);
-        ids.extend(self.watchers.iter().map(|watcher| watcher.connection_id));
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+        fanout::recipients(self.seats_but(except).chain(self.watchers.connections()))
     }
 
     /// The connections a filtered publish goes to: each seat's and each
     /// watcher's whose actor is one of `actor_ids`.
     fn actor_recipients(&self, actor_ids: &HashSet<Uuid>) -> Vec<ConnectionId> {
-        let mut ids: Vec<ConnectionId> = self
-            .seats
-            .iter()
-            .filter(|seat| actor_ids.contains(&seat.actor_id))
-            .map(|seat| seat.connection_id)
-            .chain(
-                self.watchers
-                    .iter()
-                    .filter(|watcher| actor_ids.contains(&watcher.actor_id))
-                    .map(|watcher| watcher.connection_id),
-            )
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+        fanout::recipients(
+            self.seats
+                .iter()
+                .filter(|seat| actor_ids.contains(&seat.actor_id))
+                .map(|seat| seat.connection_id)
+                .chain(self.watchers.of_actors(actor_ids)),
+        )
     }
 
     /// The connection of every seat but `except`. A connection holding
     /// another seat beside `except`'s (another actor of the account) is
     /// included.
     fn member_connections(&self, except: Option<MemberId>) -> Vec<ConnectionId> {
-        let mut ids: Vec<ConnectionId> = self
-            .seats
+        fanout::recipients(self.seats_but(except))
+    }
+
+    /// The connection of each seat but `except`, repeats included.
+    fn seats_but(&self, except: Option<MemberId>) -> impl Iterator<Item = ConnectionId> + '_ {
+        self.seats
             .iter()
-            .filter(|seat| Some(seat.member_id) != except)
+            .filter(move |seat| Some(seat.member_id) != except)
             .map(|seat| seat.connection_id)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
     }
 }
 
 impl State {
-    const fn next_ticket(&mut self) -> u64 {
-        self.last_ticket += 1;
-        self.last_ticket
+    fn new() -> Self {
+        Self {
+            rooms: HashMap::new(),
+            connections: HashMap::new(),
+            flight: Flight::new(MAX_POISONED_SCOPES),
+            seat_of_actor: HashMap::new(),
+            tombstones: Tombstones::default(),
+        }
     }
 
     /// Record the watch `entry` asked for under `scope`, on a live
@@ -1601,27 +1412,14 @@ impl State {
         let Pending {
             connection_id,
             actor_id,
-            room_id,
+            key: room_id,
             ..
         } = entry;
         if let Some(conn) = self.connections.get_mut(&connection_id) {
             conn.watches.insert(room_id.clone());
         }
         let room = self.rooms.entry(room_id.clone()).or_default();
-        if let Some(watcher) = room
-            .watchers
-            .iter_mut()
-            .find(|watcher| watcher.connection_id == connection_id)
-        {
-            watcher.actor_id = actor_id;
-            watcher.scope = scope;
-        } else {
-            room.watchers.push(Watcher {
-                connection_id,
-                actor_id,
-                scope,
-            });
-        }
+        room.watchers.admit(connection_id, actor_id, scope);
         RoomOccupancy {
             room_id,
             seq: room.seq,
@@ -1629,20 +1427,12 @@ impl State {
         }
     }
 
-    fn take_pending(&mut self, ticket: u64) -> Option<Pending> {
-        let pending = self.pending.remove(&ticket)?;
-        if let Some(conn) = self.connections.get_mut(&pending.connection_id) {
-            conn.pending.remove(&ticket);
-        }
-        Some(pending)
-    }
-
     /// Remove `seats` and `watchers` from one room, then tell everyone what
     /// `why` says (see [`Departure`]); delete the room if it is left empty.
     /// Returns the removed seats.
     fn remove(
         &mut self,
-        out: Out<'_>,
+        out: Fanout<'_>,
         room_id: &RoomId,
         seats: &[MemberId],
         watchers: &[ConnectionId],
@@ -1657,11 +1447,7 @@ impl State {
             .into_iter()
             .partition(|seat| seats.contains(&seat.member_id));
         room.seats = kept;
-        let (removed_watchers, kept): (Vec<Watcher>, Vec<Watcher>) =
-            std::mem::take(&mut room.watchers)
-                .into_iter()
-                .partition(|watcher| watchers.contains(&watcher.connection_id));
-        room.watchers = kept;
+        let removed_watchers = room.watchers.remove(watchers);
 
         // the room's remaining members and watchers hear each departure
         let recipients = room.recipients(None);
@@ -1690,13 +1476,12 @@ impl State {
             }
         }
         if let Some(reason) = watch_ended {
-            for watcher in &removed_watchers {
-                out.send(
-                    &[watcher.connection_id],
-                    ROOM_WATCH_ENDED_METHOD,
-                    &WatchEndedParams { room_id, reason },
-                );
-            }
+            watchers::tell_watches_ended(
+                out,
+                &removed_watchers,
+                ROOM_WATCH_ENDED_METHOD,
+                &WatchEndedParams { room_id, reason },
+            );
         }
         if room.is_empty() {
             self.rooms.remove(room_id);

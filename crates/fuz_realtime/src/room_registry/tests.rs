@@ -406,7 +406,7 @@ async fn state_reaches_the_others_and_the_watchers_and_is_bounded() {
         Err(RoomError::StateTooLarge)
     );
     assert!(
-        h.rooms.state.lock().pending.is_empty(),
+        h.rooms.state.lock().flight.is_empty(),
         "the refused join leaves flight"
     );
 }
@@ -520,7 +520,7 @@ async fn a_batch_watch_admits_every_room_in_order() {
         joined.member_id
     );
     assert_eq!(watched(&h, &watcher), ["a", "b", "c"]);
-    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(h.rooms.state.lock().flight.is_empty());
 }
 
 #[tokio::test]
@@ -548,7 +548,7 @@ async fn a_batch_watch_past_the_bound_admits_none() {
         "more entries than the bound, repeats included, though they add no room"
     );
     assert_eq!(watched(&h, &watcher), ["held"]);
-    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(h.rooms.state.lock().flight.is_empty());
 
     // a room already watched counts nothing, and a repeat counts once
     let occupancies = watch_batch(&h, &watcher, &["held", "a", "b"], None).unwrap();
@@ -589,7 +589,7 @@ async fn a_batch_admit_counts_the_watches_admitted_while_it_was_in_flight() {
         ["a", "b"],
         "the second admitted none"
     );
-    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(h.rooms.state.lock().flight.is_empty());
 }
 
 #[tokio::test]
@@ -630,7 +630,7 @@ async fn a_batch_leaves_out_a_watch_evicted_in_flight() {
         .collect();
     assert_eq!(admitted, [None, None, Some("c")]);
     assert_eq!(watched(&h, &watcher), ["c"]);
-    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(h.rooms.state.lock().flight.is_empty());
 }
 
 #[tokio::test]
@@ -648,7 +648,7 @@ async fn a_batch_on_a_closed_socket_admits_none() {
             .unwrap_err(),
         RoomError::ConnectionClosed
     );
-    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(h.rooms.state.lock().flight.is_empty());
     assert!(!h.room_exists(&room("a")));
     assert_eq!(
         h.rooms
@@ -666,9 +666,9 @@ async fn a_dropped_batch_leaves_nothing_in_flight() {
         .rooms
         .reserve_watches(watcher.id, watcher.actor, vec![room("a"), room("b")])
         .unwrap();
-    assert_eq!(h.rooms.state.lock().pending.len(), 2);
+    assert_eq!(h.rooms.state.lock().flight.len(), 2);
     drop(pending);
-    assert!(h.rooms.state.lock().pending.is_empty());
+    assert!(h.rooms.state.lock().flight.is_empty());
     assert!(watched(&h, &watcher).is_empty());
 }
 
@@ -698,7 +698,7 @@ async fn a_full_room_refuses_and_a_verdict_lowers_the_cap() {
     h.join_with(&b, &line, None, above).unwrap();
     assert_eq!(h.join(&c, &line).unwrap_err(), RoomError::Full);
     assert!(
-        h.rooms.state.lock().pending.is_empty(),
+        h.rooms.state.lock().flight.is_empty(),
         "a refused join leaves nothing"
     );
 }
@@ -1455,8 +1455,8 @@ async fn an_admit_on_another_registry_is_refused() {
         Err(RoomError::Revoked)
     );
     let state = h.rooms.state.lock();
-    assert!(state.pending.is_empty());
-    assert!(state.connections[&a.id].pending.is_empty());
+    assert!(state.flight.is_empty());
+    assert_eq!(state.flight.on_connection(a.id), 0);
 }
 
 /// Closing a room tells each member its seat is lost and each watcher its
@@ -1509,11 +1509,11 @@ async fn a_dropped_join_in_flight_leaves_nothing() {
     let h = Harness::default();
     let a = h.connect();
     let pending = h.reserve(&a, &room("line")).unwrap();
-    assert_eq!(h.rooms.state.lock().pending.len(), 1);
+    assert_eq!(h.rooms.state.lock().flight.len(), 1);
     drop(pending);
     let state = h.rooms.state.lock();
-    assert!(state.pending.is_empty());
-    assert!(state.connections[&a.id].pending.is_empty());
+    assert!(state.flight.is_empty());
+    assert_eq!(state.flight.on_connection(a.id), 0);
 }
 
 #[tokio::test]
@@ -1700,7 +1700,7 @@ async fn one_waiter_per_connection_across_many_joins() {
     {
         let state = h.rooms.state.lock();
         assert!(state.rooms.is_empty());
-        assert!(state.pending.is_empty());
+        assert!(state.flight.is_empty());
     }
 
     h.disconnect(&a).await;

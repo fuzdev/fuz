@@ -110,6 +110,7 @@ pub mod register_action_ws;
 pub mod ws_dispatch;
 
 // === rooms over the WS registry ===
+mod hub_flow;
 pub mod room;
 
 // === spine-consumer server toolkit ===

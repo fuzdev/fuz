@@ -108,6 +108,7 @@ pub mod realtime_closer;
 pub mod audit_stream;
 
 // === rooms over the WS registry ===
+mod hub;
 pub mod room_registry;
 
 // -- Public API re-exports ---------------------------------------------------

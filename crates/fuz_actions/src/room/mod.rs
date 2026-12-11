@@ -107,15 +107,12 @@ mod rate_limit;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use fuz_auth::{
-    AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass, RequestActorContext,
-};
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass};
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError};
 use fuz_realtime::{
-    ConnectionId, MemberId, PendingWatch, RoomError, RoomEvictReason, RoomEvictTarget, RoomId,
-    RoomJoined, RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit,
-    RoomSeatRequest,
+    ConnectionId, MemberId, RoomError, RoomEvictReason, RoomEvictTarget, RoomId, RoomJoined,
+    RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit, RoomSeatRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -124,6 +121,7 @@ use uuid::Uuid;
 use crate::action_context::ActionContext;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
+use crate::hub_flow::{admit_in_place, caller, cancelled};
 use crate::post_commit_effects::PostCommitEffects;
 
 pub use ice::{
@@ -370,25 +368,18 @@ pub async fn watch_rooms(
     if ctx.signal.is_cancelled() {
         return Err(cancelled());
     }
-    // the allowed watches, each with its place in the batch; dropping a
-    // denied one withdraws it
-    let (places, allowed): (Vec<usize>, Vec<(PendingWatch, Option<RoomScope>)>) = pending
+    // the allowed watches at their places in the batch; dropping a denied
+    // one withdraws it
+    let entries = pending
         .into_iter()
         .zip(verdicts)
-        .enumerate()
-        .filter_map(|(place, (watch, verdict))| match verdict {
-            RoomVerdict::Allow { scope, .. } => Some((place, (watch, scope))),
+        .map(|(watch, verdict)| match verdict {
+            RoomVerdict::Allow { scope, .. } => Some((watch, scope)),
             RoomVerdict::Deny => None,
-        })
-        .unzip();
-    let admitted = registry.admit_watches(allowed).map_err(room_error)?;
-    let mut watched: Vec<Option<RoomOccupancy>> = room_ids.iter().map(|_| None).collect();
-    for (place, occupancy) in places.into_iter().zip(admitted) {
-        if let Some(slot) = watched.get_mut(place) {
-            *slot = occupancy;
-        }
-    }
-    Ok(watched)
+        });
+    admit_in_place(entries, |allowed| {
+        registry.admit_watches(allowed).map_err(room_error)
+    })
 }
 
 /// What [`RoomJoinExtra`] gets for an admitted seat: the room and the seated
@@ -860,20 +851,6 @@ impl Rooms {
     }
 }
 
-/// The caller's actor and socket. The dispatcher resolved the actor (the
-/// specs require one) and refuses the specs over HTTP, so both are there;
-/// the refusals are defense.
-fn caller<'c>(
-    ctx: &'c ActionContext<'_>,
-    method: &str,
-) -> Result<(&'c RequestActorContext, ConnectionId), JsonrpcError> {
-    let auth = ctx.auth.require_actor()?;
-    let connection_id = ctx
-        .connection_id
-        .ok_or_else(|| fuz_http::method_not_found(method))?;
-    Ok((auth, connection_id))
-}
-
 fn to_output<T: Serialize>(output: &T) -> Result<Value, JsonrpcError> {
     serde_json::to_value(output)
         .map_err(|e| fuz_http::internal_error_with_source("room output serialization failed", &e))
@@ -881,10 +858,6 @@ fn to_output<T: Serialize>(output: &T) -> Result<Value, JsonrpcError> {
 
 fn room_not_found() -> JsonrpcError {
     fuz_http::not_found("room", Some(ERROR_ROOM_NOT_FOUND))
-}
-
-fn cancelled() -> JsonrpcError {
-    fuz_http::request_cancelled("request cancelled")
 }
 
 /// The answer for a registry refusal.

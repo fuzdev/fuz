@@ -881,7 +881,12 @@ callback `fuz_actions` supplies.
   per connection on its socket token, which the registry reads crate-privately;
   on an exclusive registry, one seat per actor with the newest admitted winning,
   and the rejoin tombstone that keeps a dead seat from taking back its actor's
-  newer one. The verbs are `fuz_actions`'.
+  newer one. The verbs are `fuz_actions`'. The registry is composed of
+  crate-private building blocks (`hub`: the work in flight, the eviction
+  target, the disconnect waiter, the watchers and their bound, the fan-out),
+  each with its own state the registry holds under its one lock; what is a
+  room's alone (seats, members, `seq`, exclusivity, tombstones) stays in
+  `room_registry`.
 
 ### `fuz_actions`
 
@@ -943,7 +948,8 @@ keep:
   `watch_rooms` is the watch flow as a helper for a consumer verb that watches many rooms at once: one reserve,
   one `RoomWatchAuthorize` read for the batch, one all-or-none admit,
   answering each room's occupancy or its absence; `room_watch` runs on it
-  over one room. `room_join` and `room_watch` carry the per-account
+  over one room. Its flow pieces (the caller, the cancelled answer,
+  `admit_in_place`) are the crate-private `hub_flow`. `room_join` and `room_watch` carry the per-account
   rate-limit class (each runs the consumer's database authorizer); joins,
   sends, and state sets charge `RoomRateLimiter`, per connection, with a
   byte budget beside the count, charged at each payload's or state's
