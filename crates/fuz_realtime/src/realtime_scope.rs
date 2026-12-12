@@ -22,6 +22,15 @@ impl RealtimeScope {
         Self(scope.into())
     }
 
+    /// The scope tagged by `id`, in the wire's lowercase hyphenated form — the
+    /// tag a consumer gives the authority a row's id names (a group, a space),
+    /// written as `RoomId::from_uuid` and `PresenceSetId::from_uuid` write
+    /// their keys.
+    #[must_use]
+    pub fn from_uuid(id: uuid::Uuid) -> Self {
+        Self(id.hyphenated().to_string())
+    }
+
     /// The tag as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -60,3 +69,20 @@ pub enum EvictReason {
 /// answer. It trips only when more distinct scopes than this are
 /// evicted during one authorizer read. Both twins hold the same bound.
 pub const MAX_POISONED_SCOPES: usize = 16;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_from_a_uuid_is_its_wire_form() {
+        let id = uuid::Uuid::parse_str("0B4F5B0E-1C8A-4D63-9A51-1F0C2A3B4C5D").unwrap();
+        let scope = RealtimeScope::from_uuid(id);
+        assert_eq!(scope.as_str(), "0b4f5b0e-1c8a-4d63-9a51-1f0c2a3b4c5d");
+        assert_eq!(
+            crate::RoomId::from_uuid(id).as_str(),
+            scope.as_str(),
+            "the same text a room keyed by the id carries"
+        );
+    }
+}

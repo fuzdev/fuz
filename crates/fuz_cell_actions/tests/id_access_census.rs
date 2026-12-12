@@ -47,6 +47,8 @@ fn the_spine_delegates_only_the_known_fields() {
     assert_eq!(
         delegated,
         [
+            "presence_hold.set_ids[]",
+            "presence_watch.set_ids[]",
             "role_grant_assign.scope_id",
             "role_grant_offer_create.scope_id",
             "room_join.room_id",

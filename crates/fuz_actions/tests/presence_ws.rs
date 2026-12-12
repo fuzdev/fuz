@@ -4,7 +4,7 @@
 //! rules are its unit tests' (`fuz_realtime`'s `presence_registry`); these
 //! pin the wire: the answers, the notifications each socket hears, a hold
 //! answered with no read, the per-request bound and the registry's bounds,
-//! the session-only gate, an authorizer's wrong verdict count, a client
+//! the admit gate's session-only default and its widening, an authorizer's wrong verdict count, a client
 //! `cancel` and an eviction reaching a batch held in its authorizer, and a
 //! disconnect's release.
 
@@ -15,14 +15,13 @@
 )]
 
 use std::net::SocketAddr;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fuz_actions::presence::{
-    PresenceAuthorize, PresenceAuthorizeInput, PresenceSpecSetOptions, PresenceVerdict,
-    build_presence_spec_set,
+    PRESENCE_SET_IDS_MAX, PresenceAuthorize, PresenceAuthorizeInput, PresenceSpecSetOptions,
+    PresenceVerdict, build_presence_spec_set,
 };
 use fuz_actions::{ActionRegistry, WsRouteState, register_action_ws};
 use fuz_auth::token_scope::TokenScopeDocument;
@@ -129,8 +128,9 @@ struct Server {
 }
 
 /// Serve the presence verbs on the real WS endpoint over a fresh registry,
-/// its verbs that admit taking `admit_credentials`.
-async fn serve(pool: &Pool, admit_credentials: fuz_auth::CredentialGate) -> Server {
+/// its verbs that admit taking `admit_credentials` (`None` for the spine's
+/// default, a session only).
+async fn serve(pool: &Pool, admit_credentials: Option<fuz_auth::CredentialGate>) -> Server {
     let connections = Arc::new(ConnectionRegistry::new());
     let presence = Arc::new(PresenceRegistry::new(
         Arc::clone(&connections),
@@ -142,11 +142,10 @@ async fn serve(pool: &Pool, admit_credentials: fuz_auth::CredentialGate) -> Serv
     ));
     let authorize = Arc::new(SuiteAuthorize::default());
     let authorizer: Arc<dyn PresenceAuthorize> = Arc::<SuiteAuthorize>::clone(&authorize);
+    let defaults = PresenceSpecSetOptions::new(Arc::clone(&presence), authorizer);
     let specs = build_presence_spec_set(PresenceSpecSetOptions {
-        registry: Arc::clone(&presence),
-        authorizer,
-        admit_credentials,
-        max_set_ids_per_request: NonZeroUsize::new(4).unwrap(),
+        admit_credentials: admit_credentials.unwrap_or(defaults.admit_credentials),
+        ..defaults
     });
     let notification_sender: Arc<dyn fuz_auth::NotificationSender> =
         Arc::<ConnectionRegistry>::clone(&connections);
@@ -355,7 +354,7 @@ fn present(server: &Server, id: &str) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watch_hold_and_release_over_the_socket() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let mut watcher = Socket::open(&pool, server.addr, "presence_watcher").await;
     let (account_id, actor_id) = seed_account_actor(&pool, "presence_holder").await;
     let mut tab1 = Socket::open_as(&pool, server.addr, account_id, actor_id).await;
@@ -427,10 +426,11 @@ async fn watch_hold_and_release_over_the_socket() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refusals_answer_their_reasons() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let mut a = Socket::open(&pool, server.addr, "presence_refusals").await;
 
-    // past the per-request bound, repeats included
+    // past the per-request bound, repeats included: the input schema's
+    // `max_length`, a plain `invalid_params`
     for method in [
         "presence_watch",
         "presence_hold",
@@ -438,10 +438,13 @@ async fn refusals_answer_their_reasons() {
         "presence_release",
     ] {
         let error = a
-            .refused(method, json!({"set_ids": vec!["ok:g:a"; 5]}))
+            .refused(
+                method,
+                json!({"set_ids": vec!["ok:g:a"; PRESENCE_SET_IDS_MAX + 1]}),
+            )
             .await;
         assert_eq!(error["code"], -32602, "{method}: {error}");
-        assert_eq!(reason(&error), "presence_set_ids_too_many", "{method}");
+        assert!(error.get("data").is_none(), "{method}: {error}");
         let error = a.refused(method, json!({"set_ids": ["has space"]})).await;
         assert_eq!(error["code"], -32602, "{method}: {error}");
         assert!(error.get("data").is_none(), "{method}: {error}");
@@ -477,10 +480,12 @@ async fn refusals_answer_their_reasons() {
     assert!(server.presence.snapshot(&set("short:x")).is_none());
 }
 
+/// Under the default admit gate, session-only, a token's socket is refused a
+/// watch and a hold, and takes an unwatch and a release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_only_gate_refuses_a_token_watch_and_hold() {
+async fn the_default_gate_refuses_a_token_watch_and_hold() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::SESSION_ONLY).await;
+    let server = serve(&pool, None).await;
     let mut token = Socket::open_bearer(&pool, server.addr, "presence_token").await;
     for method in ["presence_watch", "presence_hold"] {
         let error = token.refused(method, json!({"set_ids": ["ok:g:a"]})).await;
@@ -501,11 +506,30 @@ async fn a_session_only_gate_refuses_a_token_watch_and_hold() {
     );
 }
 
+/// A widened admit gate lets a token's socket watch and hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_widened_gate_admits_a_token_watch_and_hold() {
+    let pool = DB.open().await;
+    let server = serve(&pool, Some(fuz_auth::CredentialGate::Any)).await;
+    let mut token = Socket::open_bearer(&pool, server.addr, "presence_token_widened").await;
+    // the hold first, so the watch's own socket hears no join before its answer
+    assert_eq!(
+        token
+            .call("presence_hold", json!({"set_ids": ["ok:g:a"]}))
+            .await,
+        json!({"set_ids": ["ok:g:a"]})
+    );
+    let watched = token
+        .call("presence_watch", json!({"set_ids": ["ok:g:a"]}))
+        .await;
+    assert_eq!(watched["snapshots"][0]["set_id"], "ok:g:a", "{watched}");
+}
+
 /// A client `cancel` of a batch held in its authorizer admits none of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_batch_holds_none() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let mut a = Socket::open(&pool, server.addr, "presence_cancel").await;
     let id = a
         .send("presence_hold", json!({"set_ids": ["gate:x", "ok:g2:y"]}))
@@ -530,7 +554,7 @@ async fn a_cancelled_batch_holds_none() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_leaves_out_a_set_evicted_mid_authorizer() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let mut a = Socket::open(&pool, server.addr, "presence_evict_mid").await;
     let id = a
         .send("presence_hold", json!({"set_ids": ["gate:x", "ok:g2:y"]}))
@@ -556,7 +580,7 @@ async fn a_batch_leaves_out_a_set_evicted_mid_authorizer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_set_held_before_the_read_and_lost_during_it_is_left_out() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let mut a = Socket::open(&pool, server.addr, "presence_lost_mid").await;
     let group = "ok:g2:group";
     a.call("presence_hold", json!({"set_ids": [group]})).await;
@@ -580,7 +604,7 @@ async fn a_set_held_before_the_read_and_lost_during_it_is_left_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_socket_releases_its_holds() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let mut watcher = Socket::open(&pool, server.addr, "presence_close_w").await;
     let mut holder = Socket::open(&pool, server.addr, "presence_close_h").await;
     let group = "ok:g:group";
@@ -604,7 +628,7 @@ async fn a_closed_socket_releases_its_holds() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_withdrawal_is_told_to_each_tab_and_the_set_once() {
     let pool = DB.open().await;
-    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let server = serve(&pool, None).await;
     let (account_id, actor_id) = seed_account_actor(&pool, "presence_withdraw").await;
     let mut tab1 = Socket::open_as(&pool, server.addr, account_id, actor_id).await;
     let mut tab2 = Socket::open_as(&pool, server.addr, account_id, actor_id).await;

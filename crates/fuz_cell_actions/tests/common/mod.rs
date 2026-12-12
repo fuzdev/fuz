@@ -1,6 +1,7 @@
 //! The spine's own action specs, shared by its census tests: the protocol
 //! actions, the auth registries (account, admin, role-grant offer, actor
-//! lookup and search, self-service role), the cell verbs and the room verbs.
+//! lookup and search, self-service role), the cell verbs, the room verbs, and
+//! the presence verbs.
 
 #![expect(
     clippy::expect_used,
@@ -15,6 +16,10 @@ use fuz_actions::auth_adapter::{
     build_actor_lookup_specs, build_actor_search_specs, build_auth_spec_set,
     build_self_service_role_specs,
 };
+use fuz_actions::presence::{
+    PresenceAuthorize, PresenceAuthorizeInput, PresenceSpecSetOptions, PresenceVerdict,
+    build_presence_spec_set,
+};
 use fuz_actions::room::{
     RoomAuthorize, RoomAuthorizeInput, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
 };
@@ -22,7 +27,10 @@ use fuz_auth::{AdminOfferAuthorize, AuditEmitter, ConnectionCloser, RoleRegistry
 use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
 use fuz_db::ActionDb;
 use fuz_http::JsonrpcError;
-use fuz_realtime::{ConnectionRegistry, RoomRegistry, RoomRegistryOptions};
+use fuz_realtime::{
+    ConnectionRegistry, PresenceRegistry, PresenceRegistryOptions, RoomRegistry,
+    RoomRegistryOptions,
+};
 
 struct DenyAll;
 
@@ -36,8 +44,21 @@ impl RoomAuthorize for DenyAll {
     }
 }
 
-/// Every spec the spine ships, over `audit`, `closer`, and the rooms'
-/// `connections`.
+struct DenyAllPresence;
+
+impl PresenceAuthorize for DenyAllPresence {
+    fn authorize<'a>(
+        &'a self,
+        input: &'a PresenceAuthorizeInput<'a>,
+        _db: &'a ActionDb<'a>,
+    ) -> BoxFuture<'a, Result<Vec<PresenceVerdict>, JsonrpcError>> {
+        let denied = vec![PresenceVerdict::Deny; input.set_ids.len()];
+        Box::pin(async { Ok(denied) })
+    }
+}
+
+/// Every spec the spine ships, over `audit`, `closer`, and the rooms' and
+/// presence sets' `connections`.
 pub fn spine_specs(
     audit: Arc<AuditEmitter>,
     closer: Arc<dyn ConnectionCloser>,
@@ -71,17 +92,21 @@ pub fn spine_specs(
     ));
     specs.extend(build_cell_spec_set(CellSpecSetOptions::new(roles, None)));
     specs.extend(
-        build_room_spec_set(RoomSpecSetOptions {
-            registry: Arc::new(RoomRegistry::new(
-                connections,
+        build_room_spec_set(RoomSpecSetOptions::new(
+            Arc::new(RoomRegistry::new(
+                Arc::clone(&connections),
                 RoomRegistryOptions::default(),
             )),
-            authorizer: Arc::new(DenyAll),
-            limiter: None,
-            join_extra: None,
-            admit_credentials: fuz_auth::CredentialGate::Any,
-        })
+            Arc::new(DenyAll),
+        ))
         .expect("the room verbs build"),
     );
+    specs.extend(build_presence_spec_set(PresenceSpecSetOptions::new(
+        Arc::new(PresenceRegistry::new(
+            connections,
+            PresenceRegistryOptions::default(),
+        )),
+        Arc::new(DenyAllPresence),
+    )));
     specs
 }

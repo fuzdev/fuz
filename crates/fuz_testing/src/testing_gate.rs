@@ -1,5 +1,5 @@
-//! The test authorizers' gate, and the `_testing_room_gate` and
-//! `_testing_presence_gate` action specs that drive it.
+//! The test authorizers' gate, and the `_testing_gate` action spec that
+//! drives it.
 //!
 //! The overview is on [`TestingGate`].
 
@@ -25,11 +25,8 @@ pub const TESTING_GATE_WAIT_TIMEOUT: Duration = Duration::from_millis(10_000);
 /// `ERROR_TESTING_GATE_WAIT_TIMEOUT`.
 pub const ERROR_TESTING_GATE_WAIT_TIMEOUT: &str = "testing_gate_wait_timeout";
 
-/// The room gate's wire method.
-const TESTING_ROOM_GATE_METHOD: &str = "_testing_room_gate";
-
-/// The presence gate's wire method.
-const TESTING_PRESENCE_GATE_METHOD: &str = "_testing_presence_gate";
+/// The gate backdoor's wire method.
+const TESTING_GATE_METHOD: &str = "_testing_gate";
 
 /// Declared input keys — a strict object.
 const TESTING_GATE_KEYS: &[&str] = &["gate", "op"];
@@ -87,10 +84,9 @@ impl GateState {
 /// move, or a close while a join, watch, or hold is in flight — between the
 /// registry's reserve and its admit — on both spines.
 ///
-/// A reference spine builds one gate per registry and hands it to both the
-/// registry's test authorizer and its backdoor (`_testing_room_gate` from
-/// [`crate::create_testing_room_action_specs`], `_testing_presence_gate`
-/// from [`crate::create_testing_presence_action_specs`], `{gate, op}`): `wait`
+/// A reference spine builds one gate and hands it to its test room and
+/// presence authorizers and to its backdoor (`_testing_gate`, from
+/// [`create_testing_gate_action_spec`], `{gate, op}`): `wait`
 /// answers `{parked}` once at least one request is parked on the gate,
 /// refusing past [`TESTING_GATE_WAIT_TIMEOUT`] (`timeout`, reason
 /// [`ERROR_TESTING_GATE_WAIT_TIMEOUT`]); `release` releases every request
@@ -268,8 +264,29 @@ fn parse_input(params: &Value) -> Result<(String, GateOp), JsonrpcError> {
     Ok((gate.to_owned(), op))
 }
 
-/// A gate backdoor named `method` over `gate`.
-fn create_testing_gate_action_spec(method: &'static str, gate: Arc<TestingGate>) -> ActionSpec {
+/// Build the `_testing_gate` action spec over `gate`, the one the binary's
+/// test room and presence authorizers park a `gate:<name>:<rest>` room or
+/// set on.
+///
+/// `wait` answers `{parked}` once a join, watch, or hold batch is parked on
+/// the named gate; `release` releases every one parked on it now and answers
+/// `{released}` ([`TestingGate`]). So the rooms and presence suites land an
+/// eviction, a leave, a move, a withdrawal, or a close while a request is in
+/// flight on both spines. A binary mounting the room or presence verbs mounts
+/// it once, beside their backdoors, over the one gate both authorizers park
+/// on, and releases it on its reset.
+///
+/// ## Wire
+///
+/// Params, a strict object `{gate, op}`: `gate` a gate's name (non-empty, no
+/// `:`), `op` `"wait"` or `"release"`. Anything else is `invalid_params` with
+/// no reason, as the TS twin's input schema refuses it.
+///
+/// Without side effects: the gate is memory. Gated on the daemon-token
+/// credential, matching `_testing_reset`. Mirrors `fuz_app`'s TS
+/// `_testing_gate`.
+#[must_use]
+pub fn create_testing_gate_action_spec(gate: Arc<TestingGate>) -> ActionSpec {
     let handler = action_handler(move |params, _ctx| {
         let gate = Arc::clone(&gate);
         Box::pin(async move {
@@ -282,46 +299,11 @@ fn create_testing_gate_action_spec(method: &'static str, gate: Arc<TestingGate>)
     });
 
     ActionSpec::read_only(
-        method,
+        TESTING_GATE_METHOD,
         crate::TESTING_ACTION_AUTH,
         InputShape::Object,
         handler,
     )
-}
-
-/// Build the `_testing_room_gate` action spec over `gate`, the one the
-/// binary's test room authorizer parks a `gate:<name>:<rest>` room on.
-///
-/// `wait` answers `{parked}` once a join or watch is parked on the named
-/// gate; `release` releases every one parked on it now and answers
-/// `{released}` ([`TestingGate`]). So the rooms suite lands an eviction, a
-/// leave, a move, or a close while a join is in flight on both spines. Built
-/// only by [`crate::create_testing_room_action_specs`], with the other room
-/// backdoors.
-///
-/// ## Wire
-///
-/// Params, a strict object `{gate, op}`: `gate` a gate's name (non-empty, no
-/// `:`), `op` `"wait"` or `"release"`. Anything else is `invalid_params` with
-/// no reason, as the TS twin's input schema refuses it.
-///
-/// Without side effects: the gate is memory. Gated on the daemon-token
-/// credential, matching `_testing_reset`. Mirrors `fuz_app`'s TS
-/// `_testing_room_gate`.
-#[must_use]
-pub fn create_testing_room_gate_action_spec(gate: Arc<TestingGate>) -> ActionSpec {
-    create_testing_gate_action_spec(TESTING_ROOM_GATE_METHOD, gate)
-}
-
-/// Build the `_testing_presence_gate` action spec over `gate`, the one the
-/// binary's test presence authorizer parks a batch naming a
-/// `gate:<name>:<rest>` set on — [`create_testing_room_gate_action_spec`]'s
-/// wire, for the presence suite. Built only by
-/// [`crate::create_testing_presence_action_specs`]. Mirrors `fuz_app`'s TS
-/// `_testing_presence_gate`.
-#[must_use]
-pub fn create_testing_presence_gate_action_spec(gate: Arc<TestingGate>) -> ActionSpec {
-    create_testing_gate_action_spec(TESTING_PRESENCE_GATE_METHOD, gate)
 }
 
 #[cfg(test)]

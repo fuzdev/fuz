@@ -68,17 +68,18 @@
 //! [`room`] is a spec set a consumer mounts beside its own: the WS-only
 //! `room_*` verbs over `fuz_realtime`'s `RoomRegistry`, with the consumer's
 //! [`room::RoomAuthorize`] deciding each join and watch, joins and watches
-//! on the per-account rate-limit class, and a per-connection
-//! [`room::RoomRateLimiter`] bounding what a socket fans out.
-//! [`room::watch_rooms`] is the watch flow for a consumer's own verb that
-//! watches many rooms in one request.
+//! on the per-account rate-limit class and taking a cookie session only by
+//! default, and a per-connection [`room::RoomRateLimiter`] the set builds
+//! bounding what a socket fans out. A watch names one room; watching many
+//! groups at once is presence's job.
 //!
 //! ## Presence
 //!
 //! [`presence`] is the same kind of spec set over `fuz_realtime`'s
 //! `PresenceRegistry`: the WS-only `presence_*` verbs (watch, unwatch, hold,
 //! release), each over a batch of sets, with the consumer's
-//! [`presence::PresenceAuthorize`] deciding each batch with one read. A
+//! [`presence::PresenceAuthorize`] deciding each batch with one read, and
+//! watch and hold taking a cookie session only by default. A
 //! set's watchers hear the set's publishes and who is present; the
 //! consumer evicts, withdraws, and publishes through the registry, queued
 //! with [`presence::queue_presence_evict`] and

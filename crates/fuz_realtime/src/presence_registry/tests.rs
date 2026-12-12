@@ -278,15 +278,15 @@ async fn the_first_hold_joins_a_later_one_is_silent_and_the_last_leaves() {
     assert_eq!(h.present(&s), [actor]);
     assert_eq!(heard(&mut watcher), [joined(&s, 1, actor)]);
 
-    assert!(h.presence.leave(tab1.id, actor, &s));
+    assert!(h.presence.release(tab1.id, actor, &s));
     assert!(
         heard(&mut watcher).is_empty(),
         "a hold that isn't the last is silent"
     );
     assert_eq!(h.present(&s), [actor]);
-    assert!(h.presence.leave(tab2.id, actor, &s));
+    assert!(h.presence.release(tab2.id, actor, &s));
     assert_eq!(heard(&mut watcher), [left(&s, 2, actor)]);
-    assert!(!h.presence.leave(tab2.id, actor, &s), "idempotent");
+    assert!(!h.presence.release(tab2.id, actor, &s), "idempotent");
     assert!(h.present(&s).is_empty());
 }
 
@@ -304,7 +304,7 @@ async fn seq_moves_only_on_joined_and_left() {
     let watcher = h.connect();
     assert_eq!(h.watch(&watcher, &s).seq, 1);
     h.presence.publish(&s, "app_event", &json!({})).unwrap();
-    assert!(h.presence.leave(tab2.id, actor, &s));
+    assert!(h.presence.release(tab2.id, actor, &s));
     let other = h.connect();
     h.watch(&other, &s);
     assert!(h.presence.unwatch(other.id, &s));
@@ -312,7 +312,7 @@ async fn seq_moves_only_on_joined_and_left() {
     let newcomer = h.connect();
     h.hold(&newcomer, &s);
     assert_eq!(h.presence.snapshot(&s).unwrap().seq, 2);
-    assert!(h.presence.leave(tab1.id, actor, &s));
+    assert!(h.presence.release(tab1.id, actor, &s));
     let snapshot = h.presence.snapshot(&s).unwrap();
     assert_eq!(snapshot.seq, 3);
     assert_eq!(
@@ -328,7 +328,7 @@ async fn an_empty_set_is_deleted_and_starts_its_seq_again() {
     let s = set("open:a");
     let client = h.connect();
     h.hold(&client, &s);
-    assert!(h.presence.leave(client.id, client.actor, &s));
+    assert!(h.presence.release(client.id, client.actor, &s));
     assert!(!h.set_exists(&s));
     assert!(h.presence.snapshot(&s).is_none());
     let watcher = h.connect();
@@ -404,7 +404,7 @@ async fn a_rehold_on_the_same_connection_is_answered_held_and_changes_nothing() 
     assert_eq!(evicted, PresenceEvicted::default());
     assert!(h.presence.holds(client.id, client.actor, &s));
     // one hold on the connection, so one leave ends it
-    assert!(h.presence.leave(client.id, client.actor, &s));
+    assert!(h.presence.release(client.id, client.actor, &s));
     assert!(!h.presence.holds(client.id, client.actor, &s));
 }
 
@@ -425,7 +425,7 @@ async fn actors_on_one_connection_hold_apart() {
         [joined(&s, 1, client.actor), joined(&s, 2, other_actor)]
     );
     // a leave touches the acting actor's own hold alone
-    assert!(h.presence.leave(client.id, other_actor, &s));
+    assert!(h.presence.release(client.id, other_actor, &s));
     assert_eq!(heard(&mut watcher), [left(&s, 3, other_actor)]);
     assert_eq!(h.present(&s), [client.actor]);
     // a disconnect releases each actor's hold
@@ -796,7 +796,7 @@ async fn a_release_supersedes_the_connections_hold_in_flight() {
     let s = set("open:a");
     let client = h.connect();
     let pending = h.reserve(&client, client.actor, &[&s]);
-    assert!(h.presence.leave(client.id, client.actor, &s));
+    assert!(h.presence.release(client.id, client.actor, &s));
     let admits = pending
         .into_iter()
         .map(|p| (p, PresenceHoldAdmit::default()))
@@ -870,7 +870,7 @@ async fn one_waiter_per_connection() {
         let s = set(&format!("open:{i}"));
         h.hold(&client, &s);
         h.watch(&client, &s);
-        h.presence.leave(client.id, client.actor, &s);
+        h.presence.release(client.id, client.actor, &s);
     }
     assert_eq!(h.presence.live_waiters(), 1);
     h.disconnect(&client).await;
@@ -1002,7 +1002,7 @@ async fn no_event_or_answer_counts_an_actors_holds() {
         json!([{"actor_id": actor}])
     );
     for tab in &tabs {
-        h.presence.leave(tab.id, actor, &s);
+        h.presence.release(tab.id, actor, &s);
     }
     assert_eq!(
         heard(&mut watcher),

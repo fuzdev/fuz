@@ -23,8 +23,9 @@
 //! A set the caller may not watch or hold, one an eviction reached in flight,
 //! and one whose cap refused a new actor, are simply absent from the answer
 //! (the IDOR mask), never an error. A batch names at most
-//! [`PresenceSpecSetOptions::max_set_ids_per_request`] ids, repeats included
-//! (`presence_set_ids_too_many` past it), and each set once in its answer.
+//! [`PRESENCE_SET_IDS_MAX`] ids, repeats included, a bound in the input
+//! schema (`invalid_params` past it, with no reason), and each set once in
+//! its answer.
 //!
 //! ## The consumer's seams ([`PresenceSpecSetOptions`])
 //!
@@ -35,12 +36,13 @@
 //!   gets the caller's ids and the database, never the request's role
 //!   grants, and reads inside the reserve window (the trait doc), as
 //!   `room_join`'s authorizer does.
-//! - **Credentials** ([`PresenceSpecSetOptions::admit_credentials`],
-//!   required): the [`CredentialGate`] of the two verbs that admit,
-//!   `presence_watch` and `presence_hold` — [`CredentialGate::SESSION_ONLY`]
-//!   for sets a leaked API token must not hear or show itself in. Unwatch
-//!   and release take any credential: they act only on what the connection's
-//!   own watch or hold granted.
+//! - **Credentials** ([`PresenceSpecSetOptions::admit_credentials`]): the
+//!   [`CredentialGate`] of the two verbs that admit, `presence_watch` and
+//!   `presence_hold` — [`CredentialGate::SESSION_ONLY`] by default, so a
+//!   leaked API token can't hear a set or show itself in one, and
+//!   [`CredentialGate::Any`] only where a consumer widens it on purpose.
+//!   Unwatch and release take any credential: they act only on what the
+//!   connection's own watch or hold granted.
 //! - **Rate limits.** `presence_watch` and `presence_hold` carry the spine's
 //!   per-account class ([`RateLimitClass::Account`]), charged once per
 //!   request however many sets it names: each runs the authorizer's one read.
@@ -60,12 +62,12 @@
 //!
 //! ## A batch, step by step
 //!
-//! The dispatcher's account charge; parse, bound, and dedupe; for a hold,
-//! the sets already held set aside; the registry's reserve (the batch is now
-//! reachable by evictions); the authorizer's one read; then the request's own
-//! signal — a client `cancel` drops it here, answering `request_cancelled` —
-//! and the registry's admit. A socket closing mid-authorizer drops the
-//! request future, and with it the batch in flight.
+//! The dispatcher's account charge; parse (the bound included) and dedupe;
+//! for a hold, the sets already held set aside; the registry's reserve (the
+//! batch is now reachable by evictions); the authorizer's one read; then the
+//! request's own signal — a client `cancel` drops it here, answering
+//! `request_cancelled` — and the registry's admit. A socket closing
+//! mid-authorizer drops the request future, and with it the batch in flight.
 //!
 //! ## Wire
 //!
@@ -74,7 +76,6 @@
 //! out (its `presence_registry` module doc says what each promises).
 
 use std::collections::HashSet;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -110,11 +111,11 @@ pub const PRESENCE_RELEASE_METHOD: &str = "presence_release";
 pub const ERROR_PRESENCE_WATCH_LIMIT: &str = "presence_watch_limit";
 /// The batch would pass the connection's bound on holds.
 pub const ERROR_PRESENCE_HOLD_LIMIT: &str = "presence_hold_limit";
-/// The batch names more set ids than the verbs take.
-pub const ERROR_PRESENCE_SET_IDS_TOO_MANY: &str = "presence_set_ids_too_many";
 
-/// Default [`PresenceSpecSetOptions::max_set_ids_per_request`].
-pub const DEFAULT_PRESENCE_MAX_SET_IDS_PER_REQUEST: usize = 256;
+/// The most set ids one request names, repeats included: the `max_length`
+/// of every presence verb's `set_ids`, refused at params past it. Twin of
+/// `fuz_app`'s `PRESENCE_SET_IDS_MAX`.
+pub const PRESENCE_SET_IDS_MAX: usize = 256;
 
 /// Which access an authorizer decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,18 +221,32 @@ pub fn queue_presence_withdraw(
 }
 
 /// The consumer's seams into [`build_presence_spec_set`].
+///
+/// [`Self::new`] takes the two a consumer always names, the registry and the
+/// authorizer, and defaults the rest, failing closed; override a field with
+/// struct update syntax (`..PresenceSpecSetOptions::new(registry, authorizer)`).
 pub struct PresenceSpecSetOptions {
     /// The registry, over the connection registry of the WebSocket endpoint
     /// the specs are mounted on.
     pub registry: Arc<PresenceRegistry>,
     pub authorizer: Arc<dyn PresenceAuthorize>,
     /// The credentials `presence_watch` and `presence_hold` take; the other
-    /// verbs take any. Required, with no default, since it is a security
-    /// axis each consumer decides.
+    /// verbs take any. [`CredentialGate::SESSION_ONLY`] by default, so a
+    /// leaked API token reaches no set; [`CredentialGate::Any`] widens it.
     pub admit_credentials: CredentialGate,
-    /// The most set ids one request names, repeats included
-    /// ([`DEFAULT_PRESENCE_MAX_SET_IDS_PER_REQUEST`] is the spine's).
-    pub max_set_ids_per_request: NonZeroUsize,
+}
+
+impl PresenceSpecSetOptions {
+    /// The options over `registry` and `authorizer`, watch and hold taking a
+    /// cookie session only.
+    #[must_use]
+    pub fn new(registry: Arc<PresenceRegistry>, authorizer: Arc<dyn PresenceAuthorize>) -> Self {
+        Self {
+            registry,
+            authorizer,
+            admit_credentials: CredentialGate::SESSION_ONLY,
+        }
+    }
 }
 
 impl std::fmt::Debug for PresenceSpecSetOptions {
@@ -239,7 +254,6 @@ impl std::fmt::Debug for PresenceSpecSetOptions {
         f.debug_struct("PresenceSpecSetOptions")
             .field("registry", &self.registry.options())
             .field("admit_credentials", &self.admit_credentials)
-            .field("max_set_ids_per_request", &self.max_set_ids_per_request)
             .finish_non_exhaustive()
     }
 }
@@ -260,12 +274,10 @@ pub fn build_presence_spec_set(options: PresenceSpecSetOptions) -> Vec<ActionSpe
         registry,
         authorizer,
         admit_credentials,
-        max_set_ids_per_request,
     } = options;
     let presence = Arc::new(Presence {
         registry,
         authorizer,
-        max_set_ids: max_set_ids_per_request.get(),
     });
     let account = Some(RateLimitClass::Account);
     let any = CredentialGate::Any;
@@ -347,7 +359,6 @@ fn presence_spec(
 struct Presence {
     registry: Arc<PresenceRegistry>,
     authorizer: Arc<dyn PresenceAuthorize>,
-    max_set_ids: usize,
 }
 
 // -- inputs (mirror the TS twin's schemas) ---------------------------------------
@@ -356,6 +367,8 @@ struct Presence {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PresenceSetIdsInput {
+    /// At most [`PRESENCE_SET_IDS_MAX`], the twin's `max_length`.
+    #[serde(deserialize_with = "deserialize_presence_set_ids")]
     set_ids: Vec<PresenceSetId>,
     /// Read by the dispatcher's authorization phase.
     #[serde(
@@ -369,15 +382,15 @@ struct PresenceSetIdsInput {
 // -- handlers -------------------------------------------------------------------
 
 impl Presence {
-    /// Parse a verb's input: at most `max_set_ids` ids, each once, in the
-    /// order first named.
-    fn set_ids(&self, params: Value) -> Result<Vec<PresenceSetId>, JsonrpcError> {
+    /// Parse a verb's input: at most [`PRESENCE_SET_IDS_MAX`] ids, each
+    /// once, in the order first named.
+    fn set_ids(params: Value) -> Result<Vec<PresenceSetId>, JsonrpcError> {
         let input: PresenceSetIdsInput = fuz_http::parse_strict_params(params)?;
-        to_bounded_presence_set_ids(input.set_ids, self.max_set_ids)
+        Ok(to_unique_presence_set_ids(input.set_ids))
     }
 
     async fn watch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
-        let set_ids = self.set_ids(params)?;
+        let set_ids = Self::set_ids(params)?;
         let (auth, connection_id) = require_caller(ctx, PRESENCE_WATCH_METHOD)?;
         if set_ids.is_empty() {
             return Ok(json!({ "snapshots": [] }));
@@ -394,7 +407,7 @@ impl Presence {
         };
         let verdicts = self.authorize(PRESENCE_WATCH_METHOD, &input, ctx).await?;
         // the allowed watches at their places in the batch; dropping a denied
-        // one withdraws it
+        // one cancels it
         let entries = pending
             .into_iter()
             .zip(verdicts)
@@ -412,7 +425,7 @@ impl Presence {
     }
 
     fn unwatch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
-        let set_ids = self.set_ids(params)?;
+        let set_ids = Self::set_ids(params)?;
         let (_, connection_id) = require_caller(ctx, PRESENCE_UNWATCH_METHOD)?;
         let unwatched: Vec<PresenceSetId> = set_ids
             .into_iter()
@@ -422,7 +435,7 @@ impl Presence {
     }
 
     async fn hold(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
-        let set_ids = self.set_ids(params)?;
+        let set_ids = Self::set_ids(params)?;
         let (auth, connection_id) = require_caller(ctx, PRESENCE_HOLD_METHOD)?;
         let actor_id = auth.actor.id;
         // a set this connection holds already as the actor is answered held,
@@ -474,11 +487,11 @@ impl Presence {
     }
 
     fn release(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
-        let set_ids = self.set_ids(params)?;
+        let set_ids = Self::set_ids(params)?;
         let (auth, connection_id) = require_caller(ctx, PRESENCE_RELEASE_METHOD)?;
         let released: Vec<PresenceSetId> = set_ids
             .into_iter()
-            .filter(|set_id| self.registry.leave(connection_id, auth.actor.id, set_id))
+            .filter(|set_id| self.registry.release(connection_id, auth.actor.id, set_id))
             .collect();
         Ok(json!({ "set_ids": released }))
     }
@@ -508,23 +521,53 @@ impl Presence {
     }
 }
 
-/// `set_ids` bounded at `max`, repeats included, then each once in the order
-/// first named.
-fn to_bounded_presence_set_ids(
-    set_ids: Vec<PresenceSetId>,
-    max: usize,
-) -> Result<Vec<PresenceSetId>, JsonrpcError> {
-    if set_ids.len() > max {
-        return Err(fuz_http::invalid_params(
-            &format!("set_ids names at most {max} sets"),
-            Some(ERROR_PRESENCE_SET_IDS_TOO_MANY),
-        ));
-    }
+/// `set_ids`, each once in the order first named.
+fn to_unique_presence_set_ids(set_ids: Vec<PresenceSetId>) -> Vec<PresenceSetId> {
     let mut seen: HashSet<PresenceSetId> = HashSet::with_capacity(set_ids.len());
-    Ok(set_ids
+    set_ids
         .into_iter()
         .filter(|set_id| seen.insert(set_id.clone()))
-        .collect())
+        .collect()
+}
+
+/// Read `set_ids` as the twin's schema does, `array(PresenceSetId)` with a
+/// `max_length` of [`PRESENCE_SET_IDS_MAX`]: an array longer than that is a
+/// deserialize error, so the params refuse as `invalid_params` with no
+/// reason. It stops at the first entry past the bound without decoding it
+/// (the params are already a parsed `Value`, bounded by the frame cap).
+fn deserialize_presence_set_ids<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<PresenceSetId>, D::Error> {
+    struct SetIds;
+    impl<'de> serde::de::Visitor<'de> for SetIds {
+        type Value = Vec<PresenceSetId>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "an array of at most {PRESENCE_SET_IDS_MAX} set ids")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut set_ids = Vec::with_capacity(
+                seq.size_hint()
+                    .map_or(0, |hint| hint.min(PRESENCE_SET_IDS_MAX)),
+            );
+            while set_ids.len() < PRESENCE_SET_IDS_MAX {
+                match seq.next_element::<PresenceSetId>()? {
+                    Some(set_id) => set_ids.push(set_id),
+                    None => return Ok(set_ids),
+                }
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::invalid_length(
+                    PRESENCE_SET_IDS_MAX + 1,
+                    &self,
+                ));
+            }
+            Ok(set_ids)
+        }
+    }
+    deserializer.deserialize_seq(SetIds)
 }
 
 /// The answer for a registry refusal.

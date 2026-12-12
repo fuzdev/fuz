@@ -2,7 +2,6 @@
 //! revocation helpers. The verbs over a live socket are
 //! `tests/presence_ws.rs`.
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use fuz_auth::{AuthAxis, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass};
@@ -17,8 +16,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    PresenceAuthorize, PresenceAuthorizeInput, PresenceSetIdsInput, PresenceSpecSetOptions,
-    PresenceVerdict, build_presence_spec_set, presence_error, to_bounded_presence_set_ids,
+    PRESENCE_SET_IDS_MAX, PresenceAuthorize, PresenceAuthorizeInput, PresenceSetIdsInput,
+    PresenceSpecSetOptions, PresenceVerdict, build_presence_spec_set, presence_error,
+    to_unique_presence_set_ids,
 };
 
 struct DenyAll;
@@ -34,16 +34,14 @@ impl PresenceAuthorize for DenyAll {
     }
 }
 
-fn specs(admit_credentials: CredentialGate) -> Vec<crate::ActionSpec> {
-    build_presence_spec_set(PresenceSpecSetOptions {
-        registry: Arc::new(PresenceRegistry::new(
+fn options() -> PresenceSpecSetOptions {
+    PresenceSpecSetOptions::new(
+        Arc::new(PresenceRegistry::new(
             Arc::new(ConnectionRegistry::new()),
             PresenceRegistryOptions::default(),
         )),
-        authorizer: Arc::new(DenyAll),
-        admit_credentials,
-        max_set_ids_per_request: NonZeroUsize::new(4).unwrap(),
-    })
+        Arc::new(DenyAll),
+    )
 }
 
 fn set(id: &str) -> PresenceSetId {
@@ -52,7 +50,8 @@ fn set(id: &str) -> PresenceSetId {
 
 #[test]
 fn the_specs_are_ws_only_actor_required_and_without_side_effects() {
-    let specs = specs(CredentialGate::SESSION_ONLY);
+    // the default options: watch and hold take a session only
+    let specs = build_presence_spec_set(options());
     let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
     assert_eq!(
         methods,
@@ -122,17 +121,50 @@ fn the_input_is_strict() {
 }
 
 #[test]
-fn a_batch_is_bounded_with_repeats_then_deduplicated_in_order() {
+fn a_widened_gate_admits_any_credential() {
+    let specs = build_presence_spec_set(PresenceSpecSetOptions {
+        admit_credentials: CredentialGate::Any,
+        ..options()
+    });
+    for spec in &specs {
+        assert_eq!(
+            spec.auth.credentials,
+            CredentialGate::Any,
+            "{}",
+            spec.method
+        );
+    }
+}
+
+#[test]
+fn a_batch_is_bounded_at_params_with_repeats_then_deduplicated_in_order() {
+    let parse = |params: Value| fuz_http::parse_strict_params::<PresenceSetIdsInput>(params);
+    let copies = |n: usize| json!({ "set_ids": vec!["a"; n] });
+    // the bound counts repeats, as the twin's `max_length` does
+    assert_eq!(
+        parse(copies(PRESENCE_SET_IDS_MAX)).unwrap().set_ids.len(),
+        PRESENCE_SET_IDS_MAX
+    );
+    for over in [
+        copies(PRESENCE_SET_IDS_MAX + 1),
+        // refused at the bound, before the entry past it is parsed
+        json!({ "set_ids": vec![json!("a"); PRESENCE_SET_IDS_MAX].into_iter().chain([json!(1)]).collect::<Vec<_>>() }),
+    ] {
+        // the bound's own refusal, not another decode error (the wire's
+        // message is the generic `invalid params`; the detail is serde's)
+        let detail = serde_json::from_value::<PresenceSetIdsInput>(over.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(detail.contains("invalid length"), "{detail}");
+        let error = parse(over).unwrap_err();
+        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
+        assert!(error.data.is_none(), "a plain schema refusal, no reason");
+    }
     let ids = |raw: &[&str]| raw.iter().map(|id| set(id)).collect::<Vec<_>>();
     assert_eq!(
-        to_bounded_presence_set_ids(ids(&["b", "a", "b", "c"]), 4).unwrap(),
+        to_unique_presence_set_ids(ids(&["b", "a", "b", "c"])),
         ids(&["b", "a", "c"])
-    );
-    let error = to_bounded_presence_set_ids(ids(&["a", "a", "a"]), 2).unwrap_err();
-    assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-    assert_eq!(
-        error.data,
-        Some(json!({"reason": "presence_set_ids_too_many"}))
     );
 }
 

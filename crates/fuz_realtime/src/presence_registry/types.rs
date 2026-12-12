@@ -44,7 +44,7 @@ pub const PRESENCE_SET_ID_MAX_LENGTH: usize = crate::room_registry::ROOM_ID_MAX_
 
 /// Default [`PresenceRegistryOptions::max_present_per_set`]: actors, not
 /// tabs, so a large group fits.
-pub const DEFAULT_PRESENCE_MAX_PRESENT_PER_SET: usize = 512;
+pub const DEFAULT_PRESENCE_MAX_PRESENT_PER_SET: NonZeroUsize = NonZeroUsize::new(512).unwrap();
 /// Default [`PresenceRegistryOptions::max_watches_per_connection`].
 pub const DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION: usize = 256;
 /// Default [`PresenceRegistryOptions::max_holds_per_connection`].
@@ -156,8 +156,7 @@ pub struct PresenceRegistryOptions {
 impl Default for PresenceRegistryOptions {
     fn default() -> Self {
         Self {
-            max_present_per_set: NonZeroUsize::new(DEFAULT_PRESENCE_MAX_PRESENT_PER_SET)
-                .unwrap_or(NonZeroUsize::MIN),
+            max_present_per_set: DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
             max_watches_per_connection: DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION,
             max_holds_per_connection: DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION,
         }

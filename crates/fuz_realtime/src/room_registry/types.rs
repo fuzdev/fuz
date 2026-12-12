@@ -36,7 +36,7 @@ pub const ROOM_ID_MAX_LENGTH: usize = 128;
 
 /// Default [`RoomRegistryOptions::max_members_per_room`]: generous for a
 /// full-mesh call, where every member holds a peer connection to every other.
-pub const DEFAULT_ROOM_MAX_MEMBERS: usize = 32;
+pub const DEFAULT_ROOM_MAX_MEMBERS: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 /// Default [`RoomRegistryOptions::max_payload_bytes`]: room for a session
 /// description with many candidates, small beside the outbound budget.
 pub const DEFAULT_ROOM_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -204,8 +204,7 @@ pub struct RoomRegistryOptions {
 impl Default for RoomRegistryOptions {
     fn default() -> Self {
         Self {
-            max_members_per_room: NonZeroUsize::new(DEFAULT_ROOM_MAX_MEMBERS)
-                .unwrap_or(NonZeroUsize::MIN),
+            max_members_per_room: DEFAULT_ROOM_MAX_MEMBERS,
             max_payload_bytes: DEFAULT_ROOM_MAX_PAYLOAD_BYTES,
             max_state_bytes: DEFAULT_ROOM_MAX_STATE_BYTES,
             max_watches_per_connection: DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION,
@@ -338,7 +337,7 @@ pub enum RoomError {
     #[error("the connection is closed")]
     ConnectionClosed,
     /// The join or watch can't be admitted: an eviction or a clear reached it
-    /// in flight, or its ticket was already spent or withdrawn.
+    /// in flight, or its ticket was already spent or cancelled.
     #[error("the join or watch was revoked before it was admitted")]
     Revoked,
     /// The connection left the room while its join was in flight.

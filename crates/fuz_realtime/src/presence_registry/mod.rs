@@ -66,7 +66,7 @@
 //! holds in a set (a withdrawal, an eviction) tells them once. So the set
 //! learns who is present and never how many holds anyone has.
 //!
-//! - [`PresenceRegistry::leave`] ends the connection's own hold as an actor,
+//! - [`PresenceRegistry::release`] ends the connection's own hold as an actor,
 //!   and refuses that hold in flight.
 //! - [`PresenceRegistry::withdraw`] ends an actor's holds in a set on every
 //!   connection and its holds in flight there, keeping its watches: for a
@@ -329,7 +329,7 @@ impl PresenceRegistry {
     /// `presence_left` only when that was the actor's last hold; the
     /// connection hears nothing. Another actor's hold on the same connection
     /// is untouched. Idempotent; `true` when it ended or refused anything.
-    pub fn leave(
+    pub fn release(
         &self,
         connection_id: ConnectionId,
         actor_id: Uuid,
@@ -739,7 +739,7 @@ impl ForgetTicket for PresenceRegistry {
 /// A hold in flight, between [`PresenceRegistry::reserve_holds`] and
 /// [`PresenceRegistry::admit_holds`]. Dropping it — any refusal, a cancelled
 /// request, a socket closed mid-authorizer — removes it.
-#[must_use = "admit it with `PresenceRegistry::admit_holds`; dropping it withdraws the hold"]
+#[must_use = "admit it with `PresenceRegistry::admit_holds`; dropping it cancels the hold"]
 pub struct PendingPresenceHold {
     ticket: FlightTicket<PresenceRegistry>,
     set_id: PresenceSetId,
@@ -763,7 +763,7 @@ impl std::fmt::Debug for PendingPresenceHold {
 
 /// A watch in flight, between [`PresenceRegistry::reserve_watches`] and
 /// [`PresenceRegistry::admit_watches`]. Dropping it removes it.
-#[must_use = "admit it with `PresenceRegistry::admit_watches`; dropping it withdraws the watch"]
+#[must_use = "admit it with `PresenceRegistry::admit_watches`; dropping it cancels the watch"]
 pub struct PendingPresenceWatch {
     ticket: FlightTicket<PresenceRegistry>,
     set_id: PresenceSetId,

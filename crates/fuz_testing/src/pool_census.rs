@@ -585,6 +585,11 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
         ),
         ("room_watch", json!({"room_id": "pool_census"})),
         ("room_unwatch", json!({"room_id": "pool_census"})),
+        // presence
+        ("presence_watch", json!({"set_ids": ["pool_census"]})),
+        ("presence_unwatch", json!({"set_ids": ["pool_census"]})),
+        ("presence_hold", json!({"set_ids": ["pool_census"]})),
+        ("presence_release", json!({"set_ids": ["pool_census"]})),
     ]
 }
 

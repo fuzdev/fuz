@@ -27,8 +27,8 @@
 //! holds the state and the fan-out, and no `ActionSpec` knowledge.
 //!
 //! The registry is composed of the crate's building blocks for a registry
-//! over the connection registry (`crate::hub`): the work in flight, a
-//! batch's bound, the eviction target, the disconnect waiter, the watchers, and the fan-out.
+//! over the connection registry (`crate::hub`): the work in flight, the
+//! watch bound, the eviction target, the disconnect waiter, the watchers, and the fan-out.
 //! What is a room's alone lives here: the seats and their members, the
 //! room's `seq` and its events, the one seat per actor and the rejoin guard,
 //! and the one lock and its state.
@@ -86,24 +86,14 @@
 //! The admit seats the member unless it was refused meanwhile, its socket
 //! closed, or the room is full. A refused join displaces nothing.
 //!
-//! ## Batch watches
+//! ## Watches
 //!
-//! A consumer that watches many rooms in one request — a tab following every
-//! group it belongs to — reserves them together
-//! ([`RoomRegistry::reserve_watches`]), authorizes them with one read, and
-//! admits them together ([`RoomRegistry::admit_watches`]), each under one
-//! lock. The bound on a connection's watches holds for the batch as a whole:
-//! the connection's watches plus the rooms the batch adds, each counted once
-//! and a room it already watches not at all, so a batch that would pass the
-//! bound refuses whole ([`RoomError::WatchLimit`]) and leaves nothing
-//! admitted, where one-by-one admits would stop partway; a batch holding more
-//! entries than the bound, repeats included, refuses at its reserve, so a
-//! repeat can't swell the watches in flight. A watch an eviction
-//! reached in flight (refused, or marked with the scope its verdict names) is
-//! left out and answered absent, as a denied room is, and the rest are
-//! admitted: the eviction is about that room's authority, not the batch's.
-//! A closed socket refuses the batch. The single-watch halves are the batch
-//! halves over one room.
+//! A watch is one room on one connection, its bound counted at the reserve
+//! and again at the admit, so two watches in flight side by side at the
+//! bound admit one. A watch an eviction reached in flight (refused, or
+//! marked with the scope its verdict names) is refused as a denied room is.
+//! Watching many groups in one request is the presence registry's job
+//! ([`crate::PresenceRegistry`], whose watches and holds run in batches).
 //!
 //! ## One seat per actor, and the rejoin guard
 //!
@@ -586,8 +576,8 @@ impl RoomRegistry {
         Ok(seq)
     }
 
-    /// Phase one of a watch, as [`Self::reserve_seat`] is of a join:
-    /// [`Self::reserve_watches`] for one room.
+    /// Phase one of a watch, as [`Self::reserve_seat`] is of a join: the
+    /// watch in flight, so an eviction from here on reaches it.
     ///
     /// # Errors
     ///
@@ -599,30 +589,8 @@ impl RoomRegistry {
         actor_id: Uuid,
         room_id: RoomId,
     ) -> Result<PendingWatch, RoomError> {
-        self.reserve_watches(connection_id, actor_id, vec![room_id])?
-            .pop()
-            .ok_or(RoomError::Revoked)
-    }
-
-    /// Phase one of a batch of watches on one connection, all or none
-    /// (module doc, "Batch watches"): each of `room_ids` in flight, in order,
-    /// under one lock.
-    ///
-    /// # Errors
-    ///
-    /// [`RoomError::ConnectionClosed`]; [`RoomError::WatchLimit`] when
-    /// `room_ids` holds more entries than the bound, repeats included, or the
-    /// connection's watches and the rooms the batch adds (each counted once,
-    /// a room already watched not at all) would pass the bound. Nothing is
-    /// reserved then.
-    pub fn reserve_watches(
-        self: &Arc<Self>,
-        connection_id: ConnectionId,
-        actor_id: Uuid,
-        room_ids: Vec<RoomId>,
-    ) -> Result<Vec<PendingWatch>, RoomError> {
         let max = self.options.max_watches_per_connection;
-        let tickets: Vec<u64> = {
+        let ticket = {
             let mut guard = self.state.lock();
             let state = &mut *guard;
             let conn = self.connection_entry(state, connection_id)?;
@@ -630,92 +598,51 @@ impl RoomRegistry {
             if !batch::batch_fits(
                 watching.len(),
                 |room| watching.contains(room),
-                &room_ids,
+                std::slice::from_ref(&room_id),
                 max,
             ) {
                 return Err(RoomError::WatchLimit);
             }
-            room_ids
-                .iter()
-                .map(|room_id| {
-                    state.flight.insert(
-                        connection_id,
-                        actor_id,
-                        room_id.clone(),
-                        PendingKind::Watch,
-                    )
-                })
-                .collect()
+            state
+                .flight
+                .insert(connection_id, actor_id, room_id.clone(), PendingKind::Watch)
         };
-        Ok(tickets
-            .into_iter()
-            .zip(room_ids)
-            .map(|(ticket, room_id)| PendingWatch {
-                ticket: FlightTicket::new(self, ticket),
-                room_id,
-            })
-            .collect())
+        Ok(PendingWatch {
+            ticket: FlightTicket::new(self, ticket),
+            room_id,
+        })
     }
 
     /// Phase two of a watch: from now on the connection hears the room's
     /// member events. Watching a room already watched answers its occupancy
-    /// again and takes the new scope. [`Self::admit_watches`] for one watch,
-    /// its absence answered [`RoomError::Revoked`].
+    /// again and takes the new scope. The watch leaves flight whatever the
+    /// answer.
+    ///
+    /// The bound counts the watches admitted while this one was in flight, so
+    /// two watches reserved side by side at the bound admit one.
     ///
     /// # Errors
     ///
-    /// [`RoomError::Revoked`] or [`RoomError::ConnectionClosed`] when the
-    /// watch was refused in flight or its socket closed;
-    /// [`RoomError::WatchLimit`].
+    /// [`RoomError::Revoked`] when an eviction refused the watch in flight or
+    /// marked it with `scope` (or it is another registry's);
+    /// [`RoomError::ConnectionClosed`] when its socket closed;
+    /// [`RoomError::WatchLimit`] when the connection's watches reached the
+    /// bound meanwhile.
     pub fn admit_watch(
         &self,
         pending: PendingWatch,
         scope: Option<RealtimeScope>,
     ) -> Result<RoomOccupancy, RoomError> {
-        self.admit_watches(vec![(pending, scope)])?
-            .pop()
-            .flatten()
-            .ok_or(RoomError::Revoked)
-    }
-
-    /// Phase two of a batch of watches, each with its verdict's scope: all
-    /// admitted or none, under one lock (module doc, "Batch watches").
-    /// Answers each watch's occupancy in the order given, `None` for one an
-    /// eviction refused or marked with its scope while it was in flight (or
-    /// another registry's), which leaves the rest admitted. Every watch
-    /// leaves flight, whatever the answer.
-    ///
-    /// # Errors
-    ///
-    /// [`RoomError::ConnectionClosed`] when a watch's socket closed;
-    /// [`RoomError::WatchLimit`] when a connection's watches and the rooms
-    /// the batch's admitted watches add to it (each counted once, a room
-    /// already watched not at all) would pass the bound. Nothing is admitted
-    /// then.
-    pub fn admit_watches(
-        &self,
-        watches: Vec<(PendingWatch, Option<RealtimeScope>)>,
-    ) -> Result<Vec<Option<RoomOccupancy>>, RoomError> {
         // another registry's ticket releases itself there on its drop
-        let tickets: Vec<(Option<u64>, Option<RealtimeScope>)> = watches
-            .into_iter()
-            .map(|(pending, scope)| (pending.ticket.take(self), scope))
-            .collect();
+        let ticket = pending.ticket.take(self);
         let max = self.options.max_watches_per_connection;
         let mut guard = self.state.lock();
         let state = &mut *guard;
-        // every watch leaves flight whatever the answer
-        let entries: Vec<Option<(Pending, Option<RealtimeScope>)>> = tickets
-            .into_iter()
-            .map(|(ticket, scope)| {
-                ticket
-                    .and_then(|ticket| state.flight.take(ticket))
-                    .map(|entry| (entry, scope))
-            })
-            .collect();
-
+        let entry = ticket
+            .and_then(|ticket| state.flight.take(ticket))
+            .map(|entry| (entry, scope));
         let admitted = batch::admissible_watches(
-            entries,
+            vec![entry],
             Option::as_ref,
             |kind| matches!(kind, PendingKind::Watch),
             |connection_id| {
@@ -731,11 +658,12 @@ impl RoomRegistry {
             WatchBatchRefusal::ConnectionClosed => RoomError::ConnectionClosed,
             WatchBatchRefusal::WatchLimit => RoomError::WatchLimit,
         })?;
-
-        Ok(admitted
+        let (entry, scope) = admitted
             .into_iter()
-            .map(|entry| entry.map(|(entry, scope)| state.watch(entry, scope)))
-            .collect())
+            .next()
+            .flatten()
+            .ok_or(RoomError::Revoked)?;
+        Ok(state.watch(entry, scope))
     }
 
     /// Stop the connection's watch of the room. Idempotent; `true` when it
@@ -905,7 +833,7 @@ impl ForgetTicket for RoomRegistry {
 /// A join in flight, between [`RoomRegistry::reserve_seat`] and
 /// [`RoomRegistry::admit_seat`]. Dropping it — any refusal, a cancelled
 /// request, a socket closed mid-authorizer — removes it.
-#[must_use = "admit it with `RoomRegistry::admit_seat`; dropping it withdraws the join"]
+#[must_use = "admit it with `RoomRegistry::admit_seat`; dropping it cancels the join"]
 pub struct PendingSeat {
     ticket: FlightTicket<RoomRegistry>,
     member_id: MemberId,
@@ -937,7 +865,7 @@ impl std::fmt::Debug for PendingSeat {
 
 /// A watch in flight, between [`RoomRegistry::reserve_watch`] and
 /// [`RoomRegistry::admit_watch`]. Dropping it removes it.
-#[must_use = "admit it with `RoomRegistry::admit_watch`; dropping it withdraws the watch"]
+#[must_use = "admit it with `RoomRegistry::admit_watch`; dropping it cancels the watch"]
 pub struct PendingWatch {
     ticket: FlightTicket<RoomRegistry>,
     room_id: RoomId,

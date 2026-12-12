@@ -6,8 +6,7 @@
 //! notifications each socket hears, the refusals' envelopes, a disconnect's
 //! release, a client `cancel`, a leave, and a socket's close reaching a join
 //! held in its authorizer, an authorizer reading revoked authority live,
-//! eviction, both limiters, and a consumer's batch of watches
-//! (`watch_rooms`).
+//! eviction, both limiters, and the admit gate's session-only default.
 
 #![expect(
     clippy::unwrap_used,
@@ -20,11 +19,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fuz_actions::room::{
-    RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomRateLimitOptions, RoomRateLimiter,
-    RoomSpecSetOptions, RoomVerdict, RoomWatchAuthorize, RoomWatchAuthorizeInput,
-    build_room_spec_set, watch_rooms,
+    RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomRateLimitOptions, RoomSpecSetOptions,
+    RoomVerdict, build_room_spec_set,
 };
-use fuz_actions::{ActionRegistry, ActionSpec, WsRouteState, action_handler, register_action_ws};
+use fuz_actions::{ActionRegistry, WsRouteState, register_action_ws};
 use fuz_auth::actor_queries::{query_active_actor_holds_any_global_role, query_create_role_grant};
 use fuz_auth::token_scope::TokenScopeDocument;
 use fuz_auth::{
@@ -61,6 +59,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// - `ok:<scope>:<rest>` — allowed under `<scope>`;
 /// - `gate:<rest>` — a join is allowed once the case releases it, after
 ///   announcing it has been reached; a watch is allowed at once;
+/// - `watchgate:<rest>` — a join or a watch is allowed under the scope `g1`
+///   once the case releases it, after announcing it has been reached;
 /// - `live:<rest>` — gated the same, then allowed only if the actor holds
 ///   the global `admin` role **as the database says once released** — a
 ///   live read inside the reserve window;
@@ -72,8 +72,6 @@ struct SuiteAuthorize {
     /// Signalled when a held gate is dropped before its release — the request
     /// future cancelled mid-authorizer.
     dropped: Notify,
-    /// The batch reads [`RoomWatchAuthorize`] made.
-    batch_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl SuiteAuthorize {
@@ -117,6 +115,13 @@ impl RoomAuthorize for SuiteAuthorize {
                     max_members: None,
                 });
             }
+            if id.starts_with("watchgate:") {
+                self.gate().await;
+                return Ok(RoomVerdict::Allow {
+                    scope: Some(RealtimeScope::new("g1")),
+                    max_members: None,
+                });
+            }
             if id.starts_with("gate:") {
                 if input.access == RoomAccess::Join {
                     self.gate().await;
@@ -143,81 +148,6 @@ impl RoomAuthorize for SuiteAuthorize {
     }
 }
 
-/// The suite's batch authorizer for `watch_rooms`: each room by
-/// [`SuiteAuthorize`]'s prefixes, in one read; a batch naming a `gate:` room
-/// waits for the case's release first, once for the whole batch, and its
-/// `gate:` rooms are allowed under the scope `g1`; a batch naming a `short:`
-/// room answers one verdict too few, an authorizer's bug.
-impl RoomWatchAuthorize for SuiteAuthorize {
-    fn authorize_watches<'a>(
-        &'a self,
-        input: &'a RoomWatchAuthorizeInput<'a>,
-        _db: &'a fuz_db::ActionDb<'a>,
-    ) -> futures::future::BoxFuture<'a, Result<Vec<RoomVerdict>, fuz_http::JsonrpcError>> {
-        Box::pin(async move {
-            self.batch_reads
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if input
-                .room_ids
-                .iter()
-                .any(|r| r.as_str().starts_with("gate:"))
-            {
-                self.gate().await;
-            }
-            let short = input
-                .room_ids
-                .iter()
-                .any(|r| r.as_str().starts_with("short:"));
-            Ok(input
-                .room_ids
-                .iter()
-                .skip(usize::from(short))
-                .map(|room_id| {
-                    let id = room_id.as_str();
-                    let scope = match id.strip_prefix("ok:") {
-                        Some(rest) => rest.split(':').next().unwrap_or_default(),
-                        None if id.starts_with("gate:") => "g1",
-                        None => return RoomVerdict::Deny,
-                    };
-                    RoomVerdict::Allow {
-                        scope: Some(RealtimeScope::new(scope)),
-                        max_members: None,
-                    }
-                })
-                .collect())
-        })
-    }
-}
-
-/// The suite's consumer verb over [`watch_rooms`]: `{room_ids}` →
-/// `{watched}`, each room's id or `null` in the order named.
-const TEST_WATCH_ROOMS_METHOD: &str = "test_watch_rooms";
-
-fn test_watch_rooms_spec(rooms: Arc<RoomRegistry>, authorize: Arc<SuiteAuthorize>) -> ActionSpec {
-    let handler = action_handler(move |params, ctx| {
-        let rooms = Arc::clone(&rooms);
-        let authorize = Arc::clone(&authorize);
-        Box::pin(async move {
-            let room_ids: Vec<RoomId> = serde_json::from_value(params["room_ids"].clone())
-                .map_err(|_| fuz_http::invalid_params("room_ids", None))?;
-            let watched =
-                watch_rooms(&ctx, TEST_WATCH_ROOMS_METHOD, &rooms, &*authorize, room_ids).await?;
-            let watched: Vec<Value> = watched
-                .iter()
-                .map(|o| o.as_ref().map_or(Value::Null, |o| json!(o.room_id)))
-                .collect();
-            Ok(json!({ "watched": watched }))
-        })
-    });
-    ActionSpec::read_only(
-        TEST_WATCH_ROOMS_METHOD,
-        fuz_auth::AuthSpec::authenticated(fuz_auth::CredentialGate::Any),
-        fuz_http::InputShape::Object,
-        handler,
-    )
-    .with_ws_only()
-}
-
 struct Server {
     addr: SocketAddr,
     connections: Arc<ConnectionRegistry>,
@@ -225,9 +155,10 @@ struct Server {
     authorize: Arc<SuiteAuthorize>,
 }
 
-/// The suite's limits: the room limiter's budgets, the dispatcher's
-/// per-account attempts (`None` leaves the dispatcher's limiters off), and
-/// the credentials join and watch take (`None` for any).
+/// The suite's limits: the room limiter's budgets (`None` for none), the
+/// dispatcher's per-account attempts (`None` leaves the dispatcher's limiters
+/// off), and the credentials join and watch take (`None` for the spine's
+/// default, a session only).
 #[derive(Default)]
 struct Limits {
     room: Option<RoomRateLimitOptions>,
@@ -248,22 +179,16 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
     ));
     let authorize = Arc::new(SuiteAuthorize::default());
     let authorizer: Arc<dyn RoomAuthorize> = Arc::<SuiteAuthorize>::clone(&authorize);
-    let mut specs = build_room_spec_set(RoomSpecSetOptions {
-        registry: Arc::clone(&rooms),
-        authorizer,
-        limiter: limits
-            .room
-            .map(|options| Arc::new(RoomRateLimiter::new(options))),
+    let defaults = RoomSpecSetOptions::new(Arc::clone(&rooms), authorizer);
+    let specs = build_room_spec_set(RoomSpecSetOptions {
+        limit: limits.room,
         join_extra: Some(Arc::new(|input| json!({"member": input.member_id}))),
         admit_credentials: limits
             .admit_credentials
-            .unwrap_or(fuz_auth::CredentialGate::Any),
+            .unwrap_or(defaults.admit_credentials),
+        ..defaults
     })
     .unwrap();
-    specs.push(test_watch_rooms_spec(
-        Arc::clone(&rooms),
-        Arc::clone(&authorize),
-    ));
     let rate_limits = limits.account_attempts.map_or_else(
         || fuz_actions::ActionRateLimits::defaults(RateLimiterMode::DisabledForTesting),
         |max_attempts| {
@@ -934,142 +859,47 @@ async fn a_socket_closed_mid_authorizer_leaves_no_seat() {
     );
 }
 
-/// A consumer's batch of watches: the rooms it may watch are watched and
-/// answered in order, the rest absent, with one authorizer read; a repeat is
-/// one watch; an empty batch reads nothing.
+/// An eviction landing while a watch's authorizer reads reaches the watch in
+/// flight, which is refused as a room it may not watch is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_watches_the_allowed_rooms_with_one_read() {
+async fn a_watch_evicted_mid_authorizer_is_refused() {
     let pool = DB.open().await;
     let server = serve(&pool, Limits::default()).await;
-    let mut a = Socket::open(&pool, server.addr, "rooms_batch").await;
-    let mut member = Socket::open(&pool, server.addr, "rooms_batch_member").await;
-    let reads = || {
-        server
-            .authorize
-            .batch_reads
-            .load(std::sync::atomic::Ordering::SeqCst)
-    };
-
-    let rooms = ["ok:g1:a", "closed:b", "ok:g2:c", "ok:g1:a"];
-    assert_eq!(
-        a.call(TEST_WATCH_ROOMS_METHOD, json!({"room_ids": rooms}))
-            .await,
-        json!({"watched": ["ok:g1:a", null, "ok:g2:c", "ok:g1:a"]})
-    );
-    assert_eq!(reads(), 1);
-    // the watch hears the room's events
-    member
-        .call("room_join", json!({"room_id": "ok:g2:c"}))
-        .await;
-    assert_eq!(
-        a.heard("room_member_joined").await["room_id"],
-        json!("ok:g2:c")
-    );
-    assert_eq!(
-        a.call(TEST_WATCH_ROOMS_METHOD, json!({"room_ids": []}))
-            .await,
-        json!({"watched": []})
-    );
-    assert_eq!(reads(), 1, "an empty batch reads nothing");
-}
-
-/// A batch that would pass the per-connection bound watches none of its
-/// rooms, refused before the authorizer reads; one that fits beside the
-/// connection's watches is admitted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_past_the_watch_bound_watches_none() {
-    let pool = DB.open().await;
-    let server = serve(&pool, Limits::default()).await;
-    let mut a = Socket::open(&pool, server.addr, "rooms_batch_bound").await;
-    a.call("room_watch", json!({"room_id": "ok:g1:held"})).await;
-    a.call("room_watch", json!({"room_id": "ok:g1:held_2"}))
-        .await;
-
-    let error = a
-        .refused(
-            TEST_WATCH_ROOMS_METHOD,
-            json!({"room_ids": ["ok:g1:x", "ok:g1:y", "ok:g1:z"]}),
-        )
-        .await;
-    assert_eq!(reason(&error), "room_watch_limit", "{error}");
-    assert_eq!(
-        server
-            .authorize
-            .batch_reads
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0
-    );
-    for room in ["ok:g1:x", "ok:g1:y", "ok:g1:z"] {
-        assert!(
-            server
-                .rooms
-                .occupancy(&RoomId::parse(room).unwrap())
-                .is_none()
-        );
-    }
-    // a room already watched counts nothing
-    assert_eq!(
-        a.call(
-            TEST_WATCH_ROOMS_METHOD,
-            json!({"room_ids": ["ok:g1:held", "ok:g1:x", "ok:g1:y"]})
-        )
-        .await,
-        json!({"watched": ["ok:g1:held", "ok:g1:x", "ok:g1:y"]})
-    );
-}
-
-/// An eviction landing while the batch's authorizer reads reaches the
-/// watches it names, which the batch leaves out; the rest are watched.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_leaves_out_a_room_evicted_mid_authorizer() {
-    let pool = DB.open().await;
-    let server = serve(&pool, Limits::default()).await;
-    let mut a = Socket::open(&pool, server.addr, "rooms_batch_evicted").await;
+    let mut a = Socket::open(&pool, server.addr, "rooms_watch_evicted").await;
 
     let id = a
-        .send(
-            TEST_WATCH_ROOMS_METHOD,
-            json!({"room_ids": ["gate:x", "ok:g2:y"]}),
-        )
+        .send("room_watch", json!({"room_id": "watchgate:x"}))
         .await;
     tokio::time::timeout(STEP_TIMEOUT, server.authorize.reached.notified())
         .await
-        .expect("the batch reaches its authorizer");
-    // the verdict will admit `gate:x` under `g1`, the scope evicted meanwhile
+        .expect("the watch reaches its authorizer");
+    // the verdict will admit it under `g1`, the scope evicted meanwhile
     let evicted = server.rooms.evict(
         &RoomEvictTarget::Scope(RealtimeScope::new("g1")),
         EvictReason::Removed,
     );
-    assert_eq!(evicted.pending, 2, "both watches in flight are marked");
+    assert_eq!(evicted.pending, 1, "the watch in flight is marked");
     server.authorize.release.notify_one();
     let response = a.response(id).await;
     assert_eq!(
-        response["result"],
-        json!({"watched": [null, "ok:g2:y"]}),
+        response["error"]["data"]["reason"], "room_not_found",
         "{response}"
     );
     assert!(
         server
             .rooms
-            .occupancy(&RoomId::parse("gate:x").unwrap())
+            .occupancy(&RoomId::parse("watchgate:x").unwrap())
             .is_none()
     );
 }
 
-/// Under a session-only admit gate, a bearer token's socket is refused join
-/// and watch with `credential_type_required`, while leave and unwatch, which
-/// act only on what its own join or watch granted, take it.
+/// Under the default admit gate, session-only, a bearer token's socket is
+/// refused join and watch with `credential_type_required`, while leave and
+/// unwatch, which act only on what its own join or watch granted, take it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_only_gate_refuses_a_token_join_and_watch() {
+async fn the_default_gate_refuses_a_token_join_and_watch() {
     let pool = DB.open().await;
-    let server = serve(
-        &pool,
-        Limits {
-            admit_credentials: Some(fuz_auth::CredentialGate::SESSION_ONLY),
-            ..Limits::default()
-        },
-    )
-    .await;
+    let server = serve(&pool, Limits::default()).await;
     let mut token = Socket::open_bearer(&pool, server.addr, "rooms_token").await;
     let room = "ok:g1:gated";
     for method in ["room_join", "room_watch"] {
@@ -1099,51 +929,43 @@ async fn a_session_only_gate_refuses_a_token_join_and_watch() {
     session.call("room_join", json!({"room_id": room})).await;
 }
 
-/// An authorizer answering a verdict count other than the batch's is a bug:
-/// `internal_error`, nothing watched, nothing left in flight.
+/// A widened admit gate lets a bearer token's socket join and watch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wrong_verdict_count_watches_none() {
+async fn a_widened_gate_admits_a_token_join_and_watch() {
     let pool = DB.open().await;
-    let server = serve(&pool, Limits::default()).await;
-    let mut a = Socket::open(&pool, server.addr, "rooms_batch_short").await;
-
-    let error = a
-        .refused(
-            TEST_WATCH_ROOMS_METHOD,
-            json!({"room_ids": ["short:a", "ok:g1:b"]}),
-        )
-        .await;
-    assert_eq!(error["code"], -32603, "{error}");
-    assert_eq!(error["message"], "room watch authorization failed");
-    assert!(
-        server
-            .rooms
-            .occupancy(&RoomId::parse("ok:g1:b").unwrap())
-            .is_none()
+    let server = serve(
+        &pool,
+        Limits {
+            admit_credentials: Some(fuz_auth::CredentialGate::Any),
+            ..Limits::default()
+        },
+    )
+    .await;
+    let mut token = Socket::open_bearer(&pool, server.addr, "rooms_token_widened").await;
+    let room = "ok:g1:widened";
+    // the join first, so the watch's own socket hears no join before its answer
+    token.call("room_join", json!({"room_id": room})).await;
+    let watched = token.call("room_watch", json!({"room_id": room})).await;
+    assert_eq!(
+        watched["members"].as_array().map(Vec::len),
+        Some(1),
+        "{watched}"
     );
-    let evicted = server.rooms.evict(
-        &RoomEvictTarget::Scope(RealtimeScope::new("g1")),
-        EvictReason::Removed,
-    );
-    assert_eq!(evicted.pending, 0, "nothing in flight");
 }
 
-/// A client `cancel` of a batch held in its authorizer watches none of it.
+/// A client `cancel` of a watch held in its authorizer watches nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancelled_batch_watches_none() {
+async fn a_cancelled_watch_watches_nothing() {
     let pool = DB.open().await;
     let server = serve(&pool, Limits::default()).await;
-    let mut a = Socket::open(&pool, server.addr, "rooms_batch_cancel").await;
+    let mut a = Socket::open(&pool, server.addr, "rooms_watch_cancel").await;
 
     let id = a
-        .send(
-            TEST_WATCH_ROOMS_METHOD,
-            json!({"room_ids": ["gate:x", "ok:g2:y"]}),
-        )
+        .send("room_watch", json!({"room_id": "watchgate:x"}))
         .await;
     tokio::time::timeout(STEP_TIMEOUT, server.authorize.reached.notified())
         .await
-        .expect("the batch reaches its authorizer");
+        .expect("the watch reaches its authorizer");
     a.write(&json!({"jsonrpc": "2.0", "method": "cancel", "params": {"request_id": id}}))
         .await;
     a.call("room_leave", json!({"room_id": "ok:g1:barrier"}))
@@ -1151,12 +973,10 @@ async fn a_cancelled_batch_watches_none() {
     server.authorize.release.notify_one();
     let response = a.response(id).await;
     assert_eq!(response["error"]["code"], -32010, "{response}");
-    for room in ["gate:x", "ok:g2:y"] {
-        assert!(
-            server
-                .rooms
-                .occupancy(&RoomId::parse(room).unwrap())
-                .is_none()
-        );
-    }
+    assert!(
+        server
+            .rooms
+            .occupancy(&RoomId::parse("watchgate:x").unwrap())
+            .is_none()
+    );
 }

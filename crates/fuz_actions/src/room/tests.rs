@@ -34,6 +34,17 @@ impl RoomAuthorize for DenyAll {
     }
 }
 
+/// The default options over a fresh registry and [`DenyAll`].
+fn options() -> RoomSpecSetOptions {
+    RoomSpecSetOptions::new(
+        Arc::new(RoomRegistry::new(
+            Arc::new(ConnectionRegistry::new()),
+            RoomRegistryOptions::default(),
+        )),
+        Arc::new(DenyAll),
+    )
+}
+
 fn connection_ids(count: usize) -> (Arc<ConnectionRegistry>, Vec<ConnectionId>) {
     let registry = Arc::new(ConnectionRegistry::new());
     let ids = (0..count)
@@ -55,16 +66,10 @@ fn connection_ids(count: usize) -> (Arc<ConnectionRegistry>, Vec<ConnectionId>) 
 
 #[test]
 fn the_specs_are_ws_only_actor_required_and_without_side_effects() {
-    let connections = Arc::new(ConnectionRegistry::new());
     let specs = build_room_spec_set(RoomSpecSetOptions {
-        registry: Arc::new(RoomRegistry::new(
-            connections,
-            RoomRegistryOptions::default(),
-        )),
-        authorizer: Arc::new(DenyAll),
-        limiter: None,
-        join_extra: None,
+        limit: None,
         admit_credentials: CredentialGate::Any,
+        ..options()
     })
     .unwrap();
     let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
@@ -97,18 +102,9 @@ fn the_specs_are_ws_only_actor_required_and_without_side_effects() {
 }
 
 #[test]
-fn admit_credentials_gate_join_and_watch_alone() {
-    let specs = build_room_spec_set(RoomSpecSetOptions {
-        registry: Arc::new(RoomRegistry::new(
-            Arc::new(ConnectionRegistry::new()),
-            RoomRegistryOptions::default(),
-        )),
-        authorizer: Arc::new(DenyAll),
-        limiter: None,
-        join_extra: None,
-        admit_credentials: CredentialGate::SESSION_ONLY,
-    })
-    .unwrap();
+fn admit_credentials_gate_join_and_watch_alone_by_default() {
+    // the default options: join and watch take a session only
+    let specs = build_room_spec_set(options()).unwrap();
     for spec in &specs {
         let expected = if matches!(spec.method, "room_join" | "room_watch") {
             CredentialGate::SESSION_ONLY
@@ -313,14 +309,14 @@ fn a_limiter_below_the_registry_bounds_is_refused() {
 
     // the builder runs the check
     let refused = build_room_spec_set(RoomSpecSetOptions {
-        registry: Arc::new(RoomRegistry::new(
-            Arc::new(ConnectionRegistry::new()),
-            registry,
-        )),
-        authorizer: Arc::new(DenyAll),
-        limiter: Some(Arc::new(RoomRateLimiter::new(at(1024)))),
-        join_extra: None,
-        admit_credentials: CredentialGate::Any,
+        limit: Some(at(1024)),
+        ..RoomSpecSetOptions::new(
+            Arc::new(RoomRegistry::new(
+                Arc::new(ConnectionRegistry::new()),
+                registry,
+            )),
+            Arc::new(DenyAll),
+        )
     });
     assert!(matches!(
         refused,

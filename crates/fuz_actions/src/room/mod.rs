@@ -42,7 +42,8 @@
 //! - **Rate limits.** `room_join` and `room_watch` carry the spine's
 //!   per-account class ([`RateLimitClass::Account`]): each runs the
 //!   consumer's database authorizer, and one account may hold many sockets.
-//!   **[`RoomRateLimiter`]** is per connection, outside the account budget:
+//!   **[`RoomSpecSetOptions::limit`]** builds a [`RoomRateLimiter`], per
+//!   connection, outside the account budget:
 //!   it bounds the count of joins, sends, and state sets, and the bytes of
 //!   payloads and states as each frame carries them (JSON-escaped,
 //!   [`json_escaped_len`]), because every room-wide byte lands in each
@@ -51,12 +52,13 @@
 //!   overflow. A join stays on it too, since its state and the seats it
 //!   moves fan out to every member; a watch fans out nothing, so it costs
 //!   only its account charge.
-//! - **Credentials** ([`RoomSpecSetOptions::admit_credentials`], required):
-//!   the [`CredentialGate`] of the two verbs that admit, `room_join` and
-//!   `room_watch` — [`CredentialGate::SESSION_ONLY`] for rooms a leaked API
-//!   token must not hear or see into, [`CredentialGate::Any`] where a token
-//!   may. The rest take any credential: they act only on what the
-//!   connection's own join or watch granted.
+//! - **Credentials** ([`RoomSpecSetOptions::admit_credentials`]): the
+//!   [`CredentialGate`] of the two verbs that admit, `room_join` and
+//!   `room_watch` — [`CredentialGate::SESSION_ONLY`] by default, so a leaked
+//!   API token can't hear or see into a room, and [`CredentialGate::Any`]
+//!   only where a consumer widens it on purpose. The rest take any
+//!   credential: they act only on what the connection's own join or watch
+//!   granted.
 //! - **`join_extra`**, a hook whose value the join answers as `extra`
 //!   (`null` without one) — for what a consumer mints per seat.
 //!   [`IceEnv::join_extra`] is the spine's: the ICE servers a mesh's peers
@@ -74,15 +76,11 @@
 //! request future, and with it the join in flight. A watch runs the same
 //! steps through the watch halves, without the connection's limiter.
 //!
-//! ## A consumer's batch of watches
+//! ## One room per watch
 //!
-//! [`watch_rooms`] is the watch flow as a helper, for a consumer verb that
-//! watches many rooms in one request: the batch reserved together, one
-//! [`RoomWatchAuthorize`] read for all of it, the signal, then one all-or-none
-//! admit (`fuz_realtime`'s `room_registry` module doc, "Batch watches"). It
-//! answers each room's occupancy, absent for a room denied or evicted in
-//! flight. `room_watch` is the same helper over one room, its
-//! [`RoomAuthorize`] asked once, an absent room answered `room_not_found`.
+//! A watch names one room. Watching many groups in one request (a tab
+//! following every group it belongs to) is the `presence` module's job, whose
+//! verbs take a batch.
 //!
 //! ## Wire
 //!
@@ -106,7 +104,7 @@ use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError};
 use fuz_realtime::{
     ConnectionId, EvictReason, MemberId, RealtimeScope, RoomError, RoomEvictTarget, RoomId,
-    RoomJoined, RoomOccupancy, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatRequest,
+    RoomJoined, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -115,7 +113,7 @@ use uuid::Uuid;
 use crate::action_context::ActionContext;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
-use crate::hub_flow::{admit_in_place, request_cancelled, require_caller};
+use crate::hub_flow::{request_cancelled, require_caller};
 use crate::post_commit_effects::PostCommitEffects;
 
 pub use ice::{
@@ -242,139 +240,6 @@ pub trait RoomAuthorize: Send + Sync {
     ) -> BoxFuture<'a, Result<RoomVerdict, JsonrpcError>>;
 }
 
-/// What [`RoomWatchAuthorize`] decides on: [`RoomAuthorizeInput`] for a batch
-/// of watches — the caller's identity, never its authority, and the rooms.
-#[derive(Debug, Clone, Copy)]
-pub struct RoomWatchAuthorizeInput<'a> {
-    pub actor_id: Uuid,
-    pub account_id: Uuid,
-    /// The rooms, in the batch's order.
-    pub room_ids: &'a [RoomId],
-}
-
-/// A consumer's decision on a batch of watches ([`watch_rooms`]), made with
-/// one read for the whole batch where [`RoomAuthorize`] decides one room.
-///
-/// The same contract as [`RoomAuthorize`]: it runs between the registry's
-/// reserve and admit, reads authority through `db` inside that window and
-/// never from the request, must only read, and denies a room it doesn't
-/// know. It answers one verdict per room, in `input.room_ids`' order; a list
-/// of another length is a bug, answered `internal_error`. A watch ignores a
-/// verdict's `max_members`.
-pub trait RoomWatchAuthorize: Send + Sync {
-    /// Decide each of `input.room_ids` for the caller.
-    ///
-    /// # Errors
-    ///
-    /// A hard failure (a query that failed), answered as it is.
-    fn authorize_watches<'a>(
-        &'a self,
-        input: &'a RoomWatchAuthorizeInput<'a>,
-        db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<Vec<RoomVerdict>, JsonrpcError>>;
-}
-
-/// A [`RoomAuthorize`] deciding a batch of watches one room at a time: how
-/// `room_watch` runs on [`watch_rooms`].
-struct WatchEachRoom<'r>(&'r dyn RoomAuthorize);
-
-impl RoomWatchAuthorize for WatchEachRoom<'_> {
-    fn authorize_watches<'a>(
-        &'a self,
-        input: &'a RoomWatchAuthorizeInput<'a>,
-        db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<Vec<RoomVerdict>, JsonrpcError>> {
-        Box::pin(async move {
-            let mut verdicts = Vec::with_capacity(input.room_ids.len());
-            for room_id in input.room_ids {
-                let room_input = RoomAuthorizeInput {
-                    actor_id: input.actor_id,
-                    account_id: input.account_id,
-                    room_id,
-                    access: RoomAccess::Watch,
-                };
-                verdicts.push(self.0.authorize(&room_input, db).await?);
-            }
-            Ok(verdicts)
-        })
-    }
-}
-
-/// Watch `room_ids` on the caller's socket, all or none.
-///
-/// The spine's watch flow for a consumer verb that watches many rooms in one
-/// request (a tab following every group it belongs to), as `room_watch` does
-/// one.
-///
-/// Reserves every watch ([`RoomRegistry::reserve_watches`], so an eviction
-/// committing from here on reaches them), asks `authorizer` once for the
-/// batch, answers `request_cancelled` if the request was cancelled meanwhile,
-/// then admits the allowed watches under their verdicts' scopes
-/// ([`RoomRegistry::admit_watches`]). Answers each room's occupancy in
-/// `room_ids`' order, `None` for one denied or reached by an eviction in
-/// flight, so a room the caller may not watch is simply absent (the IDOR
-/// mask). A repeated room is watched once and answered at each place it
-/// appears; dedupe first to answer it once. An empty batch reads nothing.
-///
-/// The consumer's verb takes an actor and runs only over the socket
-/// (`with_ws_only`), as the room verbs do; `method` is its name, answered
-/// `method_not_found` off a socket. It charges its own rate-limit class: the
-/// spine's verbs charge [`RateLimitClass::Account`] for the authorizer's read.
-///
-/// # Errors
-///
-/// The authorizer's own failure; `room_watch_limit` when the batch would
-/// pass the registry's per-connection bound, admitting none
-/// (module doc of `fuz_realtime`'s `room_registry`, "Batch watches");
-/// `request_cancelled` when the request was cancelled or its socket closed;
-/// `internal_error` when the authorizer answered a verdict count other than
-/// the batch's.
-pub async fn watch_rooms(
-    ctx: &ActionContext<'_>,
-    method: &str,
-    registry: &Arc<RoomRegistry>,
-    authorizer: &dyn RoomWatchAuthorize,
-    room_ids: Vec<RoomId>,
-) -> Result<Vec<Option<RoomOccupancy>>, JsonrpcError> {
-    let (auth, connection_id) = require_caller(ctx, method)?;
-    if room_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pending = registry
-        .reserve_watches(connection_id, auth.actor.id, room_ids.clone())
-        .map_err(room_error)?;
-    let input = RoomWatchAuthorizeInput {
-        actor_id: auth.actor.id,
-        account_id: auth.account.id,
-        room_ids: &room_ids,
-    };
-    let verdicts = authorizer.authorize_watches(&input, &ctx.db).await?;
-    if verdicts.len() != room_ids.len() {
-        tracing::error!(
-            method,
-            rooms = room_ids.len(),
-            verdicts = verdicts.len(),
-            "a room watch authorizer answered a verdict count other than the batch's"
-        );
-        return Err(fuz_http::internal_error("room watch authorization failed"));
-    }
-    if ctx.signal.is_cancelled() {
-        return Err(request_cancelled());
-    }
-    // the allowed watches at their places in the batch; dropping a denied
-    // one withdraws it
-    let entries = pending
-        .into_iter()
-        .zip(verdicts)
-        .map(|(watch, verdict)| match verdict {
-            RoomVerdict::Allow { scope, .. } => Some((watch, scope)),
-            RoomVerdict::Deny => None,
-        });
-    admit_in_place(entries, |allowed| {
-        registry.admit_watches(allowed).map_err(room_error)
-    })
-}
-
 /// What [`RoomJoinExtra`] gets for an admitted seat: the room and the seated
 /// member's id in it, never the caller's authority (the seat was admitted on
 /// the authorizer's live read).
@@ -406,27 +271,50 @@ pub fn queue_room_evict(
 }
 
 /// The consumer's seams into [`build_room_spec_set`].
+///
+/// [`Self::new`] takes the two a consumer always names, the registry and the
+/// authorizer, and defaults the rest, failing closed; override a field with
+/// struct update syntax (`..RoomSpecSetOptions::new(registry, authorizer)`).
 pub struct RoomSpecSetOptions {
     /// The registry, over the connection registry of the WebSocket endpoint
     /// the specs are mounted on.
     pub registry: Arc<RoomRegistry>,
     pub authorizer: Arc<dyn RoomAuthorize>,
-    /// `None` leaves the verbs unlimited — a test server's choice, not a
+    /// The budgets of the per-connection limiter the specs build
+    /// ([`RoomRateLimiter`]), [`DEFAULT_ROOM_RATE_LIMIT`] by default. `None`
+    /// leaves the verbs unlimited — a test server's choice, not a
     /// deployment's.
-    pub limiter: Option<Arc<RoomRateLimiter>>,
-    /// `None` answers `extra: null`.
+    pub limit: Option<RoomRateLimitOptions>,
+    /// `None`, the default, answers `extra: null`.
     pub join_extra: Option<RoomJoinExtra>,
     /// The credentials `room_join` and `room_watch` take
-    /// ([`build_room_spec_set`]); the other verbs take any. Required, with
-    /// no default, since it is a security axis each consumer decides.
+    /// ([`build_room_spec_set`]); the other verbs take any.
+    /// [`CredentialGate::SESSION_ONLY`] by default, so a leaked API token
+    /// reaches no room; [`CredentialGate::Any`] widens it.
     pub admit_credentials: CredentialGate,
+}
+
+impl RoomSpecSetOptions {
+    /// The options over `registry` and `authorizer`, every other seam at its
+    /// default: the spine's limit, no join extra, and join and watch taking a
+    /// cookie session only.
+    #[must_use]
+    pub fn new(registry: Arc<RoomRegistry>, authorizer: Arc<dyn RoomAuthorize>) -> Self {
+        Self {
+            registry,
+            authorizer,
+            limit: Some(DEFAULT_ROOM_RATE_LIMIT),
+            join_extra: None,
+            admit_credentials: CredentialGate::SESSION_ONLY,
+        }
+    }
 }
 
 impl std::fmt::Debug for RoomSpecSetOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RoomSpecSetOptions")
             .field("registry", &self.registry.options())
-            .field("limiter", &self.limiter)
+            .field("limit", &self.limit)
             .field("join_extra", &self.join_extra.is_some())
             .field("admit_credentials", &self.admit_credentials)
             .finish_non_exhaustive()
@@ -479,18 +367,19 @@ fn check_limits(
     Ok(())
 }
 
-/// Build the room verbs (module doc), ready to extend a consumer's registry,
-/// `room_join` and `room_watch` taking only the credentials
-/// [`RoomSpecSetOptions::admit_credentials`] admits.
+/// Build the room verbs (module doc), ready to extend a consumer's registry.
+///
+/// `room_join` and `room_watch` take only the credentials
+/// [`RoomSpecSetOptions::admit_credentials`] admits, and the verbs the module
+/// doc names charge a limiter built from [`RoomSpecSetOptions::limit`].
 ///
 /// Join and watch are the verbs that admit: a seat hears the room live and a
 /// watch sees who is in it, while leave, send, state set, and unwatch act
 /// only on a seat or watch the caller's own connection holds, which only
-/// those two grant, so they keep [`CredentialGate::Any`]. A consumer whose
-/// rooms an API token must not reach passes [`CredentialGate::SESSION_ONLY`]
-/// (a token can still open the socket): the dispatcher's credential gate then
-/// answers a token's join or watch `credential_type_required`, before any
-/// reserve.
+/// those two grant, so they keep [`CredentialGate::Any`]. Under the default,
+/// [`CredentialGate::SESSION_ONLY`] (a token can still open the socket), the
+/// dispatcher's credential gate answers a token's join or watch
+/// `credential_type_required`, before any reserve.
 ///
 /// Each declares its id access ([`ActionSpec::id_access`]): `room_id` is
 /// `delegated` on join and watch (the consumer's [`RoomAuthorize`] decides),
@@ -500,7 +389,7 @@ fn check_limits(
 ///
 /// # Errors
 ///
-/// [`RoomSpecSetError`] when the limiter can never cover a request the
+/// [`RoomSpecSetError`] when the limit can never cover a request the
 /// registry's bounds admit: no request budget, or a byte budget below a
 /// max-size payload's or state's worst-case escaped charge.
 pub fn build_room_spec_set(
@@ -509,13 +398,14 @@ pub fn build_room_spec_set(
     let RoomSpecSetOptions {
         registry,
         authorizer,
-        limiter,
+        limit,
         join_extra,
         admit_credentials,
     } = options;
-    if let Some(limiter) = &limiter {
-        check_limits(registry.options(), limiter.options())?;
+    if let Some(limit) = &limit {
+        check_limits(registry.options(), limit)?;
     }
+    let limiter = limit.map(RoomRateLimiter::new);
     let rooms = Arc::new(Rooms {
         registry,
         authorizer,
@@ -614,7 +504,7 @@ fn room_spec(
 struct Rooms {
     registry: Arc<RoomRegistry>,
     authorizer: Arc<dyn RoomAuthorize>,
-    limiter: Option<Arc<RoomRateLimiter>>,
+    limiter: Option<RoomRateLimiter>,
     join_extra: Option<RoomJoinExtra>,
 }
 
@@ -790,17 +680,29 @@ impl Rooms {
 
     async fn watch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomIdInput = fuz_http::parse_strict_params(params)?;
-        let occupancy = watch_rooms(
-            ctx,
-            ROOM_WATCH_METHOD,
-            &self.registry,
-            &WatchEachRoom(&*self.authorizer),
-            vec![input.room_id],
-        )
-        .await?
-        .pop()
-        .flatten()
-        .ok_or_else(room_not_found)?;
+        let (auth, connection_id) = require_caller(ctx, ROOM_WATCH_METHOD)?;
+        let pending = self
+            .registry
+            .reserve_watch(connection_id, auth.actor.id, input.room_id.clone())
+            .map_err(room_error)?;
+        let authorize_input = RoomAuthorizeInput {
+            actor_id: auth.actor.id,
+            account_id: auth.account.id,
+            room_id: &input.room_id,
+            access: RoomAccess::Watch,
+        };
+        let RoomVerdict::Allow { scope, .. } =
+            self.authorizer.authorize(&authorize_input, &ctx.db).await?
+        else {
+            return Err(room_not_found());
+        };
+        if ctx.signal.is_cancelled() {
+            return Err(request_cancelled());
+        }
+        let occupancy = self
+            .registry
+            .admit_watch(pending, scope)
+            .map_err(room_error)?;
         to_output(&occupancy)
     }
 

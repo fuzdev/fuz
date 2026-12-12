@@ -876,9 +876,9 @@ callback `fuz_actions` supplies.
   room's. What a change must keep: one lock over rooms and indexes, every event
   queued under it with a per-room `seq` (lock order: rooms, then connections,
   which never calls back); the two-phase join (reserve before the consumer's
-  authorizer, admit after), so an eviction reaches a join in flight; the batch
-  watch halves (`reserve_watches`, `admit_watches`), all or none against the
-  per-connection watch bound, a watch evicted in flight left out; eviction
+  authorizer, admit after), so an eviction reaches a join in flight; the
+  two-phase watch (`reserve_watch`, `admit_watch`), its per-connection bound
+  counted at both, a watch evicted in flight refused; eviction
   covering seats, watches, and joins in flight; a departure telling the room
   only who left (`room_member_left` carries no reason), and why only to the
   connection that lost the seat or watch (`room_seat_lost`, `room_watch_ended`);
@@ -958,9 +958,11 @@ keep:
   endpoint's role gate is a consumer's ACL over broadcasts unless it uses
   `broadcast_filtered`.
 - `room` is the room verb set (`build_room_spec_set`, its seams on
-  `RoomSpecSetOptions`): WS-only, actor-required specs without side
-  effects; join and watch take only the credentials the required
-  `admit_credentials` gate admits, the rest any credential. A
+  `RoomSpecSetOptions`, whose `new` takes the registry and authorizer and
+  defaults the rest, failing closed): WS-only, actor-required specs without
+  side effects; join and watch take only the credentials the
+  `admit_credentials` gate admits, a cookie session by default
+  (`CredentialGate::Any` widens it), the rest any credential. A
   consumer's `RoomAuthorize` decides each join and watch, a deny
   answering `room_not_found` like a missing room; it gets the caller's ids
   and the database, never the request's role grants, which the dispatcher
@@ -968,17 +970,16 @@ keep:
   the reserve window. The consumer evicts through the registry after its own
   change commits, queued with `queue_room_evict`, a revocation that also
   runs when the commit step fails.
-  `watch_rooms` is the watch flow as a helper for a consumer verb that watches many rooms at once: one reserve,
-  one `RoomWatchAuthorize` read for the batch, one all-or-none admit,
-  answering each room's occupancy or its absence; `room_watch` runs on it
-  over one room. Its flow pieces (the caller, the cancelled answer,
-  `admit_in_place`) are the crate-private `hub_flow`. `room_join` and `room_watch` carry the per-account
+  A watch names one room; watching many groups in one request is
+  `presence`'s job. The verbs' flow pieces (the caller, the cancelled
+  answer) are the crate-private `hub_flow`. `room_join` and `room_watch` carry the per-account
   rate-limit class (each runs the consumer's database authorizer); joins,
-  sends, and state sets charge `RoomRateLimiter`, per connection, with a
-  byte budget beside the count, charged at each payload's or state's
-  JSON-escaped length and sized under the outbound queue a room-wide send
-  fills in every member; `build_room_spec_set` refuses a limiter that can
-  never cover a max-size payload or state. A join answers the consumer's
+  sends, and state sets charge a `RoomRateLimiter` the set builds from
+  `limit` (`DEFAULT_ROOM_RATE_LIMIT` by default, `None` for none), per
+  connection, with a byte budget beside the count, charged at each
+  payload's or state's JSON-escaped length and sized under the outbound
+  queue a room-wide send fills in every member; `build_room_spec_set`
+  refuses a limit that can never cover a max-size payload or state. A join answers the consumer's
   `join_extra` as `extra`; `IceEnv` is the spine's, the ICE servers a mesh
   connects through, read from `FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, and
   `FUZ_TURN_TTL_SECONDS` beside `BaseServerEnv`, minting a TURN REST
@@ -987,11 +988,13 @@ keep:
   WS-only domain specs with `transport: "ws"` and omits the key for the
   rest, so a mount without one dumps only the keys every entry carries.
 - `presence` is the presence verb set (`build_presence_spec_set`, its seams
-  on `PresenceSpecSetOptions`): `presence_watch`, `presence_unwatch`,
-  `presence_hold`, and `presence_release`, WS-only, actor-required specs
-  without side effects, each taking a batch (`set_ids`, at most
-  `max_set_ids_per_request`, repeats included, then each set once). Watch
-  and hold take only the credentials `admit_credentials` admits and carry
+  on `PresenceSpecSetOptions`, whose `new` defaults as the room one's
+  does): `presence_watch`, `presence_unwatch`, `presence_hold`, and
+  `presence_release`, WS-only, actor-required specs without side effects,
+  each taking a batch (`set_ids`, at most `PRESENCE_SET_IDS_MAX`, repeats
+  included, refused at params past it as the twin's `max_length` refuses,
+  then each set once). Watch and hold take only the credentials
+  `admit_credentials` admits, a cookie session by default, and carry
   the per-account rate-limit class, charged once per request; a consumer's
   `PresenceAuthorize` decides a batch with one read, live inside the
   reserve window, a denied set absent from the answer. A hold the
@@ -1157,13 +1160,15 @@ modules are private and its API is the crate root, one path per item
   like any daemon token a test presents, is 43 base64url characters — the
   daemon leg discards any other shape before its compare.
 - The room and presence backdoors, built together with
-  `create_testing_room_action_specs(registry, gate)` and
-  `create_testing_presence_action_specs(registry, gate)`: an eviction, and
-  for presence a withdrawal and a publish, on the registry, and the gate
-  (`_testing_room_gate`, `_testing_presence_gate`, `{gate, op}`) over a
-  `TestingGate`, the one the binary's test authorizer parks a
-  `gate:<name>:<rest>` key on (`split_testing_gate_key`), so a cross case
-  lands an eviction, a leave, or a close while a join or hold is in flight.
+  `create_testing_room_action_specs(registry)` and
+  `create_testing_presence_action_specs(registry)`: an eviction, and for
+  presence a withdrawal and a publish, on the registry; and the one gate
+  backdoor, `create_testing_gate_action_spec(gate)` (`_testing_gate`,
+  `{gate, op}`), over a `TestingGate`, the one the binary's test room and
+  presence authorizers park a `gate:<name>:<rest>` key on
+  (`split_testing_gate_key`), mounted once beside either and released on
+  the binary's reset, so a cross case lands an eviction, a leave, or a
+  close while a join, watch, or hold is in flight.
   `wait` answers `{parked}` once one is parked, refusing `timeout` with
   `ERROR_TESTING_GATE_WAIT_TIMEOUT` past `TESTING_GATE_WAIT_TIMEOUT`;
   `release` frees every one parked then, answering `{released}`. A parked

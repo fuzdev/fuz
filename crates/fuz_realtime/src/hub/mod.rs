@@ -5,7 +5,7 @@
 //!
 //! - [`flight`] — work in flight between a reserve and its admit: the ticket
 //!   table, the per-connection index, the refusals and scope marks an
-//!   eviction leaves on an entry, and the ticket whose drop withdraws it.
+//!   eviction leaves on an entry, and the ticket whose drop cancels it.
 //! - [`target`] — what an eviction names, by actor, key, and scope, and
 //!   whether it names a given holding.
 //! - [`waiter`] — the one disconnect waiter per connection, which releases
