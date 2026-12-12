@@ -551,6 +551,31 @@ async fn a_batch_leaves_out_a_set_evicted_mid_authorizer() {
     assert_eq!(response["result"], json!({"set_ids": ["ok:g2:y"]}));
 }
 
+/// A set the connection held before the read, whose hold ends during it,
+/// is left out of the answer, after the connection hears it lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_set_held_before_the_read_and_lost_during_it_is_left_out() {
+    let pool = DB.open().await;
+    let server = serve(&pool, fuz_auth::CredentialGate::Any).await;
+    let mut a = Socket::open(&pool, server.addr, "presence_lost_mid").await;
+    let group = "ok:g2:group";
+    a.call("presence_hold", json!({"set_ids": [group]})).await;
+    let id = a
+        .send("presence_hold", json!({"set_ids": [group, "gate:x"]}))
+        .await;
+    tokio::time::timeout(STEP_TIMEOUT, server.authorize.reached.notified())
+        .await
+        .expect("the batch reaches its authorizer");
+    assert_eq!(server.presence.withdraw(a.actor_id, &set(group)).holds, 1);
+    assert_eq!(
+        a.heard("presence_hold_lost").await,
+        json!({"set_id": group, "actor_id": a.actor_id, "reason": "withdrawn"})
+    );
+    server.authorize.release.notify_one();
+    let response = a.response(id).await;
+    assert_eq!(response["result"], json!({"set_ids": ["gate:x"]}));
+}
+
 /// A disconnect releases the socket's holds; the set hears its last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_socket_releases_its_holds() {

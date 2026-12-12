@@ -461,6 +461,10 @@ impl Presence {
                 self.registry.admit_holds(allowed).map_err(presence_error)
             })?;
             held.extend(admitted.into_iter().flatten().map(|held| held.set_id));
+            // a set held before the read may have lost its hold during it (an
+            // eviction or a withdrawal, told by `presence_hold_lost`): answered
+            // only while still held, so the answer never names a set already lost
+            held.retain(|set_id| self.registry.holds(connection_id, actor_id, set_id));
         }
         let answered: Vec<PresenceSetId> = set_ids
             .into_iter()

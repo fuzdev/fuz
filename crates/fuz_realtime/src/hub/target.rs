@@ -1,6 +1,6 @@
-//! What an eviction names: an actor, a key (a room), a scope, or an actor
-//! within one of those — and whether it names a holding (a seat, a watch)
-//! of an actor, admitted under a scope, at a key.
+//! What an eviction names: an actor, a key (a room or a presence set), a
+//! scope, or an actor within one of those — and whether it names a holding
+//! (a seat, a hold, a watch) of an actor, admitted under a scope, at a key.
 //!
 //! A registry's public target converts into [`EvictTarget`] borrowing its
 //! parts, so the work in flight ([`super::flight::Flight::evict`]), the

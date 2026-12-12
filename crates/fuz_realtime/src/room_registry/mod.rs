@@ -450,8 +450,8 @@ impl RoomRegistry {
         })
     }
 
-    /// End `actor_id`'s seat in the room on the connection (`room_member_left`
-    /// with reason `left`), and refuse that actor's joins of the room still in
+    /// End `actor_id`'s seat in the room on the connection (the room hears
+    /// `room_member_left`), and refuse that actor's joins of the room still in
     /// flight on it ([`RoomError::JoinSuperseded`]). Another actor's seat on
     /// the same connection is untouched. Idempotent; `true` when it ended or
     /// refused anything.
