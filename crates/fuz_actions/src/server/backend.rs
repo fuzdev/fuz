@@ -754,19 +754,14 @@ mod tests {
     /// a database URL nothing answers at (port 1): a boot that gets past the
     /// allowlist fails reaching the database.
     fn wildcard_env(origins: &str, flag: Option<&str>) -> BaseServerEnv {
-        BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some(origins.to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                "FUZ_ALLOW_ORIGIN_WILDCARDS" => flag.map(str::to_owned),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some(origins.to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            "FUZ_ALLOW_ORIGIN_WILDCARDS" => flag.map(str::to_owned),
+            _ => None,
+        })
         .expect("the env reads")
     }
 
@@ -1098,20 +1093,15 @@ mod tests {
     /// other's.
     #[tokio::test]
     async fn the_checkout_vars_bound_the_pool_and_the_audit_emitter() {
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                "FUZ_DB_CHECKOUT_TIMEOUT_MS" => Some("250".to_owned()),
-                "FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS" => Some("700".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            "FUZ_DB_CHECKOUT_TIMEOUT_MS" => Some("250".to_owned()),
+            "FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS" => Some("700".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
@@ -1157,18 +1147,13 @@ mod tests {
             "postgres://spine:spine@{}/spine_unused",
             silent.local_addr().expect("has an address")
         );
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some(url.clone()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some(url.clone()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
@@ -1222,18 +1207,13 @@ mod tests {
     async fn a_revoked_stream_receives_its_revocation_row_then_ends() {
         use futures::StreamExt;
 
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
@@ -1321,18 +1301,13 @@ mod tests {
             )
         }
 
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let build = |keep_alive| {
             build_app_backend(
@@ -1396,18 +1371,13 @@ mod tests {
     /// that raises it gets its bound, and the testing mode builds none.
     #[test]
     fn the_login_ip_limiter_takes_its_bound_from_the_options() {
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
@@ -1453,18 +1423,13 @@ mod tests {
     /// filling it leaves the failure bucket untouched.
     #[test]
     fn the_login_success_limiter_is_built_through_the_mode() {
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
@@ -1520,18 +1485,13 @@ mod tests {
     /// `DisabledForTesting` — the testing binaries' posture.
     #[test]
     fn the_bootstrap_route_gets_its_limiter_through_the_mode() {
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",

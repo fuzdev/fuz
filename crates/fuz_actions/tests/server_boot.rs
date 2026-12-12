@@ -26,7 +26,7 @@ use fuz_actions::server::{
 };
 use fuz_auth::AUTH_MIGRATIONS;
 use fuz_db::Pool;
-use fuz_http::{BaseServerEnv, ServerEnvOptions};
+use fuz_http::BaseServerEnv;
 use fuz_testing::{TestEngine, TestingArgon2idHasher, TestingDbOptions};
 use tower::ServiceExt;
 
@@ -46,18 +46,13 @@ const SPEC: AppBackendSpec = AppBackendSpec {
 };
 
 fn env_at(url: &str) -> BaseServerEnv {
-    BaseServerEnv::from_vars(
-        &|k| match k {
-            "DATABASE_URL" => Some(url.to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("server-boot-cookie-key-0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_ACTIONS_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        },
-        ServerEnvOptions {
-            trusted_proxies_var: "FUZ_ACTIONS_TEST_TRUSTED_PROXIES",
-        },
-    )
+    BaseServerEnv::from_vars(&|k| match k {
+        "DATABASE_URL" => Some(url.to_owned()),
+        "SECRET_FUZ_COOKIE_KEYS" => Some("server-boot-cookie-key-0123456789abcdef".to_owned()),
+        "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+        _ => None,
+    })
     .expect("the env reads")
 }
 

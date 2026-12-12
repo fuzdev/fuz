@@ -385,8 +385,8 @@ answered from the empty pool).
 ## Environment variables
 
 For `fuz`, `fuzd`, and `scripts/install.sh`. The spine servers' shared
-variables (`FUZ_ALLOWED_ORIGINS`, `FUZ_ALLOW_ORIGIN_WILDCARDS`, the cookie
-keys, a per-server trusted-proxy var, …) are read by consumer servers and
+variables (`FUZ_ALLOWED_ORIGINS`, `FUZ_ALLOW_ORIGIN_WILDCARDS`,
+`FUZ_TRUSTED_PROXIES`, the cookie keys, …) are read by consumer servers and
 `testing_spine_stub`; `fuz_http::server_env` has the list and rules, the
 room ICE servers' (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`,
 `FUZ_TURN_TTL_SECONDS`) are `fuz_actions::room`'s, and the stub's own test

@@ -3,9 +3,8 @@
 //! The Rust twin of `fuz_app`'s `BaseServerEnv` (`server/env.ts`): the bind
 //! pair (`HOST` / `PORT`), `DATABASE_URL`, `SECRET_FUZ_COOKIE_KEYS`,
 //! `FUZ_ALLOWED_ORIGINS`, `FUZ_ALLOW_ORIGIN_WILDCARDS`,
-//! `FUZ_BOOTSTRAP_TOKEN_PATH`, and the consumer's trusted-proxy list, whose
-//! var name is the one per-consumer part
-//! ([`ServerEnvOptions::trusted_proxies_var`]). A consumer with vars of its own
+//! `FUZ_BOOTSTRAP_TOKEN_PATH`, and `FUZ_TRUSTED_PROXIES`, the trusted-proxy
+//! list ([`TRUSTED_PROXIES_VAR`]). A consumer with vars of its own
 //! reads them beside this through the same lookup and keeps them in its own
 //! struct; the room ICE servers' (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`,
 //! `FUZ_TURN_TTL_SECONDS`) are read that way, by `fuz_actions::room::IceEnv`.
@@ -24,7 +23,7 @@
 //!   other value fails the read ([`crate::parse_allow_origin_wildcards`]). Only
 //!   `true` lets a wildcard allowlist entry boot; the boot
 //!   (`fuz_actions::server::create_app_backend`) refuses one otherwise.
-//! - The trusted-proxy list is required: unset, blank, or with any malformed
+//! - `FUZ_TRUSTED_PROXIES` is required: unset, blank, or with any malformed
 //!   entry, the read fails naming the var. A wrong guess either way is silent —
 //!   too few proxies and every client shares the proxy's address in the rate
 //!   limits and the audit log, too many and a client picks its own — so the
@@ -64,6 +63,9 @@ use crate::{AllowedOrigins, ParsedProxy};
 
 /// The env var holding the origin allowlist ([`BaseServerEnv::allowed_origins`]).
 pub const ALLOWED_ORIGINS_VAR: &str = "FUZ_ALLOWED_ORIGINS";
+
+/// The env var holding the trusted-proxy list ([`BaseServerEnv::trusted_proxies`]).
+pub const TRUSTED_PROXIES_VAR: &str = "FUZ_TRUSTED_PROXIES";
 
 /// The env var bounding every request's pool checkout
 /// ([`BaseServerEnv::db_checkout_timeout`]).
@@ -158,14 +160,6 @@ impl<F: Fn(&str) -> Result<String, VarError>> EnvLookup<F> {
     }
 }
 
-/// The per-consumer part of [`BaseServerEnv::from_vars`].
-#[derive(Debug, Clone, Copy)]
-pub struct ServerEnvOptions {
-    /// The trusted-proxy var, prefixed per consumer
-    /// (`FUZ_FORGE_TRUSTED_PROXIES`, or an app's own `FUZ_<APP>_TRUSTED_PROXIES`).
-    pub trusted_proxies_var: &'static str,
-}
-
 /// The env every spine server reads, validated.
 ///
 /// `Debug` shows only whether `database_url` and `cookie_keys` are set — the
@@ -187,7 +181,7 @@ pub struct BaseServerEnv {
     /// `allowed_origins` may boot ([`crate::admit_origin_wildcards`]); `false`
     /// when unset.
     pub allow_origin_wildcards: bool,
-    /// The consumer's trusted-proxy list — required, empty only by `,`.
+    /// `FUZ_TRUSTED_PROXIES` — required, empty only by `,`.
     pub trusted_proxies: Vec<ParsedProxy>,
     /// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded; a blank value is refused.
     pub bootstrap_token_path: Option<PathBuf>,
@@ -227,15 +221,12 @@ impl BaseServerEnv {
     ///
     /// [`ServerEnvError`] naming the var, for an absent or malformed
     /// `FUZ_ALLOWED_ORIGINS`, a `FUZ_ALLOW_ORIGIN_WILDCARDS` other than `true`
-    /// or `false`, an absent or malformed trusted-proxy list, a `PORT` that is
+    /// or `false`, an absent or malformed `FUZ_TRUSTED_PROXIES`, a `PORT` that is
     /// not a port in `1..=65535`, a checkout timeout that is not a whole number of milliseconds
     /// in `1..=600000`, or a blank (empty or whitespace) `DATABASE_URL` or
     /// `FUZ_BOOTSTRAP_TOKEN_PATH` — set but blank is a templating slip, which
     /// read as unset would boot without a database.
-    pub fn from_vars(
-        get: &impl Fn(&str) -> Option<String>,
-        options: ServerEnvOptions,
-    ) -> Result<Self, ServerEnvError> {
+    pub fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Result<Self, ServerEnvError> {
         let port = get("PORT")
             .map(|value| parse_port_var("PORT", &value))
             .transpose()?;
@@ -243,7 +234,7 @@ impl BaseServerEnv {
             .map_err(|e| ServerEnvError(format!("{ALLOWED_ORIGINS_VAR}: {e}")))?;
         let allow_origin_wildcards =
             crate::parse_allow_origin_wildcards(get(crate::ALLOW_ORIGIN_WILDCARDS_VAR).as_deref())?;
-        let var = options.trusted_proxies_var;
+        let var = TRUSTED_PROXIES_VAR;
         let Some(raw_proxies) = get(var).filter(|s| !s.trim().is_empty()) else {
             return Err(ServerEnvError(format!(
                 "{var}: required: list the proxies in front of this server as comma-separated \
@@ -282,8 +273,8 @@ impl BaseServerEnv {
     ///
     /// As [`Self::from_vars`], and [`ServerEnvError`] naming a var whose value
     /// isn't UTF-8, ahead of any other refusal.
-    pub fn from_process(options: ServerEnvOptions) -> Result<Self, ServerEnvError> {
-        EnvLookup::read_process(|get| Self::from_vars(&get, options))
+    pub fn from_process() -> Result<Self, ServerEnvError> {
+        EnvLookup::read_process(|get| Self::from_vars(&get))
     }
 
     /// The address to bind: `default_addr` when neither `HOST` nor `PORT` is
@@ -397,16 +388,12 @@ mod tests {
 
     use super::*;
 
-    const OPTIONS: ServerEnvOptions = ServerEnvOptions {
-        trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-    };
-
     fn read(pairs: &[(&str, &str)]) -> Result<BaseServerEnv, ServerEnvError> {
         let map: HashMap<String, String> = pairs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        BaseServerEnv::from_vars(&|k| map.get(k).cloned(), OPTIONS)
+        BaseServerEnv::from_vars(&|k| map.get(k).cloned())
     }
 
     /// `read` with a valid allowlist and proxy list added unless the pairs
@@ -416,8 +403,8 @@ mod tests {
         if !pairs.iter().any(|(k, _)| *k == "FUZ_ALLOWED_ORIGINS") {
             pairs.push(("FUZ_ALLOWED_ORIGINS", "http://localhost"));
         }
-        if !pairs.iter().any(|(k, _)| *k == "FUZ_TEST_TRUSTED_PROXIES") {
-            pairs.push(("FUZ_TEST_TRUSTED_PROXIES", ","));
+        if !pairs.iter().any(|(k, _)| *k == "FUZ_TRUSTED_PROXIES") {
+            pairs.push(("FUZ_TRUSTED_PROXIES", ","));
         }
         read(&pairs).expect("the env reads")
     }
@@ -435,10 +422,10 @@ mod tests {
         let lookup = EnvLookup::new(|key: &str| match key {
             "DATABASE_URL" | "HOST" => Err(VarError::NotUnicode(OsString::from_vec(vec![0xff]))),
             "FUZ_ALLOWED_ORIGINS" => Ok("http://localhost".to_owned()),
-            "FUZ_TEST_TRUSTED_PROXIES" => Ok(",".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Ok(",".to_owned()),
             _ => Err(VarError::NotPresent),
         });
-        let env = BaseServerEnv::from_vars(&|k| lookup.get(k), OPTIONS).expect("the env reads");
+        let env = BaseServerEnv::from_vars(&|k| lookup.get(k)).expect("the env reads");
         assert!(env.database_url.is_none());
         assert_eq!(
             lookup.finish(),
@@ -518,7 +505,7 @@ mod tests {
             for value in ["0", "-1", "abc", "600001", "", "  ", "5e3", "1.5"] {
                 let error = read(&[
                     ("FUZ_ALLOWED_ORIGINS", "http://localhost"),
-                    ("FUZ_TEST_TRUSTED_PROXIES", ","),
+                    ("FUZ_TRUSTED_PROXIES", ","),
                     (var, value),
                 ])
                 .expect_err(value);
@@ -629,13 +616,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_or_blank_proxy_list_is_refused_naming_the_consumer_var() {
+    fn an_unset_or_blank_proxy_list_is_refused_naming_the_var() {
         for value in [None, Some(""), Some("  ")] {
             let mut pairs = vec![("FUZ_ALLOWED_ORIGINS", "http://localhost")];
-            pairs.extend(value.map(|v| ("FUZ_TEST_TRUSTED_PROXIES", v)));
+            pairs.extend(value.map(|v| ("FUZ_TRUSTED_PROXIES", v)));
             let err = read(&pairs).unwrap_err();
             assert!(
-                err.0.starts_with("FUZ_TEST_TRUSTED_PROXIES: required: "),
+                err.0.starts_with("FUZ_TRUSTED_PROXIES: required: "),
                 "{value:?}: {err}"
             );
         }
@@ -644,19 +631,19 @@ mod tests {
     #[test]
     fn the_proxy_list_reads_as_stated() {
         assert_eq!(
-            env(&[("FUZ_TEST_TRUSTED_PROXIES", "127.0.0.1,::1")])
+            env(&[("FUZ_TRUSTED_PROXIES", "127.0.0.1,::1")])
                 .trusted_proxies
                 .len(),
             2
         );
         assert_eq!(
-            env(&[("FUZ_TEST_TRUSTED_PROXIES", "10.0.0.0/8")])
+            env(&[("FUZ_TRUSTED_PROXIES", "10.0.0.0/8")])
                 .trusted_proxies
                 .len(),
             1
         );
         assert!(
-            env(&[("FUZ_TEST_TRUSTED_PROXIES", ",")])
+            env(&[("FUZ_TRUSTED_PROXIES", ",")])
                 .trusted_proxies
                 .is_empty(),
             "`,` is the explicit opt-out"
@@ -664,13 +651,13 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_proxy_list_is_refused_naming_the_consumer_var() {
+    fn a_malformed_proxy_list_is_refused_naming_the_var() {
         let err = read(&[
             ("FUZ_ALLOWED_ORIGINS", "http://localhost"),
-            ("FUZ_TEST_TRUSTED_PROXIES", "not-an-ip"),
+            ("FUZ_TRUSTED_PROXIES", "not-an-ip"),
         ])
         .unwrap_err();
-        assert!(err.0.starts_with("FUZ_TEST_TRUSTED_PROXIES: "), "{err}");
+        assert!(err.0.starts_with("FUZ_TRUSTED_PROXIES: "), "{err}");
     }
 
     #[test]
@@ -679,7 +666,7 @@ mod tests {
             for value in ["", "  "] {
                 let err = read(&[
                     ("FUZ_ALLOWED_ORIGINS", "http://localhost"),
-                    ("FUZ_TEST_TRUSTED_PROXIES", ","),
+                    ("FUZ_TRUSTED_PROXIES", ","),
                     (var, value),
                 ])
                 .unwrap_err();

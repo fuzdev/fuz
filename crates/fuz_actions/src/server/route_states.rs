@@ -303,18 +303,13 @@ mod tests {
     /// A core over a pool nothing answers at (port 1), with the audit stream
     /// when `audit_sse` says.
     fn backend(audit_sse: bool) -> AppBackend {
-        let env = BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-                "FUZ_TEST_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            fuz_http::ServerEnvOptions {
-                trusted_proxies_var: "FUZ_TEST_TRUSTED_PROXIES",
-            },
-        )
+        let env = BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         build_app_backend(
             &env,

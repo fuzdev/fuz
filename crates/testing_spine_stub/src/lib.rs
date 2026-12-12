@@ -42,7 +42,7 @@ use fuz_actions::server::{
     compile_action_registry, create_app_backend, serve_until_shutdown,
 };
 use fuz_auth::actor_queries::query_active_actor_holds_any_global_role;
-use fuz_http::{BaseServerEnv, ServerEnvOptions};
+use fuz_http::{BaseServerEnv, TRUSTED_PROXIES_VAR};
 
 /// Default loopback bind address (port 1177). `HOST` overrides the host;
 /// `--port`, then `FUZ_RUST_SPINE_STUB_PORT`, then `PORT` the port.
@@ -52,13 +52,7 @@ pub const DEFAULT_ADDR: SocketAddr =
 /// The name the stub's sentinels carry.
 pub const SERVER_NAME: &str = "testing_spine_stub";
 
-/// The env the stub reads: the spine's base vars, its trusted proxies under
-/// `FUZ_TRUSTED_PROXIES`.
-pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
-    trusted_proxies_var: "FUZ_TRUSTED_PROXIES",
-};
-
-/// The stub's proxy list when [`ENV_OPTIONS`]' var is unset: loopback, as the TS
+/// The stub's proxy list when [`TRUSTED_PROXIES_VAR`] is unset: loopback, as the TS
 /// spine test server wires it unconditionally. A production server has no
 /// default ([`BaseServerEnv::from_vars`] refuses).
 const TESTING_TRUSTED_PROXIES: &str = "127.0.0.1,::1";
@@ -78,9 +72,8 @@ const SCOPE_KIND: &str = "space";
 /// A var lookup over `get` that fills in [`TESTING_TRUSTED_PROXIES`].
 fn testing_vars(get: impl Fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<String> {
     move |key| {
-        get(key).or_else(|| {
-            (key == ENV_OPTIONS.trusted_proxies_var).then(|| TESTING_TRUSTED_PROXIES.to_owned())
-        })
+        get(key)
+            .or_else(|| (key == TRUSTED_PROXIES_VAR).then(|| TESTING_TRUSTED_PROXIES.to_owned()))
     }
 }
 
@@ -791,7 +784,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // reading it as unset; both readers run, so a non-UTF-8 var either looks
     // up is the one reported
     let (mut env, config) = fuz_http::EnvLookup::read_process(|get| {
-        let env = BaseServerEnv::from_vars(&testing_vars(get), ENV_OPTIONS);
+        let env = BaseServerEnv::from_vars(&testing_vars(get));
         let config = StubConfig::from_vars(&get);
         Ok::<_, StartupError>((env?, config?))
     })?;
@@ -1479,14 +1472,11 @@ mod tests {
     fn trusted_proxies_default_to_loopback_like_the_ts_spine() {
         let read = |pairs: &[(&str, &str)]| {
             let map: HashMap<&str, &str> = pairs.iter().copied().collect();
-            BaseServerEnv::from_vars(
-                &testing_vars(|k| {
-                    map.get(k)
-                        .map(|v| (*v).to_owned())
-                        .or_else(|| (k == "FUZ_ALLOWED_ORIGINS").then(|| "http://localhost".into()))
-                }),
-                ENV_OPTIONS,
-            )
+            BaseServerEnv::from_vars(&testing_vars(|k| {
+                map.get(k)
+                    .map(|v| (*v).to_owned())
+                    .or_else(|| (k == "FUZ_ALLOWED_ORIGINS").then(|| "http://localhost".into()))
+            }))
             .expect("reads")
         };
         assert_eq!(read(&[]).trusted_proxies.len(), 2, "127.0.0.1 and ::1");
