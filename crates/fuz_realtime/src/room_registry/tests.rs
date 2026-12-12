@@ -894,13 +894,88 @@ async fn a_seat_lost_to_a_disconnect_is_rejoined() {
     )
     .unwrap();
     assert!(
-        !h.rooms
+        h.rooms
             .state
             .lock()
             .tombstones
             .by_actor
-            .contains_key(&actor),
-        "the rejoin spends the tombstone"
+            .get(&actor)
+            .is_some_and(|tombstones| tombstones.iter().any(|tombstone| {
+                tombstone.member_id == old.member_id
+                    && tombstone.kind == super::TombstoneKind::Disconnected
+            })),
+        "the rejoin keeps the tombstone it named as it was"
+    );
+}
+
+/// A rejoin's answer lost with its socket: its client names the same seat
+/// again, seated until another join seats the actor, then refused, so it
+/// never takes the seat back from a newer tab.
+#[tokio::test]
+async fn a_seat_once_rejoined_is_seated_again_until_another_join() {
+    let h = Harness::default();
+    let (line, other) = (room("line"), room("other"));
+    let actor = Uuid::new_v4();
+    let first_tab = h.connect_as(actor);
+    let first = h.join(&first_tab, &line).unwrap();
+    h.disconnect(&first_tab).await;
+    let rejoined_tab = h.connect_as(actor);
+    let rejoined = h
+        .join_with(
+            &rejoined_tab,
+            &line,
+            Some(first.member_id),
+            RoomSeatAdmit::default(),
+        )
+        .unwrap();
+    h.disconnect(&rejoined_tab).await;
+
+    // before any other join: seated again, moving the first rejoin's seat
+    let mut again_tab = h.connect_as(actor);
+    let again = h
+        .join_with(
+            &again_tab,
+            &line,
+            Some(first.member_id),
+            RoomSeatAdmit::default(),
+        )
+        .unwrap();
+    let last_tab = h.connect_as(actor);
+    let last = h
+        .join_with(
+            &last_tab,
+            &line,
+            Some(first.member_id),
+            RoomSeatAdmit::default(),
+        )
+        .unwrap();
+    let again_frames = frames(&mut again_tab);
+    assert_eq!(again_frames.len(), 1);
+    assert_eq!(
+        again_frames[0]["params"],
+        json!({"room_id": "line", "member_id": again.member_id, "reason": "moved", "moved_to": "line"})
+    );
+    // the rejoined seat itself counts as moved since
+    assert_eq!(
+        h.reserve_rejoin(&h.connect_as(actor), &line, Some(rejoined.member_id))
+            .unwrap_err(),
+        RoomError::SeatMoved
+    );
+
+    // once another join seats the actor: refused, the newer tab keeping its seat
+    h.disconnect(&last_tab).await;
+    let newer_tab = h.connect_as(actor);
+    let newer = h.join(&newer_tab, &other).unwrap();
+    for named in [first.member_id, last.member_id] {
+        assert_eq!(
+            h.reserve_rejoin(&h.connect_as(actor), &line, Some(named))
+                .unwrap_err(),
+            RoomError::SeatMoved
+        );
+    }
+    assert_eq!(
+        h.rooms.occupancy(&other).unwrap().members[0].member_id,
+        newer.member_id
     );
 }
 
@@ -929,6 +1004,74 @@ async fn a_rejoin_after_the_actor_moved_on_is_refused() {
         h.rooms.occupancy(&second).unwrap().members[0].member_id,
         live.member_id
     );
+}
+
+/// A rejoin that takes back the very seat it names, its old socket's close
+/// not yet seen: that seat stays released, so a rejoin whose answer was lost
+/// too names it again and is seated, until another join seats the actor.
+#[tokio::test]
+async fn a_rejoin_taking_back_a_seat_its_old_socket_still_holds_can_be_named_again() {
+    let h = Harness::default();
+    let (line, other) = (room("line"), room("other"));
+    let actor = Uuid::new_v4();
+    // the half-open socket still holds its seat
+    let half_open = h.connect_as(actor);
+    let held = h.join(&half_open, &line).unwrap();
+    let rejoined_tab = h.connect_as(actor);
+    h.join_with(
+        &rejoined_tab,
+        &line,
+        Some(held.member_id),
+        RoomSeatAdmit::default(),
+    )
+    .unwrap();
+    h.disconnect(&rejoined_tab).await;
+
+    let again_tab = h.connect_as(actor);
+    h.join_with(
+        &again_tab,
+        &line,
+        Some(held.member_id),
+        RoomSeatAdmit::default(),
+    )
+    .expect("no other join seated the actor");
+
+    h.join(&h.connect_as(actor), &other).unwrap();
+    assert_eq!(
+        h.reserve_rejoin(&h.connect_as(actor), &line, Some(held.member_id))
+            .unwrap_err(),
+        RoomError::SeatMoved
+    );
+}
+
+/// A tombstone another join turns moved guards a TTL from that join, not
+/// from the disconnect that released it.
+#[tokio::test(start_paused = true)]
+async fn a_tombstone_turned_moved_ages_from_the_join_that_moved_it() {
+    let h = Harness::default();
+    let (line, other) = (room("line"), room("other"));
+    let actor = Uuid::new_v4();
+    let dead_tab = h.connect_as(actor);
+    let old = h.join(&dead_tab, &line).unwrap();
+    h.disconnect(&dead_tab).await;
+    tokio::time::advance(ROOM_REJOIN_TOMBSTONE_TTL * 3 / 4).await;
+    h.join(&h.connect_as(actor), &other).unwrap();
+    // past a TTL from the disconnect, within one from the join
+    tokio::time::advance(ROOM_REJOIN_TOMBSTONE_TTL / 2).await;
+    assert_eq!(
+        h.reserve_rejoin(&h.connect_as(actor), &line, Some(old.member_id))
+            .unwrap_err(),
+        RoomError::SeatMoved
+    );
+    // a TTL from the join: it guards nothing
+    tokio::time::advance(ROOM_REJOIN_TOMBSTONE_TTL / 2).await;
+    h.join_with(
+        &h.connect_as(actor),
+        &line,
+        Some(old.member_id),
+        RoomSeatAdmit::default(),
+    )
+    .expect("past its time a tombstone guards nothing");
 }
 
 /// The guard is decided at the admit too: a rejoin reserved before the

@@ -118,11 +118,17 @@
 //! reconnecting, rejoins naming the seat it held (`rejoin_of`), and must not
 //! take back the seat its actor holds now. So the registry keeps a short
 //! per-actor **tombstone** of seats that ended without a leave: each
-//! seat moved away, and each released by its disconnect, which counts as
+//! seat moved away, and each released by its disconnect, or taken back by a
+//! rejoin naming it before its socket's close was seen, which counts as
 //! moved once the actor is seated again by any other join. A rejoin naming
 //! a moved seat is refused ([`RoomError::SeatMoved`]) instead of seated; one
-//! naming a seat released by its disconnect and not moved since is seated,
-//! as is any other. Tombstones last [`ROOM_REJOIN_TOMBSTONE_TTL`], at most
+//! naming a seat released (by its disconnect or a rejoin) and not moved since is seated,
+//! as is any other. A rejoin keeps the tombstone it names as it was: a
+//! client whose rejoin answer was lost with its socket names the same seat
+//! again, and is seated again until another join seats the actor, after
+//! which it is refused, so it never takes the seat back from a newer tab.
+//! Tombstones last [`ROOM_REJOIN_TOMBSTONE_TTL`] (a moved one from the join
+//! that moved it), at most
 //! [`ROOM_REJOIN_TOMBSTONES_PER_ACTOR`] per actor; past either bound a
 //! rejoin is seated like a fresh join.
 //!
@@ -155,7 +161,11 @@
 //! (`room_watch_ended`, [`RoomWatchEndedReason`]), so a room never learns of
 //! a member's moderation or a room it moved to.
 //! A member's own leave, unwatch, and disconnect tell its connection
-//! nothing: it asked, or it is gone.
+//! nothing: it asked, or it is gone. In each room a step reaches, every
+//! seat and watch it ends there is removed before anyone is told; then,
+//! seat by seat, the room hears its departure and the seat's own
+//! connection its `room_seat_lost`, and after every seat each removed watch
+//! hears its `room_watch_ended`.
 //!
 //! ## Bounds
 //!
@@ -202,8 +212,8 @@ pub use types::{
 /// the rejoin guard (module doc).
 pub const ROOM_REJOIN_TOMBSTONE_TTL: Duration = Duration::from_mins(15);
 
-/// The most tombstones the registry keeps per actor; past it the oldest
-/// goes.
+/// The most tombstones the registry keeps per actor; past it the earliest
+/// ended goes.
 pub const ROOM_REJOIN_TOMBSTONES_PER_ACTOR: usize = 8;
 
 /// The fewest actors the tombstone map holds before it sweeps expired
@@ -396,10 +406,17 @@ impl RoomRegistry {
 
         if let Some((room, seat)) = displaced {
             let removed = state.remove(out, &room, &[seat], &[], Departure::Moved { to: &room_id });
+            // a rejoin taking back the very seat it names, its old socket's
+            // close not yet seen, leaves that seat released, not moved
             for seat in removed {
+                let kind = if Some(seat.member_id) == rejoin_of {
+                    TombstoneKind::Disconnected
+                } else {
+                    TombstoneKind::Moved
+                };
                 state
                     .tombstones
-                    .push(seat.actor_id, seat.member_id, now, TombstoneKind::Moved);
+                    .push(seat.actor_id, seat.member_id, now, kind);
             }
         }
 
@@ -1327,11 +1344,12 @@ struct Tombstone {
 /// How a remembered seat ended, as the rejoin guard reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TombstoneKind {
-    /// Moved away, or released by a disconnect and the actor seated since:
-    /// a rejoin of it is refused.
+    /// Moved away, or released by a disconnect and the actor seated since
+    /// by a join that didn't name it: a rejoin of it is refused.
     Moved,
-    /// Released by its disconnect, the actor not seated since: a rejoin of
-    /// it is seated.
+    /// Released by its disconnect, or taken back by a rejoin naming it
+    /// before its socket's close was seen, the actor seated since only by
+    /// rejoins of it, if at all: a rejoin of it is seated.
     Disconnected,
 }
 
@@ -1367,18 +1385,24 @@ impl Tombstones {
     }
 
     /// `actor_id` was just seated (by a rejoin of `rejoin_of`, or fresh):
-    /// the rejoined seat's tombstone is spent, and every other seat it lost
-    /// to a disconnect now counts as moved.
+    /// every seat it lost but the rejoined one now counts as moved. The
+    /// rejoined seat's tombstone stays as it is, since the client that named
+    /// it may never have heard the answer and name it again; once another
+    /// join seats the actor, it counts as moved too. A tombstone this turns
+    /// moved ages from `now`, so the guard lasts a TTL from the join that
+    /// moved it. Nothing is deleted here: the TTL and the per-actor bound
+    /// prune.
     fn settle(&mut self, actor_id: Uuid, rejoin_of: Option<MemberId>, now: Instant) {
         let Some(tombstones) = self.live(actor_id, now) else {
             return;
         };
-        tombstones.retain(|tombstone| Some(tombstone.member_id) != rejoin_of);
         for tombstone in tombstones.iter_mut() {
-            tombstone.kind = TombstoneKind::Moved;
-        }
-        if tombstones.is_empty() {
-            self.by_actor.remove(&actor_id);
+            if Some(tombstone.member_id) != rejoin_of
+                && tombstone.kind == TombstoneKind::Disconnected
+            {
+                tombstone.kind = TombstoneKind::Moved;
+                tombstone.at = now;
+            }
         }
     }
 
