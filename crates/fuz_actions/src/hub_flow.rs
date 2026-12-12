@@ -15,8 +15,9 @@ use crate::action_context::ActionContext;
 /// The caller's actor and socket. The dispatcher resolved the actor (the
 /// verbs require one) and refuses socket-only verbs over HTTP, so both are
 /// there; the refusals are defense, a missing socket answered as `method`
-/// not found.
-pub fn caller<'c>(
+/// not found. The TS twin's `require_connection` is the socket half; its
+/// verbs read the actor from their context themselves.
+pub fn require_caller<'c>(
     ctx: &'c ActionContext<'_>,
     method: &str,
 ) -> Result<(&'c RequestActorContext, ConnectionId), JsonrpcError> {
@@ -29,7 +30,7 @@ pub fn caller<'c>(
 
 /// The answer to a request cancelled (or whose socket closed) before its
 /// admit.
-pub fn cancelled() -> JsonrpcError {
+pub fn request_cancelled() -> JsonrpcError {
     fuz_http::request_cancelled("request cancelled")
 }
 

@@ -27,8 +27,8 @@
 //! holds the state and the fan-out, and no `ActionSpec` knowledge.
 //!
 //! The registry is composed of the crate's building blocks for a registry
-//! over the connection registry (`crate::hub`): the work in flight, the
-//! eviction target, the disconnect waiter, the watchers, and the fan-out.
+//! over the connection registry (`crate::hub`): the work in flight, a
+//! batch's bound, the eviction target, the disconnect waiter, the watchers, and the fan-out.
 //! What is a room's alone lives here: the seats and their members, the
 //! room's `seq` and its events, the one seat per actor and the rejoin guard,
 //! and the one lock and its state.
@@ -745,8 +745,8 @@ impl RoomRegistry {
     ///
     /// A join in flight has no scope until its verdict, so a scope target
     /// marks it instead, and its admit refuses when its verdict's scope is
-    /// that one; a join marked by more scopes than a small bound is refused
-    /// outright.
+    /// that one; a join marked by more scopes than [`MAX_POISONED_SCOPES`] is
+    /// refused outright.
     pub fn evict(&self, target: &RoomEvictTarget, reason: EvictReason) -> RoomEvicted {
         let out = Fanout(&self.connections);
         let target = EvictTarget::from(target);

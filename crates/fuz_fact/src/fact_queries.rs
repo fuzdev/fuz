@@ -324,7 +324,8 @@ pub async fn query_delete_fact<C: GenericClient + ?Sized>(
     }))
 }
 
-/// An orphan fact the sweep deleted (no active cell referenced it).
+/// An orphan fact the sweep deleted (no active cell's `refs` and no row of the
+/// caller's [`FactReferenceColumn`]s named it).
 #[derive(Debug, Clone)]
 pub struct OrphanFact {
     pub hash: String,
@@ -490,7 +491,9 @@ const ORPHAN_FACT_NOT_RECENTLY_HELD: &str = "NOT EXISTS ( \
 /// # Errors
 ///
 /// [`FactError::InvalidReferenceColumn`] when a reference names an invalid
-/// identifier, before any query runs; [`FactError::Db`] on query failure.
+/// identifier, and [`FactError::ReservedReferenceTable`] when its table is one
+/// of [`FACT_STORE_TABLES`], both before any query runs; [`FactError::Db`] on
+/// query failure.
 pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
     client: &C,
     references: &[FactReferenceColumn],
@@ -591,7 +594,9 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`FactError::InvalidReferenceColumn`] when a reference names an invalid
-/// identifier, before any query runs; [`FactError::Db`] on query failure.
+/// identifier, and [`FactError::ReservedReferenceTable`] when its table is one
+/// of [`FACT_STORE_TABLES`], both before any query runs; [`FactError::Db`] on
+/// query failure.
 pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
     client: &C,
     references: &[FactReferenceColumn],

@@ -221,7 +221,7 @@ impl PresenceRegistry {
         connection_id: ConnectionId,
         actor_id: Uuid,
         set_ids: Vec<PresenceSetId>,
-    ) -> Result<Vec<PendingHold>, PresenceError> {
+    ) -> Result<Vec<PendingPresenceHold>, PresenceError> {
         let max = self.options.max_holds_per_connection;
         let tickets: Vec<u64> = {
             let mut guard = self.state.lock();
@@ -248,7 +248,7 @@ impl PresenceRegistry {
         Ok(tickets
             .into_iter()
             .zip(set_ids)
-            .map(|(ticket, set_id)| PendingHold {
+            .map(|(ticket, set_id)| PendingPresenceHold {
                 ticket: FlightTicket::new(self, ticket),
                 set_id,
             })
@@ -270,7 +270,7 @@ impl PresenceRegistry {
     /// admitted holds would pass the bound. Nothing is admitted then.
     pub fn admit_holds(
         &self,
-        holds: Vec<(PendingHold, PresenceHoldAdmit)>,
+        holds: Vec<(PendingPresenceHold, PresenceHoldAdmit)>,
     ) -> Result<Vec<Option<PresenceHeld>>, PresenceError> {
         // another registry's ticket releases itself there on its drop
         let tickets: Vec<(Option<u64>, PresenceHoldAdmit)> = holds
@@ -305,7 +305,7 @@ impl PresenceRegistry {
                 _ => false,
             },
         )
-        .map_err(refusal_error)?;
+        .map_err(|_| PresenceError::ConnectionClosed)?;
         let holding = |connection_id: ConnectionId| {
             state
                 .connections
@@ -737,12 +737,12 @@ impl ForgetTicket for PresenceRegistry {
 /// [`PresenceRegistry::admit_holds`]. Dropping it — any refusal, a cancelled
 /// request, a socket closed mid-authorizer — removes it.
 #[must_use = "admit it with `PresenceRegistry::admit_holds`; dropping it withdraws the hold"]
-pub struct PendingHold {
+pub struct PendingPresenceHold {
     ticket: FlightTicket<PresenceRegistry>,
     set_id: PresenceSetId,
 }
 
-impl PendingHold {
+impl PendingPresenceHold {
     /// The set the hold is for.
     #[must_use]
     pub const fn set_id(&self) -> &PresenceSetId {
@@ -750,9 +750,9 @@ impl PendingHold {
     }
 }
 
-impl std::fmt::Debug for PendingHold {
+impl std::fmt::Debug for PendingPresenceHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PendingHold")
+        f.debug_struct("PendingPresenceHold")
             .field("set_id", &self.set_id)
             .finish_non_exhaustive()
     }
@@ -790,12 +790,6 @@ fn publish_frame(method: &str, params: &impl Serialize) -> Result<String, Presen
         },
         FrameError::Serialize(e) => PresencePublishError::Serialize(e),
     })
-}
-
-/// The batch's refusal for an entry whose connection closed, the one
-/// refusal a batch answers whole.
-const fn refusal_error(_refusal: FlightRefusal) -> PresenceError {
-    PresenceError::ConnectionClosed
 }
 
 impl<'a> From<&'a PresenceEvictTarget> for EvictTarget<'a, PresenceSetId> {

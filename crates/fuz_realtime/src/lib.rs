@@ -147,7 +147,7 @@ pub use presence_registry::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
     PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_MAX_LENGTH,
-    PRESENCE_WATCH_ENDED_METHOD, PendingHold, PendingPresenceWatch, PresenceError,
+    PRESENCE_WATCH_ENDED_METHOD, PendingPresenceHold, PendingPresenceWatch, PresenceError,
     PresenceEvictTarget, PresenceEvicted, PresenceHeld, PresenceHoldAdmit, PresenceHoldLostReason,
     PresenceMember, PresencePublishError, PresenceRegistry, PresenceRegistryOptions, PresenceSetId,
     PresenceSetIdError, PresenceSnapshot, PresenceWatchEndedReason, PresenceWithdrawn,

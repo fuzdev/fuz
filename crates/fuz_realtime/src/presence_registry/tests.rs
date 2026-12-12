@@ -10,9 +10,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    EvictReason, PendingHold, PresenceError, PresenceEvictTarget, PresenceEvicted, PresenceHeld,
-    PresenceHoldAdmit, PresencePublishError, PresenceRegistry, PresenceRegistryOptions,
-    PresenceSetId, PresenceSetIdError, PresenceSnapshot, PresenceWithdrawn, RealtimeScope,
+    EvictReason, PendingPresenceHold, PresenceError, PresenceEvictTarget, PresenceEvicted,
+    PresenceHeld, PresenceHoldAdmit, PresencePublishError, PresenceRegistry,
+    PresenceRegistryOptions, PresenceSetId, PresenceSetIdError, PresenceSnapshot,
+    PresenceWithdrawn, RealtimeScope,
 };
 use crate::{
     ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, connection_channel,
@@ -71,7 +72,7 @@ impl Harness {
         client: &Client,
         actor: Uuid,
         set_ids: &[&PresenceSetId],
-    ) -> Vec<PendingHold> {
+    ) -> Vec<PendingPresenceHold> {
         self.presence
             .reserve_holds(
                 client.id,
@@ -767,7 +768,7 @@ async fn a_batch_past_a_bound_admits_none() {
     // two batches each fitting alone: the second admit refuses whole
     let first = h.reserve(&client, client.actor, &[&b]);
     let second = h.reserve(&client, client.actor, &[&c]);
-    let admit = |pending: Vec<PendingHold>| {
+    let admit = |pending: Vec<PendingPresenceHold>| {
         h.presence.admit_holds(
             pending
                 .into_iter()

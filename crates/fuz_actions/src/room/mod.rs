@@ -115,7 +115,7 @@ use uuid::Uuid;
 use crate::action_context::ActionContext;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
-use crate::hub_flow::{admit_in_place, caller, cancelled};
+use crate::hub_flow::{admit_in_place, request_cancelled, require_caller};
 use crate::post_commit_effects::PostCommitEffects;
 
 pub use ice::{
@@ -336,7 +336,7 @@ pub async fn watch_rooms(
     authorizer: &dyn RoomWatchAuthorize,
     room_ids: Vec<RoomId>,
 ) -> Result<Vec<Option<RoomOccupancy>>, JsonrpcError> {
-    let (auth, connection_id) = caller(ctx, method)?;
+    let (auth, connection_id) = require_caller(ctx, method)?;
     if room_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -359,7 +359,7 @@ pub async fn watch_rooms(
         return Err(fuz_http::internal_error("room watch authorization failed"));
     }
     if ctx.signal.is_cancelled() {
-        return Err(cancelled());
+        return Err(request_cancelled());
     }
     // the allowed watches at their places in the batch; dropping a denied
     // one withdraws it
@@ -691,7 +691,7 @@ struct RoomJoinOutput {
 impl Rooms {
     async fn join(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomJoinInput = fuz_http::parse_strict_params(params)?;
-        let (auth, connection_id) = caller(ctx, ROOM_JOIN_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, ROOM_JOIN_METHOD)?;
         if input
             .state
             .as_ref()
@@ -724,7 +724,7 @@ impl Rooms {
             return Err(room_not_found());
         };
         if ctx.signal.is_cancelled() {
-            return Err(cancelled());
+            return Err(request_cancelled());
         }
         let joined = self
             .registry
@@ -748,7 +748,7 @@ impl Rooms {
 
     fn leave(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomIdInput = fuz_http::parse_strict_params(params)?;
-        let (auth, connection_id) = caller(ctx, ROOM_LEAVE_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, ROOM_LEAVE_METHOD)?;
         let left = self
             .registry
             .leave(connection_id, auth.actor.id, &input.room_id);
@@ -757,7 +757,7 @@ impl Rooms {
 
     fn send(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomSendInput = fuz_http::parse_strict_params_allowing_null(params, &["to"])?;
-        let (auth, connection_id) = caller(ctx, ROOM_SEND_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, ROOM_SEND_METHOD)?;
         if input.payload.len() > self.registry.options().max_payload_bytes {
             return Err(room_error(RoomError::PayloadTooLarge));
         }
@@ -776,7 +776,7 @@ impl Rooms {
 
     fn set_state(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomStateSetInput = fuz_http::parse_strict_params(params)?;
-        let (auth, connection_id) = caller(ctx, ROOM_STATE_SET_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, ROOM_STATE_SET_METHOD)?;
         if input.state.len() > self.registry.options().max_state_bytes {
             return Err(room_error(RoomError::StateTooLarge));
         }
@@ -806,7 +806,7 @@ impl Rooms {
 
     fn unwatch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input: RoomIdInput = fuz_http::parse_strict_params(params)?;
-        let (_, connection_id) = caller(ctx, ROOM_UNWATCH_METHOD)?;
+        let (_, connection_id) = require_caller(ctx, ROOM_UNWATCH_METHOD)?;
         let unwatched = self.registry.unwatch(connection_id, &input.room_id);
         Ok(json!({ "unwatched": unwatched }))
     }
@@ -839,7 +839,7 @@ fn room_error(error: RoomError) -> JsonrpcError {
     match error {
         RoomError::Revoked => room_not_found(),
         // the socket is closing; nothing will read this
-        RoomError::ConnectionClosed => cancelled(),
+        RoomError::ConnectionClosed => request_cancelled(),
         RoomError::JoinSuperseded => fuz_http::conflict(
             "the join was superseded by a leave",
             Some(ERROR_ROOM_JOIN_SUPERSEDED),

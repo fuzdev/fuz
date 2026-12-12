@@ -103,5 +103,13 @@ mod tests {
             consts, registry,
             "FACT_DROP_TABLES vs FACT_COLUMN_PROJECTIONS"
         );
+        let reserved: BTreeSet<String> = crate::FACT_STORE_TABLES
+            .iter()
+            .map(|t| (*t).to_owned())
+            .collect();
+        assert_eq!(
+            consts, reserved,
+            "FACT_DROP_TABLES vs FACT_STORE_TABLES, the tables a reference may not name"
+        );
     }
 }

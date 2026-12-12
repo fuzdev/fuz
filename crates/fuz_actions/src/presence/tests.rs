@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{
     PresenceAuthorize, PresenceAuthorizeInput, PresenceSetIdsInput, PresenceSpecSetOptions,
-    PresenceVerdict, build_presence_spec_set, presence_error, to_bounded_set_ids,
+    PresenceVerdict, build_presence_spec_set, presence_error, to_bounded_presence_set_ids,
 };
 
 struct DenyAll;
@@ -125,10 +125,10 @@ fn the_input_is_strict() {
 fn a_batch_is_bounded_with_repeats_then_deduplicated_in_order() {
     let ids = |raw: &[&str]| raw.iter().map(|id| set(id)).collect::<Vec<_>>();
     assert_eq!(
-        to_bounded_set_ids(ids(&["b", "a", "b", "c"]), 4).unwrap(),
+        to_bounded_presence_set_ids(ids(&["b", "a", "b", "c"]), 4).unwrap(),
         ids(&["b", "a", "c"])
     );
-    let error = to_bounded_set_ids(ids(&["a", "a", "a"]), 2).unwrap_err();
+    let error = to_bounded_presence_set_ids(ids(&["a", "a", "a"]), 2).unwrap_err();
     assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
     assert_eq!(
         error.data,

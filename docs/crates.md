@@ -1093,7 +1093,8 @@ fuz_actions}` **(audited)**), so bytes reach a client only through
 `spawn_orphan_temp_sweeper` beside its server and joins it on shutdown.
 The orphan queries count a fact as referenced by a live cell's `refs` or by a
 row of any `FactReferenceColumn` the caller passes (an app's typed reference:
-a foreign key to `fact(hash)`, indexed; identifiers refused unless valid).
+a foreign key to `fact(hash)`, indexed; identifiers refused unless valid,
+and the fact store's own tables refused).
 
 - **A fact id is `blake3:` + 64 lowercase hex**, the TS `FactHashSchema`
   grammar. Every ingress (a route segment, an RPC param, a cell field naming a

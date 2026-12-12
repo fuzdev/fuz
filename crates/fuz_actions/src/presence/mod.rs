@@ -92,7 +92,7 @@ use uuid::Uuid;
 use crate::action_context::ActionContext;
 use crate::action_registry::ActionHandler;
 use crate::action_spec::ActionSpec;
-use crate::hub_flow::{admit_in_place, caller, cancelled};
+use crate::hub_flow::{admit_in_place, request_cancelled, require_caller};
 use crate::post_commit_effects::PostCommitEffects;
 
 /// Watch sets: `{set_ids}` → `{snapshots}`, each admitted set's snapshot in
@@ -373,12 +373,12 @@ impl Presence {
     /// order first named.
     fn set_ids(&self, params: Value) -> Result<Vec<PresenceSetId>, JsonrpcError> {
         let input: PresenceSetIdsInput = fuz_http::parse_strict_params(params)?;
-        to_bounded_set_ids(input.set_ids, self.max_set_ids)
+        to_bounded_presence_set_ids(input.set_ids, self.max_set_ids)
     }
 
     async fn watch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let set_ids = self.set_ids(params)?;
-        let (auth, connection_id) = caller(ctx, PRESENCE_WATCH_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, PRESENCE_WATCH_METHOD)?;
         if set_ids.is_empty() {
             return Ok(json!({ "snapshots": [] }));
         }
@@ -413,7 +413,7 @@ impl Presence {
 
     fn unwatch(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let set_ids = self.set_ids(params)?;
-        let (_, connection_id) = caller(ctx, PRESENCE_UNWATCH_METHOD)?;
+        let (_, connection_id) = require_caller(ctx, PRESENCE_UNWATCH_METHOD)?;
         let unwatched: Vec<PresenceSetId> = set_ids
             .into_iter()
             .filter(|set_id| self.registry.unwatch(connection_id, set_id))
@@ -423,7 +423,7 @@ impl Presence {
 
     async fn hold(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let set_ids = self.set_ids(params)?;
-        let (auth, connection_id) = caller(ctx, PRESENCE_HOLD_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, PRESENCE_HOLD_METHOD)?;
         let actor_id = auth.actor.id;
         // a set this connection holds already as the actor is answered held,
         // with no read, so a repeat tells the set nothing
@@ -475,7 +475,7 @@ impl Presence {
 
     fn release(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let set_ids = self.set_ids(params)?;
-        let (auth, connection_id) = caller(ctx, PRESENCE_RELEASE_METHOD)?;
+        let (auth, connection_id) = require_caller(ctx, PRESENCE_RELEASE_METHOD)?;
         let released: Vec<PresenceSetId> = set_ids
             .into_iter()
             .filter(|set_id| self.registry.leave(connection_id, auth.actor.id, set_id))
@@ -502,7 +502,7 @@ impl Presence {
             return Err(fuz_http::internal_error("presence authorization failed"));
         }
         if ctx.signal.is_cancelled() {
-            return Err(cancelled());
+            return Err(request_cancelled());
         }
         Ok(verdicts)
     }
@@ -510,7 +510,7 @@ impl Presence {
 
 /// `set_ids` bounded at `max`, repeats included, then each once in the order
 /// first named.
-fn to_bounded_set_ids(
+fn to_bounded_presence_set_ids(
     set_ids: Vec<PresenceSetId>,
     max: usize,
 ) -> Result<Vec<PresenceSetId>, JsonrpcError> {
@@ -531,7 +531,7 @@ fn to_bounded_set_ids(
 fn presence_error(error: PresenceError) -> JsonrpcError {
     match error {
         // the socket is closing; nothing will read this
-        PresenceError::ConnectionClosed => cancelled(),
+        PresenceError::ConnectionClosed => request_cancelled(),
         PresenceError::WatchLimit => {
             fuz_http::conflict("too many watches", Some(ERROR_PRESENCE_WATCH_LIMIT))
         }
