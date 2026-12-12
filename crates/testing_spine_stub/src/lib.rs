@@ -5,7 +5,7 @@
 //! the unified RPC dispatcher (`/api/rpc`) and WS endpoint (`/api/ws`)
 //! carrying the protocol (`heartbeat` WS-only, `peer/ping` on both) +
 //! account + admin + role-grant-offer action families, the WS-only room
-//! verbs (over an exclusive registry, gated by [`TestRoomAuthorize`], joins
+//! verbs (one seat per actor, gated by [`TestRoomAuthorize`], joins
 //! answering the [`TEST_ROOM_ICE_URLS`] ICE servers), the WS-only presence
 //! verbs (gated by [`TestPresenceAuthorize`]), plus
 //! the opt-in `actor_lookup` + `actor_search` specs, audit emission with the
@@ -414,18 +414,14 @@ pub fn test_room_ice_env() -> Result<fuz_actions::room::IceEnv, StartupError> {
     .map_err(|e| StartupError::Config(format!("test room ICE env: {e}")))
 }
 
-/// The stub's room registry: exclusive — one seat per actor, the newest
-/// admitted winning, with the rejoin guard — at the spine's default bounds.
+/// The stub's room registry, at the spine's default bounds.
 #[must_use]
 pub fn stub_room_registry(
     connections: Arc<fuz_realtime::ConnectionRegistry>,
 ) -> Arc<fuz_realtime::RoomRegistry> {
     Arc::new(fuz_realtime::RoomRegistry::new(
         connections,
-        fuz_realtime::RoomRegistryOptions {
-            exclusive: true,
-            ..fuz_realtime::RoomRegistryOptions::default()
-        },
+        fuz_realtime::RoomRegistryOptions::default(),
     ))
 }
 
@@ -993,12 +989,9 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // its byte budget deterministically (over HTTP it refuses: there is no
     // connection to queue onto).
     specs.push(fuz_testing::create_testing_flood_notifications_action_spec());
-    // `_testing_room_evict`, `_testing_room_withdraw`, and
-    // `_testing_room_publish` — evict, withdraw an actor's seats, and publish
-    // in the room registry the room verbs run on, as a consumer does after its
-    // own writes commit, so the rooms cross suite pins eviction (seats and
-    // watches alike), withdrawal (its watches stay), and who a publish reaches
-    // on both spines.
+    // `_testing_room_evict` — evict in the room registry the room verbs run
+    // on, as a consumer does after its own writes commit, so the rooms cross
+    // suite pins eviction (seats and watches alike) on both spines.
     specs.extend(fuz_testing::create_testing_room_action_specs(rooms));
     // `_testing_presence_evict`, `_testing_presence_withdraw`, and
     // `_testing_presence_publish`, the same seams over the presence registry,

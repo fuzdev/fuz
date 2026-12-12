@@ -309,8 +309,6 @@ mod testing_presence;
 mod testing_put_fact;
 mod testing_reset;
 mod testing_room_evict;
-mod testing_room_publish;
-mod testing_room_withdraw;
 mod testing_rooms;
 mod testing_schema_snapshot;
 mod testing_server;
@@ -389,7 +387,6 @@ pub use testing_put_fact::create_testing_put_fact_action_spec;
 pub use testing_reset::{
     BoxFutureResetResult, ResetStateFn, TestingResetOptions, create_testing_reset_action_spec,
 };
-pub use testing_room_publish::TESTING_ROOM_PUBLISHED_METHOD;
 pub use testing_rooms::create_testing_room_action_specs;
 pub use testing_schema_snapshot::create_testing_schema_snapshot_action_spec;
 pub use testing_server::{
@@ -493,7 +490,7 @@ mod auth_gate_tests {
     #[test]
     fn every_testing_spec_carries_the_daemon_token_gate() {
         let specs = all_testing_specs();
-        assert_eq!(specs.len(), 18, "every _testing_* spec must be covered");
+        assert_eq!(specs.len(), 16, "every _testing_* spec must be covered");
         for spec in &specs {
             assert!(
                 spec.method.starts_with("_testing_"),

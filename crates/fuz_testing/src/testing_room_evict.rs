@@ -65,10 +65,10 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, EvictReason), Jsonrpc
     let reason = match params.get("reason").and_then(Value::as_str) {
         Some("removed") => EvictReason::Removed,
         Some("access_ended") => EvictReason::AccessEnded,
-        Some("room_closed") => EvictReason::RoomClosed,
+        Some("closed") => EvictReason::Closed,
         _ => {
             return Err(invalid_input_params(
-                "reason must be \"removed\", \"access_ended\", or \"room_closed\"",
+                "reason must be \"removed\", \"access_ended\", or \"closed\"",
                 None,
             ));
         }
@@ -95,7 +95,7 @@ fn parse_input(params: &Value) -> Result<(RoomEvictTarget, EvictReason), Jsonrpc
 ///   `{kind: "room", room_id}`, or `{kind: "scope", scope}` — the
 ///   [`RoomEvictTarget`] arms. `actor_id` is a wire UUID, `room_id` a
 ///   [`RoomId`], `scope` any string.
-/// - `reason` — `"removed"`, `"access_ended"`, or `"room_closed"`
+/// - `reason` — `"removed"`, `"access_ended"`, or `"closed"`
 ///   ([`EvictReason`]).
 ///
 /// Anything else is `invalid_params` with no reason, as the TS twin's input
@@ -167,20 +167,16 @@ mod tests {
             )
         );
         assert_eq!(
-            parsed(
-                json!({"target": {"kind": "room", "room_id": "open:a"}, "reason": "room_closed"})
-            )
-            .unwrap(),
+            parsed(json!({"target": {"kind": "room", "room_id": "open:a"}, "reason": "closed"}))
+                .unwrap(),
             RoomEvictTarget::Room(RoomId::parse("open:a").unwrap())
         );
         assert_eq!(
-            parse_input(
-                &json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "room_closed"})
-            )
-            .unwrap(),
+            parse_input(&json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "closed"}))
+                .unwrap(),
             (
                 RoomEvictTarget::Scope(RealtimeScope::new("g1")),
-                EvictReason::RoomClosed
+                EvictReason::Closed
             )
         );
     }
@@ -207,6 +203,7 @@ mod tests {
             }),
             json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "evicted"}),
             json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "withdrawn"}),
+            json!({"target": {"kind": "scope", "scope": "g1"}, "reason": "room_closed"}),
             json!({
                 "target": {"kind": "actor_in_room", "actor_id": actor, "room_id": "open:a", "scope": "g1"},
                 "reason": "removed"

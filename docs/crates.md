@@ -66,7 +66,7 @@ command. `fuz`/`fuzd` must not depend on it **(audited)**.
 **Test-only, never shipped** (the packaging filter, and `check_no_test_binaries`
 at publish and at manifest read). A domain-free spine server — the auth /
 account / admin / audit / role-grant-offer surface, the cell verbs, the room
-verbs (an exclusive registry, `TestRoomAuthorize` deciding by the room id's
+verbs (`TestRoomAuthorize` deciding by the room id's
 prefix, cleared by `_testing_reset`, joins answering the `TEST_ROOM_ICE_*`
 env), the presence verbs (`TestPresenceAuthorize` deciding by the set id's
 prefix, cleared by `_testing_reset`), and cell-gated fact serving — its own
@@ -864,30 +864,30 @@ callback `fuz_actions` supplies.
 - `RealtimeCloser` fans each close to both registries; it's the closer every
   consumer mounting the audit stream binds, and the closer it passes
   `serve_with_shutdown`.
-- `RoomRegistry` (`room_registry`) — rooms over one `ConnectionRegistry`:
-  seats, members by their random ids in the room (a connection id never
-  reaches the wire), relayed payloads, member state, and watches, all in
-  memory; seats are keyed by connection and actor, so under `acting` each
-  actor's seat operations touch only its own. What a change must keep: one lock over rooms and indexes, every
-  event queued under it with a per-room `seq` (lock order: rooms, then
-  connections, which never calls back); the two-phase join (reserve before the
-  consumer's authorizer, admit after), so an eviction reaches a join in flight;
-  the batch watch halves (`reserve_watches`, `admit_watches`), all or none
-  against the per-connection watch bound, a watch evicted in flight left out;
-  eviction covering seats, watches, and joins in flight, and the narrower
-  `withdraw_seats` (an actor's seats and joins in one room, its watches kept);
-  a departure telling the room only who left (`room_member_left` carries no
-  reason), and why only to the connection that lost the seat or watch
-  (`room_seat_lost`, `room_watch_ended`); one disconnect waiter
-  per connection on its socket token, which the registry reads crate-privately;
-  on an exclusive registry, one seat per actor with the newest admitted winning,
-  and the rejoin tombstone that keeps a dead seat from taking back its actor's
-  newer one. The verbs are `fuz_actions`'. The registry is composed of
-  crate-private building blocks (`hub`: the work in flight, the eviction
-  target, the disconnect waiter, the watchers, a batch's bound and its
-  admissible entries, the key's bounds, the fan-out), each with its own
-  state the registry holds under its one lock; what is a room's alone
-  (seats, members, `seq`, exclusivity, tombstones) stays in `room_registry`.
+- `RoomRegistry` (`room_registry`) — rooms over one `ConnectionRegistry`, a
+  call's members: seats, each member one addressable endpoint with one state by
+  its random id in the room (a connection id never reaches the wire), relayed
+  payloads, and watches, all in memory; seats are keyed by connection and actor,
+  so under `acting` each actor's seat operations touch only its own. Who is
+  present, a person present while any tab is, is `PresenceRegistry`'s, not a
+  room's. What a change must keep: one lock over rooms and indexes, every event
+  queued under it with a per-room `seq` (lock order: rooms, then connections,
+  which never calls back); the two-phase join (reserve before the consumer's
+  authorizer, admit after), so an eviction reaches a join in flight; the batch
+  watch halves (`reserve_watches`, `admit_watches`), all or none against the
+  per-connection watch bound, a watch evicted in flight left out; eviction
+  covering seats, watches, and joins in flight; a departure telling the room
+  only who left (`room_member_left` carries no reason), and why only to the
+  connection that lost the seat or watch (`room_seat_lost`, `room_watch_ended`);
+  one disconnect waiter per connection on its socket token, which the registry
+  reads crate-privately; one seat per actor across the registry with the newest
+  admitted winning, and the rejoin tombstone that keeps a dead seat from taking
+  back its actor's newer one. The verbs are `fuz_actions`'. The registry is
+  composed of crate-private building blocks (`hub`: the work in flight, the
+  eviction target, the disconnect waiter, the watchers, a batch's bound and its
+  admissible entries, the key's bounds, the fan-out), each with its own state
+  the registry holds under its one lock; what is a room's alone (seats, members,
+  `seq`, the one seat per actor, tombstones) stays in `room_registry`.
 - `PresenceRegistry` (`presence_registry`) — presence sets over one
   `ConnectionRegistry`, composed of the same blocks: a set's watchers hear
   the set's publishes and who is present. A hold is an actor's place in a
@@ -916,7 +916,7 @@ The dispatch framework, top of the spine: `ActionSpec`, `ActionRegistry`,
 a transaction iff `side_effects`, committed with `commit_checked`, post-commit
 effects drained only after it, and the queued revocations — closes, and a
 consumer's own (`push_revocation`, a room eviction's `queue_room_evict`, a
-withdrawal's `queue_room_withdraw`) —
+presence withdrawal's `queue_presence_withdraw`) —
 run too when the `COMMIT` itself fails; no client at all for a no-database
 handler, the only kind that can send its client a request), the `/rpc`
 router, the WS endpoint (`register_action_ws`), the protocol actions, and the
@@ -964,8 +964,7 @@ keep:
   loaded before the registry's reserve, so authority is read live inside
   the reserve window. The consumer evicts through the registry after its own
   change commits, queued with `queue_room_evict`, a revocation that also
-  runs when the commit step fails; `queue_room_withdraw` queues the
-  narrower withdrawal of a seat the actor chose the same way.
+  runs when the commit step fails.
   `watch_rooms` is the watch flow as a helper for a consumer verb that watches many rooms at once: one reserve,
   one `RoomWatchAuthorize` read for the batch, one all-or-none admit,
   answering each room's occupancy or its absence; `room_watch` runs on it

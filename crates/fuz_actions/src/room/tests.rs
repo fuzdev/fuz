@@ -142,7 +142,7 @@ async fn a_queued_eviction_runs_on_a_commit_and_a_failed_commit_step() {
             &effects,
             &rooms,
             fuz_realtime::RoomEvictTarget::Room(line.clone()),
-            fuz_realtime::EvictReason::RoomClosed,
+            fuz_realtime::EvictReason::Closed,
         );
     };
 
@@ -159,46 +159,6 @@ async fn a_queued_eviction_runs_on_a_commit_and_a_failed_commit_step() {
     queue();
     effects.drain_all().await;
     assert!(!seated(), "a commit evicts");
-}
-
-#[tokio::test]
-async fn a_queued_withdrawal_runs_on_a_commit_and_a_failed_commit_step() {
-    let connections = Arc::new(ConnectionRegistry::new());
-    let rooms = Arc::new(RoomRegistry::new(
-        Arc::clone(&connections),
-        RoomRegistryOptions::default(),
-    ));
-    let line = RoomId::parse("line").unwrap();
-    let socket = open(&connections);
-    let watch = rooms
-        .reserve_watch(socket.id, socket.actor, line.clone())
-        .unwrap();
-    rooms.admit_watch(watch, None).unwrap();
-    let seated = || {
-        rooms
-            .occupancy(&line)
-            .is_some_and(|occupancy| !occupancy.members.is_empty())
-    };
-    let effects = crate::PostCommitEffects::new(Arc::default());
-    let queue = || super::queue_room_withdraw(&effects, &rooms, socket.actor, line.clone());
-
-    join(&rooms, &socket, &line);
-    queue();
-    effects.clear();
-    assert!(seated(), "a rollback withdraws nothing");
-
-    queue();
-    assert_eq!(effects.run_revocations(), 1);
-    assert!(!seated(), "a failed commit step withdraws");
-
-    join(&rooms, &socket, &line);
-    queue();
-    effects.drain_all().await;
-    assert!(!seated(), "a commit withdraws");
-    assert!(
-        rooms.occupancy(&line).is_some(),
-        "the watch stays, so the room does"
-    );
 }
 
 #[test]

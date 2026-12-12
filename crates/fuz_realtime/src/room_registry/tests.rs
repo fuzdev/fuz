@@ -1,7 +1,6 @@
 //! Unit tests of the room registry, over a real connection registry with
 //! in-memory connections.
 
-use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -12,8 +11,7 @@ use uuid::Uuid;
 use super::{
     EvictReason, MemberId, ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR,
     RealtimeScope, RoomError, RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined,
-    RoomPublishError, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatRequest,
-    RoomWithdrawn,
+    RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatRequest,
 };
 use crate::{
     ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, connection_channel,
@@ -44,13 +42,6 @@ impl Harness {
         let connections = Arc::new(ConnectionRegistry::new());
         let rooms = Arc::new(RoomRegistry::new(Arc::clone(&connections), options));
         Self { connections, rooms }
-    }
-
-    fn exclusive() -> Self {
-        Self::new(RoomRegistryOptions {
-            exclusive: true,
-            ..RoomRegistryOptions::default()
-        })
     }
 
     /// A connection for a new actor.
@@ -606,7 +597,7 @@ async fn a_batch_leaves_out_a_watch_evicted_in_flight() {
         .unwrap();
     // one room closed, one scope evicted, while the authorizer read
     h.rooms
-        .evict(&RoomEvictTarget::Room(room("a")), EvictReason::RoomClosed);
+        .evict(&RoomEvictTarget::Room(room("a")), EvictReason::Closed);
     h.rooms.evict(
         &RoomEvictTarget::Scope(RealtimeScope::new("gone")),
         EvictReason::Removed,
@@ -705,7 +696,6 @@ async fn a_full_room_refuses_and_a_verdict_lowers_the_cap() {
 #[tokio::test]
 async fn a_refused_join_displaces_nothing() {
     let h = Harness::new(RoomRegistryOptions {
-        exclusive: true,
         max_members_per_room: NonZeroUsize::new(1).unwrap(),
         ..RoomRegistryOptions::default()
     });
@@ -726,7 +716,6 @@ async fn a_refused_join_displaces_nothing() {
 #[tokio::test]
 async fn a_move_within_a_full_room_frees_its_own_seat() {
     let h = Harness::new(RoomRegistryOptions {
-        exclusive: true,
         max_members_per_room: NonZeroUsize::new(1).unwrap(),
         ..RoomRegistryOptions::default()
     });
@@ -740,8 +729,8 @@ async fn a_move_within_a_full_room_frees_its_own_seat() {
 }
 
 #[tokio::test]
-async fn an_exclusive_join_moves_the_actors_seat() {
-    let h = Harness::exclusive();
+async fn a_join_moves_the_actors_seat_from_another_room() {
+    let h = Harness::default();
     let (first, second) = (room("first"), room("second"));
     let actor = Uuid::new_v4();
     let mut tab = h.connect_as(actor);
@@ -773,7 +762,7 @@ async fn an_exclusive_join_moves_the_actors_seat() {
 /// last admitted wins, whichever reserved first.
 #[tokio::test]
 async fn the_last_admitted_of_two_sockets_wins() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let line = room("line");
     let actor = Uuid::new_v4();
     let mut tab_1 = h.connect_as(actor);
@@ -797,8 +786,7 @@ async fn the_last_admitted_of_two_sockets_wins() {
     assert!(frames(&mut tab_1).is_empty());
 }
 
-/// A connection joining a room it sits in again moves its own seat, on any
-/// registry.
+/// A connection joining a room it sits in again moves its own seat.
 #[tokio::test]
 async fn joining_again_moves_the_connections_own_seat() {
     let h = Harness::default();
@@ -882,28 +870,8 @@ async fn seats_are_per_actor_on_one_connection() {
 }
 
 #[tokio::test]
-async fn a_shared_registry_seats_an_actor_on_each_socket() {
-    let h = Harness::default();
-    let line = room("line");
-    let actor = Uuid::new_v4();
-    let tab_1 = h.connect_as(actor);
-    let tab_2 = h.connect_as(actor);
-    let first = h.join(&tab_1, &line).unwrap();
-    // `rejoin_of` means nothing without exclusivity
-    let second = h
-        .join_with(
-            &tab_2,
-            &line,
-            Some(first.member_id),
-            RoomSeatAdmit::default(),
-        )
-        .unwrap();
-    assert_eq!(member_ids(&second), [first.member_id, second.member_id]);
-}
-
-#[tokio::test]
 async fn a_seat_lost_to_a_disconnect_is_rejoined() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let line = room("line");
     let actor = Uuid::new_v4();
     let mut other = h.connect();
@@ -940,7 +908,7 @@ async fn a_seat_lost_to_a_disconnect_is_rejoined() {
 /// elsewhere — the dead seat's rejoin must not take the new seat back.
 #[tokio::test]
 async fn a_rejoin_after_the_actor_moved_on_is_refused() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let (first, second) = (room("first"), room("second"));
     let actor = Uuid::new_v4();
     let dead_tab = h.connect_as(actor);
@@ -967,7 +935,7 @@ async fn a_rejoin_after_the_actor_moved_on_is_refused() {
 /// actor's other join admitted is refused after it.
 #[tokio::test]
 async fn a_rejoin_in_flight_when_the_actor_moved_on_is_refused() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let (first, second) = (room("first"), room("second"));
     let actor = Uuid::new_v4();
     let dead_tab = h.connect_as(actor);
@@ -990,7 +958,7 @@ async fn a_rejoin_in_flight_when_the_actor_moved_on_is_refused() {
 
 #[tokio::test(start_paused = true)]
 async fn tombstones_are_short_and_few() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let (first, second) = (room("first"), room("second"));
     let actor = Uuid::new_v4();
     let tab = h.connect_as(actor);
@@ -1104,15 +1072,16 @@ async fn an_actor_in_room_eviction_ends_only_that_room() {
     let line = room("line");
     let other = room("other");
     let actor = Uuid::new_v4();
-    // the evictee sits in both rooms on one socket and watches the line on another
+    // the evictee sits in the line on one socket and watches both rooms on
+    // another, where someone else sits
     let mut seated = h.connect_as(actor);
     let mut watching = h.connect_as(actor);
     let line_seat = h.join(&seated, &line).unwrap();
-    let other_seat = h.join(&seated, &other).unwrap();
     h.watch(&watching, &line).unwrap();
     h.watch(&watching, &other).unwrap();
     let (mut stays, _) = h.join_in(&line);
-    for client in [&mut seated, &mut watching, &mut stays] {
+    let (mut elsewhere, other_seat) = h.join_in(&other);
+    for client in [&mut seated, &mut watching, &mut stays, &mut elsewhere] {
         frames(client);
     }
 
@@ -1170,207 +1139,10 @@ async fn an_actor_in_room_eviction_ends_only_that_room() {
     );
     // the watch of the other room stays: it still hears that room's events
     h.rooms
-        .set_state(seated.id, actor, &other, "s".to_owned())
+        .set_state(elsewhere.id, elsewhere.actor, &other, "s".to_owned())
         .unwrap();
     assert_eq!(methods(&mut watching), ["room_member_state"]);
-}
-
-/// A withdrawal ends the actor's seats in that room on every connection,
-/// telling each seat `withdrawn` and the room only that it left, and leaves
-/// the actor's watches there: they hear the seats leave, and keep hearing
-/// the room's events and publishes. No watch ends.
-#[tokio::test]
-async fn a_withdrawal_keeps_the_watches() {
-    let h = Harness::default();
-    let line = room("line");
-    let other = room("other");
-    let actor = Uuid::new_v4();
-    // the evictee sits in and watches the line on two sockets, and sits in
-    // another room on the first
-    let mut first = h.connect_as(actor);
-    let mut second = h.connect_as(actor);
-    h.watch(&first, &line).unwrap();
-    h.watch(&second, &line).unwrap();
-    let first_seat = h.join(&first, &line).unwrap();
-    let second_seat = h.join(&second, &line).unwrap();
-    let other_seat = h.join(&first, &other).unwrap();
-    // another actor seated in the line, and one only watching it
-    let (mut stays, stays_seat) = h.join_in(&line);
-    let mut watcher = h.watch_in(&line);
-    for client in [&mut first, &mut second, &mut stays, &mut watcher] {
-        frames(client);
-    }
-
-    let withdrawn = h.rooms.withdraw_seats(actor, &line);
-    assert_eq!(
-        withdrawn,
-        RoomWithdrawn {
-            seats: 2,
-            pending: 0
-        }
-    );
-    let left = |member_id: MemberId, seq: u64| {
-        json!({"jsonrpc": "2.0", "method": "room_member_left", "params": {
-            "room_id": "line", "seq": seq, "member_id": member_id
-        }})
-    };
-    let lost = |member_id: MemberId| {
-        json!({"jsonrpc": "2.0", "method": "room_seat_lost", "params": {
-            "room_id": "line", "member_id": member_id,
-            "reason": "withdrawn", "moved_to": null
-        }})
-    };
-    let seq = stays_seat.seq;
-    // each socket's own seat is lost; its watch hears both seats leave
-    assert_eq!(
-        frames(&mut first),
-        [
-            left(first_seat.member_id, seq + 1),
-            lost(first_seat.member_id),
-            left(second_seat.member_id, seq + 2),
-        ]
-    );
-    assert_eq!(
-        frames(&mut second),
-        [
-            left(first_seat.member_id, seq + 1),
-            left(second_seat.member_id, seq + 2),
-            lost(second_seat.member_id),
-        ]
-    );
-    for client in [&mut stays, &mut watcher] {
-        assert_eq!(
-            frames(client),
-            [
-                left(first_seat.member_id, seq + 1),
-                left(second_seat.member_id, seq + 2),
-            ]
-        );
-    }
-
-    // the line seats the other actor alone, the other room keeps its seat
-    assert_eq!(
-        h.rooms
-            .occupancy(&line)
-            .unwrap()
-            .members
-            .iter()
-            .map(|m| m.member_id)
-            .collect::<Vec<_>>(),
-        [stays_seat.member_id]
-    );
-    assert_eq!(
-        h.rooms
-            .occupancy(&other)
-            .unwrap()
-            .members
-            .iter()
-            .map(|m| m.member_id)
-            .collect::<Vec<_>>(),
-        [other_seat.member_id]
-    );
-    // the watches stay: both sockets hear the room's events and publishes
-    h.rooms
-        .set_state(stays.id, stays.actor, &line, "s".to_owned())
-        .unwrap();
-    assert_eq!(methods(&mut first), ["room_member_state"]);
-    assert_eq!(methods(&mut second), ["room_member_state"]);
-    assert_eq!(methods(&mut watcher), ["room_member_state"]);
-    frames(&mut stays);
-    let sent = h.rooms.publish(&line, PUBLISHED, &json!({})).unwrap();
-    assert_eq!(sent, 4);
-    for client in [&mut first, &mut second, &mut stays, &mut watcher] {
-        assert_eq!(the_published(client)["method"], PUBLISHED);
-    }
-    // a push narrowed to the actor still reaches its watches, seated nowhere
-    let sent = h
-        .rooms
-        .publish_to_actors(&line, &HashSet::from([actor]), PUBLISHED, &json!({}))
-        .unwrap();
-    assert_eq!(sent, 2);
-    for client in [&mut first, &mut second] {
-        assert_eq!(the_published(client)["method"], PUBLISHED);
-    }
-    assert!(frames(&mut stays).is_empty());
-    assert!(frames(&mut watcher).is_empty());
-    // and the sockets are seated nowhere in the line: a send is refused
-    assert_eq!(
-        h.rooms
-            .set_state(first.id, actor, &line, "s".to_owned())
-            .unwrap_err(),
-        RoomError::NotJoined
-    );
-    // the actor may sit again
-    h.join(&first, &line).unwrap();
-}
-
-/// A withdrawal that takes a room's only seats leaves the room standing on
-/// its watches: empty of members, its `seq` carrying on, and a publish still
-/// reaching the watch.
-#[tokio::test]
-async fn a_withdrawal_keeps_a_room_of_watches() {
-    let h = Harness::default();
-    let line = room("line");
-    let mut a = h.connect();
-    h.watch(&a, &line).unwrap();
-    let joined = h.join(&a, &line).unwrap();
-    frames(&mut a);
-
-    let withdrawn = h.rooms.withdraw_seats(a.actor, &line);
-    assert_eq!(
-        withdrawn,
-        RoomWithdrawn {
-            seats: 1,
-            ..RoomWithdrawn::default()
-        }
-    );
-    assert_eq!(methods(&mut a), ["room_member_left", "room_seat_lost"]);
-    let occupancy = h.rooms.occupancy(&line).unwrap();
-    assert!(occupancy.members.is_empty());
-    assert_eq!(occupancy.seq, joined.seq + 1);
-    assert_eq!(h.rooms.publish(&line, PUBLISHED, &json!({})).unwrap(), 1);
-    assert_eq!(the_published(&mut a)["method"], PUBLISHED);
-    // a later join takes the next seq
-    let (_, b_joined) = h.join_in(&line);
-    assert_eq!(b_joined.seq, joined.seq + 2);
-}
-
-/// A withdrawal refuses the actor's joins in flight to that room alone: its
-/// watch in flight there, its join to another room, and another actor's
-/// join to the room are admitted.
-#[tokio::test]
-async fn a_withdrawal_refuses_only_joins_in_flight() {
-    let h = Harness::default();
-    let line = room("line");
-    let other = room("other");
-    let a = h.connect();
-    let b = h.connect();
-    let join = h.reserve(&a, &line).unwrap();
-    let watch = h.rooms.reserve_watch(a.id, a.actor, line.clone()).unwrap();
-    let elsewhere = h.reserve(&a, &other).unwrap();
-    let neighbour = h.reserve(&b, &line).unwrap();
-
-    let withdrawn = h.rooms.withdraw_seats(a.actor, &line);
-    assert_eq!(
-        withdrawn,
-        RoomWithdrawn {
-            pending: 1,
-            ..RoomWithdrawn::default()
-        }
-    );
-    assert_eq!(
-        h.rooms
-            .admit_seat(join, RoomSeatAdmit::default())
-            .unwrap_err(),
-        RoomError::Revoked
-    );
-    h.rooms.admit_watch(watch, None).unwrap();
-    h.rooms
-        .admit_seat(elsewhere, RoomSeatAdmit::default())
-        .unwrap();
-    h.rooms
-        .admit_seat(neighbour, RoomSeatAdmit::default())
-        .unwrap();
+    assert!(frames(&mut elsewhere).is_empty());
 }
 
 #[tokio::test]
@@ -1470,10 +1242,9 @@ async fn closing_a_room_ends_every_seat_and_watch() {
         frames(client);
     }
 
-    let evicted = h.rooms.evict(
-        &RoomEvictTarget::Room(line.clone()),
-        EvictReason::RoomClosed,
-    );
+    let evicted = h
+        .rooms
+        .evict(&RoomEvictTarget::Room(line.clone()), EvictReason::Closed);
     assert_eq!((evicted.seats, evicted.watches), (2, 1));
     for client in [&mut a, &mut b] {
         let heard = frames(client);
@@ -1571,12 +1342,37 @@ async fn a_closed_socket_is_refused_at_either_phase() {
 async fn a_disconnect_releases_every_seat_and_watch() {
     let h = Harness::default();
     let (first, second, watched) = (room("first"), room("second"), room("watched"));
+    // a socket that sits in both rooms, as two actors of its account
     let mut other = h.connect();
     h.join(&other, &first).unwrap();
-    h.join(&other, &second).unwrap();
+    let pending = h
+        .rooms
+        .reserve_seat(RoomSeatRequest {
+            connection_id: other.id,
+            actor_id: Uuid::new_v4(),
+            room_id: second.clone(),
+            rejoin_of: None,
+        })
+        .unwrap();
+    h.rooms
+        .admit_seat(pending, RoomSeatAdmit::default())
+        .unwrap();
+    // the leaving socket sits in each room as another actor of its account
     let leaving = h.connect();
     let in_first = h.join(&leaving, &first).unwrap();
-    let in_second = h.join(&leaving, &second).unwrap();
+    let pending = h
+        .rooms
+        .reserve_seat(RoomSeatRequest {
+            connection_id: leaving.id,
+            actor_id: Uuid::new_v4(),
+            room_id: second.clone(),
+            rejoin_of: None,
+        })
+        .unwrap();
+    let in_second = h
+        .rooms
+        .admit_seat(pending, RoomSeatAdmit::default())
+        .unwrap();
     h.watch(&leaving, &watched).unwrap();
     let in_flight = h.reserve(&leaving, &room("third")).unwrap();
     frames(&mut other);
@@ -1608,7 +1404,7 @@ async fn a_disconnect_releases_every_seat_and_watch() {
 /// connection, not one per room.
 #[tokio::test]
 async fn a_disconnect_releases_every_actors_seat() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let line = room("line");
     let tab = h.connect();
     let second_actor = Uuid::new_v4();
@@ -1676,7 +1472,7 @@ async fn a_watch_is_held_for_the_actor_that_last_asked() {
 /// gives back; none once the socket closes.
 #[tokio::test]
 async fn one_waiter_per_connection_across_many_joins() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let a = h.connect();
     let b = h.connect();
     for i in 0..200 {
@@ -1738,7 +1534,7 @@ async fn a_slow_member_is_closed_and_released() {
 
 #[tokio::test]
 async fn clear_drops_everything_and_refuses_what_is_in_flight() {
-    let h = Harness::exclusive();
+    let h = Harness::default();
     let line = room("line");
     let mut a = h.connect();
     h.join(&a, &line).unwrap();
@@ -1764,311 +1560,4 @@ async fn clear_drops_everything_and_refuses_what_is_in_flight() {
     // and the connection joins afresh, on the same waiter
     h.join(&a, &line).unwrap();
     assert_eq!(h.rooms.live_waiters(), 1);
-}
-
-/// The method the publish tests send.
-const PUBLISHED: &str = "chat_message_created";
-
-/// The one published frame `client` holds, failing on anything else.
-fn the_published(client: &mut Client) -> Value {
-    let heard = frames(client);
-    assert_eq!(heard.len(), 1, "{heard:?}");
-    heard.into_iter().next().unwrap()
-}
-
-#[tokio::test]
-async fn a_publish_reaches_each_seat_and_watcher_once() {
-    let h = Harness::default();
-    let line = room("line");
-    let (mut a, _) = h.join_in(&line);
-    let (mut b, _) = h.join_in(&line);
-    let mut watcher = h.watch_in(&line);
-    // seated and watching on one connection: one frame
-    let (mut both, _) = h.join_in(&line);
-    h.watch(&both, &line).unwrap();
-    // outside the room, and the seated actor's other socket, which never entered
-    let mut outside = h.connect();
-    h.join(&outside, &room("elsewhere")).unwrap();
-    let mut a_elsewhere = h.connect_as(a.actor);
-    for client in [&mut a, &mut b, &mut watcher, &mut both, &mut outside] {
-        frames(client);
-    }
-    let seq = h.rooms.occupancy(&line).unwrap().seq;
-
-    let sent = h
-        .rooms
-        .publish(&line, PUBLISHED, &json!({"seq": 7, "body": "hi"}))
-        .unwrap();
-    assert_eq!(sent, 4);
-    for client in [&mut a, &mut b, &mut watcher, &mut both] {
-        assert_eq!(
-            the_published(client),
-            json!({"jsonrpc": "2.0", "method": PUBLISHED, "params": {"seq": 7, "body": "hi"}})
-        );
-    }
-    assert!(frames(&mut outside).is_empty());
-    assert!(frames(&mut a_elsewhere).is_empty());
-    assert_eq!(
-        h.rooms.occupancy(&line).unwrap().seq,
-        seq,
-        "a publish takes no seq"
-    );
-}
-
-#[tokio::test]
-async fn a_publish_after_an_eviction_skips_the_evicted() {
-    let scope = RealtimeScope::new("group");
-    let targets = |actor: Uuid, line: &RoomId| {
-        [
-            RoomEvictTarget::Actor(actor),
-            RoomEvictTarget::ActorInScope {
-                actor_id: actor,
-                scope: scope.clone(),
-            },
-            RoomEvictTarget::Scope(scope.clone()),
-            RoomEvictTarget::Room(line.clone()),
-            RoomEvictTarget::ActorInRoom {
-                actor_id: actor,
-                room_id: line.clone(),
-            },
-        ]
-    };
-    let probe = Uuid::new_v4();
-    for index in 0..5 {
-        let h = Harness::default();
-        let line = room("line");
-        let target = targets(probe, &line).into_iter().nth(index).unwrap();
-        // the evictee sits in the room on one socket and watches it on another
-        let mut seated = h.connect_as(probe);
-        let mut watching = h.connect_as(probe);
-        let pending = h.reserve(&seated, &line).unwrap();
-        h.rooms
-            .admit_seat(
-                pending,
-                RoomSeatAdmit {
-                    scope: Some(scope.clone()),
-                    ..RoomSeatAdmit::default()
-                },
-            )
-            .unwrap();
-        let pending = h
-            .rooms
-            .reserve_watch(watching.id, probe, line.clone())
-            .unwrap();
-        h.rooms.admit_watch(pending, Some(scope.clone())).unwrap();
-        // a member outside the scope, whom only the room target reaches
-        let (mut stays, _) = h.join_in(&line);
-
-        h.rooms.evict(&target, EvictReason::Removed);
-        for client in [&mut seated, &mut watching, &mut stays] {
-            frames(client);
-        }
-        let sent = h.rooms.publish(&line, PUBLISHED, &json!({})).unwrap();
-        assert!(frames(&mut seated).is_empty(), "{target:?}");
-        assert!(frames(&mut watching).is_empty(), "{target:?}");
-        if matches!(target, RoomEvictTarget::Room(_)) {
-            assert_eq!(sent, 0);
-            assert!(frames(&mut stays).is_empty());
-        } else {
-            assert_eq!(sent, 1, "{target:?}");
-            assert_eq!(the_published(&mut stays)["method"], PUBLISHED);
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_publish_to_a_missing_room_sends_nothing() {
-    let h = Harness::default();
-    let (mut a, _) = h.join_in(&room("line"));
-    frames(&mut a);
-    assert_eq!(
-        h.rooms
-            .publish(&room("nowhere"), PUBLISHED, &json!({}))
-            .unwrap(),
-        0
-    );
-    assert!(frames(&mut a).is_empty());
-}
-
-#[tokio::test]
-async fn a_publish_skips_joins_and_watches_in_flight() {
-    let h = Harness::default();
-    let line = room("line");
-    let (mut a, _) = h.join_in(&line);
-    let mut joining = h.connect();
-    let mut watching = h.connect();
-    let seat = h.reserve(&joining, &line).unwrap();
-    let watch = h
-        .rooms
-        .reserve_watch(watching.id, watching.actor, line.clone())
-        .unwrap();
-    frames(&mut a);
-
-    assert_eq!(h.rooms.publish(&line, PUBLISHED, &json!({})).unwrap(), 1);
-    assert_eq!(the_published(&mut a)["method"], PUBLISHED);
-    assert!(frames(&mut joining).is_empty());
-    assert!(frames(&mut watching).is_empty());
-    // admitted, they hear the next one
-    h.rooms.admit_seat(seat, RoomSeatAdmit::default()).unwrap();
-    h.rooms.admit_watch(watch, None).unwrap();
-    for client in [&mut a, &mut joining, &mut watching] {
-        frames(client);
-    }
-    assert_eq!(h.rooms.publish(&line, PUBLISHED, &json!({})).unwrap(), 3);
-}
-
-#[tokio::test]
-async fn a_publish_refuses_a_reserved_method_and_unserializable_params() {
-    let h = Harness::default();
-    let line = room("line");
-    let (mut a, _) = h.join_in(&line);
-    frames(&mut a);
-    assert!(matches!(
-        h.rooms.publish(&line, "room_message", &json!({})),
-        Err(RoomPublishError::ReservedMethod { method }) if method == "room_message"
-    ));
-    // a map with non-string keys has no JSON form
-    let params: std::collections::BTreeMap<Vec<u8>, u8> = [(vec![1], 1)].into();
-    assert!(matches!(
-        h.rooms.publish(&line, PUBLISHED, &params),
-        Err(RoomPublishError::Serialize(_))
-    ));
-    assert!(frames(&mut a).is_empty(), "a refused publish sends nothing");
-}
-
-/// A filtered publish reaches the seats and watches of the named actors,
-/// once per connection, and no one else in the room.
-#[tokio::test]
-async fn a_publish_to_actors_reaches_only_the_named_actors() {
-    let h = Harness::default();
-    let line = room("line");
-    let (mut a, _) = h.join_in(&line);
-    let (mut b, _) = h.join_in(&line);
-    let mut a_watching = h.connect_as(a.actor);
-    h.watch(&a_watching, &line).unwrap();
-    let mut b_watching = h.connect_as(b.actor);
-    h.watch(&b_watching, &line).unwrap();
-    // a named actor seated and watching on one connection: one frame
-    let (mut both, _) = h.join_in(&line);
-    h.watch(&both, &line).unwrap();
-    // a named actor's seat in another room
-    let mut a_elsewhere = h.connect_as(a.actor);
-    h.join(&a_elsewhere, &room("elsewhere")).unwrap();
-    // an unnamed actor seated on a named actor's connection hears it, once
-    let mut shared = h.connect();
-    h.join(&shared, &line).unwrap();
-    let guest = Uuid::new_v4();
-    let pending = h
-        .rooms
-        .reserve_seat(RoomSeatRequest {
-            connection_id: shared.id,
-            actor_id: guest,
-            room_id: line.clone(),
-            rejoin_of: None,
-        })
-        .unwrap();
-    h.rooms
-        .admit_seat(pending, RoomSeatAdmit::default())
-        .unwrap();
-    for client in [
-        &mut a,
-        &mut b,
-        &mut a_watching,
-        &mut b_watching,
-        &mut both,
-        &mut a_elsewhere,
-        &mut shared,
-    ] {
-        frames(client);
-    }
-    let seq = h.rooms.occupancy(&line).unwrap().seq;
-
-    let named: HashSet<Uuid> = [a.actor, both.actor, guest, Uuid::new_v4()].into();
-    let sent = h
-        .rooms
-        .publish_to_actors(&line, &named, PUBLISHED, &json!({"body": "hi"}))
-        .unwrap();
-    assert_eq!(sent, 4);
-    for client in [&mut a, &mut a_watching, &mut both, &mut shared] {
-        assert_eq!(
-            the_published(client),
-            json!({"jsonrpc": "2.0", "method": PUBLISHED, "params": {"body": "hi"}})
-        );
-    }
-    assert!(frames(&mut b).is_empty());
-    assert!(frames(&mut b_watching).is_empty());
-    assert!(frames(&mut a_elsewhere).is_empty());
-    assert_eq!(h.rooms.occupancy(&line).unwrap().seq, seq);
-
-    // the named actors' seats elsewhere don't pull the frame into this room
-    let only_b: HashSet<Uuid> = [b.actor].into();
-    assert_eq!(
-        h.rooms
-            .publish_to_actors(&room("elsewhere"), &only_b, PUBLISHED, &json!({}))
-            .unwrap(),
-        0
-    );
-    assert!(frames(&mut a_elsewhere).is_empty());
-}
-
-#[tokio::test]
-async fn a_publish_to_no_actors_or_a_missing_room_sends_nothing() {
-    let h = Harness::default();
-    let line = room("line");
-    let (mut a, _) = h.join_in(&line);
-    frames(&mut a);
-    let none = HashSet::new();
-    assert_eq!(
-        h.rooms
-            .publish_to_actors(&line, &none, PUBLISHED, &json!({}))
-            .unwrap(),
-        0
-    );
-    let named: HashSet<Uuid> = [a.actor].into();
-    assert_eq!(
-        h.rooms
-            .publish_to_actors(&room("nowhere"), &named, PUBLISHED, &json!({}))
-            .unwrap(),
-        0
-    );
-    assert!(frames(&mut a).is_empty());
-    // the refusals hold whatever the set
-    for actors in [&none, &named] {
-        assert!(matches!(
-            h.rooms.publish_to_actors(&line, actors, "room_message", &json!({})),
-            Err(RoomPublishError::ReservedMethod { method }) if method == "room_message"
-        ));
-    }
-    assert!(frames(&mut a).is_empty(), "a refused publish sends nothing");
-}
-
-/// A filtered publish after an eviction skips the evicted, as a publish does.
-#[tokio::test]
-async fn a_publish_to_actors_after_an_eviction_skips_the_evicted() {
-    let h = Harness::default();
-    let line = room("line");
-    let (mut a, _) = h.join_in(&line);
-    let mut a_watching = h.connect_as(a.actor);
-    h.watch(&a_watching, &line).unwrap();
-    let (mut b, _) = h.join_in(&line);
-    h.rooms.evict(
-        &RoomEvictTarget::ActorInRoom {
-            actor_id: a.actor,
-            room_id: line.clone(),
-        },
-        EvictReason::AccessEnded,
-    );
-    for client in [&mut a, &mut a_watching, &mut b] {
-        frames(client);
-    }
-    let named: HashSet<Uuid> = [a.actor, b.actor].into();
-    assert_eq!(
-        h.rooms
-            .publish_to_actors(&line, &named, PUBLISHED, &json!({}))
-            .unwrap(),
-        1
-    );
-    assert!(frames(&mut a).is_empty());
-    assert!(frames(&mut a_watching).is_empty());
-    assert_eq!(the_published(&mut b)["method"], PUBLISHED);
 }

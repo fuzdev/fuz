@@ -33,7 +33,7 @@ pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published
 ///   `{kind: "actor_in_scope", actor_id, scope}`,
 ///   `{kind: "actor_in_set", actor_id, set_id}`, `{kind: "set", set_id}`, or
 ///   `{kind: "scope", scope}` ([`PresenceEvictTarget`]); `reason` is
-///   `"removed"`, `"access_ended"`, or `"room_closed"` ([`EvictReason`]).
+///   `"removed"`, `"access_ended"`, or `"closed"` ([`EvictReason`]).
 /// - `_testing_presence_withdraw` — `{actor_id, set_id}` →
 ///   `{holds, pending}`: [`PresenceRegistry::withdraw`].
 /// - `_testing_presence_publish` — `{set_id, params, actor_ids?}` →
@@ -172,10 +172,10 @@ fn parse_evict(params: &Value) -> Result<(PresenceEvictTarget, EvictReason), Jso
     let reason = match params.get("reason").and_then(Value::as_str) {
         Some("removed") => EvictReason::Removed,
         Some("access_ended") => EvictReason::AccessEnded,
-        Some("room_closed") => EvictReason::RoomClosed,
+        Some("closed") => EvictReason::Closed,
         _ => {
             return Err(invalid_input_params(
-                "reason must be \"removed\", \"access_ended\", or \"room_closed\"",
+                "reason must be \"removed\", \"access_ended\", or \"closed\"",
                 None,
             ));
         }
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(
             parsed(
                 json!({"kind": "actor_in_set", "actor_id": ACTOR, "set_id": "s"}),
-                "room_closed"
+                "closed"
             )
             .0,
             PresenceEvictTarget::ActorInSet {
@@ -304,6 +304,7 @@ mod tests {
             json!({"target": {"kind": "set", "set_id": "has space"}, "reason": "removed"}),
             json!({"target": {"kind": "set", "set_id": "s", "x": 1}, "reason": "removed"}),
             json!({"target": {"kind": "set", "set_id": "s"}, "reason": "withdrawn"}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "room_closed"}),
         ] {
             assert!(parse_evict(&params).is_err(), "{params}");
         }

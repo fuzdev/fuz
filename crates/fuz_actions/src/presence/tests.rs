@@ -217,7 +217,7 @@ async fn a_queued_eviction_and_withdrawal_run_on_a_commit_and_a_failed_commit_st
                 &effects,
                 &registry,
                 PresenceEvictTarget::Set(group.clone()),
-                EvictReason::RoomClosed,
+                EvictReason::Closed,
             );
         },
         &|| super::queue_presence_withdraw(&effects, &registry, actor, group.clone()),

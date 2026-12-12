@@ -18,8 +18,8 @@
 //! closes queued through [`fuz_auth::queue_connection_close`] (or an in-tx
 //! revocation audit row, [`PostCommitEffects::push_close`]), and a consumer's
 //! own sync revocations ([`PostCommitEffects::push_revocation`]: a room
-//! eviction or withdrawal, `crate::room::queue_room_evict` and
-//! `crate::room::queue_room_withdraw`). A commit drains everything in
+//! eviction, `crate::room::queue_room_evict`, or a presence withdrawal,
+//! `crate::presence::queue_presence_withdraw`). A commit drains everything in
 //! order, a failed commit step runs only the revocations
 //! ([`PostCommitEffects::run_revocations`]), and a rollback drops everything.
 //! A revocation a consumer queues as a raw effect thunk
@@ -190,12 +190,12 @@ impl PostCommitEffects {
     /// rollback (module doc).
     ///
     /// For what takes back authority held in memory that a landed commit
-    /// revoked — a room eviction after a removal, or a withdrawal after a
-    /// hide (`crate::room::queue_room_evict`,
-    /// `crate::room::queue_room_withdraw`) — where running it for a commit
-    /// that didn't land is harmless. Never for an announcement: a broadcast
-    /// must not tell of rows that may not exist. Sync, like a close, so a
-    /// failed commit step runs it to the end.
+    /// revoked — a room eviction after a removal, or a withdrawal after a hide
+    /// (`crate::room::queue_room_evict`,
+    /// `crate::presence::queue_presence_withdraw`) — where running it for a
+    /// commit that didn't land is harmless. Never for an announcement: a
+    /// broadcast must not tell of rows that may not exist. Sync, like a close,
+    /// so a failed commit step runs it to the end.
     pub fn push_revocation(&self, revoke: impl FnOnce() + Send + 'static) {
         if let Ok(mut q) = self.queue.lock() {
             q.push(Queued::Revocation(Box::new(revoke)));

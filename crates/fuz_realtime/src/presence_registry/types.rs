@@ -27,13 +27,14 @@ pub const PRESENCE_WATCH_ENDED_METHOD: &str = "presence_watch_ended";
 /// that lost it, whether or not that actor stays present through another
 /// hold.
 pub const PRESENCE_HOLD_LOST_METHOD: &str = "presence_hold_lost";
-/// The prefix of the spine's own presence notifications (the
-/// `PRESENCE_*_METHOD` constants).
+/// The prefixes of the spine's own notifications on a socket: the presence
+/// registry's (the `PRESENCE_*_METHOD` constants) and the room registry's
+/// (`room_member_joined` and the rest).
 ///
-/// [`PresenceRegistry::publish`](super::PresenceRegistry::publish) refuses it
-/// in a consumer's method ([`PresencePublishError::ReservedMethod`]), so a
-/// published notification is never read as one of the registry's events.
-pub const PRESENCE_RESERVED_METHOD_PREFIX: &str = "presence_";
+/// [`PresenceRegistry::publish`](super::PresenceRegistry::publish) refuses
+/// each in a consumer's method ([`PresencePublishError::ReservedMethod`]), so
+/// a published notification is never read as a presence or room event.
+pub const PRESENCE_RESERVED_METHOD_PREFIXES: &[&str] = &["presence_", "room_"];
 
 /// The longest [`PresenceSetId`], in bytes (and characters: the id is
 /// ASCII), the same bound as a room id's.
@@ -197,7 +198,7 @@ pub enum PresenceHoldLostReason {
     Removed,
     /// [`EvictReason::AccessEnded`].
     AccessEnded,
-    /// [`EvictReason::RoomClosed`]: the set itself is gone.
+    /// [`EvictReason::Closed`]: the set itself is gone.
     Closed,
     /// The consumer took back the actor's showing, which the actor chose
     /// ([`crate::PresenceRegistry::withdraw`]): nothing to hold again.
@@ -213,7 +214,7 @@ pub enum PresenceWatchEndedReason {
     Removed,
     /// [`EvictReason::AccessEnded`].
     AccessEnded,
-    /// [`EvictReason::RoomClosed`]: the set itself is gone.
+    /// [`EvictReason::Closed`]: the set itself is gone.
     Closed,
 }
 
@@ -222,7 +223,7 @@ impl From<EvictReason> for PresenceHoldLostReason {
         match reason {
             EvictReason::Removed => Self::Removed,
             EvictReason::AccessEnded => Self::AccessEnded,
-            EvictReason::RoomClosed => Self::Closed,
+            EvictReason::Closed => Self::Closed,
         }
     }
 }
@@ -232,7 +233,7 @@ impl From<EvictReason> for PresenceWatchEndedReason {
         match reason {
             EvictReason::Removed => Self::Removed,
             EvictReason::AccessEnded => Self::AccessEnded,
-            EvictReason::RoomClosed => Self::Closed,
+            EvictReason::Closed => Self::Closed,
         }
     }
 }
@@ -286,9 +287,9 @@ pub struct PresenceWithdrawn {
 /// set is a count of `0`, not an error.
 #[derive(Debug, thiserror::Error)]
 pub enum PresencePublishError {
-    /// The method starts with [`PRESENCE_RESERVED_METHOD_PREFIX`], the
-    /// spine's own notifications'.
-    #[error("the method {method:?} takes the presence notifications' reserved prefix")]
+    /// The method starts with one of [`PRESENCE_RESERVED_METHOD_PREFIXES`],
+    /// the spine's own notifications'.
+    #[error("the method {method:?} takes a reserved prefix of the spine's notifications")]
     ReservedMethod {
         /// The method refused.
         method: String,

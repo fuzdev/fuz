@@ -241,7 +241,6 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
     let rooms = Arc::new(RoomRegistry::new(
         Arc::clone(&connections),
         RoomRegistryOptions {
-            exclusive: true,
             max_payload_bytes: 64,
             max_watches_per_connection: 4,
             ..RoomRegistryOptions::default()

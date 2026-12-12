@@ -479,10 +479,8 @@ async fn a_connection_holding_as_two_actors_hears_which_one_lost_its_hold() {
     // a set eviction ending both: one hold_lost per actor
     h.hold(&client, &s);
     heard(&mut client);
-    h.presence.evict(
-        &PresenceEvictTarget::Set(s.clone()),
-        EvictReason::RoomClosed,
-    );
+    h.presence
+        .evict(&PresenceEvictTarget::Set(s.clone()), EvictReason::Closed);
     let mut lost = heard(&mut client);
     lost.sort_by_key(|a| a.1.to_string());
     let mut expected = vec![
@@ -627,10 +625,9 @@ async fn an_eviction_ends_holds_and_watches_and_tells_each_why() {
     h.hold(&stayer, &t);
     heard(&mut evictee);
     heard(&mut stayer);
-    let evicted = h.presence.evict(
-        &PresenceEvictTarget::Set(t.clone()),
-        EvictReason::RoomClosed,
-    );
+    let evicted = h
+        .presence
+        .evict(&PresenceEvictTarget::Set(t.clone()), EvictReason::Closed);
     assert_eq!(
         evicted,
         PresenceEvicted {
@@ -702,10 +699,9 @@ async fn an_actor_or_set_eviction_refuses_work_in_flight() {
     let s = set("open:a");
     let client = h.connect();
     let pending = h.reserve(&client, client.actor, &[&s]);
-    let evicted = h.presence.evict(
-        &PresenceEvictTarget::Set(s.clone()),
-        EvictReason::RoomClosed,
-    );
+    let evicted = h
+        .presence
+        .evict(&PresenceEvictTarget::Set(s.clone()), EvictReason::Closed);
     assert_eq!(evicted.pending, 1);
     let admits = pending
         .into_iter()
@@ -919,6 +915,27 @@ async fn a_publish_reaches_each_watcher_once_and_no_hold() {
         h.presence.publish(&s, "presence_joined", &json!({})),
         Err(PresencePublishError::ReservedMethod { .. })
     ));
+}
+
+/// A room's notification prefix is reserved too: nothing published on a
+/// socket passes for a room event, through either publish.
+#[tokio::test]
+async fn a_publish_refuses_a_room_method() {
+    let h = Harness::default();
+    let s = set("open:a");
+    let mut a = h.connect();
+    h.watch(&a, &s);
+    heard(&mut a);
+    assert!(matches!(
+        h.presence.publish(&s, "room_x", &json!({})),
+        Err(PresencePublishError::ReservedMethod { .. })
+    ));
+    assert!(matches!(
+        h.presence
+            .publish_to_actors(&s, &HashSet::from([a.actor]), "room_x", &json!({})),
+        Err(PresencePublishError::ReservedMethod { .. })
+    ));
+    assert!(heard(&mut a).is_empty(), "nothing was sent");
 }
 
 #[tokio::test]

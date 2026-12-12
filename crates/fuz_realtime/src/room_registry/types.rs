@@ -29,13 +29,6 @@ pub const ROOM_SEAT_LOST_METHOD: &str = "room_seat_lost";
 /// The notification a watcher gets when the server ends its watch:
 /// `{room_id, reason}` ([`RoomWatchEndedReason`]).
 pub const ROOM_WATCH_ENDED_METHOD: &str = "room_watch_ended";
-/// The prefix of the spine's own room notifications (the `ROOM_*_METHOD`
-/// constants).
-///
-/// [`RoomRegistry::publish`](super::RoomRegistry::publish) refuses it in a
-/// consumer's method ([`RoomPublishError::ReservedMethod`]), so a published
-/// notification is never read as one of the registry's events.
-pub const ROOM_RESERVED_METHOD_PREFIX: &str = "room_";
 
 /// The longest [`RoomId`], in bytes (and characters: the id is ASCII).
 pub const ROOM_ID_MAX_LENGTH: usize = 128;
@@ -145,9 +138,8 @@ pub enum RoomIdError {
 /// A member's id in the room — random, so a client addresses members without
 /// ever seeing a connection id.
 ///
-/// By default each seat is a member of its own, so every join, a rejoin
-/// included, gets a new one; the id names the member, not the seat or
-/// connection behind it.
+/// Each seat is a member of its own, so every join, a rejoin included, gets a
+/// new one; the id names the member, not the connection behind it.
 ///
 /// A UUID on the wire (lowercase, hyphenated).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -213,13 +205,10 @@ pub enum RoomTopology {
     Mesh,
 }
 
-/// A [`crate::RoomRegistry`]'s bounds and rules.
+/// A [`crate::RoomRegistry`]'s bounds. An actor's one seat across the
+/// registry is no option: it is what a room is (the registry's module doc).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoomRegistryOptions {
-    /// One seat per actor across the whole registry: an admitted join moves
-    /// the actor's other seat, wherever it is, and the newest admitted seat
-    /// wins (`room_seat_lost` with reason `moved` to the seat it displaced).
-    pub exclusive: bool,
     /// The most members a room seats; an authorizer's verdict may lower it
     /// for one join, never raise it.
     pub max_members_per_room: NonZeroUsize,
@@ -236,7 +225,6 @@ pub struct RoomRegistryOptions {
 impl Default for RoomRegistryOptions {
     fn default() -> Self {
         Self {
-            exclusive: false,
             max_members_per_room: NonZeroUsize::new(DEFAULT_ROOM_MAX_MEMBERS)
                 .unwrap_or(NonZeroUsize::MIN),
             max_payload_bytes: DEFAULT_ROOM_MAX_PAYLOAD_BYTES,
@@ -292,11 +280,8 @@ pub enum RoomSeatLostReason {
     Removed,
     /// [`EvictReason::AccessEnded`].
     AccessEnded,
-    /// [`EvictReason::RoomClosed`].
+    /// [`EvictReason::Closed`]: the room itself is gone.
     RoomClosed,
-    /// The consumer took back the seat's showing, which the actor chose
-    /// ([`crate::RoomRegistry::withdraw_seats`]): nothing to rejoin.
-    Withdrawn,
 }
 
 /// Why the server ended a watch, as `room_watch_ended` tells the watcher's
@@ -308,7 +293,7 @@ pub enum RoomWatchEndedReason {
     Removed,
     /// [`EvictReason::AccessEnded`].
     AccessEnded,
-    /// [`EvictReason::RoomClosed`].
+    /// [`EvictReason::Closed`]: the room itself is gone.
     RoomClosed,
 }
 
@@ -323,8 +308,10 @@ pub enum EvictReason {
     /// The actor keeps its place in the group but lost access to this one
     /// room (a space it can no longer see, say).
     AccessEnded,
-    /// The room itself is gone (its space deleted, say).
-    RoomClosed,
+    /// The room or presence set itself is gone (its space deleted, say).
+    /// Each side keeps its own wire word for it: a room's seats and watches
+    /// hear `room_closed`, a presence set's holds and watches `closed`.
+    Closed,
 }
 
 impl From<EvictReason> for RoomSeatLostReason {
@@ -332,7 +319,7 @@ impl From<EvictReason> for RoomSeatLostReason {
         match reason {
             EvictReason::Removed => Self::Removed,
             EvictReason::AccessEnded => Self::AccessEnded,
-            EvictReason::RoomClosed => Self::RoomClosed,
+            EvictReason::Closed => Self::RoomClosed,
         }
     }
 }
@@ -342,7 +329,7 @@ impl From<EvictReason> for RoomWatchEndedReason {
         match reason {
             EvictReason::Removed => Self::Removed,
             EvictReason::AccessEnded => Self::AccessEnded,
-            EvictReason::RoomClosed => Self::RoomClosed,
+            EvictReason::Closed => Self::RoomClosed,
         }
     }
 }
@@ -382,44 +369,14 @@ pub struct RoomEvicted {
     pub pending: usize,
 }
 
-/// What one [`crate::RoomRegistry::withdraw_seats`] removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RoomWithdrawn {
-    /// Seated members removed.
-    pub seats: usize,
-    /// Joins in flight it refused.
-    pub pending: usize,
-}
-
-/// Why [`RoomRegistry::publish`](super::RoomRegistry::publish) or
-/// [`RoomRegistry::publish_to_actors`](super::RoomRegistry::publish_to_actors)
-/// sent nothing.
-/// Both are the caller's bug, never the room's state: a missing room is a
-/// count of `0`, not an error.
-#[derive(Debug, thiserror::Error)]
-pub enum RoomPublishError {
-    /// The method starts with [`ROOM_RESERVED_METHOD_PREFIX`], the spine's
-    /// own notifications'.
-    #[error("the method {method:?} takes the room notifications' reserved prefix")]
-    ReservedMethod {
-        /// The method refused.
-        method: String,
-    },
-    /// The params failed to serialize (a map with non-string keys, a
-    /// `Serialize` impl that errors).
-    #[error("failed to serialize the published params")]
-    Serialize(#[source] serde_json::Error),
-}
-
 /// A room operation's refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RoomError {
     /// The connection is gone or closing, so nothing is seated on it.
     #[error("the connection is closed")]
     ConnectionClosed,
-    /// The join or watch can't be admitted: an eviction (or, for a join, a
-    /// withdrawal) or a clear reached it in flight, or its ticket was already
-    /// spent or withdrawn.
+    /// The join or watch can't be admitted: an eviction or a clear reached it
+    /// in flight, or its ticket was already spent or withdrawn.
     #[error("the join or watch was revoked before it was admitted")]
     Revoked,
     /// The connection left the room while its join was in flight.

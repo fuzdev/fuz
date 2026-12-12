@@ -102,12 +102,21 @@
 //! [`PresenceRegistry::publish_to_actors`] narrows it to the watches admitted
 //! as one of the named actors. Both run under the same lock as
 //! [`PresenceRegistry::evict`], so a publish made after the evict call never
-//! reaches the evicted watch; one made before it may. The lock orders the
-//! calls, not the commits behind them: a consumer that needs a write
-//! committed after an eviction never to reach the evicted orders its own
-//! publishes against its evictions (the room registry's module doc,
-//! "Publish", holds the window). A consumer's method must not start with
-//! [`PRESENCE_RESERVED_METHOD_PREFIX`].
+//! reaches the evicted watch; one made before it may.
+//!
+//! The lock orders the calls, not the commits behind them: a write that
+//! commits after the evicting one, but publishes before that request's
+//! evict runs, still reaches the evicted watch, a window bounded by the
+//! evicting request's effect drain. A consumer that needs such a write never
+//! to reach the evicted orders its own publishes against its evictions (a
+//! lock per group, say, that an eviction holds until it has run). A
+//! connection may also hear a publish before its own watch's answer arrives;
+//! a published notification that needs ordering carries its own.
+//!
+//! A consumer's method must not start with any of
+//! [`PRESENCE_RESERVED_METHOD_PREFIXES`] — the presence registry's own
+//! notifications' and the room registry's — so nothing published on a socket
+//! passes for a presence or room event.
 //!
 //! ## Bounds
 //!
@@ -142,7 +151,7 @@ use crate::room_registry::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
 pub use types::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
-    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIX, PRESENCE_SET_ID_MAX_LENGTH,
+    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_MAX_LENGTH,
     PRESENCE_WATCH_ENDED_METHOD, PresenceError, PresenceEvictTarget, PresenceEvicted, PresenceHeld,
     PresenceHoldLostReason, PresenceMember, PresencePublishError, PresenceRegistryOptions,
     PresenceSetId, PresenceSetIdError, PresenceSnapshot, PresenceWatchEndedReason,
@@ -575,8 +584,8 @@ impl PresenceRegistry {
     ///
     /// # Errors
     ///
-    /// [`PresencePublishError::ReservedMethod`] when `method` starts with
-    /// [`PRESENCE_RESERVED_METHOD_PREFIX`], or
+    /// [`PresencePublishError::ReservedMethod`] when `method` starts with one
+    /// of [`PRESENCE_RESERVED_METHOD_PREFIXES`], or
     /// [`PresencePublishError::Serialize`] when `params` fail to serialize;
     /// either way nothing is sent.
     pub fn publish(
@@ -782,7 +791,7 @@ impl std::fmt::Debug for PendingPresenceWatch {
 
 /// A publish's frame, `method` with `params`, or why it can't be sent.
 fn publish_frame(method: &str, params: &impl Serialize) -> Result<String, PresencePublishError> {
-    fanout::publish_frame(PRESENCE_RESERVED_METHOD_PREFIX, method, params).map_err(|e| match e {
+    fanout::publish_frame(PRESENCE_RESERVED_METHOD_PREFIXES, method, params).map_err(|e| match e {
         FrameError::ReservedMethod => PresencePublishError::ReservedMethod {
             method: method.to_owned(),
         },

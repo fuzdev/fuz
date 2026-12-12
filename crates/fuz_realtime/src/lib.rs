@@ -57,14 +57,15 @@
 //!   ([`CREDENTIAL_DEADLINE_SLEEP_CAP`]), so a far deadline never meets
 //!   tokio's sleep ceiling, and checks the wall clock on each wake-up, so a
 //!   host suspend does not hold a connection past its credential.
-//! - [`room_registry`] — rooms over the WS registry ([`RoomRegistry`]):
-//!   seats keyed by a consumer's room id, members by their id in the room (a
-//!   random [`MemberId`]), relayed payloads, member state, occupancy watches
-//!   (one at a time or a batch admitted all or none), a two-phase join an
-//!   eviction can reach mid-authorizer, an optional one-seat-per-actor rule
-//!   with its rejoin guard, and one disconnect waiter per connection on its
-//!   socket token. Every event fans out under the registry's lock with a
-//!   per-room `seq`. The verbs over it are `fuz_actions`' `room` module.
+//! - [`room_registry`] — rooms over the WS registry ([`RoomRegistry`]), a
+//!   call's members: seats keyed by a consumer's room id, members by their id
+//!   in the room (a random [`MemberId`]), relayed payloads, member state,
+//!   occupancy watches (one at a time or a batch admitted all or none), a
+//!   two-phase join an eviction can reach mid-authorizer, one seat per actor
+//!   across the registry with its rejoin guard, and one disconnect waiter per
+//!   connection on its socket token. Every event fans out under the registry's
+//!   lock with a per-room `seq`. The verbs over it are `fuz_actions`' `room`
+//!   module.
 //! - [`presence_registry`] — presence sets over the WS registry
 //!   ([`PresenceRegistry`]): a set's watchers hear the set's publishes and
 //!   who is present. An actor is present while it holds the set on any
@@ -144,7 +145,7 @@ pub use peer::{
 pub use presence_registry::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
-    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIX, PRESENCE_SET_ID_MAX_LENGTH,
+    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_MAX_LENGTH,
     PRESENCE_WATCH_ENDED_METHOD, PendingHold, PendingPresenceWatch, PresenceError,
     PresenceEvictTarget, PresenceEvicted, PresenceHeld, PresenceHoldAdmit, PresenceHoldLostReason,
     PresenceMember, PresencePublishError, PresenceRegistry, PresenceRegistryOptions, PresenceSetId,
@@ -156,11 +157,10 @@ pub use room_registry::{
     DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, EvictReason, MAX_POISONED_SCOPES, MemberId,
     PendingSeat, PendingWatch, ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD,
     ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD,
-    ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_RESERVED_METHOD_PREFIX,
-    ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RealtimeScope, RoomError, RoomEvictTarget,
-    RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomPublishError,
-    RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatLostReason, RoomSeatRequest,
-    RoomTopology, RoomWatchEndedReason, RoomWithdrawn,
+    ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_SEAT_LOST_METHOD,
+    ROOM_WATCH_ENDED_METHOD, RealtimeScope, RoomError, RoomEvictTarget, RoomEvicted, RoomId,
+    RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomRegistry, RoomRegistryOptions,
+    RoomSeatAdmit, RoomSeatLostReason, RoomSeatRequest, RoomTopology, RoomWatchEndedReason,
 };
 pub use sse::{
     PendingSseStream, SSE_CONNECTED_COMMENT, SSE_KEEP_ALIVE_COMMENT, SSE_KEEP_ALIVE_INTERVAL,

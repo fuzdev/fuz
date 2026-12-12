@@ -54,14 +54,18 @@ pub enum FrameError {
 }
 
 /// A consumer's published frame, `method` with `params`, refused when the
-/// method starts with `reserved_prefix` (the registry's own notifications'),
-/// so a client never reads a published frame as one of the registry's events.
+/// method starts with any of `reserved_prefixes` (the spine's own
+/// notifications'), so a client never reads a published frame as one of the
+/// spine's events.
 pub fn publish_frame(
-    reserved_prefix: &str,
+    reserved_prefixes: &[&str],
     method: &str,
     params: &impl Serialize,
 ) -> Result<String, FrameError> {
-    if method.starts_with(reserved_prefix) {
+    if reserved_prefixes
+        .iter()
+        .any(|prefix| method.starts_with(prefix))
+    {
         return Err(FrameError::ReservedMethod);
     }
     serde_json::to_string(&fuz_http::JsonrpcNotification {
@@ -83,12 +87,18 @@ mod tests {
     }
 
     #[test]
-    fn publish_frame_refuses_the_reserved_prefix() {
-        assert!(matches!(
-            publish_frame("room_", "room_member_left", &serde_json::json!({})),
-            Err(FrameError::ReservedMethod)
-        ));
-        let frame = publish_frame("room_", "cord_event", &serde_json::json!({"a": 1}));
+    fn publish_frame_refuses_every_reserved_prefix() {
+        let reserved = ["presence_", "room_"];
+        for method in ["room_member_left", "presence_joined"] {
+            assert!(
+                matches!(
+                    publish_frame(&reserved, method, &serde_json::json!({})),
+                    Err(FrameError::ReservedMethod)
+                ),
+                "{method}"
+            );
+        }
+        let frame = publish_frame(&reserved, "cord_event", &serde_json::json!({"a": 1}));
         assert_eq!(
             frame.ok().as_deref(),
             Some(r#"{"jsonrpc":"2.0","method":"cord_event","params":{"a":1}}"#)
