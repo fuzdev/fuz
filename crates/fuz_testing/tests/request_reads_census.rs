@@ -2,8 +2,8 @@
 //! query and its path params only through `fuz_http`'s strict readers. The
 //! checks are the `fuz_testing` request-reads census's (its crate doc § The
 //! request-reads census), shared with the other workspaces on the spine that
-//! run it; this file holds this workspace's inputs — its [`SUPPRESSIONS`] and
-//! its positive controls.
+//! run it through [`fuz_testing::request_reads_census!`]; this file holds this
+//! workspace's inputs — its suppressions and its positive controls.
 //!
 //! `RouteParams` carries the one `#[expect]` in production code, over the axum
 //! `Path` it wraps. The positive controls below use each disallowed axum type
@@ -13,12 +13,7 @@
 //! its `form_urlencoded`, which this crate can't name (no direct dependency);
 //! their controls are `fuz_storage`'s `tests/request_reads_controls.rs`.
 
-use std::path::PathBuf;
-
-use fuz_testing::{
-    Suppression, assert_clippy_configs_disallow_lenient_readers,
-    assert_no_lints_table_allows_disallows, assert_suppressions_listed,
-};
+use fuz_testing::Suppression;
 
 // Positive controls: each uses one disallowed type, so the `#[expect]` is
 // fulfilled only while clippy resolves that entry. One item per type — a
@@ -52,10 +47,11 @@ const fn query_control(_: &axum::extract::Query<Vec<(String, String)>>) {}
 )]
 const fn form_control(_: &axum::extract::Form<Vec<(String, String)>>) {}
 
-/// Every source file that suppresses the disallow lints, each with its reason.
-/// Every other file names none. The exec-free disallows (`fuzi`'s
-/// `clippy.toml`) share the lints, so their suppressions are listed here too.
-const SUPPRESSIONS: &[Suppression] = &[
+// The census, this file's four controls listed for it. Every other source
+// file that suppresses the disallow lints, each with its reason; every other
+// file names none. The exec-free disallows (`fuzi`'s `clippy.toml`) share the
+// lints, so their suppressions are listed here too.
+fuz_testing::request_reads_census!(control_sites: 4, suppressions: [
     Suppression {
         file: "fuz_http/src/request_target.rs",
         sites: 1,
@@ -72,11 +68,6 @@ const SUPPRESSIONS: &[Suppression] = &[
         reason: "`home_dir`'s one `std::env::home_dir` read, its password-database fallback",
     },
     Suppression {
-        file: "fuz_testing/tests/request_reads_census.rs",
-        sites: 4,
-        reason: "the positive controls of the axum type disallows",
-    },
-    Suppression {
         file: "fuzi/tests/clean.rs",
         sites: 4,
         reason: "the harness spawns the built `fuzi` binary from outside its exec-free source",
@@ -91,25 +82,4 @@ const SUPPRESSIONS: &[Suppression] = &[
         sites: 2,
         reason: "the harness spawns the built `fuzi` binary from outside its exec-free source",
     },
-];
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
-
-#[test]
-fn every_clippy_config_disallows_the_lenient_readers() {
-    assert_clippy_configs_disallow_lenient_readers(&workspace_root());
-}
-
-#[test]
-fn every_suppression_of_the_disallows_is_listed() {
-    assert_suppressions_listed(&workspace_root(), SUPPRESSIONS);
-}
-
-#[test]
-fn no_lints_table_allows_the_disallows() {
-    assert_no_lints_table_allows_disallows(&workspace_root());
-}
+]);

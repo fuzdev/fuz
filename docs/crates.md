@@ -1229,14 +1229,20 @@ modules are private and its API is the crate root, one path per item
   transport: `dispatch_options` (inert side channels over a spec list),
   `perform_as` (a fresh credential for an account) and `perform_with_auth`,
   read with `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`.
-- A `testing_*` server's toolkit wiring: `testing_backend_options` (the test
-  hasher, limiters off), `require_daemon_token_from_env`,
-  `testing_reset_specs` (`_testing_reset`, `_testing_drain_effects` and
-  `_testing_db_invariants`, over the runtime's daemon-token state) over
-  `truncate_reset_state` — the spine's `fuz_cell::CELL_DROP_TABLES` /
-  `fuz_fact::FACT_DROP_TABLES` joined with the server's own tables — and
-  `assert_strict_server_argv`, the strict command line a `testing_*` binary
-  keeps. For in-process router tests, `test_app_backend` builds a spine core
+- A `testing_*` server's toolkit wiring: `testing_spine_run_options` (over
+  `testing_backend_options` — the test hasher, limiters off — on
+  `AuthCleanupSchedule::DEFAULT`), `require_daemon_token_from_env` and
+  `require_daemon_token` (a directory the binary already resolved),
+  `testing_standard_specs` — `testing_reset_specs` (`_testing_reset`,
+  `_testing_drain_effects` and `_testing_db_invariants`, over the runtime's
+  daemon-token state) over `truncate_reset_state` (the spine's
+  `fuz_cell::CELL_DROP_TABLES` / `fuz_fact::FACT_DROP_TABLES` joined with the
+  server's own tables), then the conformance backdoors —
+  `testing_action_manifest_factory`, the final factory mounting
+  `_testing_action_manifest`, and `TESTING_STANDARD_BACKDOOR_METHODS`, what
+  the two mount (`fuz_app`'s `RUST_STANDARD_TESTING_BACKDOOR_METHODS` is its
+  twin); and `assert_strict_server_argv`, the strict command line a
+  `testing_*` binary keeps. `testing_spine_stub` mounts the kit too. For in-process router tests, `test_app_backend` builds a spine core
   over `TestAppBackendOptions` (the allowlist, a lazy pool's URL and size,
   the limiters, a bootstrap token path), `inert_app_backend` is its form
   without a database, and `census_app_backend` its one-client form over a
@@ -1250,8 +1256,12 @@ modules are private and its API is the crate root, one path per item
   checks that hold a workspace's lenient-reader disallows in place — every
   `clippy.toml` carries each canonical entry, every in-source suppression is
   listed, no `[lints]` table allows them — run by the spine and the consumer
-  workspaces that adopt it, each over its own root, beside the positive
-  controls that must compile under its own clippy config.
+  workspaces that adopt it, each over its own root through
+  `request_reads_census!` (the three tests, the invoking file's own
+  suppression sites listed through `file!()`), beside the positive controls,
+  which stay in the invoking file: they must compile under its own clippy
+  config as its own code, since an expectation inside another crate's macro
+  that clippy never fulfills goes unreported.
 - The rate census (`assert_rate_limit_census`, `check_rate_limit_census`):
   every spec with side effects or callable without an account (any account
   axis but `Required`) carries a rate class or a `(method, reason)`

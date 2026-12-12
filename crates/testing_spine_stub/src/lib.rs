@@ -804,14 +804,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // The daemon-token credential `_testing_reset` authenticates as keeper
     // with — the stub can't reset between tests without it. Its producer lives
     // in `fuz_testing`; the harness reads the token once at spawn.
-    let daemon_token_state = fuz_testing::init_daemon_token(&config.spine_stub_dir)
-        .await
-        .map_err(|e| {
-            StartupError::Config(format!(
-                "daemon token init under {} failed: {e}",
-                config.spine_stub_dir.display()
-            ))
-        })?;
+    let daemon_token_state = fuz_testing::require_daemon_token(&config.spine_stub_dir).await?;
 
     let spec = AppBackendSpec {
         session_cookie_name: fuz_auth::SESSION_COOKIE_NAME,
@@ -1025,14 +1018,18 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             }),
         ),
     ));
+    // The standard kit every consumer's test binary mounts too:
     // `_testing_reset`, its domain-state callback emptying every cell and
     // fact table on the reset's own transaction (before the auth-table wipe +
     // fresh-keeper re-seed), so a test never sees another test's cells or
     // facts — the set the TS spine binary empties — and dropping every room,
     // silently, so no seat or watch outlives its test; `_testing_drain_effects`;
-    // and `_testing_db_invariants`, the per-test invariant read. The reset
-    // drops every presence set too, after releasing every request parked on
-    // the gate, as the TS spine's does.
+    // `_testing_db_invariants`, the per-test invariant read; and the
+    // conformance backdoors (`_testing_credential_read`,
+    // `_testing_origin_check`, `_testing_shorten_credential_expiry`,
+    // `_testing_flood_notifications`). The reset drops every presence set
+    // too, after releasing every request parked on the gate, as the TS
+    // spine's does.
     let truncate = fuz_testing::truncate_reset_state(
         &[fuz_cell::CELL_DROP_TABLES, fuz_fact::FACT_DROP_TABLES].concat(),
     );
@@ -1045,16 +1042,10 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         reset_presence.clear();
         truncate(db)
     });
-    specs.extend(fuz_testing::testing_reset_specs(
+    specs.extend(fuz_testing::testing_standard_specs(
         &backend.extra_action_specs_runtime(),
         Some(reset_state),
     )?);
-    // `_testing_flood_notifications` — queue a burst of notifications onto the
-    // caller's own WebSocket connection inside one handler poll, so the
-    // cross-process outbound-overflow suite can push a connection's queue past
-    // its byte budget deterministically (over HTTP it refuses: there is no
-    // connection to queue onto).
-    specs.push(fuz_testing::create_testing_flood_notifications_action_spec());
     // `_testing_room_evict` — evict in the room registry the room verbs run
     // on, as a consumer does after its own writes commit, so the rooms cross
     // suite pins eviction (seats and watches alike) on both spines.
@@ -1091,30 +1082,14 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // identity (namespace + name + sequence) against the TS spine. Catches the
     // name/partitioning drift the schema-snapshot gate excludes by design.
     specs.push(fuz_testing::create_testing_migration_tracker_action_spec());
-    // `_testing_origin_check` — answer the origin allowlist's parse and match
-    // for one `{patterns, origin}` pair, so the TS twin's conformance table runs
-    // row by row against this spine's grammar and matcher.
-    specs.push(fuz_testing::create_testing_origin_check_action_spec());
-    // `_testing_credential_read` — read the session cookie, the bearer token
-    // and the daemon token out of a list of header lines, so the TS twin's
-    // credential conformance table runs row by row against this spine's
-    // header grammar.
-    specs.push(fuz_testing::create_testing_credential_read_action_spec(
-        Arc::clone(&backend.keyring),
-        fuz_auth::SESSION_COOKIE_NAME,
-    ));
-    // `_testing_shorten_credential_expiry` — pull an account's session and
-    // token expiries in to seconds from now, so the cross-backend
-    // credential-deadline cases watch a WebSocket or audit stream end at its
-    // credential's expiry.
-    specs.push(fuz_testing::create_testing_shorten_credential_expiry_action_spec());
     // `_testing_action_manifest` — dump the live RPC method set + per-method
     // auth shape for the cross-impl action-manifest parity gate (the
-    // action-surface twin of `_testing_schema_snapshot`). Appended LAST so it
-    // enumerates every method above it plus its own descriptor; the builder
-    // filters the protocol actions to match the TS mount scope.
-    let action_manifest_spec = fuz_testing::create_testing_action_manifest_action_spec(&specs);
-    specs.push(action_manifest_spec);
+    // action-surface twin of `_testing_schema_snapshot`). Appended LAST, by
+    // the final factory a consumer's `run_app` takes, so it enumerates every
+    // method above it plus its own descriptor; the builder filters the
+    // protocol actions to match the TS mount scope.
+    let action_manifest = fuz_testing::testing_action_manifest_factory()(&specs);
+    specs.extend(action_manifest);
     let registry = compile_action_registry(specs)?;
 
     let dispatch = backend.action_dispatch(gate.clone(), registry, &limits)?;

@@ -174,8 +174,7 @@ pub struct SpineBackendOptions {
     /// beside it ([`AppBackend::serve_duties`]). No default — every server
     /// writes it out, [`Self::production`] included, so none gets or loses
     /// the sweeps by omission. A production server:
-    /// `Every { interval: fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
-    /// audit_retention: fuz_auth::DEFAULT_AUDIT_RETENTION }`.
+    /// [`AuthCleanupSchedule::DEFAULT`].
     pub auth_cleanup: AuthCleanupSchedule,
 }
 
@@ -973,13 +972,7 @@ mod tests {
             audit_retention,
         };
         for (schedule, upkeep) in [
-            (
-                every(
-                    fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
-                    fuz_auth::DEFAULT_AUDIT_RETENTION,
-                ),
-                1,
-            ),
+            (AuthCleanupSchedule::DEFAULT, 1),
             (AuthCleanupSchedule::Off, 0),
         ] {
             let backend = build(schedule).expect("the core builds without the database");

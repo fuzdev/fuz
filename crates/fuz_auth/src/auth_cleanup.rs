@@ -120,7 +120,8 @@
 //! the database out of reach — is logged and retried on the next interval.
 //!
 //! A spine server does not call it: its backend options name an
-//! [`AuthCleanupSchedule`], written out by every server (no default), and
+//! [`AuthCleanupSchedule`], written out by every server (no implicit default;
+//! a production server names [`AuthCleanupSchedule::DEFAULT`]), and
 //! for [`AuthCleanupSchedule::Every`] the backend attaches an
 //! [`AuthCleanup`] to its router's serve duties
 //! (`fuz_actions::server::AppBackend::serve_duties`). The serve spawns it
@@ -252,8 +253,9 @@ pub const AUDIT_RETENTION_MAX_BATCHES_PER_PASS: u32 = 10;
 /// Whether a server runs the auth cleanup beside itself, how often, and how
 /// long it keeps audit rows.
 ///
-/// A required choice, with no default: every server names it in its backend
-/// options, so none gets or loses the sweeps without writing it out.
+/// A required choice, with no implicit default: every server names it in its
+/// backend options, so none gets or loses the sweeps without writing it out.
+/// A production server names [`Self::DEFAULT`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthCleanupSchedule {
     /// A pass when the server starts serving, then one per `interval`
@@ -269,6 +271,15 @@ pub enum AuthCleanupSchedule {
     /// No cleanup — for a server held to one that schedules none (the TS
     /// spine test server), or one whose sweeps run elsewhere.
     Off,
+}
+
+impl AuthCleanupSchedule {
+    /// The production schedule: every [`DEFAULT_AUTH_CLEANUP_INTERVAL`],
+    /// keeping audit rows for [`DEFAULT_AUDIT_RETENTION`].
+    pub const DEFAULT: Self = Self::Every {
+        interval: DEFAULT_AUTH_CLEANUP_INTERVAL,
+        audit_retention: DEFAULT_AUDIT_RETENTION,
+    };
 }
 
 /// The auth cleanup as a router's upkeep: [`spawn_auth_cleanup`] over

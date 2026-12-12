@@ -37,8 +37,9 @@
 //! - **Doubles and the dispatcher harness** — [`RecordingConnectionCloser`],
 //!   [`InertActionPeer`], [`dispatch_options`], [`perform_as`],
 //!   [`assert_rpc_ok`], [`assert_rpc_err`].
-//! - **Servers** — a `testing_*` binary's wiring ([`testing_backend_options`],
-//!   [`testing_reset_specs`], the `_testing_*` specs,
+//! - **Servers** — a `testing_*` binary's wiring ([`testing_spine_run_options`],
+//!   [`testing_standard_specs`], [`testing_action_manifest_factory`], the
+//!   `_testing_*` specs,
 //!   [`assert_strict_server_argv`]) and an in-process router test's core
 //!   ([`test_app_backend`], [`inert_app_backend`], and [`census_app_backend`],
 //!   the one-client core the pool census and id seeding run on).
@@ -132,12 +133,18 @@
 //!  - **`[lints]` tables** ([`assert_no_lints_table_allows_disallows`]): no
 //!    `Cargo.toml` `[lints]` table, root or crate, allows them.
 //!
+//! A workspace runs the three through [`request_reads_census!`](macro@crate::request_reads_census), which lists
+//! the invoking file's own suppression sites through `file!()`.
+//!
 //! What stays in each workspace's own test crate is **resolution**: positive
 //! controls that use each disallowed item under an `#[expect]`, so a path that
 //! stops resolving (an axum upgrade moving it) leaves the expectation
 //! unfulfilled — an error under `-D warnings`. A control proves resolution
-//! only under the clippy config of the workspace it compiles in, so it can't
-//! live here; its `#[expect]` is a suppression site the workspace lists.
+//! only under the clippy config of the workspace it compiles in, and only as
+//! that crate's own code: an expectation written inside another crate's macro
+//! that is never fulfilled goes unreported, so the controls can't live here,
+//! not even in the macro. Their `#[expect]`s are the census file's
+//! `control_sites`.
 //!
 //! What it cannot see:
 //!
@@ -360,7 +367,8 @@ pub use rate_limit_census::{
 };
 pub use request_reads_census::{
     Suppression, assert_clippy_configs_disallow_lenient_readers,
-    assert_no_lints_table_allows_disallows, assert_suppressions_listed,
+    assert_no_lints_table_allows_disallows, assert_suppressions_listed, request_reads_census_file,
+    request_reads_census_workspace_root,
 };
 pub use schema_fixture::{
     UPDATE_SCHEMA_READY, assert_expected_schema_fixture, assert_expected_schema_fragment,
@@ -394,9 +402,10 @@ pub use testing_reset::{
 pub use testing_rooms::create_testing_room_action_specs;
 pub use testing_schema_snapshot::create_testing_schema_snapshot_action_spec;
 pub use testing_server::{
-    TestAppBackendOptions, assert_strict_server_argv, census_app_backend, inert_app_backend,
-    require_daemon_token_from_env, test_app_backend, testing_backend_options, testing_reset_specs,
-    truncate_reset_state,
+    TESTING_STANDARD_BACKDOOR_METHODS, TestAppBackendOptions, assert_strict_server_argv,
+    census_app_backend, inert_app_backend, require_daemon_token, require_daemon_token_from_env,
+    test_app_backend, testing_action_manifest_factory, testing_backend_options,
+    testing_reset_specs, testing_spine_run_options, testing_standard_specs, truncate_reset_state,
 };
 pub use testing_shorten_credential_expiry::create_testing_shorten_credential_expiry_action_spec;
 

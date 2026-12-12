@@ -141,13 +141,14 @@ pub fn assert_clippy_configs_disallow_lenient_readers(workspace_root: &Path) {
 }
 
 /// Assert that the `.rs` files under the workspace's `crates/` that suppress
-/// the disallow lints are exactly `suppressions`, each with its count of sites.
+/// the disallow lints are exactly `suppressions`, each with its count of sites,
+/// one entry per file.
 ///
 /// # Panics
 ///
 /// Panics if a directory or file is unreadable, if the scan finds too few files
 /// to be pointed at a workspace, and — the point — listing every unlisted,
-/// miscounted, or stale entry.
+/// miscounted, stale, or repeated entry.
 pub fn assert_suppressions_listed(workspace_root: &Path, suppressions: &[Suppression]) {
     let crates = workspace_root.join("crates");
     let mut files = Vec::new();
@@ -174,6 +175,17 @@ pub fn assert_suppressions_listed(workspace_root: &Path, suppressions: &[Suppres
     }
 
     let mut failures = Vec::new();
+    for (i, listed) in suppressions.iter().enumerate() {
+        if suppressions[..i]
+            .iter()
+            .any(|earlier| earlier.file == listed.file)
+        {
+            failures.push(format!(
+                "crates/{}: listed more than once — one entry per file, its sites summed",
+                listed.file
+            ));
+        }
+    }
     for (file, sites) in &found {
         match suppressions.iter().find(|s| s.file == file) {
             None => failures.push(format!(
@@ -454,6 +466,83 @@ fn entry_field<'a>(entry: &'a str, field: &str) -> Option<&'a str> {
     Some(rest.split_once('"')?.0)
 }
 
+/// A workspace's request-reads census tests, expanded in the test crate it's
+/// invoked from.
+///
+/// It expands to the three census tests over the workspace root two
+/// directories above the invoking crate (`crates/<name>/`), with the invoking
+/// file listed among the suppressions (through `file!()`) for its
+/// `control_sites`: the positive controls, which stay in the invoking file,
+/// beside the invocation. A control proves resolution only where its
+/// `#[expect]` is the crate's own: written inside a macro from another crate,
+/// an expectation clippy never fulfills goes unreported, so it would prove
+/// nothing.
+///
+/// - `request_reads_census!(control_sites: 4)` — the file's controls, and no
+///   other suppressions.
+/// - `request_reads_census!(control_sites: 4, suppressions: [...])` — also
+///   the workspace's own [`Suppression`]s, every in-source suppression outside
+///   the census file.
+#[macro_export]
+macro_rules! request_reads_census {
+    (control_sites: $control_sites:expr $(,)?) => {
+        $crate::request_reads_census!(control_sites: $control_sites, suppressions: []);
+    };
+    (control_sites: $control_sites:expr, suppressions: [$($suppression:expr),* $(,)?]) => {
+        #[test]
+        fn every_clippy_config_disallows_the_lenient_readers() {
+            $crate::assert_clippy_configs_disallow_lenient_readers(
+                &$crate::request_reads_census_workspace_root(env!("CARGO_MANIFEST_DIR")),
+            );
+        }
+
+        #[test]
+        fn every_suppression_of_the_disallows_is_listed() {
+            $crate::assert_suppressions_listed(
+                &$crate::request_reads_census_workspace_root(env!("CARGO_MANIFEST_DIR")),
+                &[
+                    $crate::Suppression {
+                        file: $crate::request_reads_census_file(file!()),
+                        sites: $control_sites,
+                        reason: "the request-reads census's positive controls",
+                    },
+                    $($suppression),*
+                ],
+            );
+        }
+
+        #[test]
+        fn no_lints_table_allows_the_disallows() {
+            $crate::assert_no_lints_table_allows_disallows(
+                &$crate::request_reads_census_workspace_root(env!("CARGO_MANIFEST_DIR")),
+            );
+        }
+    };
+}
+
+/// The workspace root of a crate at `crates/<name>/`, from its
+/// `CARGO_MANIFEST_DIR`: what [`request_reads_census!`](macro@crate::request_reads_census)
+/// runs the census over.
+#[must_use]
+pub fn request_reads_census_workspace_root(manifest_dir: &str) -> PathBuf {
+    Path::new(manifest_dir).join("..").join("..")
+}
+
+/// The census file's [`Suppression::file`], from its `file!()`: the path
+/// relative to the workspace's `crates/`, as cargo names a workspace member's
+/// file relative to the workspace root.
+///
+/// # Panics
+///
+/// When `file` isn't under `crates/`, a member outside the layout the census
+/// scans.
+#[must_use]
+pub fn request_reads_census_file(file: &'static str) -> &'static str {
+    file.strip_prefix("crates/").unwrap_or_else(|| {
+        panic!("request-reads census: {file} is not a workspace member's file under crates/")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
@@ -463,8 +552,18 @@ mod tests {
     use super::{
         LENIENT_READERS, Suppression, assert_clippy_configs_disallow_lenient_readers,
         assert_no_lints_table_allows_disallows, assert_suppressions_listed,
-        count_suppression_sites, entry_field, lint_line_allows,
+        count_suppression_sites, entry_field, lint_line_allows, request_reads_census_file,
     };
+
+    #[test]
+    fn the_census_file_is_named_relative_to_crates() {
+        assert_eq!(
+            request_reads_census_file("crates/a/tests/request_reads_census.rs"),
+            "a/tests/request_reads_census.rs"
+        );
+        let outside = std::panic::catch_unwind(|| request_reads_census_file("tests/x.rs"));
+        assert!(outside.is_err(), "a file outside crates/ panics");
+    }
 
     /// A suppression of a disallow lint, spelled through `concat!` so the
     /// census's own scan of this file doesn't count it.
@@ -558,6 +657,18 @@ mod tests {
         fs::write(ws.path().join("crates/b/.clippy.toml"), "msrv = \"1.0\"\n")
             .expect("write a crate config");
         assert_clippy_configs_disallow_lenient_readers(ws.path());
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "crates/a/src/lib.rs: listed more than once — one entry per file, its sites summed"
+    )]
+    fn a_file_listed_twice_fails() {
+        let ws = workspace(&canonical_clippy_toml(), CARGO_TOML, SUPPRESSION_SITE);
+        // past the mis-pointed guard, which wants more files than entries
+        fs::write(ws.path().join("crates/b/src/c.rs"), "").expect("write c.rs");
+        let [listed] = listed_a(1);
+        assert_suppressions_listed(ws.path(), &[listed, listed]);
     }
 
     #[test]

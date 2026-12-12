@@ -1,17 +1,40 @@
 //! What a `testing_*` server binary wires into the spine server toolkit.
 //!
 //! For `fuz_actions::server`: the test backend options (the test hasher,
-//! limiters off, in-flight audit tracking), the daemon-token credential it
-//! can't run without, and the harness's backdoors — `_testing_reset`,
-//! `_testing_drain_effects` and `_testing_db_invariants` — with the domain
-//! truncate the reset runs.
+//! limiters off, in-flight audit tracking) and the run options over them, the
+//! daemon-token credential it can't run without, and the harness's backdoors
+//! — `_testing_reset`, `_testing_drain_effects` and `_testing_db_invariants`
+//! with the domain truncate the reset runs, the conformance backdoors beside
+//! them ([`testing_standard_specs`]), and `_testing_action_manifest` last
+//! ([`testing_action_manifest_factory`]).
+//!
+//! A consumer's binary is then its own choices over the kit:
+//!
+//! ```ignore
+//! let extra: ExtraActionSpecsFactory = Box::new(move |_app, runtime| {
+//!     let mut specs = fuz_testing::testing_standard_specs(
+//!         &runtime,
+//!         Some(fuz_testing::truncate_reset_state(&[CELL, OWN].concat())),
+//!     )?;
+//!     specs.push(my_own_testing_spec()); // what only this server mounts
+//!     Ok(specs)
+//! });
+//! run_app(RunAppOptions {
+//!     spine: fuz_testing::testing_spine_run_options(daemon_token_state, TESTING_DEFAULT_ADDR),
+//!     extra_action_specs_factory: Some(extra),
+//!     final_action_specs_factory: Some(fuz_testing::testing_action_manifest_factory()),
+//! })
+//! ```
 
+use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use fuz_actions::server::{
-    AppBackend, AppBackendSpec, SpineBackendOptions, StartupError, build_app_backend_with_pool_size,
+    AppBackend, AppBackendSpec, SpineBackendOptions, SpineRunOptions, StartupError,
+    build_app_backend_with_pool_size,
 };
-use fuz_actions::{ActionSpec, ExtraActionSpecsRuntime};
+use fuz_actions::{ActionSpec, ExtraActionSpecsRuntime, FinalActionSpecsFactory};
 use fuz_auth::SharedDaemonTokenState;
 
 use crate::testing_reset::{ResetStateFn, TestingResetOptions, create_testing_reset_action_spec};
@@ -47,9 +70,93 @@ pub fn testing_backend_options(
     }
 }
 
+/// The run options a `testing_*` binary serves with.
+///
+/// [`testing_backend_options`] on the production auth cleanup schedule
+/// ([`fuz_auth::AuthCleanupSchedule::DEFAULT`]), at `default_addr` (a port
+/// beside the production binary's, so both can run), with the spine's drain
+/// timeout.
+///
+/// A consumer's test binary runs its production server's cleanup, so the
+/// sweeps run beside the suites as they would in production. A binary that
+/// differs sets the field with struct-update syntax (`backend:
+/// SpineBackendOptions { rate_limiters, ..options.backend }`).
+#[must_use]
+pub fn testing_spine_run_options(
+    daemon_token_state: SharedDaemonTokenState,
+    default_addr: SocketAddr,
+) -> SpineRunOptions {
+    SpineRunOptions {
+        backend: testing_backend_options(
+            daemon_token_state,
+            fuz_auth::AuthCleanupSchedule::DEFAULT,
+        ),
+        default_addr,
+        drain_timeout: fuz_http::DEFAULT_DRAIN_TIMEOUT,
+    }
+}
+
+/// Every method a `testing_*` binary built on the kit mounts:
+/// [`testing_standard_specs`]' then [`testing_action_manifest_factory`]'s.
+///
+/// What a consumer's cross-backend config declares as its testing backdoors,
+/// before any of its own. The twin of `fuz_app`'s
+/// `RUST_STANDARD_TESTING_BACKDOOR_METHODS`, which a `fuz_app` test reads out
+/// of this source and holds equal.
+pub const TESTING_STANDARD_BACKDOOR_METHODS: &[&str] = &[
+    "_testing_reset",
+    "_testing_drain_effects",
+    "_testing_db_invariants",
+    "_testing_credential_read",
+    "_testing_origin_check",
+    "_testing_shorten_credential_expiry",
+    "_testing_flood_notifications",
+    "_testing_action_manifest",
+];
+
+/// The backdoors every `testing_*` server mounts.
+///
+/// [`testing_reset_specs`] (`_testing_reset` with `reset_state`, `_testing_drain_effects`,
+/// `_testing_db_invariants`), then the ones `fuz_app`'s conformance suites
+/// drive — `_testing_credential_read` (over the runtime's keyring and cookie
+/// name), `_testing_origin_check`, `_testing_shorten_credential_expiry`, and
+/// `_testing_flood_notifications`.
+///
+/// A server's own backdoors (`_testing_mint_session`, `_testing_put_fact`,
+/// its domain seams) go after these; `_testing_action_manifest` comes last,
+/// through [`testing_action_manifest_factory`].
+///
+/// # Errors
+///
+/// As [`testing_reset_specs`]: [`StartupError::Config`] (exit `2`) when
+/// `runtime` carries no daemon-token state.
+pub fn testing_standard_specs(
+    runtime: &ExtraActionSpecsRuntime,
+    reset_state: Option<ResetStateFn>,
+) -> Result<Vec<ActionSpec>, StartupError> {
+    let mut specs = testing_reset_specs(runtime, reset_state)?;
+    specs.extend([
+        crate::create_testing_credential_read_action_spec(
+            Arc::clone(&runtime.keyring),
+            runtime.session_cookie_name,
+        ),
+        crate::create_testing_origin_check_action_spec(),
+        crate::create_testing_shorten_credential_expiry_action_spec(),
+        crate::create_testing_flood_notifications_action_spec(),
+    ]);
+    Ok(specs)
+}
+
+/// The final factory a `testing_*` binary passes `run_app`: it mounts
+/// `_testing_action_manifest` over the assembled spec list, so the manifest
+/// reports every method mounted before it, plus its own entry.
+pub fn testing_action_manifest_factory() -> FinalActionSpecsFactory {
+    Box::new(|mounted| vec![crate::create_testing_action_manifest_action_spec(mounted)])
+}
+
 /// `_testing_reset`, `_testing_drain_effects` and `_testing_db_invariants`,
-/// the backdoors every `testing_*` server's extra specs start with — what
-/// `fuz_app`'s cross-process setups call around each test.
+/// the backdoors [`testing_standard_specs`] starts with — what `fuz_app`'s
+/// cross-process setups call around each test.
 ///
 /// The reset wipes the auth tables and seeds a fresh keeper as the runtime's
 /// daemon-token state, running `reset_state` (the server's domain state —
@@ -93,21 +200,40 @@ pub fn testing_reset_specs(
 ///
 /// # Errors
 ///
-/// [`StartupError::Config`] (exit `2`) when `var` is unset or empty, or the
-/// credential can't be written under it.
+/// [`StartupError::Config`] (exit `2`) when `var` is unset or empty, its
+/// value names no usable directory, or the credential can't be written under
+/// it ([`require_daemon_token`]'s error, naming the directory).
 pub async fn require_daemon_token_from_env(
     var: &str,
 ) -> Result<SharedDaemonTokenState, StartupError> {
-    match crate::daemon_token::init_daemon_token_from_env(var).await {
-        Ok(Some(state)) => Ok(state),
+    match crate::daemon_token::daemon_token_dir_from_env(var) {
+        Ok(Some(dir)) => require_daemon_token(&dir).await,
         Ok(None) => Err(StartupError::Config(format!(
             "{var} is required (the daemon-token credential _testing_reset authenticates as \
              keeper with)"
         ))),
-        Err(e) => Err(StartupError::Config(format!(
-            "daemon token init failed: {e}"
-        ))),
+        // the value names no usable dir; the error names `var`
+        Err(e) => Err(StartupError::Config(e.to_string())),
     }
+}
+
+/// Mint the daemon-token credential under `dir` (`{dir}/run/daemon_token`).
+///
+/// For a binary whose token directory is one it already resolved — its own
+/// app directory, say — rather than a `*_DAEMON_TOKEN_DIR` var
+/// ([`require_daemon_token_from_env`]).
+///
+/// # Errors
+///
+/// [`StartupError::Config`] (exit `2`) when the credential can't be written
+/// under `dir`; the message names `dir`.
+pub async fn require_daemon_token(dir: &Path) -> Result<SharedDaemonTokenState, StartupError> {
+    crate::init_daemon_token(dir).await.map_err(|e| {
+        StartupError::Config(format!(
+            "daemon token init under {} failed: {e}",
+            dir.display()
+        ))
+    })
 }
 
 /// A `_testing_reset` domain callback that empties `tables` in one
@@ -325,19 +451,71 @@ mod tests {
         );
     }
 
+    const TEST_SPEC: AppBackendSpec = AppBackendSpec {
+        session_cookie_name: "__Host-testing_server_session",
+        migration_namespaces: &[],
+        expected_schema_json: None,
+        audit_sse: None,
+        browser_gates: fuz_actions::server::BrowserGateSpec::DEFAULT,
+    };
+
+    /// The kit mounts exactly [`TESTING_STANDARD_BACKDOOR_METHODS`], in its
+    /// order, the manifest last — the list `fuz_app`'s twin is held to.
+    #[test]
+    fn the_standard_kit_mounts_the_standard_backdoors() {
+        let mut runtime =
+            inert_app_backend(&TEST_SPEC, "http://localhost").extra_action_specs_runtime();
+        runtime.daemon_token_state =
+            Some(crate::daemon_token_state(crate::TESTING_DAEMON_TOKEN, None));
+        let mut specs = testing_standard_specs(&runtime, None).expect("the standard specs");
+        let manifest = testing_action_manifest_factory()(&specs);
+        specs.extend(manifest);
+        let methods: Vec<&str> = specs.iter().map(|spec| spec.method).collect();
+        assert_eq!(methods, TESTING_STANDARD_BACKDOOR_METHODS);
+    }
+
+    #[test]
+    fn the_run_options_run_the_production_cleanup() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 4999));
+        let options = testing_spine_run_options(
+            crate::daemon_token_state(crate::TESTING_DAEMON_TOKEN, None),
+            addr,
+        );
+        assert_eq!(options.default_addr, addr);
+        assert_eq!(options.drain_timeout, fuz_http::DEFAULT_DRAIN_TIMEOUT);
+        assert_eq!(
+            options.backend.auth_cleanup,
+            fuz_auth::AuthCleanupSchedule::DEFAULT
+        );
+        assert!(options.backend.daemon_token_state.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_dir_daemon_token_names_its_dir_on_failure() {
+        // a path under a regular file can't be created
+        let file = tempfile::NamedTempFile::new().expect("a temp file");
+        let dir = file.path().join("under_a_file");
+        let error = require_daemon_token(&dir).await.expect_err("unwritable");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error.to_string().contains(&dir.display().to_string()),
+            "{error}"
+        );
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let state = require_daemon_token(dir.path()).await.expect("minted");
+        assert_eq!(
+            state.read().token_path,
+            dir.path().join("run").join("daemon_token")
+        );
+    }
+
     /// A runtime with no daemon-token state refuses the boot (exit `2`)
     /// rather than mounting a reset with no keeper credential.
     #[tokio::test]
     async fn the_reset_specs_refuse_a_runtime_with_no_daemon_token() {
-        const SPEC: AppBackendSpec = AppBackendSpec {
-            session_cookie_name: "__Host-testing_server_session",
-            migration_namespaces: &[],
-            expected_schema_json: None,
-            audit_sse: None,
-            browser_gates: fuz_actions::server::BrowserGateSpec::DEFAULT,
-        };
         // the inert backend mounts no daemon token
-        let runtime = inert_app_backend(&SPEC, "http://localhost").extra_action_specs_runtime();
+        let runtime =
+            inert_app_backend(&TEST_SPEC, "http://localhost").extra_action_specs_runtime();
         assert!(runtime.daemon_token_state.is_none());
         let error = testing_reset_specs(&runtime, None).expect_err("no daemon token");
         assert_eq!(error.exit_code(), 2);

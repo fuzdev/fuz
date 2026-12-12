@@ -142,13 +142,38 @@ async fn init_daemon_token_from_value(
     value: Option<String>,
     home_dir: impl FnOnce() -> Result<PathBuf, fuz_sys::HomeDirError>,
 ) -> std::io::Result<Option<SharedDaemonTokenState>> {
+    let Some(dir) = daemon_token_dir_from_value(var, value, home_dir)? else {
+        return Ok(None);
+    };
+    init_daemon_token(&dir).await.map(Some)
+}
+
+/// The base dir the env var named `var` gives the daemon token, `~`
+/// expanded, or `None` when the var is unset or empty.
+///
+/// # Errors
+///
+/// An `InvalidInput` error when the value starts with `~` and the home
+/// directory is unusable.
+pub fn daemon_token_dir_from_env(var: &str) -> std::io::Result<Option<PathBuf>> {
+    daemon_token_dir_from_value(var, std::env::var(var).ok(), fuz_sys::home_dir)
+}
+
+/// The core of [`daemon_token_dir_from_env`], with the value and the
+/// home-directory lookup injected.
+fn daemon_token_dir_from_value(
+    var: &str,
+    value: Option<String>,
+    home_dir: impl FnOnce() -> Result<PathBuf, fuz_sys::HomeDirError>,
+) -> std::io::Result<Option<PathBuf>> {
     let Some(dir) = value.filter(|dir| !dir.is_empty()) else {
         return Ok(None);
     };
-    let dir = fuz_sys::expand_tilde_checked(&dir, home_dir).map_err(|reason| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{var}: {reason}"))
-    })?;
-    init_daemon_token(&dir).await.map(Some)
+    fuz_sys::expand_tilde_checked(&dir, home_dir)
+        .map(Some)
+        .map_err(|reason| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{var}: {reason}"))
+        })
 }
 
 #[cfg(test)]
