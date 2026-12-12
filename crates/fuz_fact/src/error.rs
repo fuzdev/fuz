@@ -34,6 +34,11 @@ pub enum FactError {
     /// before any SQL runs.
     #[error("invalid fact reference column")]
     InvalidReferenceColumn(#[source] fuz_db::DbError),
+    /// A [`crate::FactReferenceColumn`] passed to an orphan query names one of
+    /// the fact store's own tables ([`crate::FACT_STORE_TABLES`]); refused
+    /// before any SQL runs.
+    #[error("fact reference column names the fact store's own table {0}")]
+    ReservedReferenceTable(&'static str),
     /// An internal invariant was violated (e.g. an unparseable stored
     /// `external_url`, or a disk-backed row read with no facts dir configured).
     #[error("internal error: {0}")]

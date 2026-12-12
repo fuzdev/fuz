@@ -118,6 +118,7 @@ pub mod audit_stream;
 // === rooms and presence sets over the WS registry ===
 mod hub;
 pub mod presence_registry;
+pub mod realtime_scope;
 pub mod room_registry;
 
 // -- Public API re-exports ---------------------------------------------------
@@ -152,15 +153,16 @@ pub use presence_registry::{
     PresenceSetIdError, PresenceSnapshot, PresenceWatchEndedReason, PresenceWithdrawn,
 };
 pub use realtime_closer::RealtimeCloser;
+pub use realtime_scope::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
 pub use room_registry::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
-    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, EvictReason, MAX_POISONED_SCOPES, MemberId,
-    PendingSeat, PendingWatch, ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD,
-    ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD,
-    ROOM_REJOIN_TOMBSTONE_TTL, ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_SEAT_LOST_METHOD,
-    ROOM_WATCH_ENDED_METHOD, RealtimeScope, RoomError, RoomEvictTarget, RoomEvicted, RoomId,
-    RoomIdError, RoomJoined, RoomMember, RoomOccupancy, RoomRegistry, RoomRegistryOptions,
-    RoomSeatAdmit, RoomSeatLostReason, RoomSeatRequest, RoomTopology, RoomWatchEndedReason,
+    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MemberId, PendingSeat, PendingWatch,
+    ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD,
+    ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD, ROOM_REJOIN_TOMBSTONE_TTL,
+    ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RoomError,
+    RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomMember, RoomOccupancy,
+    RoomRegistry, RoomRegistryOptions, RoomSeatAdmit, RoomSeatLostReason, RoomSeatRequest,
+    RoomTopology, RoomWatchEndedReason,
 };
 pub use sse::{
     PendingSseStream, SSE_CONNECTED_COMMENT, SSE_KEEP_ALIVE_COMMENT, SSE_KEEP_ALIVE_INTERVAL,

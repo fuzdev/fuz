@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::target::EvictTarget;
 use crate::connection::ConnectionId;
-use crate::room_registry::RealtimeScope;
+use crate::realtime_scope::RealtimeScope;
 
 /// Why an entry in flight will be refused at its admit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

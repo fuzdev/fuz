@@ -70,10 +70,11 @@ pub use fact_holder_queries::{
     query_put_fact_holder,
 };
 pub use fact_queries::{
-    FactDeleted, FactMetaRow, FactReferenceColumn, FactRow, OrphanFact, OrphanFactSample,
-    OrphanFactsListResult, PutFactInput, query_delete_fact, query_fact_lock_key_share,
-    query_get_fact, query_get_fact_meta, query_get_fact_refs, query_has_fact,
-    query_orphan_facts_delete, query_orphan_facts_list, query_put_fact, query_put_fact_refs,
+    FACT_STORE_TABLES, FactDeleted, FactMetaRow, FactReferenceColumn, FactRow, OrphanFact,
+    OrphanFactSample, OrphanFactsListResult, PutFactInput, query_delete_fact,
+    query_fact_lock_key_share, query_get_fact, query_get_fact_meta, query_get_fact_refs,
+    query_has_fact, query_orphan_facts_delete, query_orphan_facts_list, query_put_fact,
+    query_put_fact_refs,
 };
 pub use fact_store::{FactContent, FactMeta, FactStore, PgFactStore, PutOptions, PutStreamOutcome};
 pub use migrations::{

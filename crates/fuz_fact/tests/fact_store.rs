@@ -341,6 +341,34 @@ async fn orphan_queries_refuse_an_invalid_reference_identifier() {
     assert!(store.has(&fact).await.unwrap());
 }
 
+/// A reference naming the fact store's own table is refused before any SQL:
+/// one to `fact` itself would keep every fact, so a sweep would delete none.
+#[tokio::test]
+async fn a_reference_to_the_fact_stores_own_table_is_refused() {
+    let pool = fresh_db().await;
+    let store = PgFactStore::new(pool.clone());
+    let fact = store.put(b"kept", system_put()).await.unwrap();
+    let client = pool.get().await.unwrap();
+    // the same cases as fuz_app's suite's
+    for table in ["fact", "FACT", "fact_ref", "fact_holder", "memo"] {
+        let references = [FactReferenceColumn {
+            table,
+            column: "hash",
+        }];
+        let listed = query_orphan_facts_list(&client, &references, None, 20).await;
+        assert!(
+            matches!(listed, Err(FactError::ReservedReferenceTable(t)) if t == table),
+            "list: {table} → {listed:?}"
+        );
+        let deleted = query_orphan_facts_delete(&client, &references, "2999-01-01T00:00:00Z").await;
+        assert!(
+            matches!(deleted, Err(FactError::ReservedReferenceTable(t)) if t == table),
+            "delete: {table} → {deleted:?}"
+        );
+    }
+    assert!(store.has(&fact).await.unwrap());
+}
+
 /// An uncommitted row referencing a fact holds the `fact` row `FOR KEY SHARE`
 /// through its foreign key check, so the sweep's `FOR UPDATE SKIP LOCKED`
 /// skips the fact — the row isn't visible to the predicate yet, and the lock

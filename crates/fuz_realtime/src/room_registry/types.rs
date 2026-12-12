@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::hub::key::{KeyError, check_key};
+use crate::realtime_scope::{EvictReason, RealtimeScope};
 
 /// The notification a room's members and watchers get when a member joins
 /// the room: `{room_id, seq, member}`.
@@ -172,28 +173,6 @@ impl fmt::Display for MemberId {
     }
 }
 
-/// A consumer's tag for the authority a seat or watch was admitted under.
-///
-/// Set from the authorizer's verdict — e.g. the group whose membership let
-/// the actor in. Eviction targets it: when that authority changes, the
-/// consumer evicts the scope, or an actor within it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RealtimeScope(String);
-
-impl RealtimeScope {
-    /// Tag a scope.
-    #[must_use]
-    pub fn new(scope: impl Into<String>) -> Self {
-        Self(scope.into())
-    }
-
-    /// The tag as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// How a room's members reach each other's media — what the join answers,
 /// so a client knows whom to connect to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -295,23 +274,6 @@ pub enum RoomWatchEndedReason {
     AccessEnded,
     /// [`EvictReason::Closed`]: the room itself is gone.
     RoomClosed,
-}
-
-/// Why the consumer evicts ([`crate::RoomRegistry::evict`]), which each
-/// removed seat hears as its [`RoomSeatLostReason`] and each removed watch as
-/// its [`RoomWatchEndedReason`]; the room hears none of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EvictReason {
-    /// The actor was removed from the group the room belongs to (a member
-    /// removed or banned, say), and with it from every room of the group.
-    Removed,
-    /// The actor keeps its place in the group but lost access to this one
-    /// room (a space it can no longer see, say).
-    AccessEnded,
-    /// The room or presence set itself is gone (its space deleted, say).
-    /// Each side keeps its own wire word for it: a room's seats and watches
-    /// hear `room_closed`, a presence set's holds and watches `closed`.
-    Closed,
 }
 
 impl From<EvictReason> for RoomSeatLostReason {

@@ -20,7 +20,7 @@ use std::hash::Hash;
 
 use super::flight::{FlightEntry, FlightRefusal};
 use crate::connection::ConnectionId;
-use crate::room_registry::RealtimeScope;
+use crate::realtime_scope::RealtimeScope;
 
 /// Whether a batch reserving `keys` fits a connection holding `held` of what
 /// the bound counts, `holds` naming the keys it holds already, under the

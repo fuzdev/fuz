@@ -149,7 +149,7 @@ use crate::hub::flight::{Flight, FlightEntry, FlightRefusal, FlightTicket, Forge
 use crate::hub::target::EvictTarget;
 use crate::hub::waiter::{ReleaseConnection, Waiters};
 use crate::hub::watchers::{self, Watchers};
-use crate::room_registry::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
+use crate::realtime_scope::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
 
 pub use types::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,

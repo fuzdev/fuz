@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::fanout::Fanout;
 use super::target::EvictTarget;
 use crate::connection::ConnectionId;
-use crate::room_registry::RealtimeScope;
+use crate::realtime_scope::RealtimeScope;
 
 /// One connection's watch of a key.
 #[derive(Debug)]

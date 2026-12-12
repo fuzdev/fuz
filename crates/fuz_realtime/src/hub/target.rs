@@ -9,7 +9,7 @@
 
 use uuid::Uuid;
 
-use crate::room_registry::RealtimeScope;
+use crate::realtime_scope::RealtimeScope;
 
 /// What an eviction removes, over a registry's key `K`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

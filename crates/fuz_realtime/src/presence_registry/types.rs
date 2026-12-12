@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::hub::key::{KeyError, check_key};
-use crate::room_registry::{EvictReason, RealtimeScope};
+use crate::realtime_scope::{EvictReason, RealtimeScope};
 
 /// The notification a set's watchers get when an actor becomes present:
 /// `{set_id, seq, member}`, on the actor's first hold.
@@ -27,9 +27,11 @@ pub const PRESENCE_WATCH_ENDED_METHOD: &str = "presence_watch_ended";
 /// that lost it, whether or not that actor stays present through another
 /// hold.
 pub const PRESENCE_HOLD_LOST_METHOD: &str = "presence_hold_lost";
-/// The prefixes of the spine's own notifications on a socket: the presence
-/// registry's (the `PRESENCE_*_METHOD` constants) and the room registry's
-/// (`room_member_joined` and the rest).
+/// The prefixes of the presence and room registries' notifications.
+///
+/// The presence registry's (the `PRESENCE_*_METHOD` constants) and the room
+/// registry's (`room_member_joined` and the rest); the spine's other
+/// notifications on a socket (`role_grant_offer_*`, say) aren't reserved.
 ///
 /// [`PresenceRegistry::publish`](super::PresenceRegistry::publish) refuses
 /// each in a consumer's method ([`PresencePublishError::ReservedMethod`]), so

@@ -187,12 +187,13 @@ use crate::hub::flight::{Flight, FlightEntry, FlightRefusal, FlightTicket, Forge
 use crate::hub::target::EvictTarget;
 use crate::hub::waiter::{ReleaseConnection, Waiters};
 use crate::hub::watchers::{self, Watchers};
+use crate::realtime_scope::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
 
 pub use types::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
-    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, EvictReason, MemberId, ROOM_ID_MAX_LENGTH,
+    DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MemberId, ROOM_ID_MAX_LENGTH,
     ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD, ROOM_MEMBER_STATE_METHOD,
-    ROOM_MESSAGE_METHOD, ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RealtimeScope, RoomError,
+    ROOM_MESSAGE_METHOD, ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RoomError,
     RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomMember, RoomOccupancy,
     RoomRegistryOptions, RoomSeatLostReason, RoomTopology, RoomWatchEndedReason,
 };
@@ -204,15 +205,6 @@ pub const ROOM_REJOIN_TOMBSTONE_TTL: Duration = Duration::from_mins(15);
 /// The most tombstones the registry keeps per actor; past it the oldest
 /// goes.
 pub const ROOM_REJOIN_TOMBSTONES_PER_ACTOR: usize = 8;
-
-/// The most scope evictions one join or watch in flight records; past it
-/// the join or watch is refused outright, whatever its verdict's scope.
-///
-/// A client sees what any eviction of its request in flight answers: the
-/// join or watch is refused as if the room were missing (`room_not_found`
-/// from the verbs). It trips only when more distinct scopes than this are
-/// evicted during one authorizer read. Both twins hold the same bound.
-pub const MAX_POISONED_SCOPES: usize = 16;
 
 /// The fewest actors the tombstone map holds before it sweeps expired
 /// entries; it sweeps again at twice what a sweep leaves.

@@ -360,7 +360,9 @@ pub struct OrphanFactSample {
 /// Identifiers can't be bound as parameters, so `table` and `column` are
 /// interpolated; each query refuses the whole call with
 /// [`FactError::InvalidReferenceColumn`] before it runs any SQL when either fails
-/// [`fuz_db::is_valid_sql_identifier`] — never quoted, never guessed at.
+/// [`fuz_db::is_valid_sql_identifier`] — never quoted, never guessed at —
+/// and with [`FactError::ReservedReferenceTable`] when `table` is one of the
+/// fact store's own, [`FACT_STORE_TABLES`].
 ///
 /// # The contract a referencing table meets
 ///
@@ -393,14 +395,28 @@ pub struct FactReferenceColumn {
     pub column: &'static str,
 }
 
+/// The fact store's own tables, which a [`FactReferenceColumn`] never names.
+///
+/// A reference to `fact` itself keeps every fact, and one to `fact_ref`,
+/// `fact_holder`, or `memo` keeps facts the store's own rules let go, so the
+/// sweep would silently delete nothing. Twin of `fuz_app`'s
+/// `FACT_STORE_TABLES`.
+pub const FACT_STORE_TABLES: &[&str] = &["fact", "fact_ref", "fact_holder", "memo"];
+
 impl FactReferenceColumn {
     /// Check both identifiers against [`fuz_db::is_valid_sql_identifier`],
-    /// the check every orphan query runs before it interpolates them.
+    /// and the table against [`FACT_STORE_TABLES`], the checks every orphan
+    /// query runs before it interpolates them.
     fn validate(&self) -> Result<(), FactError> {
         fuz_db::assert_valid_sql_identifier(self.table)
             .map_err(FactError::InvalidReferenceColumn)?;
         fuz_db::assert_valid_sql_identifier(self.column)
             .map_err(FactError::InvalidReferenceColumn)?;
+        // unquoted, so the table folds to lowercase as it resolves
+        let table = self.table.to_ascii_lowercase();
+        if FACT_STORE_TABLES.contains(&table.as_str()) {
+            return Err(FactError::ReservedReferenceTable(self.table));
+        }
         Ok(())
     }
 }
@@ -424,7 +440,8 @@ const ORPHAN_FACT_NOT_IN_LIVE_CELL: &str = "NOT EXISTS ( \
 /// # Errors
 ///
 /// [`FactError::InvalidReferenceColumn`] when a reference names an invalid
-/// identifier.
+/// identifier, [`FactError::ReservedReferenceTable`] when it names one of
+/// [`FACT_STORE_TABLES`].
 fn orphan_fact_not_referenced_sql(references: &[FactReferenceColumn]) -> Result<String, FactError> {
     let mut clauses = vec![ORPHAN_FACT_NOT_IN_LIVE_CELL.to_owned()];
     for reference in references {
