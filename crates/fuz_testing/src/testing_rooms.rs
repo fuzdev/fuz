@@ -7,21 +7,30 @@ use std::sync::Arc;
 use fuz_actions::ActionSpec;
 use fuz_realtime::RoomRegistry;
 
+use crate::testing_gate::{TestingGate, create_testing_room_gate_action_spec};
 use crate::testing_room_evict::create_testing_room_evict_action_spec;
 
 /// Build the room backdoors over `registry`, the one the binary's room verbs
-/// run on: `_testing_room_evict` alone.
+/// run on, and `gate`, the one its test room authorizer parks on:
+/// `_testing_room_evict` and `_testing_room_gate`.
 ///
 /// They let the cross suites drive what a consumer does to a room registry
-/// after its own writes commit (evict seats and watches) on both spines
-/// without a consumer's domain to drive it. A test binary mounting the room
+/// after its own writes commit (evict seats and watches), and land it while a
+/// join or watch is in flight, on both spines without a consumer's domain to
+/// drive it. A test binary mounting the room
 /// verbs (`fuz_actions::room`) mounts these beside them; a binary without
 /// rooms has no registry to drive and mounts none. Mirrors
 /// `fuz_app`'s TS `create_testing_room_actions`, in the order of its
 /// `ROOM_TESTING_BACKDOOR_METHODS`.
 #[must_use]
-pub fn create_testing_room_action_specs(registry: Arc<RoomRegistry>) -> Vec<ActionSpec> {
-    vec![create_testing_room_evict_action_spec(registry)]
+pub fn create_testing_room_action_specs(
+    registry: Arc<RoomRegistry>,
+    gate: Arc<TestingGate>,
+) -> Vec<ActionSpec> {
+    vec![
+        create_testing_room_evict_action_spec(registry),
+        create_testing_room_gate_action_spec(gate),
+    ]
 }
 
 #[cfg(test)]
@@ -34,10 +43,11 @@ mod tests {
             Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_realtime::RoomRegistryOptions::default(),
         ));
-        let methods: Vec<_> = create_testing_room_action_specs(registry)
-            .iter()
-            .map(|spec| spec.method)
-            .collect();
-        assert_eq!(methods, ["_testing_room_evict"]);
+        let methods: Vec<_> =
+            create_testing_room_action_specs(registry, Arc::new(TestingGate::new()))
+                .iter()
+                .map(|spec| spec.method)
+                .collect();
+        assert_eq!(methods, ["_testing_room_evict", "_testing_room_gate"]);
     }
 }

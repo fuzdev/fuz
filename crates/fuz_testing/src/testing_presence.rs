@@ -1,6 +1,6 @@
 //! The presence backdoors, `_testing_presence_evict`,
-//! `_testing_presence_withdraw`, and `_testing_presence_publish`, built
-//! together.
+//! `_testing_presence_withdraw`, `_testing_presence_publish`, and
+//! `_testing_presence_gate`, built together.
 //!
 //! The overview is on [`create_testing_presence_action_specs`].
 
@@ -15,6 +15,8 @@ use fuz_realtime::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::testing_gate::{TestingGate, create_testing_presence_gate_action_spec};
+
 const TESTING_PRESENCE_EVICT_METHOD: &str = "_testing_presence_evict";
 const TESTING_PRESENCE_WITHDRAW_METHOD: &str = "_testing_presence_withdraw";
 const TESTING_PRESENCE_PUBLISH_METHOD: &str = "_testing_presence_publish";
@@ -23,9 +25,11 @@ const TESTING_PRESENCE_PUBLISH_METHOD: &str = "_testing_presence_publish";
 /// sends.
 pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published";
 
-/// Build the presence backdoors over `registry`, the one the binary's
-/// presence verbs run on, in the order of the TS twin's
-/// `PRESENCE_TESTING_BACKDOOR_METHODS`:
+/// Build the presence backdoors over `registry` and `gate`.
+///
+/// `registry` is the one the binary's presence verbs run on, `gate` the one
+/// its test presence authorizer parks on; the backdoors come in the order of
+/// the TS twin's `PRESENCE_TESTING_BACKDOOR_METHODS`:
 ///
 /// - `_testing_presence_evict` — `{target, reason}` →
 ///   `{holds, watches, pending}`: [`PresenceRegistry::evict`]. `target` is a
@@ -40,6 +44,9 @@ pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published
 ///   `{sent}`: [`PresenceRegistry::publish`] with
 ///   [`TESTING_PRESENCE_PUBLISHED_METHOD`] and `params` as given, or
 ///   [`PresenceRegistry::publish_to_actors`] when `actor_ids` is present.
+/// - `_testing_presence_gate` — `{gate, op}` → `{parked}` or `{released}`:
+///   [`TestingGate::wait`] or [`TestingGate::release`], the wire of
+///   `_testing_room_gate` ([`crate::create_testing_room_action_specs`]).
 ///
 /// They let the cross suites drive what a consumer does to a presence
 /// registry after its own writes commit, on both spines, without a
@@ -50,7 +57,10 @@ pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published
 /// A binary mounting the presence verbs mounts these beside them. Mirrors
 /// `fuz_app`'s TS `create_testing_presence_actions`.
 #[must_use]
-pub fn create_testing_presence_action_specs(registry: Arc<PresenceRegistry>) -> Vec<ActionSpec> {
+pub fn create_testing_presence_action_specs(
+    registry: Arc<PresenceRegistry>,
+    gate: Arc<TestingGate>,
+) -> Vec<ActionSpec> {
     let evict = {
         let registry = Arc::clone(&registry);
         action_handler(move |params, _ctx| {
@@ -113,6 +123,7 @@ pub fn create_testing_presence_action_specs(registry: Arc<PresenceRegistry>) -> 
             handler,
         )
     })
+    .chain([create_testing_presence_gate_action_spec(gate)])
     .collect()
 }
 
@@ -236,16 +247,18 @@ mod tests {
             Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_realtime::PresenceRegistryOptions::default(),
         ));
-        let methods: Vec<_> = create_testing_presence_action_specs(registry)
-            .iter()
-            .map(|spec| spec.method)
-            .collect();
+        let methods: Vec<_> =
+            create_testing_presence_action_specs(registry, Arc::new(TestingGate::new()))
+                .iter()
+                .map(|spec| spec.method)
+                .collect();
         assert_eq!(
             methods,
             [
                 "_testing_presence_evict",
                 "_testing_presence_withdraw",
-                "_testing_presence_publish"
+                "_testing_presence_publish",
+                "_testing_presence_gate"
             ]
         );
     }

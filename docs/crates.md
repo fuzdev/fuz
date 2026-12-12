@@ -69,7 +69,10 @@ account / admin / audit / role-grant-offer surface, the cell verbs, the room
 verbs (`TestRoomAuthorize` deciding by the room id's
 prefix, cleared by `_testing_reset`, joins answering the `TEST_ROOM_ICE_*`
 env), the presence verbs (`TestPresenceAuthorize` deciding by the set id's
-prefix, cleared by `_testing_reset`), and cell-gated fact serving — its own
+prefix, cleared by `_testing_reset`), each registry's join or hold and watch
+taking a session only and its authorizer parking a `gate:<name>:<rest>` key on
+a `fuz_testing::TestingGate` its gate backdoor drives, and cell-gated fact
+serving — its own
 `run_app` over the `fuz_actions::server` toolkit, with `fuz_testing`'s hasher
 and every `_testing_*` spec. Default port 1177; its command line is the
 harness's `--port <port>`, no arguments, or `--help` / `-h`. Driven by
@@ -1153,6 +1156,18 @@ modules are private and its API is the crate root, one path per item
   the two copies differ, so a row is edited in both. `TESTING_DAEMON_TOKEN`,
   like any daemon token a test presents, is 43 base64url characters — the
   daemon leg discards any other shape before its compare.
+- The room and presence backdoors, built together with
+  `create_testing_room_action_specs(registry, gate)` and
+  `create_testing_presence_action_specs(registry, gate)`: an eviction, and
+  for presence a withdrawal and a publish, on the registry, and the gate
+  (`_testing_room_gate`, `_testing_presence_gate`, `{gate, op}`) over a
+  `TestingGate`, the one the binary's test authorizer parks a
+  `gate:<name>:<rest>` key on (`split_testing_gate_key`), so a cross case
+  lands an eviction, a leave, or a close while a join or hold is in flight.
+  `wait` answers `{parked}` once one is parked, refusing `timeout` with
+  `ERROR_TESTING_GATE_WAIT_TIMEOUT` past `TESTING_GATE_WAIT_TIMEOUT`;
+  `release` frees every one parked then, answering `{released}`. A parked
+  future that's dropped (its socket closed) stops counting as parked.
 - `_testing_db_invariants` (`testing_db_invariants`) runs fuz_app's
   database-invariant statement — the auth schema's end-state and
   `audit_log` history checks — on a pooled client and answers the violating

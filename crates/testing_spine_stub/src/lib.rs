@@ -7,7 +7,9 @@
 //! account + admin + role-grant-offer action families, the WS-only room
 //! verbs (one seat per actor, gated by [`TestRoomAuthorize`], joins
 //! answering the [`TEST_ROOM_ICE_URLS`] ICE servers), the WS-only presence
-//! verbs (gated by [`TestPresenceAuthorize`]), plus
+//! verbs (gated by [`TestPresenceAuthorize`]) — join or hold and watch taking
+//! a session only, each authorizer parking a `gate:` key on the
+//! [`fuz_testing::TestingGate`] its gate backdoor drives — plus
 //! the opt-in `actor_lookup` + `actor_search` specs, audit emission with the
 //! revocation guard, and every `fuz_testing` `_testing_*` spec — plus the
 //! `fuz_cell_actions` cell verbs (CRUD + clone + grant ACL + field / item
@@ -235,21 +237,39 @@ impl fuz_cell_actions::CellGrantRevokeAuthorize for TestCellGrantStewardRevokeAu
 /// - `watch:<rest>` — watch only; a join is denied;
 /// - `admin:<rest>` — join and watch for an actor holding the global `admin`
 ///   role, denied to anyone else;
+/// - `gate:<name>:<rest>` — park on the gate `<name>` (non-empty, no `:`)
+///   until a test releases it ([`fuz_testing::TestingGate`],
+///   `_testing_room_gate`), then decide `<rest>` by the rules above, so
+///   `gate:g1:pair:x` is a pair room once released; a `gate:` id with an
+///   empty name or no `:` after it is denied without parking, and a `<rest>`
+///   gated again is denied;
 /// - anything else — denied (`room_not_found`).
 ///
 /// A test policy, not a model. The `admin:` rule reads the grant live
 /// through the request's database, inside the reserve window, as every
 /// authorizer must (`fuz_actions::room::RoomAuthorize`); no other rule reads
-/// the database. Rule for rule the TS twin, `fuz_app`'s `test_room_authorize`;
-/// the rooms cross suite runs against both. A cross-language test contract.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TestRoomAuthorize;
+/// the database. The gate parks inside that window too, so an eviction, a
+/// leave, or a move landing while a join or watch is parked reaches it in
+/// flight; a parked join whose socket closes is dropped, and stops counting
+/// as parked. Rule for rule the TS twin, `fuz_app`'s
+/// `create_test_room_authorize`; the rooms cross suite runs against both. A
+/// cross-language test contract.
+#[derive(Debug, Clone)]
+pub struct TestRoomAuthorize {
+    /// The gate a `gate:` room parks on, the one `_testing_room_gate` drives.
+    pub gate: Arc<fuz_testing::TestingGate>,
+}
+
+/// The id the rules decide: a gated id's rest, any other id itself.
+fn ungated(key: &str) -> &str {
+    fuz_testing::split_testing_gate_key(key).map_or(key, |(_, rest)| rest)
+}
 
 impl TestRoomAuthorize {
     /// Whether `room_id`'s rule reads the actor's global `admin` grant.
     #[must_use]
     pub fn reads_admin(room_id: &str) -> bool {
-        room_id
+        ungated(room_id)
             .split_once(':')
             .is_some_and(|(kind, _)| kind == "admin")
     }
@@ -267,7 +287,7 @@ impl TestRoomAuthorize {
             scope: scope.map(fuz_realtime::RealtimeScope::new),
             max_members,
         };
-        let Some((kind, rest)) = room_id.split_once(':') else {
+        let Some((kind, rest)) = ungated(room_id).split_once(':') else {
             return RoomVerdict::Deny;
         };
         match kind {
@@ -295,6 +315,9 @@ impl fuz_actions::room::RoomAuthorize for TestRoomAuthorize {
     > {
         Box::pin(async move {
             let room_id = input.room_id.as_str();
+            if let Some((name, _)) = fuz_testing::split_testing_gate_key(room_id) {
+                self.gate.park(name).await;
+            }
             let holds_admin = if Self::reads_admin(room_id) {
                 let roles = [fuz_auth::ROLE_ADMIN];
                 let actor_id = &input.actor_id;
@@ -327,15 +350,43 @@ impl fuz_actions::room::RoomAuthorize for TestRoomAuthorize {
 /// - `zero:<rest>` — watch and hold, a cap of 0, so a hold makes no one new
 ///   present;
 /// - `watch:<rest>` — watch only; a hold is denied;
+/// - `gate:<name>:<rest>` — park on the gate `<name>` (non-empty, no `:`)
+///   until a test releases it ([`fuz_testing::TestingGate`],
+///   `_testing_presence_gate`), then decide `<rest>` by the rules above; a
+///   `gate:` id with an empty name or no `:` after it is denied without
+///   parking, and a `<rest>` gated again is denied. A batch parks on each
+///   distinct gate its sets name, in the order they first appear
+///   ([`Self::gates`]), then decides every set;
 /// - anything else — denied (absent from the answer).
 ///
-/// A test policy, not a model: it reads nothing. Rule for rule the TS twin,
-/// `fuz_app`'s `test_presence_authorize`; the presence cross suite runs
-/// against both. A cross-language test contract.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TestPresenceAuthorize;
+/// A test policy, not a model: it reads nothing. The gate parks inside the
+/// reserve window, so an eviction, a withdrawal, or a close landing while a
+/// batch is parked reaches it in flight. Rule for rule the TS twin,
+/// `fuz_app`'s `create_test_presence_authorize`; the presence cross suite
+/// runs against both. A cross-language test contract.
+#[derive(Debug, Clone)]
+pub struct TestPresenceAuthorize {
+    /// The gate a batch naming a `gate:` set parks on, the one
+    /// `_testing_presence_gate` drives.
+    pub gate: Arc<fuz_testing::TestingGate>,
+}
 
 impl TestPresenceAuthorize {
+    /// The gates a batch parks on: each distinct gate its sets name, in the
+    /// order they first appear. Twin of the TS `test_presence_gates`.
+    #[must_use]
+    pub fn gates<'a>(set_ids: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut names: Vec<&str> = Vec::new();
+        for set_id in set_ids {
+            if let Some((name, _)) = fuz_testing::split_testing_gate_key(set_id)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// The verdict for `set_id`, as the type doc lists.
     #[must_use]
     pub fn verdict(
@@ -347,7 +398,7 @@ impl TestPresenceAuthorize {
             scope: scope.map(fuz_realtime::RealtimeScope::new),
             max_present,
         };
-        let Some((kind, rest)) = set_id.split_once(':') else {
+        let Some((kind, rest)) = ungated(set_id).split_once(':') else {
             return PresenceVerdict::Deny;
         };
         match kind {
@@ -373,12 +424,21 @@ impl fuz_actions::presence::PresenceAuthorize for TestPresenceAuthorize {
         'a,
         Result<Vec<fuz_actions::presence::PresenceVerdict>, fuz_http::JsonrpcError>,
     > {
-        let verdicts = input
-            .set_ids
-            .iter()
-            .map(|set_id| Self::verdict(set_id.as_str(), input.access))
-            .collect();
-        Box::pin(async move { Ok(verdicts) })
+        Box::pin(async move {
+            for name in Self::gates(
+                input
+                    .set_ids
+                    .iter()
+                    .map(fuz_realtime::PresenceSetId::as_str),
+            ) {
+                self.gate.park(name).await;
+            }
+            Ok(input
+                .set_ids
+                .iter()
+                .map(|set_id| Self::verdict(set_id.as_str(), input.access))
+                .collect())
+        })
     }
 }
 
@@ -933,29 +993,40 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // cross case nears unless it means to (it is per connection, so a fresh
     // socket starts with a full budget). Joins answer the test ICE env
     // (`TEST_ROOM_ICE_*`), whose `extra` the rooms suite pins.
+    //
+    // One gate per registry, shared by its test authorizer, which parks a
+    // `gate:<name>:<rest>` key on it, and its gate backdoor, which waits for
+    // and releases what parked (twin of the TS spine's gates). Join and watch,
+    // hold and watch, take a session only, as on the TS spine, so the suites
+    // pin a token's refusal.
+    let room_gate = Arc::new(fuz_testing::TestingGate::new());
+    let presence_gate = Arc::new(fuz_testing::TestingGate::new());
     let rooms = stub_room_registry(Arc::clone(&backend.realtime));
     specs.extend(
         fuz_actions::room::build_room_spec_set(fuz_actions::room::RoomSpecSetOptions {
             registry: Arc::clone(&rooms),
-            authorizer: Arc::new(TestRoomAuthorize),
+            authorizer: Arc::new(TestRoomAuthorize {
+                gate: Arc::clone(&room_gate),
+            }),
             limiter: Some(Arc::new(fuz_actions::room::RoomRateLimiter::new(
                 fuz_actions::room::DEFAULT_ROOM_RATE_LIMIT,
             ))),
             join_extra: Some(test_room_ice_env()?.join_extra()),
-            // the spine's rooms suite drives join and watch over a token too
-            admit_credentials: fuz_auth::CredentialGate::Any,
+            admit_credentials: fuz_auth::CredentialGate::Only(&[fuz_auth::CredentialType::Session]),
         })
         .map_err(|e| StartupError::Config(format!("room verbs: {e}")))?,
     );
     // The presence verbs over the same WS registry, over the test presence
-    // authorizer (twin of fuz_app's `test_presence_authorize`): the set id's
+    // authorizer (twin of fuz_app's `create_test_presence_authorize`): the set id's
     // prefix picks the rule.
     let presence = stub_presence_registry(Arc::clone(&backend.realtime));
     specs.extend(fuz_actions::presence::build_presence_spec_set(
         fuz_actions::presence::PresenceSpecSetOptions {
             registry: Arc::clone(&presence),
-            authorizer: Arc::new(TestPresenceAuthorize),
-            admit_credentials: fuz_auth::CredentialGate::Any,
+            authorizer: Arc::new(TestPresenceAuthorize {
+                gate: Arc::clone(&presence_gate),
+            }),
+            admit_credentials: fuz_auth::CredentialGate::Only(&[fuz_auth::CredentialType::Session]),
             max_set_ids_per_request: std::num::NonZeroUsize::new(
                 fuz_actions::presence::DEFAULT_PRESENCE_MAX_SET_IDS_PER_REQUEST,
             )
@@ -968,13 +1039,18 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // facts — the set the TS spine binary empties — and dropping every room,
     // silently, so no seat or watch outlives its test; `_testing_drain_effects`;
     // and `_testing_db_invariants`, the per-test invariant read. The reset
-    // drops every presence set too.
+    // drops every presence set too, after releasing every request parked on
+    // either gate, as the TS spine's does.
     let truncate = fuz_testing::truncate_reset_state(
         &[fuz_cell::CELL_DROP_TABLES, fuz_fact::FACT_DROP_TABLES].concat(),
     );
     let reset_rooms = Arc::clone(&rooms);
     let reset_presence = Arc::clone(&presence);
+    let reset_gates = [Arc::clone(&room_gate), Arc::clone(&presence_gate)];
     let reset_state: fuz_testing::ResetStateFn = Arc::new(move |db| {
+        for gate in &reset_gates {
+            gate.release_all();
+        }
         reset_rooms.clear();
         reset_presence.clear();
         truncate(db)
@@ -991,12 +1067,20 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     specs.push(fuz_testing::create_testing_flood_notifications_action_spec());
     // `_testing_room_evict` — evict in the room registry the room verbs run
     // on, as a consumer does after its own writes commit, so the rooms cross
-    // suite pins eviction (seats and watches alike) on both spines.
-    specs.extend(fuz_testing::create_testing_room_action_specs(rooms));
-    // `_testing_presence_evict`, `_testing_presence_withdraw`, and
-    // `_testing_presence_publish`, the same seams over the presence registry,
-    // for the presence cross suite.
-    specs.extend(fuz_testing::create_testing_presence_action_specs(presence));
+    // suite pins eviction (seats and watches alike) on both spines — and
+    // `_testing_room_gate`, which waits for and releases the joins and watches
+    // the test room authorizer parks, so it lands one while a join is in
+    // flight.
+    specs.extend(fuz_testing::create_testing_room_action_specs(
+        rooms, room_gate,
+    ));
+    // `_testing_presence_evict`, `_testing_presence_withdraw`,
+    // `_testing_presence_publish`, and `_testing_presence_gate`, the same
+    // seams over the presence registry, for the presence cross suite.
+    specs.extend(fuz_testing::create_testing_presence_action_specs(
+        presence,
+        presence_gate,
+    ));
     // `_testing_mint_session` — forge an expired-by-construction server-side
     // session (backdated `auth_session` row behind a still-valid cookie) on any
     // account: a dead session no wire path leaves, as the database-invariant
@@ -1230,6 +1314,53 @@ mod tests {
             (&admin, "admin:a", RoomAccess::Watch, allow(None, None)),
             (&member, "other:a", RoomAccess::Join, RoomVerdict::Deny),
             (&admin, "open", RoomAccess::Join, RoomVerdict::Deny),
+            // a gated id is decided by its rest once released
+            (
+                &member,
+                "gate:g1:open:a",
+                RoomAccess::Join,
+                allow(None, None),
+            ),
+            (
+                &member,
+                "gate:g1:pair:a",
+                RoomAccess::Join,
+                allow(None, Some(2)),
+            ),
+            (
+                &member,
+                "gate:g1:scoped:s1:a",
+                RoomAccess::Watch,
+                allow(Some("s1"), None),
+            ),
+            (
+                &member,
+                "gate:g1:watch:a",
+                RoomAccess::Join,
+                RoomVerdict::Deny,
+            ),
+            (
+                &member,
+                "gate:g1:admin:a",
+                RoomAccess::Join,
+                RoomVerdict::Deny,
+            ),
+            (
+                &admin,
+                "gate:g1:admin:a",
+                RoomAccess::Join,
+                allow(None, None),
+            ),
+            // a rest gated again, an empty name, or no rest is no gate
+            (
+                &member,
+                "gate:g1:gate:g2:open:a",
+                RoomAccess::Join,
+                RoomVerdict::Deny,
+            ),
+            (&member, "gate::open:a", RoomAccess::Join, RoomVerdict::Deny),
+            (&member, "gate:g1", RoomAccess::Join, RoomVerdict::Deny),
+            (&member, "gate:", RoomAccess::Join, RoomVerdict::Deny),
         ] {
             assert_eq!(
                 TestRoomAuthorize::verdict(room_id, access, *auth),
@@ -1239,7 +1370,14 @@ mod tests {
         }
         assert!(TestRoomAuthorize::reads_admin("admin:a"));
         assert!(TestRoomAuthorize::reads_admin("admin:"));
-        for room_id in ["admin", "open:a", "administrator:a", "x:admin:a"] {
+        assert!(TestRoomAuthorize::reads_admin("gate:g1:admin:a"));
+        for room_id in [
+            "admin",
+            "open:a",
+            "administrator:a",
+            "x:admin:a",
+            "gate::admin:a",
+        ] {
             assert!(!TestRoomAuthorize::reads_admin(room_id), "{room_id}");
         }
     }
@@ -1266,6 +1404,16 @@ mod tests {
             ("watch:a", hold, PresenceVerdict::Deny),
             ("other:a", watch, PresenceVerdict::Deny),
             ("open", hold, PresenceVerdict::Deny),
+            // a gated id is decided by its rest once released
+            ("gate:g1:open:a", hold, allow(None, None)),
+            ("gate:g1:pair:a", hold, allow(None, Some(2))),
+            ("gate:g1:scoped:s1:a", watch, allow(Some("s1"), None)),
+            ("gate:g1:watch:a", hold, PresenceVerdict::Deny),
+            // a rest gated again, an empty name, or no rest is no gate
+            ("gate:g1:gate:g2:open:a", hold, PresenceVerdict::Deny),
+            ("gate::open:a", hold, PresenceVerdict::Deny),
+            ("gate:g1", hold, PresenceVerdict::Deny),
+            ("gate:", hold, PresenceVerdict::Deny),
         ] {
             assert_eq!(
                 TestPresenceAuthorize::verdict(set_id, access),
@@ -1273,6 +1421,23 @@ mod tests {
                 "{set_id} {access:?}"
             );
         }
+    }
+
+    /// The TS twin's `test_presence_gates` cases.
+    #[test]
+    fn a_batch_parks_on_each_distinct_gate_its_sets_name_in_order() {
+        assert_eq!(
+            TestPresenceAuthorize::gates([
+                "open:a",
+                "gate:g2:open:b",
+                "gate:g1:open:c",
+                "gate:g2:pair:d",
+                "gate::open:e",
+                "gate:g3",
+            ]),
+            ["g2", "g1"]
+        );
+        assert!(TestPresenceAuthorize::gates(["open:a", "pair:b"]).is_empty());
     }
 
     #[test]

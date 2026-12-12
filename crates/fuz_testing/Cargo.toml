@@ -29,7 +29,7 @@ pglet_server.workspace = true
 pglet.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
 tempfile.workspace = true
 
 [lints]
