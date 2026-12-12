@@ -121,6 +121,55 @@ pub fn admissible<K, T, A>(
     Ok(admitted)
 }
 
+/// Why a batch of watches' admit refused the whole batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchBatchRefusal {
+    /// A watch's connection closed.
+    ConnectionClosed,
+    /// A connection's watches and those the batch adds would pass the bound.
+    WatchLimit,
+}
+
+/// A batch of watches' admit, after its entries are taken out of flight: the
+/// entries [`admissible`] keeps, each connection's watches counted against
+/// `max` ([`BatchBudget`]), the room and presence registries' one rule.
+/// `watches_of` answers the keys a connection watches, `None` once it
+/// closed.
+///
+/// # Errors
+///
+/// [`WatchBatchRefusal`] when the batch is refused whole: nothing is
+/// admitted then.
+pub fn admissible_watches<'c, K, T, A>(
+    entries: BatchEntries<K, T, A>,
+    scope_of: impl Fn(&A) -> Option<&RealtimeScope>,
+    is_watch: impl Fn(&T) -> bool,
+    watches_of: impl Fn(ConnectionId) -> Option<&'c HashSet<K>>,
+    max: usize,
+) -> Result<BatchEntries<K, T, A>, WatchBatchRefusal>
+where
+    K: Eq + Hash + Clone + 'c,
+{
+    let mut budget: BatchBudget<K> = BatchBudget::default();
+    let admitted = admissible(entries, scope_of, is_watch, |entry| {
+        watches_of(entry.connection_id).is_some_and(|watches| {
+            budget.add(
+                entry.connection_id,
+                watches.contains(&entry.key),
+                &entry.key,
+            );
+            true
+        })
+    })
+    .map_err(|_| WatchBatchRefusal::ConnectionClosed)?;
+    if !budget.fits(max, |connection_id| {
+        watches_of(connection_id).map_or(0, HashSet::len)
+    }) {
+        return Err(WatchBatchRefusal::WatchLimit);
+    }
+    Ok(admitted)
+}
+
 #[cfg(test)]
 mod tests {
     use uuid::Uuid;

@@ -143,7 +143,7 @@ use uuid::Uuid;
 
 use crate::connection::ConnectionId;
 use crate::connection_registry::ConnectionRegistry;
-use crate::hub::batch::{self, BatchBudget};
+use crate::hub::batch::{self, BatchBudget, WatchBatchRefusal};
 use crate::hub::fanout::{self, Fanout, FrameError};
 use crate::hub::flight::{Flight, FlightEntry, FlightRefusal, FlightTicket, ForgetTicket};
 use crate::hub::target::EvictTarget;
@@ -454,33 +454,23 @@ impl PresenceRegistry {
                     .map(|entry| (entry, scope))
             })
             .collect();
-        let mut budget: BatchBudget<PresenceSetId> = BatchBudget::default();
-        let admitted = batch::admissible(
+        let admitted = batch::admissible_watches(
             entries,
             Option::as_ref,
             |kind| matches!(kind, PendingKind::Watch),
-            |entry| match state.connections.get(&entry.connection_id) {
-                Some(conn) if !conn.signal.is_cancelled() => {
-                    budget.add(
-                        entry.connection_id,
-                        conn.watches.contains(&entry.key),
-                        &entry.key,
-                    );
-                    true
-                }
-                _ => false,
+            |connection_id| {
+                state
+                    .connections
+                    .get(&connection_id)
+                    .filter(|conn| !conn.signal.is_cancelled())
+                    .map(|conn| &conn.watches)
             },
+            max,
         )
-        .map_err(refusal_error)?;
-        let watching = |connection_id: ConnectionId| {
-            state
-                .connections
-                .get(&connection_id)
-                .map_or(0, |conn| conn.watches.len())
-        };
-        if !budget.fits(max, watching) {
-            return Err(PresenceError::WatchLimit);
-        }
+        .map_err(|refusal| match refusal {
+            WatchBatchRefusal::ConnectionClosed => PresenceError::ConnectionClosed,
+            WatchBatchRefusal::WatchLimit => PresenceError::WatchLimit,
+        })?;
         Ok(admitted
             .into_iter()
             .map(|entry| entry.map(|(entry, scope)| state.watch(entry, scope)))

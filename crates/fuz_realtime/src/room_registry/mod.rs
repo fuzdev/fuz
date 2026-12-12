@@ -181,7 +181,7 @@ use uuid::Uuid;
 
 use crate::connection::ConnectionId;
 use crate::connection_registry::ConnectionRegistry;
-use crate::hub::batch::{self, BatchBudget};
+use crate::hub::batch::{self, WatchBatchRefusal};
 use crate::hub::fanout::{self, Fanout};
 use crate::hub::flight::{Flight, FlightEntry, FlightRefusal, FlightTicket, ForgetTicket};
 use crate::hub::target::EvictTarget;
@@ -697,34 +697,23 @@ impl RoomRegistry {
             })
             .collect();
 
-        // the watches still admissible, and each connection's added rooms
-        let mut budget: BatchBudget<RoomId> = BatchBudget::default();
-        let admitted = batch::admissible(
+        let admitted = batch::admissible_watches(
             entries,
             Option::as_ref,
             |kind| matches!(kind, PendingKind::Watch),
-            |entry| match state.connections.get(&entry.connection_id) {
-                Some(conn) if !conn.signal.is_cancelled() => {
-                    budget.add(
-                        entry.connection_id,
-                        conn.watches.contains(&entry.key),
-                        &entry.key,
-                    );
-                    true
-                }
-                _ => false,
+            |connection_id| {
+                state
+                    .connections
+                    .get(&connection_id)
+                    .filter(|conn| !conn.signal.is_cancelled())
+                    .map(|conn| &conn.watches)
             },
+            max,
         )
-        .map_err(refusal_error)?;
-        let watching = |connection_id: ConnectionId| {
-            state
-                .connections
-                .get(&connection_id)
-                .map_or(0, |conn| conn.watches.len())
-        };
-        if !budget.fits(max, watching) {
-            return Err(RoomError::WatchLimit);
-        }
+        .map_err(|refusal| match refusal {
+            WatchBatchRefusal::ConnectionClosed => RoomError::ConnectionClosed,
+            WatchBatchRefusal::WatchLimit => RoomError::WatchLimit,
+        })?;
 
         Ok(admitted
             .into_iter()
