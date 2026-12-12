@@ -18,10 +18,14 @@
 //! closes queued through [`fuz_auth::queue_connection_close`] (or an in-tx
 //! revocation audit row, [`PostCommitEffects::push_close`]), and a consumer's
 //! own sync revocations ([`PostCommitEffects::push_revocation`]: a room
-//! eviction, `crate::room::queue_room_evict`, or a presence withdrawal,
+//! eviction, `crate::room::queue_room_evict`, or a presence eviction or
+//! withdrawal, `crate::presence::queue_presence_evict` and
 //! `crate::presence::queue_presence_withdraw`). A commit drains everything in
 //! order, a failed commit step runs only the revocations
-//! ([`PostCommitEffects::run_revocations`]), and a rollback drops everything.
+//! ([`PostCommitEffects::run_revocations`]), and a rollback drops everything,
+//! each revocation's captures with it (a presence eviction's publish fences,
+//! released unevicted, and the request's record of them,
+//! `PostCommitEffects::claim_fences`).
 //! A revocation a consumer queues as a raw effect thunk
 //! ([`PostCommitEffects::push`]) is not covered: a failed commit step drops
 //! it with the other effects.
@@ -74,12 +78,14 @@
 //! give-up log), where shutdown's close-all ends a socket's loop and drops
 //! its in-flight dispatches.
 
+use std::collections::HashSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
 use fuz_auth::{AuditNotifyFn, AuditPostCommit, ConnectionCloseTarget, ConnectionCloser};
 use fuz_http::BackgroundWrites;
+use fuz_realtime::PresenceSetId;
 
 /// A single deferred side-effect.
 ///
@@ -120,6 +126,28 @@ pub struct PostCommitEffects {
     /// The tracker [`Self::drain_all`] spawns its fan-out on, so shutdown
     /// awaits a drain whose dispatching future was dropped.
     background_writes: Arc<BackgroundWrites>,
+    /// The presence sets this request holds publish fences of
+    /// (`crate::presence::queue_presence_evict`), so a second fence of one
+    /// is refused instead of waiting on itself.
+    fenced: Arc<Mutex<HashSet<PresenceSetId>>>,
+}
+
+/// A request's claim on presence sets it fences, made by
+/// [`PostCommitEffects::claim_fences`]; dropping it, with the fences, takes
+/// the sets back out of the request's record.
+#[derive(Debug)]
+pub(crate) struct FenceClaim {
+    fenced: Arc<Mutex<HashSet<PresenceSetId>>>,
+    set_ids: Vec<PresenceSetId>,
+}
+
+impl Drop for FenceClaim {
+    fn drop(&mut self) {
+        let mut fenced = self.fenced.lock().unwrap_or_else(PoisonError::into_inner);
+        for set_id in &self.set_ids {
+            fenced.remove(set_id);
+        }
+    }
 }
 
 impl std::fmt::Debug for PostCommitEffects {
@@ -140,7 +168,27 @@ impl PostCommitEffects {
         Self {
             queue: Mutex::default(),
             background_writes,
+            fenced: Arc::default(),
         }
+    }
+
+    /// Record `set_ids` as fenced by this request, all or none: the claim,
+    /// or the first of them it already holds a fence of. One fence per set
+    /// per request, since a fence isn't reentrant.
+    pub(crate) fn claim_fences(
+        &self,
+        set_ids: &[PresenceSetId],
+    ) -> Result<FenceClaim, PresenceSetId> {
+        let mut fenced = self.fenced.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = set_ids.iter().find(|set_id| fenced.contains(*set_id)) {
+            return Err(held.clone());
+        }
+        fenced.extend(set_ids.iter().cloned());
+        drop(fenced);
+        Ok(FenceClaim {
+            fenced: Arc::clone(&self.fenced),
+            set_ids: set_ids.to_vec(),
+        })
     }
 
     /// Push a deferred effect onto the queue.
@@ -191,7 +239,7 @@ impl PostCommitEffects {
     ///
     /// For what takes back authority held in memory that a landed commit
     /// revoked — a room eviction after a removal, or a withdrawal after a hide
-    /// (`crate::room::queue_room_evict`,
+    /// (`crate::room::queue_room_evict`, `crate::presence::queue_presence_evict`,
     /// `crate::presence::queue_presence_withdraw`) — where running it for a
     /// commit that didn't land is harmless. Never for an announcement: a
     /// broadcast must not tell of rows that may not exist. Sync, like a close,

@@ -57,8 +57,16 @@
 //!   [`queue_presence_withdraw`] — each a revocation on the handler's
 //!   `post_commit_effects` ([`PostCommitEffects::push_revocation`]), which
 //!   runs on a commit and when the commit step fails, since that commit may
-//!   have landed. It publishes with [`PresenceRegistry::publish`] and
-//!   [`PresenceRegistry::publish_to_actors`] after its own write commits.
+//!   have landed. It publishes after its own write commits, queued with
+//!   [`queue_presence_publish`] ([`PresenceRegistry::publish`],
+//!   [`PresenceRegistry::publish_to_actors`]).
+//! - **The publish fence.** A removal calls [`queue_presence_evict`] last in
+//!   its transaction, after every database lock it takes, naming the sets to
+//!   fence: it acquires their fences and hands them to the revocation that
+//!   evicts and only then drops them, so no publish of a write committed
+//!   after the removal reaches the removed. One fence per set per request;
+//!   neither lock is reentrant. The rule and the lock-order argument are
+//!   `fuz_realtime`'s `presence_registry` module doc, "The publish fence".
 //!
 //! ## A batch, step by step
 //!
@@ -182,41 +190,151 @@ pub trait PresenceAuthorize: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<PresenceVerdict>, JsonrpcError>>;
 }
 
-/// Queue an eviction of `target` from `registry` with `reason` on `effects`
-/// ([`PresenceRegistry::evict`]).
-///
-/// It runs once the request's transaction commits, and also when its commit
-/// step fails (module doc); a rollback drops it. How a consumer's verb that
-/// takes authority away — a member removed, a group deleted — ends the holds
-/// and watches admitted on it.
-pub fn queue_presence_evict(
-    effects: &PostCommitEffects,
-    registry: &Arc<PresenceRegistry>,
-    target: PresenceEvictTarget,
-    reason: EvictReason,
-) {
-    let registry = Arc::clone(registry);
-    effects.push_revocation(move || {
-        registry.evict(&target, reason);
-    });
+/// What [`queue_presence_evict`] does: the sets whose publish fences it
+/// holds from now until its eviction has run, and what it evicts.
+#[derive(Debug, Clone)]
+pub struct PresenceEviction {
+    /// The sets to fence, in any order, repeats allowed: acquired sorted and
+    /// deduped. Empty evicts unfenced, for a removal whose sets have no
+    /// publishes to order.
+    pub fence: Vec<PresenceSetId>,
+    /// What to evict, in order.
+    pub targets: Vec<PresenceEvictTarget>,
+    pub reason: EvictReason,
 }
 
-/// Queue a withdrawal of `actor_id`'s holds of `set_id` from `registry` on
-/// `effects` ([`PresenceRegistry::withdraw`]).
+/// Fence each set of `eviction.fence`, then queue the eviction of each of
+/// its targets from `registry` on `effects` ([`PresenceRegistry::evict`]),
+/// then the drop of the fences, as one revocation.
+///
+/// It runs once the request's transaction commits, and also when its commit
+/// step fails, since that commit may have landed (module doc); a rollback
+/// drops it, and the fences with it, evicting nothing. How a consumer's verb
+/// that takes authority away — a member removed, a group deleted — ends the
+/// holds and watches admitted on it.
+///
+/// Call it **last in the transaction**, after every database lock the verb
+/// takes: it waits for each set's fence in set-id order, and from then until
+/// the eviction has run every publish to those sets waits, so a write that
+/// commits after the removal never reaches the removed (`fuz_realtime`'s
+/// `presence_registry` module doc, "The publish fence", holds the lock-order
+/// argument). The fences go straight into the revocation, so nothing the
+/// handler does after can strand one. With no targets and no fences it
+/// queues nothing.
+///
+/// # Errors
+///
+/// An `internal_error` (logged with the set) when this request already holds
+/// a fence of one of the sets, refused before anything is acquired: **one
+/// fence per set per request**, since a fence isn't reentrant, and a second
+/// would wait on the first, which drops only after the commit. A handler
+/// returns it with `?`, rolling back. A fence leaves the request's record
+/// when it drops, with its revocation or a rollback.
+pub async fn queue_presence_evict(
+    effects: &PostCommitEffects,
+    registry: &Arc<PresenceRegistry>,
+    eviction: PresenceEviction,
+) -> Result<(), JsonrpcError> {
+    let PresenceEviction {
+        fence: mut set_ids,
+        targets,
+        reason,
+    } = eviction;
+    if targets.is_empty() && set_ids.is_empty() {
+        return Ok(());
+    }
+    set_ids.sort_unstable();
+    set_ids.dedup();
+    let claim = effects.claim_fences(&set_ids).map_err(|held| {
+        tracing::error!(
+            set_id = %held,
+            "queue_presence_evict: this request already fences the set; one fence per set per request"
+        );
+        fuz_http::internal_error("presence eviction refused")
+    })?;
+    let mut fences = Vec::with_capacity(set_ids.len());
+    for set_id in &set_ids {
+        fences.push(registry.fence(set_id).await);
+    }
+    let registry = Arc::clone(registry);
+    effects.push_revocation(move || {
+        for target in &targets {
+            registry.evict(target, reason);
+        }
+        // evict, then drop: a publish waiting on a fence runs the moment it
+        // drops, on another worker, and must find the evicted gone (an evict
+        // that panics drops them on unwind); then the request's record
+        drop(fences);
+        drop(claim);
+    });
+    Ok(())
+}
+
+/// Queue a withdrawal of `actor_id`'s holds of each of `set_ids` from
+/// `registry` on `effects` ([`PresenceRegistry::withdraw`]), as one
+/// revocation.
 ///
 /// It runs once the request's transaction commits, and also when its commit
 /// step fails, as [`queue_presence_evict`] does; a rollback drops it. How a
 /// consumer's verb that takes back a hold the actor chose — a member hiding
-/// from a roster — ends those holds while the actor's watches stay.
+/// from a roster — ends those holds while the actor's watches stay. With no
+/// sets it queues nothing.
 pub fn queue_presence_withdraw(
     effects: &PostCommitEffects,
     registry: &Arc<PresenceRegistry>,
     actor_id: Uuid,
-    set_id: PresenceSetId,
+    set_ids: impl IntoIterator<Item = PresenceSetId>,
 ) {
+    let set_ids: Vec<PresenceSetId> = set_ids.into_iter().collect();
+    if set_ids.is_empty() {
+        return;
+    }
     let registry = Arc::clone(registry);
     effects.push_revocation(move || {
-        registry.withdraw(actor_id, &set_id);
+        for set_id in &set_ids {
+            registry.withdraw(actor_id, set_id);
+        }
+    });
+}
+
+/// Queue a publish of `method` with `params` to the set `set_id` on
+/// `effects`, after commit and behind the set's publish fence.
+///
+/// [`PresenceRegistry::publish`], or [`PresenceRegistry::publish_to_actors`]
+/// narrowed to `audience`, the actors whose watches it reaches, when given.
+///
+/// It runs once the request's transaction commits, behind the set's publish
+/// fence, so it waits out a removal in flight; a rollback, or a commit step
+/// that fails, drops it, since it announces a write. A refused publish
+/// (a reserved method, params that don't serialize: a build defect) is
+/// logged, since the write it announces has committed.
+pub fn queue_presence_publish(
+    effects: &PostCommitEffects,
+    registry: &Arc<PresenceRegistry>,
+    set_id: PresenceSetId,
+    audience: Option<Vec<Uuid>>,
+    method: &'static str,
+    params: Value,
+) {
+    let audience: Option<HashSet<Uuid>> = audience.map(|ids| ids.into_iter().collect());
+    let registry = Arc::clone(registry);
+    effects.push_fn(move || async move {
+        let published = match &audience {
+            None => registry.publish(&set_id, method, &params).await,
+            Some(actor_ids) => {
+                registry
+                    .publish_to_actors(&set_id, actor_ids, method, &params)
+                    .await
+            }
+        };
+        if let Err(e) = published {
+            tracing::error!(
+                error = %fuz_sys::cli::format_error_chain(&e),
+                method,
+                %set_id,
+                "presence publish failed"
+            );
+        }
     });
 }
 

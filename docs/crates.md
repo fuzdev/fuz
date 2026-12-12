@@ -910,7 +910,17 @@ callback `fuz_actions` supplies.
   (`presence_hold_lost` once per connection and actor, naming the actor;
   `presence_watch_ended`); a disconnect releasing
   everything; publish and `publish_to_actors` reaching watches alone, under
-  the lock evict takes. The verbs are `fuz_actions::presence`'.
+  the lock evict takes, and async: each waits out the set's publish fence
+  (`PresenceFence`), an in-process read-write lock per set that a removal
+  holds from last in its transaction until its eviction has run, so a write
+  committing after a removal never reaches the removed; a consumer takes it
+  through `fuz_actions::presence::queue_presence_evict`, and `fence` hands
+  one out bare for test seams. A set with
+  no fence held or awaited has no entry and its publish waits on nothing;
+  an entry goes with its last holder or waiter. The rule (fence last, after
+  every database lock; drop only in the revocation; publish only after
+  commit; one fence per set per request, neither lock reentrant) and the
+  lock-order argument are the module doc's "The publish fence". The verbs are `fuz_actions::presence`'.
 
 ### `fuz_actions`
 
@@ -919,7 +929,8 @@ The dispatch framework, top of the spine: `ActionSpec`, `ActionRegistry`,
 a transaction iff `side_effects`, committed with `commit_checked`, post-commit
 effects drained only after it, and the queued revocations — closes, and a
 consumer's own (`push_revocation`, a room eviction's `queue_room_evict`, a
-presence withdrawal's `queue_presence_withdraw`) —
+presence eviction's `queue_presence_evict` or withdrawal's
+`queue_presence_withdraw`) —
 run too when the `COMMIT` itself fails; no client at all for a no-database
 handler, the only kind that can send its client a request), the `/rpc`
 router, the WS endpoint (`register_action_ws`), the protocol actions, and the
@@ -1002,7 +1013,15 @@ keep:
   past a connection's bound refuses whole (`presence_watch_limit`,
   `presence_hold_limit`). The consumer evicts and withdraws through the
   registry after its own change commits, queued with `queue_presence_evict`
-  and `queue_presence_withdraw`, revocations like the room ones.
+  (async, awaited last in the transaction: a `PresenceEviction` whose
+  `fence` sets it fences in set-id order, deduped, before queueing the
+  revocation that evicts its `targets` and then drops the fences; it
+  answers an `internal_error` for a set the request already fences, which
+  `PostCommitEffects` records until the fence drops, refused before anything
+  is acquired) and `queue_presence_withdraw` (an actor's holds of several sets),
+  revocations like the room ones, and publishes after its own commit with
+  `queue_presence_publish` (behind the fence, an optional audience, a
+  refusal logged).
 - WS upgrade admission: § Spine cross-crate rules.
 
 ### `fuz_cell` / `fuz_cell_actions`
@@ -1161,14 +1180,17 @@ modules are private and its API is the crate root, one path per item
   daemon leg discards any other shape before its compare.
 - The room and presence backdoors, built together with
   `create_testing_room_action_specs(registry)` and
-  `create_testing_presence_action_specs(registry)`: an eviction, and for
-  presence a withdrawal and a publish, on the registry; and the one gate
+  `create_testing_presence_action_specs(registry, gate)`: an eviction, and
+  for presence a withdrawal and a publish, on the registry, a presence
+  eviction optionally fenced (`fence: {set_id, gate}`: the set's publish
+  fence held, parked on the gate, then the eviction and the drop); and the one gate
   backdoor, `create_testing_gate_action_spec(gate)` (`_testing_gate`,
   `{gate, op}`), over a `TestingGate`, the one the binary's test room and
   presence authorizers park a `gate:<name>:<rest>` key on
   (`split_testing_gate_key`), mounted once beside either and released on
   the binary's reset, so a cross case lands an eviction, a leave, or a
-  close while a join, watch, or hold is in flight.
+  close while a join, watch, or hold is in flight, or publishes while a
+  fenced eviction is.
   `wait` answers `{parked}` once one is parked, refusing `timeout` with
   `ERROR_TESTING_GATE_WAIT_TIMEOUT` past `TESTING_GATE_WAIT_TIMEOUT`;
   `release` frees every one parked then, answering `{released}`. A parked

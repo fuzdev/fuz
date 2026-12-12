@@ -82,8 +82,11 @@
 //! watch and hold taking a cookie session only by default. A
 //! set's watchers hear the set's publishes and who is present; the
 //! consumer evicts, withdraws, and publishes through the registry, queued
-//! with [`presence::queue_presence_evict`] and
-//! [`presence::queue_presence_withdraw`].
+//! with [`presence::queue_presence_evict`],
+//! [`presence::queue_presence_withdraw`], and
+//! [`presence::queue_presence_publish`]; a removal holds the set's publish
+//! fence from last in its transaction until its eviction has run, so no
+//! write committed after it reaches the removed.
 //!
 //! ## Protocol actions
 //!

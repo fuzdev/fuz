@@ -82,7 +82,9 @@ impl GateState {
 /// A key `gate:<name>:<rest>` parks the authorizer that reads it until a
 /// test releases `<name>`, so a cross case can land an eviction, a leave, a
 /// move, or a close while a join, watch, or hold is in flight — between the
-/// registry's reserve and its admit — on both spines.
+/// registry's reserve and its admit — on both spines. A fenced
+/// `_testing_presence_evict` parks on it too, holding a set's publish fence,
+/// so a case publishes while a removal is in flight.
 ///
 /// A reference spine builds one gate and hands it to its test room and
 /// presence authorizers and to its backdoor (`_testing_gate`, from

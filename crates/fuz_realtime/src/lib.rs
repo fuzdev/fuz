@@ -148,9 +148,10 @@ pub use presence_registry::{
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
     PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_MAX_LENGTH,
     PRESENCE_WATCH_ENDED_METHOD, PendingPresenceHold, PendingPresenceWatch, PresenceError,
-    PresenceEvictTarget, PresenceEvicted, PresenceHeld, PresenceHoldAdmit, PresenceHoldLostReason,
-    PresenceMember, PresencePublishError, PresenceRegistry, PresenceRegistryOptions, PresenceSetId,
-    PresenceSetIdError, PresenceSnapshot, PresenceWatchEndedReason, PresenceWithdrawn,
+    PresenceEvictTarget, PresenceEvicted, PresenceFence, PresenceHeld, PresenceHoldAdmit,
+    PresenceHoldLostReason, PresenceMember, PresencePublishError, PresenceRegistry,
+    PresenceRegistryOptions, PresenceSetId, PresenceSetIdError, PresenceSnapshot,
+    PresenceWatchEndedReason, PresenceWithdrawn,
 };
 pub use realtime_closer::RealtimeCloser;
 pub use realtime_scope::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};

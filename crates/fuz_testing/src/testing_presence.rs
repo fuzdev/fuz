@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::TestingGate;
 use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::{InputShape, JsonrpcError, internal_error_with_source, invalid_input_params};
 use fuz_realtime::{
@@ -23,17 +24,24 @@ const TESTING_PRESENCE_PUBLISH_METHOD: &str = "_testing_presence_publish";
 /// sends.
 pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published";
 
-/// Build the presence backdoors over `registry`, the one the binary's
-/// presence verbs run on; the backdoors come in the order of the TS twin's
-/// `PRESENCE_TESTING_BACKDOOR_METHODS`:
+/// Build the presence backdoors over `registry` and `gate`.
 ///
-/// - `_testing_presence_evict` — `{target, reason}` →
+/// `registry` is the one the binary's presence verbs run on, and `gate` the
+/// one its test authorizers park on; the backdoors come in the order of the
+/// TS twin's `PRESENCE_TESTING_BACKDOOR_METHODS`:
+///
+/// - `_testing_presence_evict` — `{target, reason, fence?}` →
 ///   `{holds, watches, pending}`: [`PresenceRegistry::evict`]. `target` is a
 ///   strict object on `kind`: `{kind: "actor", actor_id}`,
 ///   `{kind: "actor_in_scope", actor_id, scope}`,
 ///   `{kind: "actor_in_set", actor_id, set_id}`, `{kind: "set", set_id}`, or
 ///   `{kind: "scope", scope}` ([`PresenceEvictTarget`]); `reason` is
 ///   `"removed"`, `"access_ended"`, or `"closed"` ([`EvictReason`]).
+///   `fence`, a strict `{set_id, gate}`, makes it a removal in flight: it
+///   acquires the set's fence ([`PresenceRegistry::fence`]), parks on the
+///   gate until `_testing_gate` releases it, then evicts and only then drops
+///   the fence, as a consumer's removal holds it from inside its transaction
+///   to its eviction, so a cross case publishes while it is held.
 /// - `_testing_presence_withdraw` — `{actor_id, set_id}` →
 ///   `{holds, pending}`: [`PresenceRegistry::withdraw`].
 /// - `_testing_presence_publish` — `{set_id, params, actor_ids?}` →
@@ -52,14 +60,29 @@ pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published
 /// A binary mounting the presence verbs mounts these beside them. Mirrors
 /// `fuz_app`'s TS `create_testing_presence_actions`.
 #[must_use]
-pub fn create_testing_presence_action_specs(registry: Arc<PresenceRegistry>) -> Vec<ActionSpec> {
+pub fn create_testing_presence_action_specs(
+    registry: Arc<PresenceRegistry>,
+    gate: Arc<TestingGate>,
+) -> Vec<ActionSpec> {
     let evict = {
         let registry = Arc::clone(&registry);
         action_handler(move |params, _ctx| {
             let registry = Arc::clone(&registry);
+            let gate = Arc::clone(&gate);
             Box::pin(async move {
-                let (target, reason) = parse_evict(&params)?;
+                let (target, reason, fence) = parse_evict(&params)?;
+                let fence = match fence {
+                    Some((set_id, name)) => {
+                        let fence = registry.fence(&set_id).await;
+                        gate.park(&name).await;
+                        Some(fence)
+                    }
+                    None => None,
+                };
                 let evicted = registry.evict(&target, reason);
+                // evicted, then dropped: a publish waiting on it must find the
+                // evicted gone
+                drop(fence);
                 Ok(json!({
                     "holds": evicted.holds,
                     "watches": evicted.watches,
@@ -85,19 +108,24 @@ pub fn create_testing_presence_action_specs(registry: Arc<PresenceRegistry>) -> 
             let (set_id, published, actor_ids) = parse_publish(&params)?;
             // the method is a constant outside the reserved prefix, and a JSON
             // value always serializes, so neither refusal can reach here
-            let sent = actor_ids
-                .map_or_else(
-                    || registry.publish(&set_id, TESTING_PRESENCE_PUBLISHED_METHOD, published),
-                    |actor_ids| {
-                        registry.publish_to_actors(
+            let sent = match actor_ids {
+                None => {
+                    registry
+                        .publish(&set_id, TESTING_PRESENCE_PUBLISHED_METHOD, published)
+                        .await
+                }
+                Some(actor_ids) => {
+                    registry
+                        .publish_to_actors(
                             &set_id,
                             &actor_ids,
                             TESTING_PRESENCE_PUBLISHED_METHOD,
                             published,
                         )
-                    },
-                )
-                .map_err(|e| internal_error_with_source(TESTING_PRESENCE_PUBLISH_METHOD, &e))?;
+                        .await
+                }
+            }
+            .map_err(|e| internal_error_with_source(TESTING_PRESENCE_PUBLISH_METHOD, &e))?;
             Ok(json!({ "sent": sent }))
         })
     });
@@ -132,8 +160,16 @@ fn set_id_param(params: &Value) -> Result<PresenceSetId, JsonrpcError> {
     PresenceSetId::parse(raw).map_err(|e| invalid_input_params(&format!("set_id: {e}"), None))
 }
 
-fn parse_evict(params: &Value) -> Result<(PresenceEvictTarget, EvictReason), JsonrpcError> {
-    let params = strict(params, &["target", "reason"])?;
+/// What one eviction names: the target, the reason, and, for a fenced one,
+/// the set it fences and the gate it parks on.
+type EvictInput = (
+    PresenceEvictTarget,
+    EvictReason,
+    Option<(PresenceSetId, String)>,
+);
+
+fn parse_evict(params: &Value) -> Result<EvictInput, JsonrpcError> {
+    let params = strict(params, &["target", "reason", "fence"])?;
     let target = params
         .get("target")
         .filter(|target| target.is_object())
@@ -182,7 +218,22 @@ fn parse_evict(params: &Value) -> Result<(PresenceEvictTarget, EvictReason), Jso
             ));
         }
     };
-    Ok((target, reason))
+    let fence = match params.get("fence") {
+        None => None,
+        Some(fence) if fence.is_object() => {
+            fuz_http::reject_unknown_keys(fence, &["set_id", "gate"])?;
+            let gate = fuz_http::parse_str_param(fence, "gate")?;
+            if !crate::is_testing_gate_name(gate) {
+                return Err(invalid_input_params(
+                    "fence.gate must be non-empty without a \":\"",
+                    None,
+                ));
+            }
+            Some((set_id_param(fence)?, gate.to_owned()))
+        }
+        Some(_) => return Err(invalid_input_params("fence must be an object", None)),
+    };
+    Ok((target, reason, fence))
 }
 
 fn parse_withdraw(params: &Value) -> Result<(Uuid, PresenceSetId), JsonrpcError> {
@@ -238,7 +289,7 @@ mod tests {
             Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_realtime::PresenceRegistryOptions::default(),
         ));
-        let methods: Vec<_> = create_testing_presence_action_specs(registry)
+        let methods: Vec<_> = create_testing_presence_action_specs(registry, Arc::default())
             .iter()
             .map(|spec| spec.method)
             .collect();
@@ -256,7 +307,10 @@ mod tests {
     fn the_evict_input_reads_each_target_and_reason() {
         let actor: Uuid = ACTOR.parse().unwrap();
         let parsed = |target: Value, reason: &str| {
-            parse_evict(&json!({"target": target, "reason": reason})).unwrap()
+            let (target, reason, fence) =
+                parse_evict(&json!({"target": target, "reason": reason})).unwrap();
+            assert_eq!(fence, None);
+            (target, reason)
         };
         assert_eq!(
             parsed(json!({"kind": "actor", "actor_id": ACTOR}), "removed"),
@@ -294,6 +348,13 @@ mod tests {
             parsed(json!({"kind": "scope", "scope": "g"}), "removed").0,
             PresenceEvictTarget::Scope(RealtimeScope::new("g"))
         );
+        let (_, _, fence) = parse_evict(&json!({
+            "target": {"kind": "set", "set_id": "s"},
+            "reason": "removed",
+            "fence": {"set_id": "s", "gate": "g"}
+        }))
+        .unwrap();
+        assert_eq!(fence, Some((set("s"), "g".to_owned())));
     }
 
     #[test]
@@ -307,6 +368,11 @@ mod tests {
             json!({"target": {"kind": "set", "set_id": "s", "x": 1}, "reason": "removed"}),
             json!({"target": {"kind": "set", "set_id": "s"}, "reason": "withdrawn"}),
             json!({"target": {"kind": "set", "set_id": "s"}, "reason": "room_closed"}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "removed", "fence": null}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "removed", "fence": {"set_id": "s"}}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "removed", "fence": {"gate": "g"}}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "removed", "fence": {"set_id": "s", "gate": "a:b"}}),
+            json!({"target": {"kind": "set", "set_id": "s"}, "reason": "removed", "fence": {"set_id": "s", "gate": "g", "x": 1}}),
         ] {
             assert!(parse_evict(&params).is_err(), "{params}");
         }

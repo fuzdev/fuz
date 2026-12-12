@@ -1061,8 +1061,11 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     specs.extend(fuz_testing::create_testing_room_action_specs(rooms));
     // `_testing_presence_evict`, `_testing_presence_withdraw`, and
     // `_testing_presence_publish`, the same seams over the presence registry,
-    // for the presence cross suite.
-    specs.extend(fuz_testing::create_testing_presence_action_specs(presence));
+    // for the presence cross suite; a fenced eviction parks on the gate.
+    specs.extend(fuz_testing::create_testing_presence_action_specs(
+        presence,
+        Arc::clone(&testing_gate),
+    ));
     // `_testing_gate`, which waits for and releases the joins, watches, and
     // hold batches the test authorizers park, so the suites land an eviction
     // while one is in flight.

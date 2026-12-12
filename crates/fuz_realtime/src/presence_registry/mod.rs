@@ -103,33 +103,103 @@
 //! [`PresenceRegistry::publish`] is the consumer's own notification to a
 //! set's watchers, once per connection, with no `seq`;
 //! [`PresenceRegistry::publish_to_actors`] narrows it to the watches admitted
-//! as one of the named actors. Both run under the same lock as
+//! as one of the named actors. Both fan out under the same lock as
 //! [`PresenceRegistry::evict`], so a publish made after the evict call never
-//! reaches the evicted watch; one made before it may.
+//! reaches the evicted watch; one made before it may. Both wait out the set's
+//! publish fence first (below), so a write that commits after a removal never
+//! reaches the removed, however the two requests' effects interleave.
 //!
-//! The lock orders the calls, not the commits behind them: a write that
-//! commits after the evicting one, but publishes before that request's
-//! evict runs, still reaches the evicted watch, a window bounded by the
-//! evicting request's effect drain. A consumer that needs such a write never
-//! to reach the evicted orders its own publishes against its evictions (a
-//! lock per group, say, that an eviction holds until it has run). A
-//! connection may also hear a publish before its own watch's answer arrives;
-//! a published notification that needs ordering carries its own. Likewise a
-//! `presence_hold_lost` or `presence_watch_ended` may arrive before the
-//! answer that admitted the hold or watch it ends: a client applies each when
-//! it arrives and never takes a set back from a later answer.
+//! A connection may also hear a publish before its own watch's answer
+//! arrives; a published notification that needs ordering carries its own.
+//! Likewise a `presence_hold_lost` or `presence_watch_ended` may arrive
+//! before the answer that admitted the hold or watch it ends: a client
+//! applies each when it arrives and never takes a set back from a later
+//! answer.
 //!
 //! A consumer's method must not start with any of
 //! [`PRESENCE_RESERVED_METHOD_PREFIXES`] — the presence registry's own
 //! notifications' and the room registry's — so nothing published on a socket
 //! passes for a presence or room event.
 //!
+//! ## The publish fence
+//!
+//! The registry's lock orders a publish against an evict *call*, not
+//! against the database commits behind them: a write that commits after a
+//! removal, but publishes before the removal's post-commit eviction has
+//! run, would still reach the removed member. So each set has a **fence**,
+//! an in-process read-write lock ([`PresenceRegistry::fence`],
+//! [`PresenceFence`]):
+//!
+//! - A verb that takes someone out of a set (a member removed, a group
+//!   deleted) acquires the set's fence for writing inside its transaction,
+//!   last, after every database lock it takes, and moves it into the
+//!   post-commit revocation that evicts and only then drops it, both in one
+//!   call: `fuz_actions::presence::queue_presence_evict` with the sets to
+//!   fence. [`PresenceRegistry::fence`] hands out a bare fence for test
+//!   seams; a consumer holding one could strand it.
+//! - Every publish takes the fence for reading around the fan-out alone,
+//!   after its own commit, so it waits until no fence held when it was called
+//!   is held. A write whose commit follows the removal's therefore publishes
+//!   after the eviction: the removal held the fence before it committed. A
+//!   write that committed before the removal and publishes after the
+//!   eviction reaches everyone still in the set.
+//! - A rollback drops the revocation and the fence with it, evicting
+//!   nothing, and the publishes waiting on it go out as they would have; a
+//!   failed commit step runs the revocation, since that commit may have
+//!   landed the removal, so the eviction runs and the fence drops either
+//!   way. A publish is delayed behind a removal in flight, never dropped.
+//!
+//! A set with no fence held or awaited has no entry, so a publish to it
+//! takes one map lookup and waits on nothing; an entry lives while anyone
+//! holds or awaits its fence, and a cancelled wait leaves none behind.
+//! Fences are in memory, one per process, as the sets are.
+//!
+//! **Lock order.** No holder waits on anyone waiting for the same fence, so
+//! the fence adds no deadlock, given the consumer's rule: **acquire the
+//! fence last** in the transaction, after every database lock the verb
+//! takes, and **drop it only in the revocation**. Then the only database work
+//! left to the holder is the dispatcher's (its role reconfirm, a share lock
+//! on the caller's own grants, and the commit), and none of it can wait on
+//! another fence's waiter:
+//!
+//! - another removal fencing any of the same sets waits for a fence only
+//!   once it holds every database lock its own work takes, so it can hold
+//!   nothing the holder's remaining work needs, provided **two removals whose
+//!   fence lists overlap share a database lock taken before fencing** (a row
+//!   of the group both remove from, say) and so queue on it, not on a fence.
+//!   Two such removals sharing no lock would hold their own locks while one
+//!   waits on the other's fence; the consumer orders them by a lock first.
+//! - a publish waits for the fence only after its own commit, in a
+//!   post-commit effect, whose request has already handed its database client
+//!   back (the dispatcher releases it before settling the effects), and it
+//!   holds the read side only across the registry's non-blocking fan-out.
+//!
+//! A verb fencing several sets acquires them in one order every verb shares,
+//! as it would any two locks: `queue_presence_evict` sorts and dedupes the
+//! sets it fences, so its callers share set-id order. **One fence per set
+//! per request**: neither the fence nor a publish's read of it is
+//! reentrant, so a second fence of a set the request holds would wait on
+//! itself; `queue_presence_evict` refuses one, before acquiring anything,
+//! and [`PresenceRegistry::fence`] used bare would hang. **Never publish inside a
+//! transaction**: a publish waiting on a fence while holding a database
+//! client can wait on a removal that waits on that client's locks.
+//!
+//! **What it covers.** The fence orders the consumer's own removals against
+//! its own publishes, and nothing else. An eviction no fence guards (a
+//! socket closed by a credential revocation, after its own commit) leaves the
+//! window above open for it. The registry's own events, `presence_joined` and
+//! `presence_left`, take no fence: they announce the set's state as the
+//! registry holds it, which a watch sees until the evict call ends it, not a
+//! committed write; fencing them would put an `await` in every hold, release,
+//! and disconnect.
+//!
 //! ## Bounds
 //!
 //! Actors present per set, watches and holds per connection, work in flight
-//! by the connection's in-flight request cap, and waiters at one per
-//! connection.
+//! by the connection's in-flight request cap, waiters at one per
+//! connection, and fences at one per set a fence is held or awaited on.
 
+mod fence;
 mod types;
 
 #[cfg(test)]
@@ -154,6 +224,8 @@ use crate::hub::waiter::{ReleaseConnection, Waiters};
 use crate::hub::watchers::{self, Watchers};
 use crate::realtime_scope::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
 
+use fence::Fences;
+pub use fence::PresenceFence;
 pub use types::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
@@ -188,6 +260,8 @@ pub struct PresenceRegistry {
     state: Mutex<State>,
     /// Disconnect waiters — one per connection that ever reserved.
     waiters: Waiters,
+    /// The sets' publish fences (module doc, "The publish fence").
+    fences: Arc<Fences>,
 }
 
 impl PresenceRegistry {
@@ -199,6 +273,7 @@ impl PresenceRegistry {
             options,
             state: Mutex::new(State::new()),
             waiters: Waiters::default(),
+            fences: Arc::default(),
         }
     }
 
@@ -573,61 +648,88 @@ impl PresenceRegistry {
         evicted
     }
 
+    /// Acquire the set's publish fence, waiting out the fences held or
+    /// awaited ahead of it and the publishes running under it (module doc,
+    /// "The publish fence"): until the [`PresenceFence`] drops, every publish
+    /// to the set waits.
+    ///
+    /// Not the consumer's recipe: a removal fences through
+    /// `fuz_actions::presence::queue_presence_evict`, which acquires the
+    /// fences and hands them to its revocation in one call, so none can be
+    /// stranded. This is for test seams. Not reentrant: a second fence of a
+    /// set the caller already holds waits forever.
+    pub async fn fence(&self, set_id: &PresenceSetId) -> PresenceFence {
+        self.fences.write(set_id).await
+    }
+
     /// Send the server's own notification, `method` with `params` as given,
     /// to every watcher of the set, once per connection (module doc,
-    /// "Publish"). Returns how many connections took the frame; a missing
-    /// set sends nothing and answers `0`.
+    /// "Publish"), once no fence of the set is held (module doc, "The
+    /// publish fence"): at once when none is, else after every fence held or
+    /// awaited when it was called. Returns how many connections took the
+    /// frame; a missing set sends nothing and answers `0`.
+    ///
+    /// Call it after the write it announces has committed, holding no
+    /// database client: it may wait for a removal's eviction.
     ///
     /// # Errors
     ///
     /// [`PresencePublishError::ReservedMethod`] when `method` starts with one
     /// of [`PRESENCE_RESERVED_METHOD_PREFIXES`], or
     /// [`PresencePublishError::Serialize`] when `params` fail to serialize;
-    /// either way nothing is sent.
-    pub fn publish(
+    /// either way nothing is sent, and nothing waited for.
+    pub async fn publish(
         &self,
         set_id: &PresenceSetId,
         method: &str,
-        params: &impl Serialize,
+        params: &(impl Serialize + Sync),
     ) -> Result<usize, PresencePublishError> {
-        // serialized before the lock: the frame is the caller's, not the set's
+        // serialized before the fence: the frame is the caller's, not the set's
         let frame = publish_frame(method, params)?;
-        let state = self.state.lock();
-        let Some(set) = state.sets.get(set_id) else {
-            return Ok(0);
-        };
-        Ok(Fanout(&self.connections)
-            .send_frame(&fanout::recipients(set.watchers.connections()), frame))
+        Ok(self
+            .fences
+            .read(set_id, || {
+                let state = self.state.lock();
+                state.sets.get(set_id).map_or(0, |set| {
+                    Fanout(&self.connections)
+                        .send_frame(&fanout::recipients(set.watchers.connections()), frame)
+                })
+            })
+            .await)
     }
 
     /// [`Self::publish`] to the set's watches admitted as one of
-    /// `actor_ids`, once per connection (module doc, "Publish"). Returns how
-    /// many connections took the frame; a missing set, or an empty
-    /// `actor_ids`, sends nothing and answers `0`.
+    /// `actor_ids`, once per connection, behind the set's fence alike (module
+    /// doc, "Publish"). Returns how many connections took the frame; a
+    /// missing set, or an empty `actor_ids`, sends nothing and answers `0`.
     ///
     /// # Errors
     ///
     /// As [`Self::publish`], checked before the set is read, so an empty set
     /// of actors still refuses a reserved method.
-    pub fn publish_to_actors(
+    pub async fn publish_to_actors(
         &self,
         set_id: &PresenceSetId,
         actor_ids: &HashSet<Uuid>,
         method: &str,
-        params: &impl Serialize,
+        params: &(impl Serialize + Sync),
     ) -> Result<usize, PresencePublishError> {
         let frame = publish_frame(method, params)?;
         if actor_ids.is_empty() {
             return Ok(0);
         }
-        let state = self.state.lock();
-        let Some(set) = state.sets.get(set_id) else {
-            return Ok(0);
-        };
-        Ok(Fanout(&self.connections).send_frame(
-            &fanout::recipients(set.watchers.of_actors(actor_ids)),
-            frame,
-        ))
+        Ok(self
+            .fences
+            .read(set_id, || {
+                let state = self.state.lock();
+                state.sets.get(set_id).map_or(0, |set| {
+                    Fanout(&self.connections).send_frame(
+                        &fanout::recipients(set.watchers.of_actors(actor_ids)),
+                        frame,
+                    )
+                })
+            })
+            .await)
     }
 
     /// The actors present in the set as of its current `seq`, or `None` when
@@ -692,6 +794,12 @@ impl PresenceRegistry {
     #[cfg(test)]
     fn in_flight(&self) -> usize {
         self.state.lock().flight.len()
+    }
+
+    /// Sets with a fence held or awaited.
+    #[cfg(test)]
+    fn fenced_sets(&self) -> usize {
+        self.fences.len()
     }
 }
 

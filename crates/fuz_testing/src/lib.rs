@@ -469,12 +469,13 @@ mod auth_gate_tests {
                 fuz_realtime::RoomRegistryOptions::default(),
             ),
         )));
-        specs.extend(create_testing_presence_action_specs(Arc::new(
-            fuz_realtime::PresenceRegistry::new(
+        specs.extend(create_testing_presence_action_specs(
+            Arc::new(fuz_realtime::PresenceRegistry::new(
                 Arc::new(fuz_realtime::ConnectionRegistry::new()),
                 fuz_realtime::PresenceRegistryOptions::default(),
-            ),
-        )));
+            )),
+            Arc::default(),
+        ));
         specs.push(super::create_testing_gate_action_spec(Arc::new(
             super::TestingGate::new(),
         )));

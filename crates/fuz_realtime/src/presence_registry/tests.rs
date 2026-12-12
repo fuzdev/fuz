@@ -303,7 +303,10 @@ async fn seq_moves_only_on_joined_and_left() {
     h.hold(&tab2, &s);
     let watcher = h.connect();
     assert_eq!(h.watch(&watcher, &s).seq, 1);
-    h.presence.publish(&s, "app_event", &json!({})).unwrap();
+    h.presence
+        .publish(&s, "app_event", &json!({}))
+        .await
+        .unwrap();
     assert!(h.presence.release(tab2.id, actor, &s));
     let other = h.connect();
     h.watch(&other, &s);
@@ -896,6 +899,7 @@ async fn a_publish_reaches_each_watcher_once_and_no_hold() {
     assert_eq!(
         h.presence
             .publish(&s, "app_event", &json!({"n": 1}))
+            .await
             .unwrap(),
         2
     );
@@ -909,11 +913,12 @@ async fn a_publish_reaches_each_watcher_once_and_no_hold() {
     assert_eq!(
         h.presence
             .publish(&set("open:none"), "app_event", &json!({}))
+            .await
             .unwrap(),
         0
     );
     assert!(matches!(
-        h.presence.publish(&s, "presence_joined", &json!({})),
+        h.presence.publish(&s, "presence_joined", &json!({})).await,
         Err(PresencePublishError::ReservedMethod { .. })
     ));
 }
@@ -928,12 +933,13 @@ async fn a_publish_refuses_a_room_method() {
     h.watch(&a, &s);
     heard(&mut a);
     assert!(matches!(
-        h.presence.publish(&s, "room_x", &json!({})),
+        h.presence.publish(&s, "room_x", &json!({})).await,
         Err(PresencePublishError::ReservedMethod { .. })
     ));
     assert!(matches!(
         h.presence
-            .publish_to_actors(&s, &HashSet::from([a.actor]), "room_x", &json!({})),
+            .publish_to_actors(&s, &HashSet::from([a.actor]), "room_x", &json!({}))
+            .await,
         Err(PresencePublishError::ReservedMethod { .. })
     ));
     assert!(heard(&mut a).is_empty(), "nothing was sent");
@@ -951,6 +957,7 @@ async fn a_publish_to_actors_reaches_only_their_watches_and_none_evicted() {
     assert_eq!(
         h.presence
             .publish_to_actors(&s, &named, "app_event", &json!({}))
+            .await
             .unwrap(),
         1
     );
@@ -959,12 +966,14 @@ async fn a_publish_to_actors_reaches_only_their_watches_and_none_evicted() {
     assert_eq!(
         h.presence
             .publish_to_actors(&s, &HashSet::new(), "app_event", &json!({}))
+            .await
             .unwrap(),
         0
     );
     assert!(matches!(
         h.presence
-            .publish_to_actors(&s, &HashSet::new(), "presence_left", &json!({})),
+            .publish_to_actors(&s, &HashSet::new(), "presence_left", &json!({}))
+            .await,
         Err(PresencePublishError::ReservedMethod { .. })
     ));
     h.presence
@@ -973,10 +982,17 @@ async fn a_publish_to_actors_reaches_only_their_watches_and_none_evicted() {
     assert_eq!(
         h.presence
             .publish_to_actors(&s, &named, "app_event", &json!({}))
+            .await
             .unwrap(),
         0
     );
-    assert_eq!(h.presence.publish(&s, "app_event", &json!({})).unwrap(), 1);
+    assert_eq!(
+        h.presence
+            .publish(&s, "app_event", &json!({}))
+            .await
+            .unwrap(),
+        1
+    );
     assert!(heard(&mut a).is_empty());
     assert_eq!(heard(&mut b).len(), 1);
 }
@@ -1046,4 +1062,258 @@ async fn an_admit_on_another_registry_admits_nothing() {
     assert_eq!(other.presence.admit_holds(admits).unwrap(), [None]);
     // the ticket released itself at the registry that issued it
     assert_eq!(h.presence.in_flight(), 0);
+}
+
+/// Let the spawned tasks run as far as they can.
+async fn settle() {
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The ordering the fence exists for: a publish called while a removal holds
+/// the set's fence waits until the removal has evicted and dropped it, so
+/// the evicted never hears it and whoever stays does.
+#[tokio::test]
+async fn a_publish_waits_out_a_held_fence_and_misses_the_evicted() {
+    let h = Harness::default();
+    let s = set("open:a");
+    let mut gone = h.connect();
+    let mut stays = h.connect();
+    h.watch(&gone, &s);
+    h.watch(&stays, &s);
+
+    let fence = h.presence.fence(&s).await;
+    assert_eq!(fence.set_id(), &s);
+    let publishing = tokio::spawn({
+        let presence = Arc::clone(&h.presence);
+        let s = s.clone();
+        async move { presence.publish(&s, "app_event", &json!({})).await }
+    });
+    let narrowed = tokio::spawn({
+        let presence = Arc::clone(&h.presence);
+        let s = s.clone();
+        let named = HashSet::from([gone.actor, stays.actor]);
+        async move {
+            presence
+                .publish_to_actors(&s, &named, "app_narrow", &json!({}))
+                .await
+        }
+    });
+    settle().await;
+    assert!(!publishing.is_finished(), "the fence holds the publish");
+    assert!(!narrowed.is_finished(), "and the narrowed one");
+    assert!(heard(&mut gone).is_empty());
+    assert!(heard(&mut stays).is_empty());
+
+    h.presence.evict(
+        &PresenceEvictTarget::ActorInSet {
+            actor_id: gone.actor,
+            set_id: s.clone(),
+        },
+        EvictReason::Removed,
+    );
+    drop(fence);
+    assert_eq!(publishing.await.unwrap().unwrap(), 1);
+    assert_eq!(narrowed.await.unwrap().unwrap(), 1);
+    assert_eq!(heard(&mut gone), [watch_ended(&s, "removed")]);
+    assert_eq!(
+        heard(&mut stays),
+        [
+            ("app_event".to_owned(), json!({})),
+            ("app_narrow".to_owned(), json!({}))
+        ]
+    );
+    assert_eq!(h.presence.fenced_sets(), 0);
+}
+
+/// A fence holds its own set only; a publish elsewhere goes at once.
+#[tokio::test]
+async fn a_fence_holds_its_own_set_alone() {
+    let h = Harness::default();
+    let (fenced, other) = (set("open:a"), set("open:b"));
+    let mut watcher = h.connect();
+    h.watch(&watcher, &other);
+    let fence = h.presence.fence(&fenced).await;
+    // resolves on its first poll: nothing to wait for
+    assert_eq!(
+        futures::FutureExt::now_or_never(h.presence.publish(&other, "app_event", &json!({})))
+            .expect("not blocked")
+            .unwrap(),
+        1
+    );
+    assert_eq!(heard(&mut watcher).len(), 1);
+    // a refused method answers at once too, even on the fenced set
+    assert!(matches!(
+        futures::FutureExt::now_or_never(h.presence.publish(&fenced, "presence_x", &json!({})))
+            .expect("not blocked"),
+        Err(PresencePublishError::ReservedMethod { .. })
+    ));
+    assert_eq!(h.presence.fenced_sets(), 1);
+    drop(fence);
+    assert_eq!(h.presence.fenced_sets(), 0);
+}
+
+/// A second fence of a set waits for the first, and the publishes called
+/// meanwhile for both; once both drop, the set has no entry left.
+#[tokio::test]
+async fn fences_of_one_set_queue_in_order() {
+    let h = Harness::default();
+    let s = set("open:a");
+    let mut watcher = h.connect();
+    h.watch(&watcher, &s);
+    let first = h.presence.fence(&s).await;
+    let second = tokio::spawn({
+        let presence = Arc::clone(&h.presence);
+        let s = s.clone();
+        async move { presence.fence(&s).await }
+    });
+    settle().await;
+    let publishing = tokio::spawn({
+        let presence = Arc::clone(&h.presence);
+        let s = s.clone();
+        async move { presence.publish(&s, "app_event", &json!({})).await }
+    });
+    settle().await;
+    assert!(!second.is_finished(), "the first fence holds the second");
+    drop(first);
+    let second = second.await.unwrap();
+    settle().await;
+    assert!(!publishing.is_finished(), "queued behind the second too");
+    assert!(heard(&mut watcher).is_empty());
+    drop(second);
+    assert_eq!(publishing.await.unwrap().unwrap(), 1);
+    assert_eq!(heard(&mut watcher).len(), 1);
+    assert_eq!(h.presence.fenced_sets(), 0);
+}
+
+/// The fences' map holds only sets with a fence held or awaited: each entry
+/// goes once its last holder drops, a wait abandoned mid-way included, so
+/// fencing many sets in turn leaves nothing behind.
+#[tokio::test]
+async fn the_fence_map_holds_only_sets_in_use() {
+    let h = Harness::default();
+    for i in 0..100 {
+        let s = set(&format!("open:{i}"));
+        let fence = h.presence.fence(&s).await;
+        // a publish waiting on it, then dropped before it lands
+        let params = json!({});
+        let mut waiting = Box::pin(h.presence.publish(&s, "app_event", &params));
+        assert!(futures::FutureExt::now_or_never(&mut waiting).is_none());
+        // a second fence waiting on it, dropped alike
+        let mut fencing = Box::pin(h.presence.fence(&s));
+        assert!(futures::FutureExt::now_or_never(&mut fencing).is_none());
+        assert_eq!(h.presence.fenced_sets(), 1);
+        drop(waiting);
+        drop(fencing);
+        drop(fence);
+        assert_eq!(h.presence.fenced_sets(), 0, "set {i}");
+    }
+    // a waiting publish that lands drops its entry too
+    let s = set("open:last");
+    let fence = h.presence.fence(&s).await;
+    let publishing = tokio::spawn({
+        let presence = Arc::clone(&h.presence);
+        let s = s.clone();
+        async move { presence.publish(&s, "app_event", &json!({})).await }
+    });
+    settle().await;
+    drop(fence);
+    assert_eq!(publishing.await.unwrap().unwrap(), 0);
+    assert_eq!(h.presence.fenced_sets(), 0);
+}
+
+/// Fences and publishes acquired and dropped across workers, many at once on
+/// a few sets, leave the map empty: each handle counts itself out under the
+/// map's mutex, so the last one out removes the set whichever worker it runs
+/// on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_fence_map_empties_after_drops_race_across_workers() {
+    let h = Harness::default();
+    let sets: Vec<PresenceSetId> = (0..4).map(|i| set(&format!("open:{i}"))).collect();
+    let tasks: Vec<_> = (0..400)
+        .map(|i| {
+            let presence = Arc::clone(&h.presence);
+            let s = sets[i % sets.len()].clone();
+            tokio::spawn(async move {
+                if i % 3 == 0 {
+                    presence.publish(&s, "app_event", &json!({})).await.unwrap();
+                } else {
+                    let fence = presence.fence(&s).await;
+                    tokio::task::yield_now().await;
+                    drop(fence);
+                }
+            })
+        })
+        .collect();
+    // and some waits abandoned mid-way
+    for s in &sets {
+        let fence = h.presence.fence(s).await;
+        let waiting = tokio::spawn({
+            let presence = Arc::clone(&h.presence);
+            let s = s.clone();
+            async move { presence.fence(&s).await }
+        });
+        tokio::task::yield_now().await;
+        waiting.abort();
+        drop(fence);
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    // a crowd of publishes waiting on one fence wake together when it drops,
+    // and their handles drop at once on several workers
+    for _ in 0..200 {
+        let s = &sets[0];
+        let fence = h.presence.fence(s).await;
+        let crowd: Vec<_> = (0..16)
+            .map(|_| {
+                let presence = Arc::clone(&h.presence);
+                let s = s.clone();
+                tokio::spawn(
+                    async move { presence.publish(&s, "app_event", &json!({})).await.unwrap() },
+                )
+            })
+            .collect();
+        until(|| crowd.iter().all(|task| !task.is_finished())).await;
+        drop(fence);
+        for task in crowd {
+            task.await.unwrap();
+        }
+        assert_eq!(h.presence.fenced_sets(), 0, "every handle counted out");
+    }
+}
+
+/// The ordering test on a multi-threaded runtime: the waiting publish runs on
+/// another worker once the fence drops, and still misses the evicted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publish_waits_out_a_held_fence_across_workers() {
+    for _ in 0..50 {
+        let h = Harness::default();
+        let s = set("open:a");
+        let mut gone = h.connect();
+        let mut stays = h.connect();
+        h.watch(&gone, &s);
+        h.watch(&stays, &s);
+        let fence = h.presence.fence(&s).await;
+        let publishing = tokio::spawn({
+            let presence = Arc::clone(&h.presence);
+            let s = s.clone();
+            async move { presence.publish(&s, "app_event", &json!({})).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert!(!publishing.is_finished(), "the fence holds the publish");
+        h.presence.evict(
+            &PresenceEvictTarget::ActorInSet {
+                actor_id: gone.actor,
+                set_id: s.clone(),
+            },
+            EvictReason::Removed,
+        );
+        drop(fence);
+        assert_eq!(publishing.await.unwrap().unwrap(), 1);
+        assert_eq!(heard(&mut gone), [watch_ended(&s, "removed")]);
+        assert_eq!(heard(&mut stays), [("app_event".to_owned(), json!({}))]);
+        assert_eq!(h.presence.fenced_sets(), 0);
+    }
 }
