@@ -132,21 +132,37 @@ mod tests {
             "deadline {elapsed:?} outside [225ms, 275ms]"
         );
         let fut = tokio::spawn(async move { wait_for_deadline(Some(deadline)).await });
-        tokio::time::advance(std::time::Duration::from_millis(280)).await;
+        // Short of the window's floor the wait is still pending...
+        tokio::time::advance(std::time::Duration::from_millis(224)).await;
+        tokio::task::yield_now().await;
+        assert!(!fut.is_finished(), "the wait resolved before its deadline");
+        // ...and past its ceiling it resolves without the paused clock
+        // auto-advancing any further (which an over-long sleep would need).
+        tokio::time::advance(std::time::Duration::from_millis(56)).await;
         fut.await.expect("task panic");
+        assert_eq!(
+            tokio::time::Instant::now(),
+            now + std::time::Duration::from_millis(280)
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn wait_for_deadline_none_is_immediate() {
+        // The paused clock auto-advances through any sleep, so "it returned"
+        // proves nothing; an unmoved clock proves no timer was awaited.
+        let before = tokio::time::Instant::now();
         wait_for_deadline(None).await;
+        assert_eq!(tokio::time::Instant::now(), before);
     }
 
     #[tokio::test(start_paused = true)]
     async fn wait_for_deadline_past_target_is_immediate() {
         // Pretend work overshot the deadline: target is in the past
         // already. `sleep_until` resolves immediately.
-        let past = tokio::time::Instant::now() - std::time::Duration::from_millis(500);
+        let before = tokio::time::Instant::now();
+        let past = before - std::time::Duration::from_millis(500);
         wait_for_deadline(Some(past)).await;
+        assert_eq!(tokio::time::Instant::now(), before);
     }
 
     #[tokio::test(start_paused = true)]

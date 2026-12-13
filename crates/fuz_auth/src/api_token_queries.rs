@@ -223,10 +223,14 @@ pub fn spawn_api_token_touch(
     let token_id = token_id.to_owned();
     let ip = ip.to_owned();
     background_writes.spawn(async move {
-        if let Ok(client) = pool.get().await
-            && let Err(e) = query_api_token_touch(&client, &token_id, &ip).await
-        {
-            tracing::warn!(error = %fuz_sys::cli::format_error_chain(&e), "api token touch failed");
+        let result = match pool.get().await {
+            Ok(client) => query_api_token_touch(&client, &token_id, &ip)
+                .await
+                .map_err(|e| fuz_sys::cli::format_error_chain(&e)),
+            Err(e) => Err(fuz_sys::cli::format_error_chain(&e)),
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "api token touch failed");
         }
     })
 }

@@ -1185,18 +1185,10 @@ mod tests {
             Some("why")
         );
         // `optional(nullable(...))` semantics: absent and `null` are both "no value".
-        assert_eq!(
-            parse_optional_str_param(&json!({}), "reason")
-                .ok()
-                .flatten(),
-            None
-        );
-        assert_eq!(
-            parse_optional_str_param(&json!({"reason": Value::Null}), "reason")
-                .ok()
-                .flatten(),
-            None
-        );
+        for absent in [json!({}), json!({"reason": Value::Null})] {
+            let parsed = parse_optional_str_param(&absent, "reason");
+            assert!(matches!(parsed, Ok(None)), "{absent}: {parsed:?}");
+        }
         for wrong in [json!(42), json!(true), json!([]), json!({})] {
             let params = json!({"reason": wrong});
             let e = parse_optional_str_param(&params, "reason")
