@@ -71,7 +71,7 @@ pub struct CellGrantRow {
 /// `deny_unknown_fields` applies per arm — the tag is consumed before the
 /// variant reads its fields, so `kind` is never itself an unknown field, and
 /// the other arm's fields are rejected rather than silently dropped. Twin of
-/// the TS `variant('kind', [object, object])`, whose objects are strict.
+/// the TS `tagged_union('kind', [object, object])`, whose objects are strict.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum CellGrantPrincipalInput {

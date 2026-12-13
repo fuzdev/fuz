@@ -22,7 +22,7 @@
 //! limiter of their own, sized for that rate, so they neither starve nor are
 //! starved by the account class's administrative budget.
 //!
-//! Mirrors TS `RateLimitKey = one_of(['ip', 'account', 'both', 'mutation'])`
+//! Mirrors TS `RateLimitKey = literals(['ip', 'account', 'both', 'mutation'])`
 //! in `fuz_app/src/lib/rate_limiter.ts`. `None` on an entry skips
 //! the gate entirely (no limiter consulted).
 

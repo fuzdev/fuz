@@ -53,7 +53,7 @@ impl CellVisibility {
 /// Column a `cell_list` query orders by.
 ///
 /// The wire carries `order_by` as a string; the `cell_list` handler refuses
-/// any value but `created_at` / `updated_at` (the TS schema's `one_of`) and
+/// any value but `created_at` / `updated_at` (the TS schema's `literals`) and
 /// maps an absent one to [`Self::CreatedAt`], as the TS backend does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CellListOrderBy {
@@ -74,7 +74,7 @@ impl CellListOrderBy {
 }
 
 /// Sort direction for a `cell_list` query. The handler refuses a wire value
-/// other than `asc` / `desc` (the TS schema's `one_of`) and maps an absent one
+/// other than `asc` / `desc` (the TS schema's `literals`) and maps an absent one
 /// to [`Self::Desc`], as the TS backend does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CellListOrderDir {

@@ -1526,7 +1526,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     validate_list_limit(input.limit, CELL_LIST_LIMIT_MAX, "cell_list")?;
     validate_list_offset(input.offset, "cell_list")?;
     // The remaining value grammar the twin's schema holds — `shared_with` is
-    // `literal('me')`, `order_by` / `order_direction` are `one_of`s — refused
+    // `literal('me')`, `order_by` / `order_direction` are `literals` — refused
     // here too, still ahead of the auth-reason checks and with no reason.
     if let Some(sw) = input.shared_with.as_deref()
         && sw != "me"
