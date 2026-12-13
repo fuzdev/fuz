@@ -1246,7 +1246,7 @@ mod tests {
             .expect("admitted"),
         );
         assert_eq!(
-            stream.next().await.expect("open").expect("infallible"),
+            stream.next().await.expect("open"),
             fuz_realtime::SSE_CONNECTED_COMMENT
         );
 
@@ -1267,11 +1267,7 @@ mod tests {
             }))
             .await;
 
-        let frame = stream
-            .next()
-            .await
-            .expect("the row's frame")
-            .expect("infallible");
+        let frame = stream.next().await.expect("the row's frame");
         assert!(
             frame.starts_with(r#"data: {"method":"password_change","#),
             "the revocation row reached the stream first: {frame}"
@@ -1285,12 +1281,11 @@ mod tests {
     /// would refuse is a configuration error at boot, not a panic.
     #[tokio::test(start_paused = true)]
     async fn the_audit_stream_keep_alive_is_the_specs() {
-        use std::convert::Infallible;
         use std::pin::Pin;
 
         use futures::{Stream, StreamExt};
 
-        fn open(backend: &AppBackend) -> Pin<Box<impl Stream<Item = Result<String, Infallible>>>> {
+        fn open(backend: &AppBackend) -> Pin<Box<impl Stream<Item = String>>> {
             let sse = backend.audit_sse.as_ref().expect("the stream is mounted");
             Box::pin(
                 sse.admit(sse.subscribe_pending(fuz_realtime::SseSubscription {
@@ -1334,20 +1329,19 @@ mod tests {
         let short = build(Some(Duration::from_secs(1))).expect("a valid interval");
         let mut stream = open(&short);
         assert_eq!(
-            stream.next().await.expect("open").expect("infallible"),
+            stream.next().await.expect("open"),
             fuz_realtime::SSE_CONNECTED_COMMENT
         );
         let keep_alive = tokio::time::timeout(Duration::from_secs(2), stream.next())
             .await
             .expect("a keep-alive within the short interval")
-            .expect("open")
-            .expect("infallible");
+            .expect("open");
         assert_eq!(keep_alive, fuz_realtime::SSE_KEEP_ALIVE_COMMENT);
 
         let off = build(None).expect("off is valid");
         let mut stream = open(&off);
         assert_eq!(
-            stream.next().await.expect("open").expect("infallible"),
+            stream.next().await.expect("open"),
             fuz_realtime::SSE_CONNECTED_COMMENT
         );
         assert!(

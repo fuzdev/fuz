@@ -189,7 +189,6 @@
 //! it.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -595,7 +594,7 @@ impl SseRegistry {
     pub fn admit(
         &self,
         pending: PendingSseStream,
-    ) -> Result<impl Stream<Item = Result<String, Infallible>> + Send + 'static, NotAdmitted> {
+    ) -> Result<impl Stream<Item = String> + Send + 'static, NotAdmitted> {
         let PendingSseStream {
             rx,
             guard,
@@ -697,7 +696,7 @@ fn body_stream(
     guard: SubscriberGuard,
     credential_deadline: Option<std::time::Instant>,
     keep_alive: Option<Duration>,
-) -> impl Stream<Item = Result<String, Infallible>> + Send + 'static {
+) -> impl Stream<Item = String> + Send + 'static {
     let expiry = credential_deadline.map(|deadline| -> CredentialExpiry {
         Box::pin(credential_deadline_reached(Some(deadline)))
     });
@@ -721,16 +720,13 @@ fn body_stream(
                         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         ticks
                     });
-                    Some((
-                        Ok(SSE_CONNECTED_COMMENT.to_owned()),
-                        (StreamPhase::Data, body),
-                    ))
+                    Some((SSE_CONNECTED_COMMENT.to_owned(), (StreamPhase::Data, body)))
                 }
                 StreamPhase::Data => loop {
                     tokio::select! {
                         frame = body.rx.recv() => {
                             return frame.map(|frame| {
-                                (Ok(String::from(&*frame)), (StreamPhase::Data, body))
+                                (String::from(&*frame), (StreamPhase::Data, body))
                             });
                         }
                         () = until_expired(&mut body.expiry) => {
@@ -743,7 +739,7 @@ fn body_stream(
                         }
                         () = next_tick(&mut body.ticks) => {
                             return Some((
-                                Ok(SSE_KEEP_ALIVE_COMMENT.to_owned()),
+                                SSE_KEEP_ALIVE_COMMENT.to_owned(),
                                 (StreamPhase::Data, body),
                             ));
                         }

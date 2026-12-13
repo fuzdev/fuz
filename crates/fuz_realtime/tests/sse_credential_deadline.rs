@@ -63,17 +63,12 @@ fn token_subscription(deadline: Option<std::time::Instant>) -> SseSubscription {
 async fn open_admitted(
     registry: &Arc<SseRegistry>,
     subscription: SseSubscription,
-) -> std::pin::Pin<Box<dyn futures::Stream<Item = Result<String, std::convert::Infallible>> + Send>>
-{
+) -> std::pin::Pin<Box<dyn futures::Stream<Item = String> + Send>> {
     let pending = registry.subscribe_pending(subscription);
     let mut stream: std::pin::Pin<Box<dyn futures::Stream<Item = _> + Send>> =
         Box::pin(registry.admit(pending).expect("admitted"));
     assert_eq!(
-        stream
-            .next()
-            .await
-            .expect("connect comment")
-            .expect("infallible"),
+        stream.next().await.expect("connect comment"),
         SSE_CONNECTED_COMMENT
     );
     stream
@@ -84,7 +79,7 @@ async fn open_admitted(
 /// timer to advance to once a deadline wait is missing).
 async fn ends_within<S>(stream: &mut S, wait: Duration) -> bool
 where
-    S: futures::Stream<Item = Result<String, std::convert::Infallible>> + Unpin,
+    S: futures::Stream<Item = String> + Unpin,
 {
     matches!(tokio::time::timeout(wait, stream.next()).await, Ok(None))
 }
@@ -125,11 +120,7 @@ async fn a_frame_queued_before_the_deadline_is_still_written() {
     assert_eq!(registry.broadcast("data: {\"queued\":1}\n\n"), 1);
     tokio::time::advance(DAY + Duration::from_secs(1)).await;
     assert_eq!(
-        stream
-            .next()
-            .await
-            .expect("the queued frame")
-            .expect("infallible"),
+        stream.next().await.expect("the queued frame"),
         "data: {\"queued\":1}\n\n"
     );
     assert!(ends_within(&mut stream, DAY).await);

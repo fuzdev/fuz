@@ -13,7 +13,6 @@
 //! except in the keep-alive cases: the rest drive a body by hand, outside a
 //! runtime, and its clock needs one.
 
-use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Barrier};
@@ -46,7 +45,7 @@ async fn subscribe_yields_connect_comment_then_broadcasts() {
         },
     ));
 
-    let first = stream.next().await.unwrap().unwrap();
+    let first = stream.next().await.unwrap();
     assert_eq!(
         first, SSE_CONNECTED_COMMENT,
         "first frame is the connect comment"
@@ -55,7 +54,7 @@ async fn subscribe_yields_connect_comment_then_broadcasts() {
 
     let reached = registry.broadcast("data: {\"x\":1}\n\n");
     assert_eq!(reached, 1);
-    let frame = stream.next().await.unwrap().unwrap();
+    let frame = stream.next().await.unwrap();
     assert_eq!(frame, "data: {\"x\":1}\n\n");
 }
 
@@ -120,7 +119,7 @@ async fn an_account_close_spares_other_accounts() {
 
     // account_b still receives the fan-out.
     assert_eq!(registry.broadcast("data: kept\n\n"), 1);
-    assert_eq!(stream_b.next().await.unwrap().unwrap(), "data: kept\n\n");
+    assert_eq!(stream_b.next().await.unwrap(), "data: kept\n\n");
 }
 
 #[tokio::test]
@@ -160,7 +159,7 @@ async fn a_session_close_closes_only_the_matching_session() {
     assert_eq!(registry.count(), 1, "only session hash_a's stream closed");
     // session hash_b still receives the fan-out.
     assert_eq!(registry.broadcast("data: kept\n\n"), 1);
-    assert_eq!(stream_b.next().await.unwrap().unwrap(), "data: kept\n\n");
+    assert_eq!(stream_b.next().await.unwrap(), "data: kept\n\n");
 }
 
 #[tokio::test]
@@ -215,10 +214,7 @@ async fn a_role_close_matches_account_and_role() {
         "only the account's admin stream closed"
     );
     assert_eq!(registry.broadcast("data: kept\n\n"), 1);
-    assert_eq!(
-        other_stream.next().await.unwrap().unwrap(),
-        "data: kept\n\n"
-    );
+    assert_eq!(other_stream.next().await.unwrap(), "data: kept\n\n");
 }
 
 #[tokio::test]
@@ -245,7 +241,7 @@ async fn dropping_the_stream_removes_the_subscriber() {
 
 // -- per-session stream cap ---------------------------------------------------
 
-type SseBody = Pin<Box<dyn Stream<Item = Result<String, Infallible>> + Send>>;
+type SseBody = Pin<Box<dyn Stream<Item = String> + Send>>;
 
 fn capped(max: usize) -> Arc<SseRegistry> {
     Arc::new(
@@ -275,10 +271,7 @@ fn open(registry: &Arc<SseRegistry>, account: uuid::Uuid, session_hash: Option<&
 /// (no pending wait — the sender is gone).
 fn assert_ended(stream: &mut SseBody) {
     assert_eq!(
-        stream
-            .next()
-            .now_or_never()
-            .map(|item| item.map(Result::unwrap)),
+        stream.next().now_or_never(),
         Some(None),
         "evicted: the body ends with no further frame"
     );
@@ -287,7 +280,7 @@ fn assert_ended(stream: &mut SseBody) {
 /// Read and check the connect comment every stream opens with.
 fn read_connect(stream: &mut SseBody) {
     assert_eq!(
-        stream.next().now_or_never().flatten().map(Result::unwrap),
+        stream.next().now_or_never().flatten(),
         Some(SSE_CONNECTED_COMMENT.to_owned()),
     );
 }
@@ -299,7 +292,7 @@ fn assert_all_live(registry: &SseRegistry, streams: &mut [SseBody]) {
     assert!(reached >= streams.len(), "broadcast reached {reached}");
     for stream in streams {
         assert_eq!(
-            stream.next().now_or_never().flatten().map(Result::unwrap),
+            stream.next().now_or_never().flatten(),
             Some("data: live\n\n".to_owned()),
             "live: still receives the fan-out"
         );
@@ -471,7 +464,7 @@ fn evicted_stream_drains_then_its_guard_drop_is_a_no_op() {
 
     read_connect(&mut evicted);
     assert_eq!(
-        evicted.next().now_or_never().flatten().map(Result::unwrap),
+        evicted.next().now_or_never().flatten(),
         Some("data: queued\n\n".to_owned()),
         "a frame queued before the eviction still arrives"
     );
@@ -548,7 +541,7 @@ fn a_pending_stream_receives_nothing_until_admitted() {
     );
     assert_eq!(registry.broadcast("data: after\n\n"), 1);
     assert_eq!(
-        stream.next().now_or_never().flatten().map(Result::unwrap),
+        stream.next().now_or_never().flatten(),
         Some("data: after\n\n".to_owned()),
     );
 }
@@ -715,10 +708,7 @@ fn an_unpolled_stream_is_ended_at_its_budget_and_a_polled_one_is_unaffected() {
     let frame = frame_of(SSE_OUTBOUND_QUEUE_BYTES / FRAMES - OUTBOUND_FRAME_OVERHEAD_BYTES);
     for _ in 0..FRAMES {
         assert_eq!(registry.broadcast(&frame), 2, "within the budget");
-        assert_eq!(
-            polled.next().now_or_never().flatten().map(Result::unwrap),
-            Some(frame.clone())
-        );
+        assert_eq!(polled.next().now_or_never().flatten(), Some(frame.clone()));
     }
     assert_eq!(registry.count(), 2, "exactly at the budget, still open");
 
@@ -734,7 +724,7 @@ fn an_unpolled_stream_is_ended_at_its_budget_and_a_polled_one_is_unaffected() {
         "the unpolled stream's registration ended"
     );
     assert_eq!(
-        polled.next().now_or_never().flatten().map(Result::unwrap),
+        polled.next().now_or_never().flatten(),
         Some("data: 1\n\n".to_owned())
     );
 
@@ -755,17 +745,14 @@ fn an_oversized_frame_reaches_only_a_stream_with_an_empty_queue() {
 
     assert_eq!(registry.broadcast("data: small\n\n"), 2);
     assert_eq!(
-        empty.next().now_or_never().flatten().map(Result::unwrap),
+        empty.next().now_or_never().flatten(),
         Some("data: small\n\n".to_owned())
     );
 
     let oversized = frame_of(SSE_OUTBOUND_QUEUE_BYTES + 1);
     assert_eq!(registry.broadcast(&oversized), 1);
     assert_eq!(registry.count(), 1);
-    assert_eq!(
-        empty.next().now_or_never().flatten().map(Result::unwrap),
-        Some(oversized)
-    );
+    assert_eq!(empty.next().now_or_never().flatten(), Some(oversized));
     read_connect(&mut waiting);
     assert_ended(&mut waiting);
 }
@@ -797,7 +784,6 @@ async fn next_within(stream: &mut SseBody) -> String {
         .await
         .expect("an item within two intervals")
         .expect("the stream is open")
-        .expect("infallible")
 }
 
 /// An idle admitted stream writes the keep-alive comment every interval from
@@ -810,7 +796,7 @@ async fn an_idle_stream_writes_the_keep_alive_on_its_interval() {
 
     let registry = Arc::new(SseRegistry::new());
     let mut stream = open(&registry, uuid::Uuid::new_v4(), Some("session"));
-    assert_eq!(stream.next().await.unwrap().unwrap(), SSE_CONNECTED_COMMENT);
+    assert_eq!(stream.next().await.unwrap(), SSE_CONNECTED_COMMENT);
     let started = tokio::time::Instant::now();
 
     assert_eq!(next_within(&mut stream).await, SSE_KEEP_ALIVE_COMMENT);

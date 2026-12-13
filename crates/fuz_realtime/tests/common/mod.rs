@@ -3,7 +3,6 @@
 //! Lives under `tests/common/` so Cargo doesn't compile it as its own test
 //! binary — each test file that needs it declares `mod common;`.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use futures::Stream;
@@ -18,7 +17,7 @@ use fuz_realtime::{SseRegistry, SseSubscription};
 pub fn subscribe_admitted(
     registry: &Arc<SseRegistry>,
     subscription: SseSubscription,
-) -> impl Stream<Item = Result<String, Infallible>> + Send + 'static {
+) -> impl Stream<Item = String> + Send + 'static {
     registry
         .admit(registry.subscribe_pending(subscription))
         .expect("a live registry admits a fresh registration")

@@ -67,6 +67,7 @@
 //! channels — all fields on [`AuditStreamRouteState`], the last defaulting to
 //! session-only.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Router;
@@ -75,6 +76,7 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use futures::StreamExt as _;
 use fuz_auth::actor_queries::query_active_actor_holds_any_global_role;
 use fuz_auth::route_helpers::require_acting_actor;
 use fuz_auth::{
@@ -393,7 +395,7 @@ async fn audit_stream(
     // `EventSource`, a stream closed an instant after it opened — so the
     // client reconnects into the gates.
     match state.audit_sse.admit(pending) {
-        Ok(stream) => event_stream_response(Body::from_stream(stream)),
+        Ok(stream) => event_stream_response(Body::from_stream(stream.map(Ok::<_, Infallible>))),
         Err(not_admitted) => {
             tracing::info!(%account_id, %not_admitted, "audit_stream: closed before admission");
             closed_stream_response()

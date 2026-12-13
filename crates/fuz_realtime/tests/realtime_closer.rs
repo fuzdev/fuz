@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 mod common;
 
-type SseBody = Pin<Box<dyn Stream<Item = Result<String, std::convert::Infallible>> + Send>>;
+type SseBody = Pin<Box<dyn Stream<Item = String> + Send>>;
 
 /// One connection's identity keys, used for its WS socket and SSE stream alike.
 struct Identity {
@@ -152,7 +152,7 @@ async fn assert_only_the_target_closed(mut fx: Fixture, closed: usize, what: &st
     assert!(fx.ws.is_registered(fx.bystander_ws.id));
     assert_eq!(fx.sse.broadcast("data: kept\n\n"), 1);
     assert_eq!(
-        fx.bystander_sse.next().await.unwrap().unwrap(),
+        fx.bystander_sse.next().await.unwrap(),
         "data: kept\n\n",
         "{what}: the bystander stream still receives the fan-out"
     );

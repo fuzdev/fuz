@@ -1623,7 +1623,7 @@ async fn a_token_mint_past_the_cap_closes_the_evicted_tokens_connections() {
         !newest_ws.signal.is_cancelled(),
         "the newest token's WS socket stays"
     );
-    let frame = newest_stream.next().await.unwrap().unwrap();
+    let frame = newest_stream.next().await.unwrap();
     assert!(
         frame.contains(r#""event_type":"token_create""#),
         "the surviving stream still receives the mint's audit row: {frame}"
@@ -1695,7 +1695,7 @@ async fn a_revocation_whose_in_tx_audit_write_fails_is_rolled_back() {
     assert_eq!(sse.count(), 1, "a still-valid session's stream stays open");
     assert_eq!(sse.broadcast("data: kept\n\n"), 1);
     assert_eq!(
-        stream.next().await.unwrap().unwrap(),
+        stream.next().await.unwrap(),
         "data: kept\n\n",
         "the stream still receives the fan-out"
     );

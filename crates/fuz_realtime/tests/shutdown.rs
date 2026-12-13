@@ -286,7 +286,7 @@ async fn sse_close_all_ends_admitted_and_refuses_pending() {
     assert_eq!(registry.count(), 0);
     assert_eq!(registry.pending_count(), 0);
     assert_eq!(
-        open.next().await.unwrap().unwrap(),
+        open.next().await.unwrap(),
         SSE_CONNECTED_COMMENT,
         "the stream opened before it closed"
     );
@@ -547,7 +547,10 @@ fn sse_router(registry: Arc<SseRegistry>) -> axum::Router {
                 // comment alone, as the audit route does
                 let body = registry
                     .admit(registry.subscribe_pending(SseSubscription::default()))
-                    .map_or_else(|_| Body::from(SSE_CONNECTED_COMMENT), Body::from_stream);
+                    .map_or_else(
+                        |_| Body::from(SSE_CONNECTED_COMMENT),
+                        |stream| Body::from_stream(stream.map(Ok::<_, std::convert::Infallible>)),
+                    );
                 Response::builder()
                     .header(header::CONTENT_TYPE, "text/event-stream")
                     .body(body)

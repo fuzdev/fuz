@@ -89,10 +89,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// is what ends the response body, and a client sees the close only as its
 /// stream ending. Checking `registry.count()` alone would pass on a registry
 /// that forgot the subscriber while leaving the body open.
-async fn assert_stream_closes(
-    mut stream: impl Stream<Item = Result<String, std::convert::Infallible>> + Unpin,
-    what: &str,
-) {
+async fn assert_stream_closes(mut stream: impl Stream<Item = String> + Unpin, what: &str) {
     let drained = async { while stream.next().await.is_some() {} };
     assert!(
         tokio::time::timeout(CLOSE_TIMEOUT, drained).await.is_ok(),
@@ -103,15 +100,12 @@ async fn assert_stream_closes(
 /// Read `stream`'s first item and assert it is the connect comment: the
 /// stream is open before the case revokes anything, so a close it then sees is
 /// the revocation's.
-async fn assert_connected(
-    stream: &mut (impl Stream<Item = Result<String, std::convert::Infallible>> + Unpin),
-    what: &str,
-) {
+async fn assert_connected(stream: &mut (impl Stream<Item = String> + Unpin), what: &str) {
     let first = tokio::time::timeout(CLOSE_TIMEOUT, stream.next())
         .await
         .unwrap_or_else(|_| panic!("{what}: no first frame"));
     assert!(
-        matches!(&first, Some(Ok(comment)) if comment == SSE_CONNECTED_COMMENT),
+        matches!(&first, Some(comment) if comment == SSE_CONNECTED_COMMENT),
         "{what}: the stream opened with {first:?}, not the connect comment"
     );
 }
@@ -153,7 +147,7 @@ async fn the_fan_out_listener_alone_closes_nothing() {
     emitter
         .notify(event("password_change", "success", Some(account), None))
         .await;
-    let frame = stream.next().await.expect("the row is broadcast").unwrap();
+    let frame = stream.next().await.expect("the row is broadcast");
     assert!(
         frame.starts_with(r#"data: {"method":"password_change","#),
         "{frame}"
@@ -511,7 +505,7 @@ async fn non_revoking_and_custom_events_only_broadcast() {
             .await;
 
         assert_eq!(registry.count(), 1, "{event_type} must not close a stream");
-        let frame = stream.next().await.unwrap().unwrap();
+        let frame = stream.next().await.unwrap();
         assert!(
             frame.starts_with(&format!("data: {{\"method\":\"{event_type}\"")),
             "{event_type} should still fan out: {frame}"
