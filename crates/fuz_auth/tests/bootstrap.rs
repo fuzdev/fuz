@@ -49,77 +49,11 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_sys::secure_file::BurnOutcome;
+use fuz_testing::MemoryBootstrapTokenStore;
 use uuid::Uuid;
 
 mod common;
 use common::{fresh_db, fresh_postgres_db};
-
-/// In-memory [`BootstrapTokenStore`] that models the burn: `read_token`
-/// returns the configured bytes until `burn_token` takes them, then fails as a
-/// missing file does; a store built with [`Self::undeletable`] refuses the
-/// burn and keeps the token, as a directory the server can't write does.
-struct InMemoryTokenStore {
-    token: Mutex<Option<Vec<u8>>>,
-    burn_fails: bool,
-    burned: Arc<AtomicBool>,
-}
-
-impl InMemoryTokenStore {
-    fn build(
-        token: Option<&[u8]>,
-        burn_fails: bool,
-    ) -> (Arc<dyn BootstrapTokenStore>, Arc<AtomicBool>) {
-        let burned = Arc::new(AtomicBool::new(false));
-        let store = Arc::new(Self {
-            token: Mutex::new(token.map(<[u8]>::to_vec)),
-            burn_fails,
-            burned: Arc::clone(&burned),
-        });
-        (store, burned)
-    }
-
-    /// Build a store holding `token`, plus the shared `burned` flag.
-    fn with_token(token: &[u8]) -> (Arc<dyn BootstrapTokenStore>, Arc<AtomicBool>) {
-        Self::build(Some(token), false)
-    }
-
-    /// Build a store holding `token` whose burn fails and keeps it.
-    fn undeletable(token: &[u8]) -> (Arc<dyn BootstrapTokenStore>, Arc<AtomicBool>) {
-        Self::build(Some(token), true)
-    }
-
-    /// Build a store whose `read_token` errors (simulates a missing file).
-    fn missing() -> Arc<dyn BootstrapTokenStore> {
-        Self::build(None, false).0
-    }
-}
-
-impl BootstrapTokenStore for InMemoryTokenStore {
-    fn read_token(&self) -> BoxFuture<'_, io::Result<Vec<u8>>> {
-        let token = self.token.lock().unwrap().clone();
-        Box::pin(async move {
-            token.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "token file missing"))
-        })
-    }
-
-    fn burn_token(&self) -> BoxFuture<'_, io::Result<BurnOutcome>> {
-        let result = if self.burn_fails {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "token directory not writable",
-            ))
-        } else {
-            self.burned.store(true, Ordering::SeqCst);
-            let taken = self.token.lock().unwrap().take();
-            Ok(if taken.is_some() {
-                BurnOutcome::Burned
-            } else {
-                BurnOutcome::AlreadyGone
-            })
-        };
-        Box::pin(async move { result })
-    }
-}
 
 /// A [`BootstrapTokenStore`] whose burn looks at the database from another
 /// connection, to pin where in the transaction the burn runs: the lock flip is
@@ -285,7 +219,7 @@ async fn latest_bootstrap_failure_error(options: &BootstrapOptions) -> String {
 async fn bootstrap_rejects_invalid_token() {
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(
         pool.clone(),
@@ -329,7 +263,7 @@ async fn bootstrap_tolerates_single_trailing_newline() {
     // strips exactly one before the constant-time compare.
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij\n");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij\n");
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(pool.clone(), Some(token_store), available, None);
 
@@ -352,7 +286,7 @@ async fn bootstrap_tolerates_single_trailing_newline() {
 async fn bootstrap_succeeds_and_consumes_the_token() {
     let pool = fresh_db().await;
     let (token_store, burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let (keeper_cb, keeper_seen) = RecordingKeeper::create();
     let options = build_options(
@@ -447,7 +381,7 @@ async fn bootstrap_second_call_after_success_refuses() {
     // consumed, exactly one account survives.
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(
         pool.clone(),
@@ -504,7 +438,7 @@ async fn bootstrap_probe_after_success_writes_no_audit_row() {
     // survives a refactor of the short-circuit.
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(
         pool.clone(),
@@ -600,7 +534,7 @@ async fn bootstrap_refuses_when_unavailable() {
     // token (`fuz_app` `docs/security.md` §Bootstrap "Early in-memory check").
     let pool = fresh_db().await;
     let (token_store, burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(false));
     let options = build_options(pool.clone(), Some(token_store), available, None);
 
@@ -640,7 +574,7 @@ async fn bootstrap_token_file_missing() {
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(
         pool.clone(),
-        Some(InMemoryTokenStore::missing()),
+        Some(MemoryBootstrapTokenStore::missing()),
         available,
         None,
     );
@@ -679,7 +613,7 @@ async fn token_file_missing_closes_the_window() {
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(
         pool.clone(),
-        Some(InMemoryTokenStore::missing()),
+        Some(MemoryBootstrapTokenStore::missing()),
         Arc::clone(&available),
         None,
     );
@@ -746,7 +680,7 @@ async fn a_token_under_the_minimum_length_reads_as_missing() {
     ] {
         let pool = fresh_db().await;
         let available = Arc::new(AtomicBool::new(true));
-        let (token_store, burned) = InMemoryTokenStore::with_token(stored.as_bytes());
+        let (token_store, burned) = MemoryBootstrapTokenStore::with_token(stored.as_bytes());
         let options = build_options(
             pool.clone(),
             Some(token_store),
@@ -781,7 +715,8 @@ async fn a_token_under_the_minimum_length_reads_as_missing() {
 
     let pool = fresh_db().await;
     let token = "k".repeat(32);
-    let (token_store, _burned) = InMemoryTokenStore::with_token(format!("{token}\n").as_bytes());
+    let (token_store, _burned) =
+        MemoryBootstrapTokenStore::with_token(format!("{token}\n").as_bytes());
     let options = build_options(
         pool.clone(),
         Some(token_store),
@@ -831,7 +766,7 @@ async fn bootstrap_rejects_invalid_input_before_the_token_check() {
     // no account is created.
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(pool.clone(), Some(token_store), available, None);
 
@@ -860,7 +795,7 @@ async fn bootstrap_refuses_a_token_past_its_maximum_as_invalid_input() {
     // compare with its row.
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let options = build_options(
         pool.clone(),
@@ -976,7 +911,7 @@ async fn bootstrap_lock_serializes_concurrent_attempts() {
     // zero rows, rolls back, and returns AlreadyBootstrapped. One account total.
     let pool = fresh_db().await;
     let (token_store, _burned) =
-        InMemoryTokenStore::with_token(b"correct-token-0123456789abcdefghij");
+        MemoryBootstrapTokenStore::with_token(b"correct-token-0123456789abcdefghij");
     let available = Arc::new(AtomicBool::new(true));
     let options = Arc::new(build_options(
         pool.clone(),
@@ -1099,7 +1034,7 @@ async fn the_burn_runs_after_the_lock_and_before_the_commit() {
 async fn a_failed_burn_rolls_the_bootstrap_back_and_leaves_the_window_open() {
     let pool = fresh_db().await;
     let available = Arc::new(AtomicBool::new(true));
-    let (token_store, _burned) = InMemoryTokenStore::undeletable(TOKEN.as_bytes());
+    let (token_store, _burned) = MemoryBootstrapTokenStore::undeletable(TOKEN.as_bytes());
     let options = build_options(
         pool.clone(),
         Some(token_store),
@@ -1134,7 +1069,7 @@ async fn a_failed_burn_rolls_the_bootstrap_back_and_leaves_the_window_open() {
     );
 
     // the operator fixes the directory and retries the same token
-    let (token_store, burned) = InMemoryTokenStore::with_token(TOKEN.as_bytes());
+    let (token_store, burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let retry = build_options(pool.clone(), Some(token_store), available, None);
     bootstrap_handler(&retry, None, input(TOKEN, "keeper", "valid-password-123"))
         .await
@@ -1185,7 +1120,7 @@ async fn the_lock_race_loser_burns_nothing_writes_nothing_and_is_not_charged() {
         .await
         .expect("flip the lock");
     let available = Arc::new(AtomicBool::new(true));
-    let (token_store, burned) = InMemoryTokenStore::with_token(TOKEN.as_bytes());
+    let (token_store, burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let limiter = Arc::new(RateLimiter::new(RateLimiterOptions {
         max_attempts: 1,
         window_ms: 60_000,
@@ -1233,7 +1168,7 @@ async fn the_lock_race_loser_burns_nothing_writes_nothing_and_is_not_charged() {
 #[tokio::test]
 async fn the_ip_limiter_charges_refused_attempts() {
     let pool = fresh_db().await;
-    let (token_store, _burned) = InMemoryTokenStore::with_token(TOKEN.as_bytes());
+    let (token_store, _burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let mut options = build_options(
         pool.clone(),
         Some(token_store),
@@ -1409,7 +1344,7 @@ async fn a_failed_insert_burns_nothing() {
         )
         .await
         .expect("pre-insert the username");
-    let (token_store, burned) = InMemoryTokenStore::with_token(TOKEN.as_bytes());
+    let (token_store, burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let store_probe = Arc::clone(&token_store);
     let options = build_options(
         pool.clone(),
@@ -1453,16 +1388,20 @@ async fn the_limiter_charges_refusals_and_not_a_success() {
     let pool = fresh_db().await;
     let cases: [(Arc<dyn BootstrapTokenStore>, bool, &str); 3] = [
         (
-            InMemoryTokenStore::with_token(TOKEN.as_bytes()).0,
+            MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes()).0,
             true,
             "a success",
         ),
         (
-            InMemoryTokenStore::undeletable(TOKEN.as_bytes()).0,
+            MemoryBootstrapTokenStore::undeletable(TOKEN.as_bytes()).0,
             false,
             "a failed burn",
         ),
-        (InMemoryTokenStore::missing(), false, "a missing token file"),
+        (
+            MemoryBootstrapTokenStore::missing(),
+            false,
+            "a missing token file",
+        ),
     ];
     for (store, still_allowed, label) in cases {
         pool.get()
@@ -1509,7 +1448,7 @@ async fn an_exhausted_limiter_answers_the_429() {
     let pool = fuz_testing::unreachable_pool();
     let limiter = one_attempt_limiter();
     limiter.record(&fuz_http::rate_limit_ip_key("1.2.3.4"));
-    let (token_store, _burned) = InMemoryTokenStore::with_token(TOKEN.as_bytes());
+    let (token_store, _burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let mut options = build_options(
         pool.clone(),
         Some(token_store),
@@ -1565,7 +1504,7 @@ async fn an_exhausted_limiter_answers_the_429() {
 #[tokio::test]
 async fn a_cookie_that_cannot_be_signed_rolls_back_unburned() {
     let pool = fresh_db().await;
-    let (token_store, burned) = InMemoryTokenStore::with_token(TOKEN.as_bytes());
+    let (token_store, burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let mut options = build_options(
         pool.clone(),
         Some(token_store),

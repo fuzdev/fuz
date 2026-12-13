@@ -1223,8 +1223,9 @@ modules are private and its API is the crate root, one path per item
   grant id, `refuse_audit_rows` over `AuditEventType`), the credential mints
   (`mint_session_cookie`, `mint_api_token`, `resolve_test_credential`),
   `unreachable_pool` over `UNREACHABLE_DATABASE_URL`, `budgeted_pool`,
-  `RecordingConnectionCloser`, and `InertActionPeer` (a client that never
-  replies, counting each request).
+  `RecordingConnectionCloser`, `InertActionPeer` (a client that never
+  replies, counting each request), and `MemoryBootstrapTokenStore` (a
+  bootstrap token held in memory, its burn modeled).
 - The dispatcher harness, for a suite that drives `perform_action` without a
   transport: `dispatch_options` (inert side channels over a spec list),
   `perform_as` (a fresh credential for an account) and `perform_with_auth`,

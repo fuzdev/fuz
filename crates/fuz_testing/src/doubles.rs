@@ -1,21 +1,25 @@
 //! In-process test doubles for the spine's capabilities: a pool that never
 //! connects ([`unreachable_pool`]), a connection closer that records what it
-//! is asked to close ([`RecordingConnectionCloser`]), and a client that never
-//! answers a request ([`InertActionPeer`]).
+//! is asked to close ([`RecordingConnectionCloser`]), a client that never
+//! answers a request ([`InertActionPeer`]), and a bootstrap token held in
+//! memory ([`MemoryBootstrapTokenStore`]).
 
 #![expect(
     clippy::expect_used,
     reason = "a test harness: a setup fault panics loudly naming the step, and the in-tests carve-out doesn't reach a library module"
 )]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use fuz_auth::{ConnectionCloseTarget, ConnectionCloser};
+use fuz_auth::{BootstrapTokenStore, ConnectionCloseTarget, ConnectionCloser};
 use fuz_db::Pool;
 use fuz_http::{ShutdownCloser, ShutdownFuture};
 use fuz_realtime::{ActionPeer, ConnectionId, PeerError};
+use fuz_sys::secure_file::BurnOutcome;
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -149,6 +153,83 @@ impl ActionPeer for InertActionPeer {
             tokio::time::sleep(timeout).await;
             Err(PeerError::Timeout)
         })
+    }
+}
+
+/// A [`BootstrapTokenStore`] in memory that models the burn.
+///
+/// `read_token` returns the held bytes until `burn_token` takes them, then
+/// fails as a missing file does. A store built with [`Self::undeletable`]
+/// refuses the burn and keeps the token, as a directory the server can't
+/// write does; one built with [`Self::missing`] fails every read, as a
+/// missing or unreadable token file does.
+///
+/// [`Self::with_token`] and [`Self::undeletable`] return the store and the
+/// flag its burn sets; [`Self::missing`] returns the store alone.
+#[derive(Debug)]
+pub struct MemoryBootstrapTokenStore {
+    token: Mutex<Option<Vec<u8>>>,
+    burn_fails: bool,
+    burned: Arc<AtomicBool>,
+}
+
+impl MemoryBootstrapTokenStore {
+    fn build(
+        token: Option<&[u8]>,
+        burn_fails: bool,
+    ) -> (Arc<dyn BootstrapTokenStore>, Arc<AtomicBool>) {
+        let burned = Arc::new(AtomicBool::new(false));
+        let store = Arc::new(Self {
+            token: Mutex::new(token.map(<[u8]>::to_vec)),
+            burn_fails,
+            burned: Arc::clone(&burned),
+        });
+        (store, burned)
+    }
+
+    /// A store holding `token`, plus the flag its burn sets.
+    #[must_use]
+    pub fn with_token(token: &[u8]) -> (Arc<dyn BootstrapTokenStore>, Arc<AtomicBool>) {
+        Self::build(Some(token), false)
+    }
+
+    /// A store holding `token` whose burn fails and keeps it, plus the flag
+    /// (never set).
+    #[must_use]
+    pub fn undeletable(token: &[u8]) -> (Arc<dyn BootstrapTokenStore>, Arc<AtomicBool>) {
+        Self::build(Some(token), true)
+    }
+
+    /// A store whose every read fails `NotFound`.
+    #[must_use]
+    pub fn missing() -> Arc<dyn BootstrapTokenStore> {
+        Self::build(None, false).0
+    }
+}
+
+impl BootstrapTokenStore for MemoryBootstrapTokenStore {
+    fn read_token(&self) -> BoxFuture<'_, io::Result<Vec<u8>>> {
+        let token = self.token.lock().clone();
+        Box::pin(async move {
+            token.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "token file missing"))
+        })
+    }
+
+    fn burn_token(&self) -> BoxFuture<'_, io::Result<BurnOutcome>> {
+        let result = if self.burn_fails {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "token directory not writable",
+            ))
+        } else {
+            self.burned.store(true, Ordering::SeqCst);
+            Ok(if self.token.lock().take().is_some() {
+                BurnOutcome::Burned
+            } else {
+                BurnOutcome::AlreadyGone
+            })
+        };
+        Box::pin(async move { result })
     }
 }
 

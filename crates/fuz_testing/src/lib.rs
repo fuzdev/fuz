@@ -35,7 +35,8 @@
 //!   [`race!`] macros, which commit as the dispatcher does
 //!   ([`commit_as_dispatcher`]).
 //! - **Doubles and the dispatcher harness** — [`RecordingConnectionCloser`],
-//!   [`InertActionPeer`], [`dispatch_options`], [`perform_as`],
+//!   [`InertActionPeer`], [`MemoryBootstrapTokenStore`],
+//!   [`dispatch_options`], [`perform_as`],
 //!   [`assert_rpc_ok`], [`assert_rpc_err`].
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_spine_run_options`],
 //!   [`testing_standard_specs`], [`testing_action_manifest_factory`], the
@@ -333,7 +334,8 @@ pub use dispatch::{
     perform_with_auth, request_actor_context, rpc_refusal,
 };
 pub use doubles::{
-    InertActionPeer, RecordingConnectionCloser, UNREACHABLE_DATABASE_URL, unreachable_pool,
+    InertActionPeer, MemoryBootstrapTokenStore, RecordingConnectionCloser,
+    UNREACHABLE_DATABASE_URL, unreachable_pool,
 };
 pub use fresh_db::{
     FUZ_TEST_POSTGRES_URL, SUITE_NAME_LENGTH_MAX, TestDb, TestEngine, TestingDbOptions,

@@ -73,7 +73,7 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_http::{BackgroundWrites, ClientIp};
-use fuz_testing::seed_account_actor;
+use fuz_testing::{MemoryBootstrapTokenStore, seed_account_actor};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -251,33 +251,6 @@ impl PasswordHasher for PoolWatchingHasher {
 
     fn dummy_hash(&self) -> &'static str {
         "stub-dummy-hash"
-    }
-}
-
-/// In-memory [`BootstrapTokenStore`]: holds [`BOOTSTRAP_TOKEN`], or fails the
-/// read when `read_fails` (a missing or unreadable token file).
-struct StubTokenStore {
-    read_fails: bool,
-}
-
-impl BootstrapTokenStore for StubTokenStore {
-    fn read_token(&self) -> BoxFuture<'_, io::Result<Vec<u8>>> {
-        let fails = self.read_fails;
-        async move {
-            if fails {
-                Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "token file missing",
-                ))
-            } else {
-                Ok(BOOTSTRAP_TOKEN.as_bytes().to_vec())
-            }
-        }
-        .boxed()
-    }
-
-    fn burn_token(&self) -> BoxFuture<'_, io::Result<fuz_sys::secure_file::BurnOutcome>> {
-        async { Ok(fuz_sys::secure_file::BurnOutcome::Burned) }.boxed()
     }
 }
 
@@ -599,7 +572,11 @@ fn bootstrap_state(
 
 /// A token store holding [`BOOTSTRAP_TOKEN`], or one whose read fails.
 fn token_store(read_fails: bool) -> Arc<dyn BootstrapTokenStore> {
-    Arc::new(StubTokenStore { read_fails })
+    if read_fails {
+        MemoryBootstrapTokenStore::missing()
+    } else {
+        MemoryBootstrapTokenStore::with_token(BOOTSTRAP_TOKEN.as_bytes()).0
+    }
 }
 
 /// Signup-router state over `pool`: a stub hasher, no rate limiters, and no
