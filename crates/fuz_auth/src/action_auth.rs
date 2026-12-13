@@ -164,6 +164,13 @@ impl AuthSpec {
     /// caller too — [`CredentialGate::admits`] is false for `None` — which
     /// turns the never-401 read into a 403 for exactly the callers it exists
     /// to serve. Pass `Any` unless that is the intent.
+    ///
+    /// Read-only by construction of the registry: `fuz_actions`'
+    /// `ActionRegistry::compile` refuses this shape on a `side_effects: true`
+    /// spec, which would be a write an anonymous caller reaches. A deliberate
+    /// anonymous-admitting write resolves no actor ([`AuthSpec::public()`], or
+    /// `account: Optional, actor: None` to see the account when there is one);
+    /// a write for an actor requires the account.
     #[must_use]
     pub const fn optional_identity(credentials: CredentialGate) -> Self {
         Self {

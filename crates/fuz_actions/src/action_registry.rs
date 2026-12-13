@@ -37,6 +37,17 @@
 //!   [`RegistryBuildError::VoidInputWithActor`]: a void input cannot carry the
 //!   `acting` selector. This is the void half of `fuz_app`'s
 //!   `assert_route_auth_acting_biconditional`.
+//! - **Identity-optional reads stay reads** — a spec that resolves an actor
+//!   without requiring an account (`auth.account` = [`AuthAxis::Optional`],
+//!   `auth.actor` = [`AuthAxis::Optional`], the
+//!   `fuz_auth::AuthSpec::optional_identity` shape) with `side_effects: true`
+//!   is refused with [`RegistryBuildError::OptionalIdentityWithSideEffects`]:
+//!   it would be a write an anonymous caller reaches, written as though it
+//!   ran for an actor. A deliberate anonymous-admitting write resolves no
+//!   actor (`AuthSpec::public()`, or `account: Optional, actor: None` to see
+//!   the account when there is one); a write for an actor requires the
+//!   account. Mirrors the same check in `fuz_app`'s
+//!   `compile_action_registry.ts`.
 //!
 //! The remaining invariants from `fuz_app`'s `compile_action_registry.ts`
 //! (the auth-shape *biconditional*'s object half — invariant 2; JSON-RPC §4.2 wire
@@ -183,6 +194,15 @@ pub enum RegistryBuildError {
         "invalid input for method '{method}': a void input cannot carry `acting`, but auth.actor is not None"
     )]
     VoidInputWithActor { method: &'static str },
+    /// A spec paired the identity-optional auth shape (an optional actor on an
+    /// optional account — `fuz_auth::AuthSpec::optional_identity`) with
+    /// `side_effects: true`: an anonymous caller would reach the write. Fail
+    /// loud at registry-compile time, mirroring `fuz_app`'s
+    /// `compile_action_registry`.
+    #[error(
+        "invalid auth spec for method '{method}': an identity-optional spec (auth.account = Optional, auth.actor = Optional) must be read-only, but side_effects is true — an anonymous caller would reach the write; require the account, or resolve no actor for a deliberate anonymous write"
+    )]
+    OptionalIdentityWithSideEffects { method: &'static str },
 }
 
 /// Runtime lookup table mapping wire method → registered spec.
@@ -215,8 +235,10 @@ impl ActionRegistry {
     /// Returns [`RegistryBuildError`] on the first spec that fails an
     /// invariant: an empty or duplicate method name, an `AuthSpec` that fails
     /// `fuz_auth::AuthSpec::validate`, or an account-keyed rate-limit class
-    /// on an account axis that is not [`AuthAxis::Required`], or an
-    /// [`InputShape::Void`] spec whose auth resolves an acting actor.
+    /// on an account axis that is not [`AuthAxis::Required`], an
+    /// [`InputShape::Void`] spec whose auth resolves an acting actor, or a
+    /// `side_effects: true` spec whose auth resolves an actor without
+    /// requiring an account.
     pub fn compile(
         specs: impl IntoIterator<Item = ActionSpec>,
     ) -> Result<Self, RegistryBuildError> {
@@ -247,6 +269,11 @@ impl ActionRegistry {
             // A void input has no `acting` key to select an actor with.
             if matches!(spec.input, InputShape::Void) && spec.auth.needs_actor() {
                 return Err(RegistryBuildError::VoidInputWithActor { method });
+            }
+            // An actor without a required account is the identity-optional
+            // read; with side effects it is an unauthenticated write.
+            if spec.side_effects && spec.auth.needs_actor() && !spec.auth.account_required() {
+                return Err(RegistryBuildError::OptionalIdentityWithSideEffects { method });
             }
             entries.insert(
                 method,
@@ -501,6 +528,98 @@ mod tests {
             AuthSpec::account_grain(CredentialGate::Any),
         ] {
             let spec = ActionSpec::new("voided", auth, InputShape::Void, false, dummy_handler());
+            let r = ActionRegistry::compile([spec]).unwrap_or_else(|e| panic!("{auth:?}: {e}"));
+            assert_eq!(r.len(), 1);
+        }
+    }
+
+    #[test]
+    fn compile_rejects_an_identity_optional_spec_with_side_effects() {
+        let auth = AuthSpec::optional_identity(CredentialGate::Any);
+        auth.validate()
+            .expect("the fixture is otherwise a valid spec");
+        for spec in [
+            ActionSpec::with_side_effects("written", auth, InputShape::Object, dummy_handler()),
+            ActionSpec::new("written", auth, InputShape::Object, true, dummy_handler()),
+        ] {
+            let err = ActionRegistry::compile([spec])
+                .expect_err("an identity-optional write must be refused");
+            assert!(
+                matches!(
+                    err,
+                    RegistryBuildError::OptionalIdentityWithSideEffects { method: "written" }
+                ),
+                "{err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("'written'"), "{message}");
+            assert!(message.contains("read-only"), "{message}");
+        }
+    }
+
+    /// A void input can't carry `acting`, so a void identity-optional spec is
+    /// refused as that first, write or read.
+    #[test]
+    fn compile_refuses_a_void_identity_optional_write_as_void_with_actor() {
+        let spec = ActionSpec::new(
+            "written",
+            AuthSpec::optional_identity(CredentialGate::Any),
+            InputShape::Void,
+            true,
+            dummy_handler(),
+        );
+        let err = ActionRegistry::compile([spec]).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RegistryBuildError::VoidInputWithActor { method: "written" }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn compile_accepts_an_identity_optional_read() {
+        let spec = ActionSpec::read_only(
+            "read",
+            AuthSpec::optional_identity(CredentialGate::Any),
+            InputShape::Object,
+            dummy_handler(),
+        );
+        let r = ActionRegistry::compile([spec]).unwrap();
+        assert_eq!(r.len(), 1);
+    }
+
+    /// The refusal is the optional actor on an optional account, not side
+    /// effects without a required account: a deliberate anonymous write
+    /// resolves no actor, and a write with an actor requires the account.
+    #[test]
+    fn compile_accepts_writes_outside_the_identity_optional_shape() {
+        for auth in [
+            AuthSpec::public(),
+            AuthSpec {
+                account: AuthAxis::Optional,
+                actor: AuthAxis::None,
+                roles: None,
+                credentials: CredentialGate::Any,
+            },
+            AuthSpec {
+                account: AuthAxis::Optional,
+                actor: AuthAxis::Required,
+                roles: None,
+                credentials: CredentialGate::Any,
+            },
+            AuthSpec {
+                account: AuthAxis::Required,
+                actor: AuthAxis::Optional,
+                roles: None,
+                credentials: CredentialGate::Any,
+            },
+            AuthSpec::account_grain(CredentialGate::Any),
+            AuthSpec::authenticated(CredentialGate::Any),
+        ] {
+            let spec =
+                ActionSpec::with_side_effects("written", auth, InputShape::Object, dummy_handler());
             let r = ActionRegistry::compile([spec]).unwrap_or_else(|e| panic!("{auth:?}: {e}"));
             assert_eq!(r.len(), 1);
         }
