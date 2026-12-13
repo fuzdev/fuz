@@ -3142,6 +3142,326 @@ async fn cross_revokes_of_the_last_two_admins_serialize() {
     assert_eq!(active, 1, "one admin grant survives");
 }
 
+/// `role_grant_revoke` of `role_grant_id` on `actor_id` by `admin_ctx`, in its
+/// own transaction, committed on success.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper outside a `#[test]` fn panics on a failed setup or check"
+)]
+async fn revoke_in_tx(
+    pool: &fuz_db::Pool,
+    admin_ctx: &AuthenticatedActionContext<'_>,
+    actor_id: uuid::Uuid,
+    role_grant_id: uuid::Uuid,
+) -> Result<Value, JsonrpcError> {
+    let mut client = pool.get().await.expect("pool.get");
+    let tx = client.transaction().await.expect("begin");
+    let result = offer_dispatch(
+        "role_grant_revoke",
+        &json!({"actor_id": actor_id, "role_grant_id": role_grant_id}),
+        admin_ctx,
+        ActionDb::Tx(&tx),
+    )
+    .await;
+    if result.is_ok() {
+        tx.commit().await.expect("commit");
+    } else {
+        tx.rollback().await.expect("rollback");
+    }
+    result
+}
+
+/// The live admin accounts: an active global `admin` grant on an active actor
+/// of an active account.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper outside a `#[test]` fn panics on a failed setup or check"
+)]
+async fn live_admin_accounts(client: &(impl deadpool_postgres::GenericClient + ?Sized)) -> i64 {
+    client
+        .query_one(
+            "SELECT COUNT(DISTINCT a.id) FROM account a
+             JOIN actor act ON act.account_id = a.id
+             JOIN role_grant rg ON rg.actor_id = act.id
+             WHERE a.deleted_at IS NULL AND act.deleted_at IS NULL AND rg.role = $1
+               AND rg.scope_id IS NULL AND rg.revoked_at IS NULL",
+            &[&ROLE_ADMIN],
+        )
+        .await
+        .expect("count the live admins")
+        .get(0)
+}
+
+/// A revoke of a tombstoned admin's grant across its undelete, the caller
+/// tombstoned with it, is refused.
+///
+/// The caller is a live admin, the revokee a tombstoned one. A held
+/// transaction undeletes the revokee and tombstones the caller (its `UPDATE`s
+/// hold both account rows). The caller's revoke of the revokee's grant waits
+/// on it at the guard's first count, which locks the caller's row among the
+/// active admins'. On the commit the count drops the now-tombstoned caller,
+/// and the revoke reads the revokee live under its row, counts no other
+/// admin, and refuses. A read taken before the count's wait would see the
+/// tombstone, skip the guard, and revoke the last admin's grant — the
+/// dispatcher's reconfirm checks the caller's grant, not its account, so
+/// nothing else stops it. Twin of the TS case.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoke_of_a_tombstoned_admin_across_its_undelete_the_caller_tombstoned_is_refused() {
+    use fuz_auth::role_grant_offer_action_specs::ERROR_CANNOT_REVOKE_LAST_ADMIN;
+    let pool = fresh_postgres_db().await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let caller = seed_actor_context(&pool, "caller_admin").await;
+    let caller_admin = seed_role_grant_direct(&pool, caller.actor.id, ROLE_ADMIN, None).await;
+    let mut caller = caller;
+    caller.role_grants.push(RoleGrantRow {
+        id: caller_admin,
+        actor_id: caller.actor.id,
+        role: ROLE_ADMIN.to_owned(),
+        scope_id: None,
+    });
+    let admin_ctx = ctx(&caller, &audit, &closer);
+    let (target_account, target_actor) = seed_account_actor(&pool, "undeleted_admin").await;
+    let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
+    let client = pool.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+            &[&target_account],
+        )
+        .await
+        .expect("tombstone the target");
+
+    let mut held_client = pool.get().await.expect("pool.get");
+    let held = held_client.transaction().await.expect("begin");
+    held.execute(
+        "UPDATE account SET deleted_at = NULL, deleted_by = NULL WHERE id = $1",
+        &[&target_account],
+    )
+    .await
+    .expect("undelete the target");
+    held.execute(
+        "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+        &[&caller.account.id],
+    )
+    .await
+    .expect("tombstone the caller");
+    let release = async {
+        until_lock_waiters(&pool, 1, "the revoke waits at the caller's row").await;
+        held.commit().await.expect("release");
+    };
+    let (revoked, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            revoke_in_tx(&pool, &admin_ctx, target_actor, target_admin),
+            release
+        )
+    })
+    .await
+    .expect("the revoke completes");
+
+    let err = revoked.expect_err("the revoke is refused");
+    assert_eq!(err.code, JsonrpcErrorCode::Forbidden, "{err:?}");
+    assert_eq!(reason(&err), ERROR_CANNOT_REVOKE_LAST_ADMIN);
+    let active: bool = client
+        .query_one(
+            "SELECT revoked_at IS NULL FROM role_grant WHERE id = $1",
+            &[&target_admin],
+        )
+        .await
+        .expect("grant")
+        .get(0);
+    assert!(active, "the last admin's grant stands");
+    assert_eq!(live_admin_accounts(&client).await, 1, "an admin is left");
+}
+
+/// A revoke of a tombstoned admin's global `admin` grant, across the account's
+/// undelete, is refused when the undelete leaves it the last admin.
+///
+/// A held transaction undeletes the account (its `UPDATE` holds the account
+/// row). The revoke takes the revokee's row before it reads whether the
+/// revokee is an active admin, so it waits for the undelete, reads the revokee
+/// live on the commit, counts no other admin, and refuses. A read before the
+/// row lock would see the tombstone, skip the guard, and revoke the last
+/// admin's grant. No other admin row is held, so the revokee's row is the only
+/// wait: without its lock the read runs before the commit.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoke_of_a_tombstoned_admin_undeleted_as_the_last_admin_is_refused() {
+    use fuz_auth::role_grant_offer_action_specs::ERROR_CANNOT_REVOKE_LAST_ADMIN;
+    let pool = fresh_postgres_db().await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    // the caller holds admin in memory only: the DB's one admin is seeded below
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let (target_account, target_actor) = seed_account_actor(&pool, "undeleted_admin").await;
+    let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
+    let client = pool.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+            &[&target_account],
+        )
+        .await
+        .expect("tombstone the target");
+
+    let mut held_client = pool.get().await.expect("pool.get");
+    let held = held_client.transaction().await.expect("begin");
+    held.execute(
+        "UPDATE account SET deleted_at = NULL, deleted_by = NULL WHERE id = $1",
+        &[&target_account],
+    )
+    .await
+    .expect("undelete the target");
+    let release = async {
+        until_lock_waiters(&pool, 1, "the revoke waits at its revokee's row").await;
+        held.commit().await.expect("release");
+    };
+    let (revoked, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            revoke_in_tx(&pool, &admin_ctx, target_actor, target_admin),
+            release
+        )
+    })
+    .await
+    .expect("the revoke completes");
+
+    let err = revoked.expect_err("the revoke is refused");
+    assert_eq!(err.code, JsonrpcErrorCode::Forbidden, "{err:?}");
+    assert_eq!(reason(&err), ERROR_CANNOT_REVOKE_LAST_ADMIN);
+    assert_eq!(
+        live_admin_accounts(&client).await,
+        1,
+        "the last admin stands"
+    );
+}
+
+/// A revoke across an undelete counts the revokee's other admin actor.
+///
+/// The revokee is a tombstoned account holding the global `admin` grant on
+/// two actors. A held transaction undeletes it, and the revoke of one grant
+/// waits at its row; on the commit the revokee reads live, and the count run
+/// under the row lock counts it through its other actor's grant, so the revoke
+/// goes through. A count taken only before the row lock would see the
+/// tombstone and count no one.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoke_across_an_undelete_counts_the_revokees_other_admin_actor() {
+    let pool = fresh_postgres_db().await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    // the caller holds admin in memory only: the DB's one admin is seeded below
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let (target_account, target_actor) = seed_account_actor(&pool, "two_actor_admin").await;
+    let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
+    let other_actor = seed_extra_actor(&pool, target_account, "two_actor_admin_b").await;
+    let other_admin = seed_role_grant_direct(&pool, other_actor, ROLE_ADMIN, None).await;
+    let client = pool.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+            &[&target_account],
+        )
+        .await
+        .expect("tombstone the target");
+
+    let mut held_client = pool.get().await.expect("pool.get");
+    let held = held_client.transaction().await.expect("begin");
+    held.execute(
+        "UPDATE account SET deleted_at = NULL, deleted_by = NULL WHERE id = $1",
+        &[&target_account],
+    )
+    .await
+    .expect("undelete the target");
+    let release = async {
+        until_lock_waiters(&pool, 1, "the revoke waits at its revokee's row").await;
+        held.commit().await.expect("release");
+    };
+    let (revoked, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            revoke_in_tx(&pool, &admin_ctx, target_actor, target_admin),
+            release
+        )
+    })
+    .await
+    .expect("the revoke completes");
+
+    revoked.expect("the other actor's grant keeps the revokee counted");
+    let other_active: bool = client
+        .query_one(
+            "SELECT revoked_at IS NULL FROM role_grant WHERE id = $1",
+            &[&other_admin],
+        )
+        .await
+        .expect("grant")
+        .get(0);
+    assert!(other_active, "the other actor's grant stands");
+}
+
+/// A revoke of a tombstoned admin's global `admin` grant takes the active
+/// admins' rows before its revokee's: waiting on another admin's account row
+/// (held, as another removal's guard holds it), it holds nothing of the
+/// revokee's yet — the guard's id order, with the revokee's row after it.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoke_of_a_tombstoned_admin_takes_the_admins_rows_before_its_revokees() {
+    let pool = fresh_postgres_db().await;
+    let audit = build_audit(pool.clone());
+    let closer = closer();
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    let admin_ctx = ctx(&admin, &audit, &closer);
+    let (live_account, live_actor) = seed_account_actor(&pool, "live_admin").await;
+    seed_role_grant_direct(&pool, live_actor, ROLE_ADMIN, None).await;
+    let (target_account, target_actor) = seed_account_actor(&pool, "tombstoned_admin").await;
+    let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
+    let client = pool.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+            &[&target_account],
+        )
+        .await
+        .expect("tombstone the target");
+
+    let mut held_client = pool.get().await.expect("pool.get");
+    let held = held_client.transaction().await.expect("begin");
+    held.execute(
+        "SELECT id FROM account WHERE id = $1 FOR NO KEY UPDATE",
+        &[&live_account],
+    )
+    .await
+    .expect("hold the live admin's row");
+    let holder_pid = fuz_testing::backend_pid(&held).await;
+    let release = async {
+        fuz_testing::until_blocked_by(&pool, holder_pid, "the revoke waits at the admins' rows")
+            .await;
+        let mut probe_client = pool.get().await.expect("pool.get");
+        let probe = probe_client.transaction().await.expect("begin");
+        let free = probe
+            .query(
+                "SELECT id FROM account WHERE id = $1 FOR NO KEY UPDATE NOWAIT",
+                &[&target_account],
+            )
+            .await;
+        probe.rollback().await.expect("rollback");
+        held.commit().await.expect("release");
+        free.is_ok()
+    };
+    let (revoked, free) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            revoke_in_tx(&pool, &admin_ctx, target_actor, target_admin),
+            release
+        )
+    })
+    .await
+    .expect("the revoke completes");
+
+    assert!(free, "the revoke held the revokee's row while it waited");
+    revoked.expect("an active admin remains");
+}
+
 /// Stand up a pending offer of `role` at `scope_id` (kind `test_scope`) from
 /// `grantor_actor` to `to_account` by direct query.
 #[expect(

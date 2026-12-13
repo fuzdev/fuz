@@ -766,9 +766,17 @@ pub async fn query_role_grant_list_unrevoked_for_actor_roles(
 /// between — the target or another — whose rows it then takes out of id
 /// order. A deadlock error then rolls one of the two transactions back whole,
 /// removing nothing: the removal, or the other — which may be a removal that
-/// would have committed, and answers 500. A purge's cascade writes no other
-/// account's admin rows — the provenance stamps a grant names its granter by
-/// carry no foreign key — so another guard meets it only at these counts.
+/// would have committed, and answers 503 (`database unavailable`). A purge's
+/// cascade writes no other account's admin rows — the provenance stamps a
+/// grant names its granter by carry no foreign key — so another guard meets
+/// it only at these counts.
+///
+/// A revoke of a global `admin` grant runs it the same way twice: first
+/// whatever the revokee's state, then under the revokee's account row
+/// ([`crate::account_queries::query_account_lock_for_revoke`]) when the
+/// revokee reads as an active admin there. A revokee tombstoned at the first
+/// count and undeleted before the row lock is taken out of id order, as an
+/// admin made in between is above.
 ///
 /// The rows are locked in id order — account, then actor, then grant — as the
 /// sort returns them: each account's row, its actors' and its grants' before

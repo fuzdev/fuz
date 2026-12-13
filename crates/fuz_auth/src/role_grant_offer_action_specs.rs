@@ -1830,11 +1830,12 @@ pub struct RoleGrantRevokeLocked {
 ///
 /// The grant's unlocked read (the IDOR guard: the grant must be the actor's
 /// and unrevoked); the admin-grantability gate; for the global `admin` grant,
-/// the keeper refusal and the last-admin guard, which locks every admin's
-/// account, actor, and grant rows in id order; and, for a global grant whose
-/// role has `revoked_with` dependents, the revokee's account row and the
-/// offers the cascade will supersede. Refuses as the handler does, each
-/// refusal past the read audited.
+/// the keeper refusal and the last-admin guard, which locks every active
+/// admin's account, actor, and grant rows in id order, then the revokee's
+/// account row, and reads under it whether the revokee is an active admin;
+/// and, for a global grant whose role has `revoked_with` dependents, the
+/// revokee's account row and the offers the cascade will supersede. Refuses
+/// as the handler does, each refusal past the read audited.
 ///
 /// [`role_grant_revoke_apply`] is the second phase. The handler runs the two
 /// back to back; they're public so a consumer's race tests run the spine's own
@@ -1908,6 +1909,17 @@ pub async fn role_grant_revoke_lock(
     // count leaves this grant out, so a second admin actor on the same
     // account still counts. The count locks what it counted, so a concurrent
     // revoke or account removal can't pass the same guard.
+    //
+    // Whether the revokee is an active admin is read under its account row:
+    // read unlocked, a tombstoned revokee would skip the guard, and an
+    // undelete committing before the revoke's write would leave it the last
+    // admin with its grant gone. So the count runs first, its value unused,
+    // locking the active admins' rows in id order; then the revokee's row is
+    // taken (an undelete's `UPDATE` holds it), the read runs under it, and the
+    // count runs again, now counting a revokee undeleted since. A revokee
+    // active at the first count is among the rows it locked; one undeleted in
+    // between is taken out of id order, and a deadlock against another guard
+    // rolls one of the two back (answered 503).
     if active.role == ROLE_ADMIN && active.scope_id.is_none() {
         if query_account_has_global_role(db, &target_account_id, ROLE_KEEPER)
             .await
@@ -1919,6 +1931,12 @@ pub async fn role_grant_revoke_lock(
                 Some(ERROR_CANNOT_REVOKE_KEEPER_ADMIN),
             ));
         }
+        query_count_active_accounts_with_global_role_locked(db, ROLE_ADMIN, Some(&role_grant_id))
+            .await
+            .map_err(|e| internal_error_with_source("admin count failed", &e))?;
+        query_account_lock_for_revoke(db, &actor_id)
+            .await
+            .map_err(|e| internal_error_with_source("revoke account lock failed", &e))?;
         if query_account_has_active_global_role(db, &target_account_id, ROLE_ADMIN)
             .await
             .map_err(|e| internal_error_with_source("admin role check failed", &e))?

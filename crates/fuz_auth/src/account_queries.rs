@@ -592,10 +592,13 @@ pub async fn query_account_purge_advisory_lock(
 /// lock an accept of an offer from the revokee is ordered by: the accept reads
 /// its grantor's authority under the grantor's account row, and a revoke of
 /// that authority takes the row here whether or not its last-admin guard ran
-/// (the guard runs only while the account holds an active global `admin`). A
-/// revoke of an admin grant takes it after the guard, which holds it already
-/// among the admins' rows in id order. Twin of `fuz_app`'s
-/// `query_account_lock_for_revoke`.
+/// (its refusal applies only while the account holds an active global `admin`).
+/// A revoke of a global `admin` grant takes it after the guard's first count,
+/// which holds it already among the admins' rows in id order when the account
+/// is an active admin, and reads whether it is one under it: a tombstoned
+/// revokee's row is taken here, before the read, so an undelete (whose `UPDATE`
+/// holds the row) commits before the read or waits for the revoke. Twin of
+/// `fuz_app`'s `query_account_lock_for_revoke`.
 ///
 /// # Errors
 ///
