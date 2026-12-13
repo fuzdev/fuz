@@ -120,9 +120,11 @@ impl StartupError {
     /// A refused database URL points at `DATABASE_URL` alone, since nothing was
     /// dialed. Another database error gets the connectivity hint only when reaching the
     /// database is what failed — before a migration or during one: a
-    /// migration or a namespace lock whose driver error carries no SQLSTATE
-    /// lost its connection rather than ran a bad body or hit a timeout, which
-    /// the server would have answered with a code. A migration refusal's own
+    /// migration or a namespace lock whose driver error is a closed
+    /// connection ([`tokio_postgres::Error::is_closed`]) lost the server
+    /// rather than ran a bad body or hit a timeout, which the server answers
+    /// with a SQLSTATE, or failed client-side (a parameter that won't encode,
+    /// a row that won't decode), which is a code defect. A migration refusal's own
     /// message carries its remedy (a binary older than the database, a name
     /// divergence, a failed body or lock), where the
     /// connectivity hint would mislead an operator who has rolled back; an
@@ -142,7 +144,7 @@ impl StartupError {
             Self::Database(fuz_db::DbError::Migration(
                 fuz_db::MigrationError::Failed { source, .. }
                 | fuz_db::MigrationError::LockFailed { source, .. },
-            )) if source.code().is_none() => Some(CONNECTIVITY),
+            )) if source.is_closed() => Some(CONNECTIVITY),
             Self::Bind { .. } => {
                 Some("another process may hold the port; set PORT to move the server")
             }
@@ -298,42 +300,73 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_migration_that_lost_its_connection_gets_the_connectivity_hint() {
-        // a driver error with no SQLSTATE: the server never answered, as when
-        // the connection drops mid-chain (a bad body answers with a code — the
-        // `server_boot` database suite pins that it gets no hint)
-        let source = tokio_postgres::connect("host=127.0.0.1 port=1", tokio_postgres::NoTls)
+    /// A driver error for a connection the server closed: the handshake
+    /// reads end-of-stream from a peer that shut its side, as a request on a
+    /// pooled client does when the server goes away mid-chain.
+    async fn closed_connection_error() -> tokio_postgres::Error {
+        use tokio::io::AsyncWriteExt as _;
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        theirs.shutdown().await.expect("shut the peer's side");
+        let error = tokio_postgres::Config::new()
+            .user("fuz")
+            .connect_raw(ours, tokio_postgres::NoTls)
             .await
             .err()
-            .expect("nothing listens on port 1");
-        assert_eq!(source.code(), None);
-        let error =
-            StartupError::Database(fuz_db::DbError::Migration(fuz_db::MigrationError::Failed {
-                namespace: "app".to_owned(),
-                name: "create_widget".to_owned(),
-                index: 0,
-                source,
-            }));
-        assert!(error.hint().is_some_and(|h| h.contains("DATABASE_URL")));
+            .expect("a closed peer refuses the handshake");
+        drop(theirs);
+        assert!(error.is_closed(), "{error}");
+        assert_eq!(error.code(), None);
+        error
     }
 
-    #[tokio::test]
-    async fn a_namespace_lock_that_lost_its_connection_gets_the_connectivity_hint() {
-        // as a lost migration: no SQLSTATE means the lock statement never
-        // reached a server that could answer it
-        let source = tokio_postgres::connect("host=127.0.0.1 port=1", tokio_postgres::NoTls)
+    /// A driver error with no SQLSTATE that is not a closed connection —
+    /// here a refused connect, standing in for the client-side kinds
+    /// (encode, decode, an unexpected message) a migration can also raise.
+    async fn codeless_open_error() -> tokio_postgres::Error {
+        let error = tokio_postgres::connect("host=127.0.0.1 port=1", tokio_postgres::NoTls)
             .await
             .err()
             .expect("nothing listens on port 1");
-        assert_eq!(source.code(), None);
-        let error = StartupError::Database(fuz_db::DbError::Migration(
+        assert!(!error.is_closed(), "{error}");
+        assert_eq!(error.code(), None);
+        error
+    }
+
+    fn failed_migration(source: tokio_postgres::Error) -> StartupError {
+        StartupError::Database(fuz_db::DbError::Migration(fuz_db::MigrationError::Failed {
+            namespace: "app".to_owned(),
+            name: "create_widget".to_owned(),
+            index: 0,
+            source,
+        }))
+    }
+
+    fn failed_lock(source: tokio_postgres::Error) -> StartupError {
+        StartupError::Database(fuz_db::DbError::Migration(
             fuz_db::MigrationError::LockFailed {
                 namespace: "app".to_owned(),
                 source,
             },
-        ));
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_migration_that_lost_its_connection_gets_the_connectivity_hint() {
+        // a closed connection: the server went away mid-chain (a bad body
+        // answers with a code — the `server_boot` database suite pins that it
+        // gets no hint)
+        let error = failed_migration(closed_connection_error().await);
         assert!(error.hint().is_some_and(|h| h.contains("DATABASE_URL")));
+        // no SQLSTATE alone is not a lost connection
+        assert_eq!(failed_migration(codeless_open_error().await).hint(), None);
+    }
+
+    #[tokio::test]
+    async fn a_namespace_lock_that_lost_its_connection_gets_the_connectivity_hint() {
+        // as a lost migration: the lock statement's connection closed
+        let error = failed_lock(closed_connection_error().await);
+        assert!(error.hint().is_some_and(|h| h.contains("DATABASE_URL")));
+        assert_eq!(failed_lock(codeless_open_error().await).hint(), None);
     }
 
     /// A given-up shutdown names what it gave up on, and points at the log.
