@@ -101,7 +101,7 @@ fn map_meta_read_error(e: SecureFileError) -> ArtifactError {
             std::io::Error::other(format!("unexpected mode {mode:o}")),
         ),
         // nor the link count
-        SecureFileError::MultipleLinks(path, links) => ArtifactError::MetadataReadFailed(
+        SecureFileError::UnexpectedLinkCount(path, links) => ArtifactError::MetadataReadFailed(
             path,
             std::io::Error::other(format!("unexpected link count {links}")),
         ),

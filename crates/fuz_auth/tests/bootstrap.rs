@@ -1732,7 +1732,7 @@ async fn a_token_file_with_a_second_hard_link_is_refused() {
         let warnings = log.take_at(Level::WARN);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].to_string().contains("2 hard links"),
+            warnings[0].to_string().contains("link count is 2"),
             "{warnings:?}"
         );
     }

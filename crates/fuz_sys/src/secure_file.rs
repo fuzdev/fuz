@@ -54,9 +54,11 @@ pub enum SecureFileError {
 
     /// The file's link count is not 1, refused by a read that asks for
     /// [`SecureReadOptions::require_single_link`]: with another hard link,
-    /// unlinking `path` leaves the bytes readable under the other name.
-    #[error("file has {1} hard links: {0} (expected 1)")]
-    MultipleLinks(PathBuf, u64),
+    /// unlinking `path` leaves the bytes readable under the other name, and a
+    /// count of 0 means the entry was unlinked between the open and the
+    /// `fstat` — already burned.
+    #[error("file link count is {1}: {0} (expected 1)")]
+    UnexpectedLinkCount(PathBuf, u64),
 
     /// I/O error
     #[error("I/O error on {0}: {1}")]
@@ -97,7 +99,7 @@ pub fn load_secure_file(path: &Path) -> Result<Vec<u8>, SecureFileError> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SecureReadOptions {
     /// Refuse a file whose link count is not 1
-    /// ([`SecureFileError::MultipleLinks`]), read from the same descriptor
+    /// ([`SecureFileError::UnexpectedLinkCount`]), read from the same descriptor
     /// `fstat` as the other checks. For a one-shot secret its reader burns by
     /// unlinking it (the bootstrap token): with a second hard link the unlink
     /// leaves the inode, and the secret, readable under the other name. Off by
@@ -111,7 +113,7 @@ pub struct SecureReadOptions {
 /// # Errors
 ///
 /// What [`load_secure_file`] returns, and
-/// [`SecureFileError::MultipleLinks`] when `options.require_single_link` is
+/// [`SecureFileError::UnexpectedLinkCount`] when `options.require_single_link` is
 /// set and the file's link count is not 1.
 pub fn load_secure_file_with(
     path: &Path,
@@ -129,11 +131,8 @@ pub fn load_secure_file_with(
         ));
     }
 
-    if options.require_single_link && fd_meta.nlink() != 1 {
-        return Err(SecureFileError::MultipleLinks(
-            path.to_path_buf(),
-            fd_meta.nlink(),
-        ));
+    if options.require_single_link {
+        check_single_link(path, fd_meta.nlink())?;
     }
 
     // Check file size before reading
@@ -148,6 +147,21 @@ pub fn load_secure_file_with(
 
     // Read with limit to handle file growth between stat and read
     read_bounded(&file, path, MAX_SECURE_FILE_SIZE)
+}
+
+/// Refuse a link count other than 1, the [`SecureReadOptions::require_single_link`]
+/// check. The count comes from the descriptor's `fstat`, which reads 0 when the
+/// entry was unlinked between the open and the stat. Twin of `fuz_app`'s
+/// `assert_secure_link_count`.
+fn check_single_link(path: &Path, links: u64) -> Result<(), SecureFileError> {
+    if links == 1 {
+        Ok(())
+    } else {
+        Err(SecureFileError::UnexpectedLinkCount(
+            path.to_path_buf(),
+            links,
+        ))
+    }
 }
 
 /// What [`burn_secure_file`] found at the path. Both mean the postcondition
@@ -596,11 +610,11 @@ mod tests {
         };
         let result = load_secure_file_with(&file, options);
         assert!(
-            matches!(&result, Err(SecureFileError::MultipleLinks(path, 2)) if *path == file),
+            matches!(&result, Err(SecureFileError::UnexpectedLinkCount(path, 2)) if *path == file),
             "{result:?}"
         );
         let message = result.expect_err("refused").to_string();
-        assert!(message.contains("2 hard links"), "{message}");
+        assert!(message.contains("link count is 2"), "{message}");
 
         // the extra name removed, the same file reads
         std::fs::remove_file(&other).expect("remove the other name");
@@ -608,6 +622,26 @@ mod tests {
             load_secure_file_with(&file, options).expect("one link reads"),
             b"secret data"
         );
+    }
+
+    /// A count of 0 (the entry unlinked between the open and the `fstat`) is
+    /// refused like a second link, and the message names the count it read
+    /// rather than calling it "hard links".
+    #[test]
+    fn check_single_link_admits_exactly_one() {
+        let path = Path::new("/token");
+        assert!(check_single_link(path, 1).is_ok());
+        for links in [0, 2] {
+            let error = check_single_link(path, links).expect_err("refused");
+            assert!(
+                matches!(&error, SecureFileError::UnexpectedLinkCount(p, n) if p == path && *n == links),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("file link count is {links}: /token (expected 1)")
+            );
+        }
     }
 
     #[test]

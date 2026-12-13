@@ -220,7 +220,10 @@ mod tests {
         assert!(
             matches!(
                 kind,
-                Some(fuz_sys::secure_file::SecureFileError::MultipleLinks(_, 2))
+                Some(fuz_sys::secure_file::SecureFileError::UnexpectedLinkCount(
+                    _,
+                    2
+                ))
             ),
             "{err:?}"
         );

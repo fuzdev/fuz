@@ -105,11 +105,12 @@ lookup; and the no-follow vocabulary the stores classify entries with
 entry, never following or recursing, a missing one counted as burned
 (`BurnOutcome`), then fsync the parent so the unlink survives a crash.
 `secure_file::load_secure_file_with` is the secure read under
-`SecureReadOptions`: `require_single_link` refuses a file with more than one
-hard link (`SecureFileError::MultipleLinks`), which a burn would leave readable
-under its other name; `load_secure_file` reads with the defaults and refuses no
-link count. `fs::sweep_stale_staging_dirs` is the age-gated sweep of
-crash-leaked staging dirs.
+`SecureReadOptions`: `require_single_link` refuses a link count other than 1
+(`SecureFileError::UnexpectedLinkCount`): a second hard link a burn would leave
+readable under its other name, or 0, an entry already unlinked;
+`load_secure_file` reads with the defaults and refuses no link count.
+`fs::sweep_stale_staging_dirs` is the age-gated sweep of crash-leaked staging
+dirs.
 
 ### `fuz_home`
 
@@ -438,8 +439,8 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   ahead of authentication; the composed router keeps `Allow` only on a `405`
   (axum would put it on a gate's `403` or `413` too). So route each path in
   one group: two groups' method routers for one path don't merge, and
-  `compose_stack` panics at boot. `fuz_actions`' `fallback_group` answers an
-  unmatched path through `unmatched_route_response`: `404
+  `compose_stack` panics at boot, naming the path and both groups.
+  `fuz_actions`' `fallback_group` answers an unmatched path through `unmatched_route_response`: `404
   {"error":"route_not_found"}` under the auth scope, the plain-text
   `404 Not Found` elsewhere, decided on the raw path. A server with its own
   fallback hands an unmatched `/api/` path to that function.

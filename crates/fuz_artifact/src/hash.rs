@@ -41,7 +41,7 @@ pub fn hash_binary(path: &Path) -> Result<ContentHash, ArtifactError> {
         // rather than folded into a wildcard so a new variant has to be
         // classified here.
         e @ (SecureFileError::InsecurePermissions(..)
-        | SecureFileError::MultipleLinks(..)
+        | SecureFileError::UnexpectedLinkCount(..)
         | SecureFileError::FileTooLarge(..)) => {
             ArtifactError::Io(std::io::Error::other(e.to_string()))
         }
@@ -107,7 +107,7 @@ fn open_source_binary(path: &Path, name: &str) -> Result<(fs::File, fs::Metadata
         // rather than folded into a wildcard so a new variant has to be
         // classified here.
         e @ (SecureFileError::InsecurePermissions(..)
-        | SecureFileError::MultipleLinks(..)
+        | SecureFileError::UnexpectedLinkCount(..)
         | SecureFileError::FileTooLarge(..)) => invalid(e.to_string()),
     })
 }
