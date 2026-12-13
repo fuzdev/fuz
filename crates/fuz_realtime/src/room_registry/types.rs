@@ -159,12 +159,6 @@ impl MemberId {
     pub const fn from_uuid(id: uuid::Uuid) -> Self {
         Self(id)
     }
-
-    /// The id as a UUID.
-    #[must_use]
-    pub const fn as_uuid(self) -> uuid::Uuid {
-        self.0
-    }
 }
 
 impl fmt::Display for MemberId {

@@ -469,7 +469,7 @@ pub fn test_room_ice_env() -> Result<fuz_actions::room::IceEnv, StartupError> {
 
 /// The stub's room registry, at the spine's default bounds.
 #[must_use]
-pub fn stub_room_registry(
+fn stub_room_registry(
     connections: Arc<fuz_realtime::ConnectionRegistry>,
 ) -> Arc<fuz_realtime::RoomRegistry> {
     Arc::new(fuz_realtime::RoomRegistry::new(
@@ -480,7 +480,7 @@ pub fn stub_room_registry(
 
 /// The stub's presence registry, at the spine's default bounds.
 #[must_use]
-pub fn stub_presence_registry(
+fn stub_presence_registry(
     connections: Arc<fuz_realtime::ConnectionRegistry>,
 ) -> Arc<fuz_realtime::PresenceRegistry> {
     Arc::new(fuz_realtime::PresenceRegistry::new(
