@@ -449,7 +449,8 @@ pub const TEST_PEER: std::net::SocketAddr = std::net::SocketAddr::V4(std::net::S
 /// **One path, one group.** Route each path in exactly one group: each group's
 /// method router carries the `405` fallback (module doc § A method a path
 /// doesn't serve answers 405), and axum refuses to merge two method routers
-/// that both carry one.
+/// that both carry one. The stack refuses the pair before the merge, naming
+/// the path and both groups.
 ///
 /// # Panics
 ///
@@ -463,9 +464,10 @@ pub const TEST_PEER: std::net::SocketAddr = std::net::SocketAddr::V4(std::net::S
 ///   "Cannot merge two `Router`s that both have a fallback") — the stack
 ///   mounts the fallback group first, so a group's own fallback cannot be
 ///   silently replaced by it; put that fallback in the fallback group;
-/// - when two groups route the same path, by any methods (axum's
-///   "Cannot merge two `MethodRouter`s that both have a fallback", or its
-///   overlapping-route panic for the same method);
+/// - when two groups route the same path, by any methods — the message names
+///   the path and both groups; two patterns that differ in text but conflict
+///   in axum's matcher (`/a/{x}` beside `/a/{y}`) are refused by axum's merge,
+///   whose message names the path;
 /// - when a group's [`BodyCap::Bytes`] is so large that one body at the cap
 ///   can be charged past the process's in-flight budget on inbound JSON
 ///   ([`crate::inbound_charge_max`] over
@@ -492,6 +494,8 @@ pub fn compose_stack(
             fallback.name
         );
     }
+    let groups: Vec<RouteGroup> = groups.into_iter().collect();
+    refuse_a_path_in_two_groups(&groups);
     log_trusted_proxies(&options.trusted_proxies);
     // the fallback goes in first: merging a group that carries a top-level
     // fallback into a router that already has one panics, where the reverse
@@ -517,6 +521,77 @@ pub fn compose_stack(
         router,
         serve_duties: options.serve_duties.clone(),
     }
+}
+
+/// Refuse two groups that route one path, naming the path and both groups —
+/// axum's own refusal at the merge names neither (§ One path, one group on
+/// [`compose_stack`]).
+///
+/// axum exposes no router's paths, so they are read from its `Debug` output
+/// ([`router_paths`]); a pattern pair that differs in text but conflicts in
+/// the matcher (`/a/{x}` beside `/a/{y}`) is left to axum's merge, whose
+/// refusal names that path.
+#[expect(
+    clippy::panic,
+    reason = "a path routed in two groups is a boot-time misconfiguration, refused before anything is served"
+)]
+fn refuse_a_path_in_two_groups(groups: &[RouteGroup]) {
+    let paths: Vec<Vec<String>> = groups.iter().map(|g| router_paths(&g.router)).collect();
+    for (i, earlier) in groups.iter().enumerate() {
+        for (j, later) in groups.iter().enumerate().skip(i + 1) {
+            if let Some(path) = paths[j].iter().find(|path| paths[i].contains(path)) {
+                panic!(
+                    "compose_stack: route groups `{}` and `{}` both route `{path}` — route \
+                     each path in exactly one group",
+                    earlier.name, later.name
+                );
+            }
+        }
+    }
+}
+
+/// The paths a router routes, read from axum's `Debug` output of its path
+/// router (`node: Node { paths: {RouteId(1): "/a", ..} }`); the fallback
+/// router's paths, which follow it, are not read. Empty if the output's shape
+/// ever changes — the duplicate-path test then fails, not a server.
+fn router_paths(router: &Router) -> Vec<String> {
+    const MAP: &str = "node: Node { paths: {";
+    let debug = format!("{router:?}");
+    let Some(start) = debug.find(MAP) else {
+        return Vec::new();
+    };
+    let mut rest = &debug[start + MAP.len()..];
+    let mut paths = Vec::new();
+    // each entry is `RouteId(<n>): "<path>"`, `, ` between them
+    while let Some(entry) = rest.strip_prefix("RouteId(") {
+        let Some(open) = entry.find("): \"") else {
+            break;
+        };
+        let Some((path, after)) = read_debug_str(&entry[open + 4..]) else {
+            break;
+        };
+        paths.push(path);
+        match after.strip_prefix(", ") {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    paths
+}
+
+/// Read a `Debug`-quoted string's body (its opening quote already consumed),
+/// returning it unescaped and the text after its closing quote.
+fn read_debug_str(quoted: &str) -> Option<(String, &str)> {
+    let mut value = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '"' => return Some((value, &quoted[index + 1..])),
+            '\\' => value.push(chars.next()?.1),
+            c => value.push(c),
+        }
+    }
+    None
 }
 
 /// Log how the stack resolves client IPs. An empty set is the conservative
@@ -1481,10 +1556,12 @@ mod tests {
         assert!(allow.is_empty());
     }
 
-    /// The 405 fallback is installed on each group, so two groups routing one
-    /// path refuse to compose.
+    /// Two groups routing one path refuse to compose, by disjoint methods too
+    /// (the 405 fallback on each group's method router is what axum's merge
+    /// would refuse, naming neither), and the refusal names the path and both
+    /// groups.
     #[test]
-    #[should_panic(expected = "fallback")]
+    #[should_panic(expected = "route groups `a` and `b` both route `/split`")]
     fn a_path_routed_in_two_groups_is_refused_at_composition() {
         let _ = compose_stack(
             [
@@ -1502,5 +1579,51 @@ mod tests {
             fallback(),
             &base_options(),
         );
+    }
+
+    /// The same method in both groups, past a group that shares none, names
+    /// the pair that collides — not the first group.
+    #[test]
+    #[should_panic(expected = "route groups `b` and `c` both route `/items/{id}`")]
+    fn the_colliding_pair_is_named_whatever_its_place() {
+        let _ = compose_stack(
+            [
+                RouteGroup::new(
+                    "a",
+                    Router::new().route("/other", get(ok)),
+                    BodyCap::Bytes(SMALL_CAP),
+                ),
+                RouteGroup::new(
+                    "b",
+                    Router::new()
+                        .route("/list", get(ok))
+                        .route("/items/{id}", get(ok)),
+                    BodyCap::Bytes(SMALL_CAP),
+                ),
+                RouteGroup::new(
+                    "c",
+                    Router::new().route("/items/{id}", get(ok)),
+                    BodyCap::Bytes(SMALL_CAP),
+                ),
+            ],
+            fallback(),
+            &base_options(),
+        );
+    }
+
+    /// Every path a router routes is read, a pattern with `{..}` and an
+    /// escaped character among them, and none of its fallback router's.
+    #[test]
+    fn router_paths_reads_every_routed_path() {
+        let router = Router::new()
+            .route("/a", get(ok))
+            .route("/items/{id}", get(ok).post(ok))
+            .route("/files/{*rest}", get(ok))
+            .route("/quote\"d", get(ok))
+            .fallback(ok);
+        let mut paths = router_paths(&router);
+        paths.sort();
+        assert_eq!(paths, ["/a", "/files/{*rest}", "/items/{id}", "/quote\"d"]);
+        assert!(router_paths(&Router::new()).is_empty());
     }
 }
