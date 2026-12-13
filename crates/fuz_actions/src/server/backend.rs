@@ -66,7 +66,7 @@ pub struct BrowserGateSpec {
     pub host_gate: bool,
     /// The server's sentence on what a page the allowlist trusts reaches
     /// there, added to every wildcard entry's text
-    /// ([`fuz_http::OriginWildcardOptions::note`]).
+    /// ([`fuz_http::OriginWildcardOptions::origin_wildcard_note`]).
     pub origin_wildcard_note: Option<&'static str>,
     /// The server's sentence for a port wildcard entry only
     /// ([`fuz_http::OriginWildcardOptions::port_wildcard_note`]).
@@ -88,7 +88,7 @@ impl BrowserGateSpec {
     pub const fn origin_wildcard_options(&self) -> fuz_http::OriginWildcardOptions {
         fuz_http::OriginWildcardOptions {
             host_gate: self.host_gate,
-            note: self.origin_wildcard_note,
+            origin_wildcard_note: self.origin_wildcard_note,
             port_wildcard_note: self.port_wildcard_note,
         }
     }

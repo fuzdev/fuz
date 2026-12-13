@@ -43,10 +43,10 @@ pub struct OriginWildcardOptions {
     pub host_gate: bool,
     /// The server's own sentence on what a page the allowlist trusts reaches
     /// there, placed after the spine's, on every wildcard entry.
-    pub note: Option<&'static str>,
+    pub origin_wildcard_note: Option<&'static str>,
     /// The server's sentence for an entry with a port wildcard (`:*`) only,
-    /// after [`Self::note`] — what a port wildcard opens there that a host
-    /// wildcard doesn't.
+    /// after [`Self::origin_wildcard_note`] — what a port wildcard opens there
+    /// that a host wildcard doesn't.
     pub port_wildcard_note: Option<&'static str>,
 }
 
@@ -54,7 +54,7 @@ impl OriginWildcardOptions {
     /// The host gate on (as [`crate::StackOptions::without_backend`] mounts it), no notes.
     pub const DEFAULT: Self = Self {
         host_gate: true,
-        note: None,
+        origin_wildcard_note: None,
         port_wildcard_note: None,
     };
 }
@@ -166,7 +166,7 @@ pub fn origin_wildcard_warning(
          every such page: one that is same-site with the host you log in at carries the \
          session cookie, and with it can call the API and open the WebSocket."
     )];
-    if let Some(note) = options.note {
+    if let Some(note) = options.origin_wildcard_note {
         sentences.push(note.to_owned());
     }
     if any_port && let Some(note) = options.port_wildcard_note {
@@ -197,7 +197,7 @@ mod tests {
     const fn with(host_gate: bool, note: Option<&'static str>) -> OriginWildcardOptions {
         OriginWildcardOptions {
             host_gate,
-            note,
+            origin_wildcard_note: note,
             port_wildcard_note: None,
         }
     }
@@ -245,7 +245,7 @@ mod tests {
         // general one
         let notes = OriginWildcardOptions {
             host_gate: false,
-            note: Some("A note."),
+            origin_wildcard_note: Some("A note."),
             port_wildcard_note: Some("A port note."),
         };
         for (origin, carries) in [
