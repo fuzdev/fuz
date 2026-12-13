@@ -41,6 +41,32 @@ pub(crate) enum FailFloor {
     Signup,
 }
 
+/// The stderr line a process prints when the login failure floor is off —
+/// the TS twin's `LOGIN_FAIL_FLOOR_DISABLED_BANNER`, byte for byte.
+const LOGIN_FAIL_FLOOR_DISABLED_BANNER: &str = "!!! LOGIN FAILURE TIMING FLOOR DISABLED — test-only mode. A production server must never print this.";
+
+/// The stderr line a process prints when the signup failure floor is off —
+/// the TS twin's `SIGNUP_FAIL_FLOOR_DISABLED_BANNER`, byte for byte.
+const SIGNUP_FAIL_FLOOR_DISABLED_BANNER: &str = "!!! SIGNUP FAILURE TIMING FLOOR DISABLED — test-only mode. A production server must never print this.";
+
+impl FailFloor {
+    /// The floor's name in the log line, as the TS twin's `FailFloor` spells it.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Signup => "signup",
+        }
+    }
+
+    /// The floor's stderr banner.
+    const fn banner(self) -> &'static str {
+        match self {
+            Self::Login => LOGIN_FAIL_FLOOR_DISABLED_BANNER,
+            Self::Signup => SIGNUP_FAIL_FLOOR_DISABLED_BANNER,
+        }
+    }
+}
+
 /// Announce, once per process per floor, that a denial-timing floor is off.
 ///
 /// Called by the router builders ([`crate::account_router::account_router`],
@@ -57,16 +83,21 @@ pub(crate) fn warn_if_fail_floor_disabled(floor: FailFloor, floor_ms: u64) {
     if floor_ms != 0 {
         return;
     }
-    let (warned, label) = match floor {
-        FailFloor::Login => (&LOGIN_WARNED, "LOGIN"),
-        FailFloor::Signup => (&SIGNUP_WARNED, "SIGNUP"),
+    let warned = match floor {
+        FailFloor::Login => &LOGIN_WARNED,
+        FailFloor::Signup => &SIGNUP_WARNED,
     };
-    warned.call_once(|| {
-        eprintln!(
-            "!!! {label} FAILURE TIMING FLOOR DISABLED — test-only mode. A production server must never print this."
-        );
-        tracing::warn!(floor = ?floor, "failure timing floor disabled — test-only mode");
-    });
+    warned.call_once(|| announce_fail_floor_disabled(floor));
+}
+
+/// The announcement itself, unguarded: the banner on stderr and the warning
+/// in the log, both the TS twin's text.
+fn announce_fail_floor_disabled(floor: FailFloor) {
+    eprintln!("{}", floor.banner());
+    tracing::warn!(
+        "{} failure timing floor disabled — test-only mode",
+        floor.name()
+    );
 }
 
 /// Compute an absolute deadline `floor_ms` ± `jitter_ms` from now.
@@ -108,6 +139,50 @@ pub async fn wait_for_deadline(deadline: Option<tokio::time::Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The banners and the log line are the TS twin's text
+    /// (`fuz_app`'s `auth/fail_floor.ts`).
+    #[test]
+    fn the_disabled_floor_announcement_is_the_twins_text() {
+        assert_eq!(
+            FailFloor::Login.banner(),
+            "!!! LOGIN FAILURE TIMING FLOOR DISABLED — test-only mode. \
+             A production server must never print this."
+        );
+        assert_eq!(
+            FailFloor::Signup.banner(),
+            "!!! SIGNUP FAILURE TIMING FLOOR DISABLED — test-only mode. \
+             A production server must never print this."
+        );
+        for (floor, message) in [
+            (
+                FailFloor::Login,
+                "login failure timing floor disabled — test-only mode",
+            ),
+            (
+                FailFloor::Signup,
+                "signup failure timing floor disabled — test-only mode",
+            ),
+        ] {
+            let log = fuz_testing::LogCapture::start();
+            announce_fail_floor_disabled(floor);
+            let events = log.events();
+            assert_eq!(events.len(), 1, "{events:#?}");
+            assert_eq!(events[0].level, tracing::Level::WARN, "{events:#?}");
+            assert_eq!(events[0].message, message, "{events:#?}");
+            assert!(events[0].fields.is_empty(), "{events:#?}");
+        }
+    }
+
+    /// A non-zero floor announces nothing.
+    #[test]
+    fn a_non_zero_floor_announces_nothing() {
+        let log = fuz_testing::LogCapture::start();
+        warn_if_fail_floor_disabled(FailFloor::Login, 1);
+        warn_if_fail_floor_disabled(FailFloor::Signup, 250);
+        let events = log.events();
+        assert!(events.is_empty(), "{events:#?}");
+    }
 
     #[test]
     fn compute_fail_deadline_returns_none_when_disabled() {
