@@ -56,7 +56,7 @@ pub mod simple_request;
 // === detached writes, drained at shutdown ===
 pub mod background_writes;
 
-pub use background_writes::{BackgroundWrites, FinishPastCommit};
+pub use background_writes::{BackgroundWrites, FinishPastCommit, panic_message};
 
 // === JSON-RPC envelope + errors ===
 pub mod jsonrpc;

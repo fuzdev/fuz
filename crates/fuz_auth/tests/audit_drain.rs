@@ -1,7 +1,8 @@
 //! PG-backed test for [`fuz_auth::AuditEmitter::drain_inflight`]: an
 //! `emit` whose listener panics still settles the in-flight count, so the
 //! drain — the barrier the `_testing_drain_effects` action awaits — resolves
-//! rather than hanging.
+//! rather than hanging, and the panic, caught in `notify`, is logged rather
+//! than ending the emit's task.
 //!
 //! Needs Postgres because a listener only hears a row the emit wrote. The
 //! aborted-before-it-ran case needs no row and is a unit test beside the
@@ -37,6 +38,7 @@ async fn a_panicking_listener_still_settles_the_drain() {
     };
     emitter.add_listener(listener);
 
+    let log = fuz_testing::LogCapture::start();
     let handle = emitter.emit(AuditLogInput::for_event(AuditEventType::Login));
     tokio::time::timeout(Duration::from_secs(10), emitter.drain_inflight())
         .await
@@ -46,10 +48,13 @@ async fn a_panicking_listener_still_settles_the_drain() {
         heard.load(Ordering::SeqCst),
         "the row was written and the listener ran"
     );
-    assert!(
-        handle.await.is_err_and(|e| e.is_panic()),
-        "the panic surfaces on the emit's JoinHandle"
-    );
+    handle
+        .await
+        .expect("the panic is caught in notify, not on the emit's task");
+    let errors = log.at(tracing::Level::ERROR);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].message, "audit log listener failed");
+    assert_eq!(errors[0].field("panic"), Some("intentional listener panic"));
 }
 
 /// Count the rows of `event_type` in `audit_log`.

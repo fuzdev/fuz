@@ -58,7 +58,9 @@
 //! [`PostCommitEffects::drain_all`] runs the queued futures **concurrently**
 //! via [`futures::future::join_all`], each started in queue order. Effects that
 //! need ordering past their start must be combined into one queued future
-//! internally.
+//! internally. Each runs under its own panic catch, so a panicking effect is
+//! logged and its siblings — a queued close among them — still run
+//! ([`PostCommitEffects::drain_all`] § Isolation).
 //!
 //! The fan-out runs on a spawned task that the drain awaits, so dropping the
 //! dispatching future — an HTTP client that disconnects, a socket whose
@@ -80,8 +82,10 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use fuz_auth::{AuditNotifyFn, AuditPostCommit, ConnectionCloseTarget, ConnectionCloser};
 use fuz_http::BackgroundWrites;
@@ -105,6 +109,28 @@ enum Queued {
     Effect(PostCommitEffect),
     Close(Arc<dyn ConnectionCloser>, ConnectionCloseTarget),
     Revocation(PostCommitRevocation),
+}
+
+impl Queued {
+    /// The entry's kind, as a caught panic's log line names it.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Effect(_) => "effect",
+            Self::Close(..) => "close",
+            Self::Revocation(_) => "revocation",
+        }
+    }
+}
+
+/// Log a drained entry's caught panic (the TS twin:
+/// `post-commit side effect failed:`).
+fn log_effect_panic(index: usize, kind: &'static str, panic: &(dyn std::any::Any + Send)) {
+    tracing::error!(
+        index,
+        kind,
+        panic = fuz_http::panic_message(panic),
+        "post-commit side effect failed"
+    );
 }
 
 /// FIFO queue of [`PostCommitEffect`]s and revocations, drained after the
@@ -272,24 +298,61 @@ impl PostCommitEffects {
     /// block the others. Individual effects that need ordering past their
     /// start must be composed into one queued future before pushing. Dropping
     /// the returned future doesn't cancel the effects, and the tracker counts
-    /// them until they end (see the module doc); a panicking effect is logged,
-    /// not propagated. An effect must never await the tracker's drain: it runs
-    /// on a tracked task, where a drain returns at once
-    /// (`BackgroundWrites::drain`), so it would wait for nothing.
+    /// them until they end (see the module doc). An effect must never await
+    /// the tracker's drain: it runs on a tracked task, where a drain returns
+    /// at once (`BackgroundWrites::drain`), so it would wait for nothing.
+    ///
+    /// # Isolation
+    ///
+    /// One entry's panic stays its own, as the TS twin's
+    /// `flush_post_commit_effects` runs each thunk in its own `try`. An entry
+    /// that panics — an effect when called to build its future, or any entry
+    /// while polled — is logged at `error` (`post-commit side effect failed`,
+    /// naming its place in the queue, its kind, and the panic's message), and
+    /// the rest still run: the later entries still start, and the other
+    /// futures run to their end, so a panicking effect can't drop a queued
+    /// close. The panic hook's own message still reaches stderr. The catch
+    /// needs an unwinding panic: under `panic = "abort"` — this workspace's
+    /// release profile, which its CLIs, daemon, and test stubs build with —
+    /// any panic ends the process before a catch runs. The consumer
+    /// workspaces that build spine servers set `panic = "unwind"`, where the
+    /// isolation holds.
     pub async fn drain_all(&self) {
         let drained = self.take();
         if drained.is_empty() {
             return;
         }
         let task = self.background_writes.spawn(async move {
-            let futures: Vec<BoxFuture<'static, ()>> = drained
+            // each entry started in queue order, under its own catch; an
+            // effect's construction is a call that can panic too.
+            // `AssertUnwindSafe`: after a panic nothing here touches the entry
+            // or its future again
+            let futures: Vec<_> = drained
                 .into_iter()
-                .map(|entry| match entry {
-                    Queued::Effect(effect) => effect(),
-                    Queued::Close(closer, target) => Box::pin(async move {
-                        closer.close_connections(&target);
-                    }),
-                    Queued::Revocation(revoke) => Box::pin(async move { revoke() }),
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let kind = entry.kind();
+                    let started = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        let future: BoxFuture<'static, ()> = match entry {
+                            Queued::Effect(effect) => effect(),
+                            Queued::Close(closer, target) => Box::pin(async move {
+                                closer.close_connections(&target);
+                            }),
+                            Queued::Revocation(revoke) => Box::pin(async move { revoke() }),
+                        };
+                        future
+                    }));
+                    match started {
+                        Ok(future) => Some(async move {
+                            if let Err(panic) = AssertUnwindSafe(future).catch_unwind().await {
+                                log_effect_panic(index, kind, &*panic);
+                            }
+                        }),
+                        Err(panic) => {
+                            log_effect_panic(index, kind, &*panic);
+                            None
+                        }
+                    }
                 })
                 .collect();
             futures::future::join_all(futures).await;
@@ -307,15 +370,25 @@ impl PostCommitEffects {
     /// commit step fails; the effects are dropped unrun. Returns how many
     /// revocations ran. Sync, like [`ConnectionCloser::close_connections`],
     /// so nothing can cancel it half-done.
+    ///
+    /// Each under its own panic catch, as in [`Self::drain_all`] § Isolation
+    /// (the TS twin runs the kept revocations through the same per-thunk
+    /// `try` as its flush): a panicking revocation is logged and the later
+    /// ones still run, and it still counts as run.
     pub fn run_revocations(&self) -> usize {
         let mut ran = 0;
-        for entry in self.take() {
-            match entry {
-                Queued::Close(closer, target) => {
+        for (index, entry) in self.take().into_iter().enumerate() {
+            let kind = entry.kind();
+            // `AssertUnwindSafe`: after a panic nothing here touches the entry
+            let outcome = match entry {
+                Queued::Close(closer, target) => std::panic::catch_unwind(AssertUnwindSafe(|| {
                     closer.close_connections(&target);
-                }
-                Queued::Revocation(revoke) => revoke(),
+                })),
+                Queued::Revocation(revoke) => std::panic::catch_unwind(AssertUnwindSafe(revoke)),
                 Queued::Effect(_) => continue,
+            };
+            if let Err(panic) = outcome {
+                log_effect_panic(index, kind, &*panic);
             }
             ran += 1;
         }
@@ -479,6 +552,117 @@ mod tests {
         assert_eq!(*recording.0.lock().unwrap(), [target]);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         assert!(q.is_empty());
+    }
+
+    /// A first effect that panics — when called to build its future, or
+    /// while polled after a yield — is logged naming its place and kind, and
+    /// its siblings still run: the close queued after it, and an effect still
+    /// pending when the panic lands (the TS twin's per-thunk `try`).
+    #[tokio::test]
+    async fn a_panicking_effect_leaves_its_siblings_running() {
+        for on_poll in [false, true] {
+            let q = PostCommitEffects::new(Arc::default());
+            q.push(Box::new(move || {
+                assert!(on_poll, "intentional effect call panic");
+                Box::pin(async {
+                    tokio::task::yield_now().await;
+                    panic!("intentional effect poll panic");
+                })
+            }));
+            let recording = Arc::new(RecordingCloser::default());
+            let closer: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&recording);
+            let target = ConnectionCloseTarget::Account(uuid::Uuid::new_v4());
+            q.push_close(&closer, target.clone());
+            let counter = Arc::new(AtomicU32::new(0));
+            let c = Arc::clone(&counter);
+            q.push_fn(move || async move {
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                c.fetch_add(1, Ordering::SeqCst);
+            });
+
+            let log = fuz_testing::LogCapture::start();
+            q.drain_all().await;
+
+            assert_eq!(*recording.0.lock().unwrap(), [target], "on_poll: {on_poll}");
+            assert_eq!(counter.load(Ordering::SeqCst), 1, "on_poll: {on_poll}");
+            let errors = log.at(tracing::Level::ERROR);
+            assert_eq!(errors.len(), 1, "on_poll: {on_poll}: {errors:#?}");
+            assert_eq!(errors[0].message, "post-commit side effect failed");
+            assert_eq!(errors[0].field("index"), Some("0"), "{errors:#?}");
+            assert_eq!(errors[0].field("kind"), Some("effect"), "{errors:#?}");
+            let expected = if on_poll {
+                "intentional effect poll panic"
+            } else {
+                "intentional effect call panic"
+            };
+            assert_eq!(errors[0].field("panic"), Some(expected), "{errors:#?}");
+        }
+    }
+
+    /// A panicking close — a closer's own fault — is caught like an effect,
+    /// and the effect queued after it still runs.
+    #[tokio::test]
+    async fn a_panicking_close_leaves_its_siblings_running() {
+        struct PanickingCloser;
+        impl fuz_http::ShutdownCloser for PanickingCloser {
+            fn close_all_connections(&self) -> usize {
+                0
+            }
+            fn wait_closed(&self) -> fuz_http::ShutdownFuture<'_> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+        impl ConnectionCloser for PanickingCloser {
+            fn close_connections(&self, _target: &ConnectionCloseTarget) -> usize {
+                panic!("intentional close panic");
+            }
+        }
+        let q = PostCommitEffects::new(Arc::default());
+        let closer: Arc<dyn ConnectionCloser> = Arc::new(PanickingCloser);
+        q.push_close(
+            &closer,
+            ConnectionCloseTarget::Account(uuid::Uuid::new_v4()),
+        );
+        let counter = Arc::new(AtomicU32::new(0));
+        let c = Arc::clone(&counter);
+        q.push_fn(move || async move {
+            tokio::task::yield_now().await;
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let log = fuz_testing::LogCapture::start();
+        q.drain_all().await;
+
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        let errors = log.at(tracing::Level::ERROR);
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].field("kind"), Some("close"), "{errors:#?}");
+        assert_eq!(errors[0].field("panic"), Some("intentional close panic"));
+    }
+
+    /// A panicking revocation on the failed-commit path is logged, and the
+    /// close queued after it still runs.
+    #[test]
+    fn a_panicking_revocation_leaves_the_later_close_running() {
+        let q = PostCommitEffects::new(Arc::default());
+        q.push_revocation(|| panic!("intentional revocation panic"));
+        let recording = Arc::new(RecordingCloser::default());
+        let closer: Arc<dyn ConnectionCloser> = Arc::<RecordingCloser>::clone(&recording);
+        let target = ConnectionCloseTarget::Account(uuid::Uuid::new_v4());
+        q.push_close(&closer, target.clone());
+
+        let log = fuz_testing::LogCapture::start();
+        assert_eq!(q.run_revocations(), 2);
+
+        assert_eq!(*recording.0.lock().unwrap(), [target]);
+        let errors = log.at(tracing::Level::ERROR);
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].field("kind"), Some("revocation"), "{errors:#?}");
+        assert_eq!(
+            errors[0].field("panic"),
+            Some("intentional revocation panic")
+        );
     }
 
     #[tokio::test]

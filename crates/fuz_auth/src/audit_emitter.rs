@@ -25,10 +25,12 @@
 //! No spine handler awaits a pool write, so no response waits on this bound.
 //! An in-transaction write ([`AuditEmitter::emit_in_tx`]) checks nothing out.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_postgres::{GenericClient, Pool};
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
@@ -400,8 +402,8 @@ impl AuditEmitter {
     /// resolves, a following `audit_log_list` observes every row whose `emit`
     /// ran before the drain was called. A tracked emit is the whole spawned
     /// task — the INSERT and the listener fan-out of the row it wrote — and it
-    /// stops counting when that task ends however it ends: finished, unwound
-    /// by a panicking listener, or aborted.
+    /// stops counting when that task ends however it ends: finished (a
+    /// listener's panic is caught in [`Self::notify`]), unwound, or aborted.
     /// The [`Self::emit_in_tx`] row is not tracked — it commits with the
     /// caller's transaction — but its fan-out is, as part of the post-commit
     /// drain's task on a dispatch built over this emitter.
@@ -576,34 +578,56 @@ impl AuditEmitter {
     /// The boxed-future signature exists precisely so listeners CAN run
     /// concurrently; this implementation honors that.
     ///
-    /// # Panics
+    /// # Isolation
     ///
-    /// Nothing here catches or logs a listener's panic; it propagates out of
-    /// this call. Every listener is called before any future is polled, so a
-    /// panic in a call leaves the later listeners uncalled, and a panic while
-    /// polling drops the futures still pending — either way the rest of the
-    /// chain misses the event. Where it lands next depends on the caller: on
-    /// [`Self::emit`]'s spawned task, tokio stops the unwind at the task
-    /// boundary — the panic hook's message on stderr is the only trace, the
-    /// returned `JoinHandle` yields the panic as its `JoinError`, and the
-    /// in-flight count still settles. Under `panic = "abort"` the process
-    /// aborts instead (spine servers build with `panic = "unwind"`). From the
-    /// post-commit drain (an `emit_in_tx` row's fan-out), the panic is logged
-    /// there and takes down the sibling effects still pending in the same
-    /// drain. A listener
-    /// that must not take the others down with it keeps its own body
-    /// panic-free, or under unwinding moves the work onto its own
-    /// `tokio::spawn` and returns at once. The TS twin differs here: it calls
-    /// each listener in its own `try`, logs a throw, and goes on to the next.
+    /// A listener's panic stays its own: each is isolated, as the TS twin's
+    /// `notify` runs each listener in its own `try`. A listener that panics —
+    /// when called, or while its future is polled — is logged at `error`
+    /// (`audit log listener failed`, naming the listener's id and the panic's
+    /// message) and the rest of the chain still hears the event: the later
+    /// listeners are still called, and the other futures run to their end.
+    /// The panic hook's own message still reaches stderr. The catch needs an
+    /// unwinding panic: under `panic = "abort"` — this workspace's release
+    /// profile, which its CLIs, daemon, and test stubs build with — any
+    /// panic ends the process before a catch runs. The consumer workspaces
+    /// that build spine servers set `panic = "unwind"`, where the isolation
+    /// holds.
     pub async fn notify(&self, event: Arc<AuditLogEvent>) {
         // clone the chain and release the lock before calling out, so a
         // listener can add or remove listeners without deadlocking
         let listeners = self.listeners.read().clone();
-        let futures = listeners
+        // every listener called, in order, before any future is polled;
+        // `AssertUnwindSafe`: after a panic nothing here touches the listener
+        // or its future again; state it shares with others (behind a lock
+        // that doesn't poison) may be left mid-update, as a panic on any
+        // task could already leave it
+        let futures: Vec<_> = listeners
             .into_iter()
-            .map(|(_, listener)| listener(Arc::clone(&event)));
+            .filter_map(|(id, listener)| {
+                match std::panic::catch_unwind(AssertUnwindSafe(|| listener(Arc::clone(&event)))) {
+                    Ok(future) => Some(async move {
+                        if let Err(panic) = AssertUnwindSafe(future).catch_unwind().await {
+                            log_listener_panic(id, &*panic);
+                        }
+                    }),
+                    Err(panic) => {
+                        log_listener_panic(id, &*panic);
+                        None
+                    }
+                }
+            })
+            .collect();
         futures::future::join_all(futures).await;
     }
+}
+
+/// Log a listener's caught panic (the TS twin: `Audit log listener failed:`).
+fn log_listener_panic(id: AuditListenerId, panic: &(dyn std::any::Any + Send)) {
+    tracing::error!(
+        listener = ?id,
+        panic = fuz_http::panic_message(panic),
+        "audit log listener failed"
+    );
 }
 
 /// Routing-aware audit emit shared by every action-context type.
@@ -1070,6 +1094,64 @@ mod listener_tests {
     async fn notify_and_take(emitter: &AuditEmitter, calls: &Calls) -> Vec<&'static str> {
         emitter.notify(event()).await;
         std::mem::take(&mut *calls.lock())
+    }
+
+    /// A listener that panics when called, or, after one yield, while its
+    /// future is polled.
+    fn panicking(on_poll: bool) -> AuditListenerFn {
+        Arc::new(move |_event| {
+            assert!(on_poll, "intentional listener call panic");
+            Box::pin(async {
+                tokio::task::yield_now().await;
+                panic!("intentional listener poll panic");
+            })
+        })
+    }
+
+    /// A listener that records `label` once its future has run past a yield
+    /// — still pending when a sibling's first poll ends.
+    fn finishing(calls: &Calls, label: &'static str) -> AuditListenerFn {
+        let calls = Arc::clone(calls);
+        Arc::new(move |_event| {
+            let calls = Arc::clone(&calls);
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                calls.lock().push(label);
+            })
+        })
+    }
+
+    /// A first listener that panics, when called or while polled, is logged
+    /// naming it, and the later listener is still called and runs to its end
+    /// (the TS twin's per-listener `try`).
+    #[tokio::test]
+    async fn a_panicking_listener_leaves_its_siblings_running() {
+        for on_poll in [false, true] {
+            let emitter = emitter();
+            let calls = Calls::default();
+            let panicking_id = emitter.add_listener(panicking(on_poll));
+            emitter.add_listener(finishing(&calls, "done"));
+            let log = fuz_testing::LogCapture::start();
+            assert_eq!(
+                notify_and_take(&emitter, &calls).await,
+                ["done"],
+                "on_poll: {on_poll}"
+            );
+            let errors = log.at(tracing::Level::ERROR);
+            assert_eq!(errors.len(), 1, "on_poll: {on_poll}: {errors:#?}");
+            assert_eq!(errors[0].message, "audit log listener failed");
+            assert_eq!(
+                errors[0].field("listener"),
+                Some(format!("{panicking_id:?}").as_str())
+            );
+            let expected = if on_poll {
+                "intentional listener poll panic"
+            } else {
+                "intentional listener call panic"
+            };
+            assert_eq!(errors[0].field("panic"), Some(expected), "{errors:#?}");
+        }
     }
 
     #[tokio::test]

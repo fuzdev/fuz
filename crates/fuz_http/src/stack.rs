@@ -537,12 +537,10 @@ fn log_trusted_proxies(trusted_proxies: &[ParsedProxy]) {
 /// with the panic's message logged. Only the message — the request is not
 /// in reach here, so nothing of it is logged.
 fn panic_response(panic: &(dyn Any + Send)) -> Response {
-    let message = panic
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("(non-string panic payload)");
-    tracing::error!(panic = message, "request handling panicked; answered 500");
+    tracing::error!(
+        panic = crate::panic_message(panic),
+        "request handling panicked; answered 500"
+    );
     internal_error_response()
 }
 

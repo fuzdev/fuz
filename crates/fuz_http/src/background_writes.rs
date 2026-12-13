@@ -269,12 +269,53 @@ impl<T: Send + 'static> Drop for FinishPastCommit<T> {
     }
 }
 
+/// The message a caught panic carries — its `&str` or `String` payload, as
+/// `panic!` builds it — or a placeholder for any other payload.
+///
+/// For a catch that logs what it caught: the request catch in
+/// [`crate::compose_stack`], and the per-listener and per-effect isolation of
+/// `fuz_auth::AuditEmitter::notify` and
+/// `fuz_actions::PostCommitEffects::drain_all`.
+#[must_use]
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(non-string panic payload)")
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
     use super::BackgroundWrites;
+
+    /// A write that panics still ends its count: the guard drops on unwind.
+    #[tokio::test]
+    async fn a_panicking_write_still_settles_the_drain() {
+        let writes = Arc::new(BackgroundWrites::default());
+        let handle = writes.spawn(async { panic!("intentional write panic") });
+        tokio::time::timeout(Duration::from_secs(5), writes.drain())
+            .await
+            .expect("the drain resolves");
+        assert!(handle.await.is_err_and(|e| e.is_panic()));
+        assert_eq!(writes.inflight_count(), 0);
+    }
+
+    /// A `panic!` with no arguments carries a `&str`, a formatted one a
+    /// `String`; any other payload reads as the placeholder.
+    #[test]
+    fn panic_message_reads_str_and_string_payloads() {
+        let literal = std::panic::catch_unwind(|| panic!("a literal")).unwrap_err();
+        assert_eq!(super::panic_message(&*literal), "a literal");
+        let n = 2;
+        let formatted = std::panic::catch_unwind(|| panic!("formatted {n}")).unwrap_err();
+        assert_eq!(super::panic_message(&*formatted), "formatted 2");
+        let other = std::panic::catch_unwind(|| std::panic::panic_any(7_u8)).unwrap_err();
+        assert_eq!(super::panic_message(&*other), "(non-string panic payload)");
+    }
 
     #[tokio::test]
     async fn the_drain_waits_for_a_write_in_flight() {
