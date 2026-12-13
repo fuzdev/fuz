@@ -18,6 +18,7 @@ use crate::auth_gate::AuthGate;
 use crate::bootstrap::{BootstrapInput, BootstrapOptions, bootstrap_handler};
 use crate::error::{BootstrapError, BootstrapErrorKind};
 use crate::password_hasher::PasswordHashError;
+use crate::rate_limiter::warn_if_limiters_disabled;
 use crate::route_helpers::password_work_busy_response;
 use crate::route_response::rate_limit_exceeded;
 use fuz_http::ClientIp;
@@ -48,7 +49,15 @@ impl std::fmt::Debug for BootstrapRouteState {
 
 /// Build a `axum::Router` with `POST /bootstrap` mounted at the root.
 /// Mount path is the consumer's choice (typically `/api/account/bootstrap`).
+///
+/// A `bootstrap_ip_rate_limiter` left `None` logs
+/// `bootstrap IP rate limiter disabled (None)` here, at assembly — the limiter
+/// bounds the wrong-token leg's audit writes, so turning it off must be loud.
 pub fn bootstrap_router(state: BootstrapRouteState) -> axum::Router {
+    warn_if_limiters_disabled(&[(
+        "bootstrap IP",
+        state.options.bootstrap_ip_rate_limiter.as_ref(),
+    )]);
     axum::Router::new()
         .route("/bootstrap", post(bootstrap_route))
         .with_state(state)

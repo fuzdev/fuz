@@ -139,7 +139,9 @@ pub struct SignupOptions {
     pub password_hasher: Arc<dyn PasswordHasher>,
     /// Audit emitter — both success and failure legs write rows.
     pub audit: Arc<AuditEmitter>,
-    /// Per-IP rate limiter. Pass `None` to disable. 429 stays fast —
+    /// Per-IP rate limiter. `None` disables it, which
+    /// [`signup_router`](crate::signup_routes::signup_router) announces (a
+    /// warning naming it), as it does for the account limiter below. 429 stays fast —
     /// the denial floor doesn't apply to rate-limit rejections. Charged by
     /// every classified failure and by every successful open signup (an
     /// invite-gated success spends an invite instead).

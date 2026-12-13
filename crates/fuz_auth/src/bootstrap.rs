@@ -192,7 +192,9 @@ pub struct BootstrapOptions {
     pub on_keeper_resolved: Option<Arc<dyn BootstrapKeeperResolved>>,
     /// Per-IP limiter on attempts inside the open window, keyed by the
     /// address's rate-limit key (an IPv6 client's `/64`); `None` turns it off
-    /// (the testing binaries, as the twin's test spine). Its own instance, not
+    /// (the testing binaries, as the twin's test spine), which
+    /// [`bootstrap_router`](crate::bootstrap_routes::bootstrap_router)
+    /// announces with a warning naming it. Its own instance, not
     /// login's, so a fumbled token can't spend the operator's login budget.
     /// The token is 32 bytes of CSPRNG compared in constant time, so guessing
     /// is not what it bounds: the `invalid_token` leg writes an unauthenticated

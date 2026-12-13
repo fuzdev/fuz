@@ -32,7 +32,11 @@ pub struct AccountRouteState {
     pub audit: Arc<AuditEmitter>,
     pub connection_closer: Arc<dyn ConnectionCloser>,
     pub bootstrap_available: Arc<AtomicBool>,
+    /// The per-IP bound on failed logins. `None` is off, which
+    /// [`account_router`](crate::account_router::account_router) announces
+    /// with a warning naming it, as it does for the two below.
     pub login_ip_rate_limiter: Option<Arc<RateLimiter>>,
+    /// The per-account bound on failed logins.
     pub login_account_rate_limiter: Option<Arc<RateLimiter>>,
     /// The per-account bound on successful logins
     /// ([`DEFAULT_LOGIN_SUCCESS_RATE_LIMIT`](crate::rate_limiter::DEFAULT_LOGIN_SUCCESS_RATE_LIMIT)),

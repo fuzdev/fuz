@@ -19,6 +19,7 @@ use serde_json::json;
 use crate::auth_gate::AuthGate;
 use crate::error::{SignupError, SignupErrorKind};
 use crate::password_hasher::PasswordHashError;
+use crate::rate_limiter::warn_if_limiters_disabled;
 use crate::route_helpers::password_work_busy_response;
 use crate::route_response::rate_limit_exceeded;
 use crate::signup::{SignupInput, SignupOptions, signup_handler};
@@ -56,9 +57,17 @@ impl std::fmt::Debug for SignupRouteState {
 /// A `signup_fail_floor_ms` of `0` prints a once-per-process
 /// `SIGNUP FAILURE TIMING FLOOR DISABLED` banner to stderr (and the log) here,
 /// at assembly — the floor is a production defense, so turning it off must be
-/// loud.
+/// loud. So must a limiter left `None`: each logs a warning naming it
+/// (`signup IP rate limiter disabled (None)`).
 pub fn signup_router(state: SignupRouteState) -> axum::Router {
     warn_if_fail_floor_disabled(FailFloor::Signup, state.options.signup_fail_floor_ms);
+    warn_if_limiters_disabled(&[
+        ("signup IP", state.options.signup_ip_rate_limiter.as_ref()),
+        (
+            "signup account",
+            state.options.signup_account_rate_limiter.as_ref(),
+        ),
+    ]);
     axum::Router::new()
         .route("/signup", post(signup_route))
         .with_state(state)

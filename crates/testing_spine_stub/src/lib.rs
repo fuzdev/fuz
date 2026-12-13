@@ -858,10 +858,12 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             pool: backend.pool.clone(),
             password_hasher: Arc::clone(&backend.password_hasher),
             audit: Arc::clone(&backend.audit_emitter),
-            // Always off, under either flag — the TS spine test server never
-            // passes a signup limiter. Built through the mode rather than a
-            // literal `None` so the stub announces disabled limiters in every
-            // flag combination, as the TS spine does.
+            // Always off, under either flag, as the TS spine test server's
+            // explicit `null` signup limiters are. Built through the mode
+            // rather than a literal `None`, so the stub prints the
+            // once-per-process disabled-limiters banner in every flag
+            // combination — where the TS spine, with the flag on, prints none
+            // and only logs a warning per `null` limiter.
             signup_ip_rate_limiter: fuz_auth::RateLimiterMode::DisabledForTesting
                 .limiter(fuz_auth::DEFAULT_LOGIN_IP_RATE_LIMIT),
             signup_account_rate_limiter: fuz_auth::RateLimiterMode::DisabledForTesting

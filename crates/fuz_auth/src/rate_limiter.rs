@@ -878,7 +878,12 @@ impl RateLimiter {
 /// [`Self::DisabledForTesting`]; the variant is public, so nothing in the type
 /// stops a production server from choosing it — `cargo xtask check-release`
 /// audits crates and features, not this value. [`Self::limiter`] is the line of
-/// defense: a process that nulls even one limiter announces it.
+/// defense: a process that nulls even one limiter announces it. A route
+/// state's limiter set to `None` by hand, not through the mode, is logged too,
+/// as a warning naming it, by the router built over it
+/// ([`crate::account_router::account_router`],
+/// [`crate::signup_routes::signup_router`],
+/// [`crate::bootstrap_routes::bootstrap_router`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateLimiterMode {
     /// Build every limiter. The only mode a production server uses.
@@ -907,6 +912,12 @@ impl RateLimiterMode {
     }
 }
 
+/// The stderr line a process prints the first time the mode leaves a limiter
+/// `None` ([`RateLimiterMode::limiter`]) —
+/// the TS twin's `RATE_LIMITERS_DISABLED_BANNER`, byte for byte.
+const RATE_LIMITERS_DISABLED_BANNER: &str =
+    "!!! RATE LIMITERS DISABLED — test-only mode. A production server must never print this.";
+
 /// Announce, once per process, that rate limiting is off.
 ///
 /// Deliberately loud and on stderr as well as the log: a deployment that
@@ -916,11 +927,24 @@ impl RateLimiterMode {
 fn warn_rate_limiters_disabled() {
     static WARNED: Once = Once::new();
     WARNED.call_once(|| {
-        eprintln!(
-            "!!! RATE LIMITERS DISABLED — test-only mode. A production server must never print this."
-        );
+        eprintln!("{RATE_LIMITERS_DISABLED_BANNER}");
         tracing::warn!("rate limiters disabled — test-only mode");
     });
+}
+
+/// Log a warning naming each of a route state's limiters left `None`, at
+/// router assembly — the twin of `fuz_app`'s per-limiter
+/// `explicitly disabled (null)` surface warning. Logged for every `None`,
+/// whether the mode left it off (which [`RateLimiterMode::limiter`] already
+/// announced with the once-per-process banner) or the state set it by hand; a
+/// route state can't tell the two apart. A set with every limiter present logs
+/// nothing.
+pub(crate) fn warn_if_limiters_disabled(limiters: &[(&str, Option<&Arc<RateLimiter>>)]) {
+    for &(label, limiter) in limiters {
+        if limiter.is_none() {
+            tracing::warn!("{label} rate limiter disabled (None)");
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -1366,6 +1390,44 @@ mod tests {
             limiter.check("key"),
             RateLimitResult::Limited { .. }
         ));
+    }
+
+    /// The banner is the TS twin's `RATE_LIMITERS_DISABLED_BANNER`.
+    #[test]
+    fn the_disabled_limiters_banner_is_the_twins_text() {
+        assert_eq!(
+            RATE_LIMITERS_DISABLED_BANNER,
+            "!!! RATE LIMITERS DISABLED — test-only mode. \
+             A production server must never print this."
+        );
+    }
+
+    /// Each `None` limiter logs a warning naming it, on every call; a present
+    /// one logs nothing. The mode's once-per-process banner line is filtered
+    /// out, so the comparison holds whatever else this process has logged.
+    #[test]
+    fn each_none_limiter_is_announced_by_label() {
+        let present = Arc::new(limiter());
+        let log = fuz_testing::LogCapture::start();
+        let named = || -> Vec<String> {
+            log.take_at(tracing::Level::WARN)
+                .into_iter()
+                .map(|event| event.message)
+                .filter(|message| message != "rate limiters disabled — test-only mode")
+                .collect()
+        };
+        warn_if_limiters_disabled(&[("login IP", Some(&present)), ("login success", None)]);
+        assert_eq!(named(), ["login success rate limiter disabled (None)"]);
+        warn_if_limiters_disabled(&[("signup IP", None), ("signup account", None)]);
+        assert_eq!(
+            named(),
+            [
+                "signup IP rate limiter disabled (None)",
+                "signup account rate limiter disabled (None)",
+            ]
+        );
+        warn_if_limiters_disabled(&[("bootstrap IP", Some(&present))]);
+        assert!(log.events().is_empty(), "{:#?}", log.events());
     }
 
     #[test]

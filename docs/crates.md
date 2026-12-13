@@ -623,6 +623,15 @@ rules a change must keep:
   `CredentialReadFault`'s answer — the 503 for a failed checkout, a timed-out query, or a deadlock's victim,
   the plain-text 500 (the TS twin's Hono default) for any other failed query — never a lower credential
   or anonymous.
+- **A limiter left `None` is loud.** The route-state limiters (login IP /
+  account / success, signup IP / account, bootstrap IP) are built through
+  `RateLimiterMode::limiter`, whose `DisabledForTesting` prints the
+  once-per-process `RATE LIMITERS DISABLED` stderr banner (the TS twin's
+  text); whichever way one ends up `None`, the router built over it
+  (`account_router`, `signup_router`, `bootstrap_router`) logs
+  `<label> rate limiter disabled (None)` — the twin's per-null warning. The
+  action limiters (`fuz_actions::ActionRateLimits`) have private fields,
+  minted only through the mode.
 - `create_capped_session` is the only production session minter
   (`fuz_testing`'s fixtures insert uncapped rows directly).
 - **A credential is minted under the account's row lock.** Login and
