@@ -184,7 +184,7 @@ mod tests {
     //! The credential conformance table, run against this spine's readers:
     //! every row of `credential_conformance.json` — a byte-identical copy of
     //! `fuz_app`'s `testing/cross_backend/credential_conformance.json`, which
-    //! `fuz_app`'s cross-backend parity project holds equal to this one —
+    //! `fuz_app`'s `conformance_table_copies` cross test holds equal to this one —
     //! through the action's input parse and [`run_testing_credential_read`],
     //! as its handler runs them. The TS twin's unit test reads
     //! the same rows through its own readers; live values are per leg, so the

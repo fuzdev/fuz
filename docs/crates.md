@@ -1174,7 +1174,7 @@ modules are private and its API is the crate root, one path per item
   panics past its own entry limit; every refusal of `lines` carries
   `invalid_header_line`. `credential_conformance.json` beside it is a
   byte-identical copy of fuz_app's table, embedded with `include_str!` and run
-  by the module's unit test; fuz_app's cross-backend parity project fails when
+  by the module's unit test; fuz_app's `conformance_table_copies` cross test fails when
   the two copies differ, so a row is edited in both. `TESTING_DAEMON_TOKEN`,
   like any daemon token a test presents, is 43 base64url characters — the
   daemon leg discards any other shape before its compare.

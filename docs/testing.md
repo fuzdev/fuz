@@ -173,7 +173,7 @@ recipe can both be green with a cell handler broken.
 `tests/fixtures/x_accel_corpus.json` are byte-identical copies of fuz_app's
 tables, run here by each module's unit test. `fuz_testing`'s `db_invariants.sql`
 is a byte-identical copy too, generated in fuz_app and never edited here.
-fuz_app's `conformance_table_copies` cross test, in the parity project, fails
+fuz_app's `conformance_table_copies` cross test, in the Rust stub project, fails
 when a copy differs, so a table row is edited in both repos; the nightly
 `cross-contract` workflow runs it.
 

@@ -4,7 +4,7 @@
 # `cross-contract` — checks out the public fuzdev/fuz_app at `main`, builds
 # `testing_spine_stub` from this repo, and runs fuz_app's
 # `cross_backend_rust_spine_stub`, `cross_backend_parity`,
-# `cross_backend_security` and `cross_backend_timing` projects against it. Parity also byte-compares the
+# `cross_backend_security` and `cross_backend_timing` projects against it. The stub suite also byte-compares the
 # twin conformance tables (`conformance_table_copies`), so this workflow is that
 # check's gate too.
 #
