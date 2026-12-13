@@ -981,7 +981,7 @@ pub(crate) fn map_cell_error(err: CellError, path_write: bool) -> JsonrpcError {
             fuz_http::conflict("cell.path is already taken", Some(ERROR_CELL_PATH_TAKEN))
         }
         CellError::Db(e) => fuz_http::internal_error_with_source("cell query failed", &e),
-        decode @ CellError::Decode(_) => {
+        decode @ (CellError::Decode(_) | CellError::DecodeJson { .. }) => {
             fuz_http::internal_error_with_source("cell row decode failed", &decode)
         }
     }

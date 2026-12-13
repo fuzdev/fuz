@@ -298,7 +298,7 @@ async fn duplicate_active_path_is_unique_violation() {
         fuz_cell::CellError::Db(e) => {
             assert!(is_pg_unique_violation(&e), "expected 23505, got {e:?}");
         }
-        other @ fuz_cell::CellError::Decode(_) => {
+        other @ (fuz_cell::CellError::Decode(_) | fuz_cell::CellError::DecodeJson { .. }) => {
             panic!("expected Db unique violation, got {other:?}")
         }
     }

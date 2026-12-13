@@ -141,8 +141,10 @@ fn cell_columns(alias: &str) -> String {
 /// indexes from the const's length.
 fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
     let data_text: String = row.get(col!(CELL_COLUMNS, "data"));
-    let data: Value =
-        serde_json::from_str(&data_text).map_err(|e| CellError::Decode(format!("data: {e}")))?;
+    let data: Value = serde_json::from_str(&data_text).map_err(|source| CellError::DecodeJson {
+        column: "data",
+        source,
+    })?;
     let visibility_text: String = row.get(col!(CELL_COLUMNS, "visibility"));
     let visibility = CellVisibility::from_db(&visibility_text)
         .ok_or_else(|| CellError::Decode(format!("visibility: {visibility_text:?}")))?;
@@ -150,7 +152,10 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
     let policy: Option<Value> = policy_text
         .map(|text| serde_json::from_str(&text))
         .transpose()
-        .map_err(|e| CellError::Decode(format!("policy: {e}")))?;
+        .map_err(|source| CellError::DecodeJson {
+            column: "policy",
+            source,
+        })?;
     Ok(CellRow {
         id: row.get(col!(CELL_COLUMNS, "id")),
         data,
@@ -183,7 +188,7 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
 /// # Errors
 ///
 /// [`CellError::Db`] on driver / constraint failure; [`CellError::Decode`]
-/// if the returned row is malformed.
+/// or [`CellError::DecodeJson`] if the returned row is malformed.
 #[expect(
     clippy::too_many_arguments,
     reason = "positional create params mirror the kind hoist + the directory-tree columns; a struct would add ceremony for two callsites"
@@ -611,7 +616,10 @@ pub async fn query_cell_set_policy<C: GenericClient + ?Sized>(
     let previous_policy = previous_text
         .map(|text| serde_json::from_str(&text))
         .transpose()
-        .map_err(|e| CellError::Decode(format!("previous_policy: {e}")))?;
+        .map_err(|source| CellError::DecodeJson {
+            column: "previous_policy",
+            source,
+        })?;
     Ok(Some(CellSetPolicyResult {
         cell,
         previous_policy,

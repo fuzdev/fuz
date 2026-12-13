@@ -48,7 +48,10 @@ fn decode_proposal_row(row: &tokio_postgres::Row) -> Result<CellProposalRow, Cel
     // stored as written, each op decoded at replay (a malformed one is that
     // op's conflict there, never a failed read here)
     let ops: Vec<Value> =
-        serde_json::from_str(&ops_text).map_err(|e| CellError::Decode(format!("ops: {e}")))?;
+        serde_json::from_str(&ops_text).map_err(|source| CellError::DecodeJson {
+            column: "ops",
+            source,
+        })?;
     let state_text: String = row.get(col!(CELL_PROPOSAL_COLUMNS, "state"));
     let state = CellProposalState::from_db(&state_text)
         .ok_or_else(|| CellError::Decode(format!("state: {state_text:?}")))?;
