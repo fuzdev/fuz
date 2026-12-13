@@ -21,8 +21,8 @@ This Rust workspace holds:
 
 Each crate is described in [docs/crates.md](docs/crates.md).
 
-This repo is part of the Fuz stack
-([fuz.dev](https://www.fuz.dev/), [@fuzdev](https://github.com/fuzdev)).
+This repo is part of the [Fuz stack](https://www.fuz.dev/stack)
+([intro post](https://www.fuz.dev/blog/1-fuz-is-a-free-software-stack-for-human-agency), [@fuzdev](https://github.com/fuzdev)).
 
 AI disclosure: this codebase is LLM-generated with uneven human review.
 
