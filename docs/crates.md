@@ -1226,6 +1226,9 @@ modules are private and its API is the crate root, one path per item
   `RecordingConnectionCloser`, `InertActionPeer` (a client that never
   replies, counting each request), and `MemoryBootstrapTokenStore` (a
   bootstrap token held in memory, its burn modeled).
+- `LogCapture`: the `tracing` events at `INFO` and above a test logs on its
+  own thread, while the capture lives, each a `CapturedEvent` (level,
+  target, message, fields) — what a test pins a log line with.
 - The dispatcher harness, for a suite that drives `perform_action` without a
   transport: `dispatch_options` (inert side channels over a spec list),
   `perform_as` (a fresh credential for an account) and `perform_with_auth`,

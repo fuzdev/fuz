@@ -49,7 +49,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_sys::secure_file::BurnOutcome;
-use fuz_testing::MemoryBootstrapTokenStore;
+use fuz_testing::{LogCapture, MemoryBootstrapTokenStore};
+use tracing::Level;
 use uuid::Uuid;
 
 mod common;
@@ -1525,43 +1526,6 @@ async fn a_cookie_that_cannot_be_signed_rolls_back_unburned() {
 
 // -- Logs ------------------------------------------------------------------------
 
-/// A buffer a `fmt` subscriber writes into.
-#[derive(Clone, Default)]
-struct LogCapture(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogCapture {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl LogCapture {
-    /// Install a subscriber over this buffer on the current thread.
-    fn install(&self) -> tracing::subscriber::DefaultGuard {
-        let writer = self.clone();
-        tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_writer(move || writer.clone())
-                .with_ansi(false)
-                .finish(),
-        )
-    }
-
-    /// The captured lines at `level` (`"ERROR"`, `"WARN"`, `"INFO"`).
-    fn lines(&self, level: &str) -> Vec<String> {
-        String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap()))
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains(&format!(" {level} ")))
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
 /// The boot report reads the lock first, and logs each state at the level
 /// the twin does: a missing lock row an error, a bootstrapped server with no
 /// token file info, one with the file still present a warning naming it, an
@@ -1573,12 +1537,11 @@ async fn the_boot_report_logs_each_state_at_its_level() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("secret_bootstrap_token");
     let client = pool.get().await.expect("pool.get");
-    let capture = LogCapture::default();
-    let _guard = capture.install();
+    let log = LogCapture::start();
 
     // open window, no file: a warning with the reason
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
-    assert_eq!(capture.lines("WARN").len(), 1, "unreadable: one warning");
+    assert_eq!(log.take_at(Level::WARN).len(), 1, "unreadable: one warning");
 
     // bootstrapped, no file: info only
     client
@@ -1589,18 +1552,24 @@ async fn the_boot_report_logs_each_state_at_its_level() {
         .await
         .unwrap();
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
-    let captured = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-    assert!(!captured.contains(" WARN "), "{captured}");
-    assert_eq!(capture.lines("INFO").len(), 1, "bootstrapped: info");
+    let warnings = log.at(Level::WARN);
+    assert!(warnings.is_empty(), "{warnings:#?}");
+    assert_eq!(log.take_at(Level::INFO).len(), 1, "bootstrapped: info");
 
     // bootstrapped with the file still there: a warning naming it
     std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
-    let warnings = capture.lines("WARN");
+    let warnings = log.take_at(Level::WARN);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains(path.to_str().unwrap()), "{warnings:?}");
-    assert!(warnings[0].contains("delete it"), "{warnings:?}");
+    assert!(
+        warnings[0].to_string().contains(path.to_str().unwrap()),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[0].to_string().contains("delete it"),
+        "{warnings:?}"
+    );
 
     // the lock row gone: an error, whatever the file
     client
@@ -1609,7 +1578,7 @@ async fn the_boot_report_logs_each_state_at_its_level() {
         .unwrap();
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
     assert_eq!(
-        capture.lines("ERROR").len(),
+        log.take_at(Level::ERROR).len(),
         1,
         "missing lock row: an error"
     );
@@ -1677,17 +1646,19 @@ async fn a_commit_that_fails_after_the_burn_logs_that_the_token_is_gone() {
         Arc::new(AtomicBool::new(true)),
         None,
     );
-    let capture = LogCapture::default();
-    let _guard = capture.install();
+    let log = LogCapture::start();
 
     let err = bootstrap_handler(&options, None, input(TOKEN, "keeper", "valid-password-123"))
         .await
         .expect_err("the commit fails");
     assert!(matches!(err, BootstrapError::Commit(_)), "{err:?}");
     assert!(burned.load(Ordering::SeqCst));
-    let errors = capture.lines("ERROR");
+    let errors = log.take_at(Level::ERROR);
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("write a new token"), "{errors:?}");
+    assert!(
+        errors[0].to_string().contains("write a new token"),
+        "{errors:?}"
+    );
     assert_eq!(account_count(&pool).await, 0, "nothing committed");
 }
 
@@ -1756,12 +1727,14 @@ async fn a_token_file_with_a_second_hard_link_is_refused() {
     std::fs::hard_link(&path, &other).unwrap();
 
     {
-        let capture = LogCapture::default();
-        let _guard = capture.install();
+        let log = LogCapture::start();
         assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
-        let warnings = capture.lines("WARN");
+        let warnings = log.take_at(Level::WARN);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("2 hard links"), "{warnings:?}");
+        assert!(
+            warnings[0].to_string().contains("2 hard links"),
+            "{warnings:?}"
+        );
     }
 
     let available = Arc::new(AtomicBool::new(true));

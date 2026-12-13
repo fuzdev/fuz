@@ -256,20 +256,6 @@ mod tests {
         assert!(!validate_daemon_token("abcd", &state));
     }
 
-    /// A buffer a `fmt` subscriber writes into.
-    #[derive(Clone, Default)]
-    struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     /// A failed boot read warns with the TS twin's message and the error
     /// chain, and leaves the keeper unset without failing the boot.
     #[tokio::test]
@@ -280,28 +266,20 @@ mod tests {
         )
         .expect("a lazily-built pool needs no server");
         let state: SharedDaemonTokenState = Arc::new(RwLock::new(state_with_secrets()));
-        let capture = LogCapture::default();
-        let writer = capture.clone();
-        let _guard = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_writer(move || writer.clone())
-                .with_ansi(false)
-                .finish(),
-        );
+        let log = fuz_testing::LogCapture::start();
 
         resolve_keeper_into(&state, &pool).await;
 
         assert_eq!(state.read().keeper_account_id, None);
-        let logged = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        let warns: Vec<&str> = logged
-            .lines()
-            .filter(|line| line.contains(" WARN "))
-            .collect();
-        assert_eq!(warns.len(), 1, "{logged}");
-        assert!(
-            warns[0].contains("daemon token: resolving the keeper account failed"),
-            "{logged}"
+        let events = log.at(tracing::Level::WARN);
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(
+            events[0].message, "daemon token: resolving the keeper account failed",
+            "{events:#?}"
         );
-        assert!(warns[0].contains("error="), "{logged}");
+        assert!(
+            events[0].field("error").is_some_and(|e| !e.is_empty()),
+            "{events:#?}"
+        );
     }
 }

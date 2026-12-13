@@ -435,32 +435,13 @@ mod tests {
         }
     }
 
-    /// The `warn` lines `run` logs, captured.
+    /// The `warn` events `run` logs, captured, each as its line.
     fn captured_warnings(run: impl FnOnce()) -> Vec<String> {
-        #[derive(Clone, Default)]
-        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let capture = Capture::default();
-        let writer = capture.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, run);
-        let bytes = capture.0.lock().unwrap().clone();
-        String::from_utf8(bytes)
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains("WARN"))
-            .map(str::to_owned)
+        let log = fuz_testing::LogCapture::start();
+        run();
+        log.at(tracing::Level::WARN)
+            .iter()
+            .map(ToString::to_string)
             .collect()
     }
 

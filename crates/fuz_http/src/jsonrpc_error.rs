@@ -747,69 +747,38 @@ mod tests {
     #[error("ERROR: duplicate key value violates unique constraint \"account_username_key\"")]
     struct ServerMessage;
 
-    /// Everything `run` logs, captured.
-    fn captured_log(run: impl FnOnce()) -> String {
-        #[derive(Clone, Default)]
-        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let capture = Capture::default();
-        let writer = capture.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .without_time()
-            .finish();
-        tracing::subscriber::with_default(subscriber, run);
-        let bytes = capture.0.lock().unwrap().clone();
-        String::from_utf8(bytes).unwrap()
-    }
-
     /// The `*_with_source` helpers log the cause chain, not the top-level
     /// `Display` a `tokio_postgres::Error` / `DbError` reduces to its kind.
     #[test]
     fn with_source_helpers_log_the_cause_chain() {
         let error = OpaqueDbError(ServerMessage);
-        let log = captured_log(|| {
-            let _ = internal_error_with_source("rpc step failed", &error);
-            let _ = db_unavailable_with_source("rpc checkout failed", &error);
-            let _ = crate::internal_error_response_with_source("rest step", &error);
-            let _ = crate::db_unavailable_response_with_source("rest checkout", &error);
-        });
-        let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines.len(), 4, "{log}");
-        for line in &lines {
+        let log = fuz_testing::LogCapture::start();
+        let _ = internal_error_with_source("rpc step failed", &error);
+        let _ = db_unavailable_with_source("rpc checkout failed", &error);
+        let _ = crate::internal_error_response_with_source("rest step", &error);
+        let _ = crate::db_unavailable_response_with_source("rest checkout", &error);
+        let events = log.events();
+        assert_eq!(events.len(), 4, "{events:#?}");
+        for event in &events {
+            assert_eq!(event.level, tracing::Level::ERROR, "{event:#?}");
             assert!(
-                line.contains("db error: ERROR: duplicate key value"),
-                "{line}"
+                event
+                    .field("error")
+                    .is_some_and(|e| e.contains("db error: ERROR: duplicate key value")),
+                "{event:#?}"
             );
             // no driver error in the chain, so no `sqlstate` field
-            assert!(!line.contains("sqlstate"), "{line}");
+            assert_eq!(event.field("sqlstate"), None, "{event:#?}");
         }
-        assert!(
-            lines[0].trim_start().starts_with("ERROR") && lines[0].contains("rpc step failed"),
-            "{log}"
-        );
-        assert!(
-            lines[1].trim_start().starts_with("ERROR") && lines[1].contains("rpc checkout failed"),
-            "{log}"
-        );
-        assert!(
-            lines[2].trim_start().starts_with("ERROR")
-                && lines[2].contains("context=\"rest step\""),
-            "{log}"
-        );
-        assert!(
-            lines[3].trim_start().starts_with("ERROR")
-                && lines[3].contains("context=\"rest checkout\""),
-            "{log}"
+        assert_eq!(events[0].message, "rpc step failed", "{events:#?}");
+        assert_eq!(events[1].message, "rpc checkout failed", "{events:#?}");
+        assert_eq!(events[2].message, "REST handler internal error");
+        assert_eq!(events[2].field("context"), Some("rest step"), "{events:#?}");
+        assert_eq!(events[3].message, "REST handler pool checkout failed");
+        assert_eq!(
+            events[3].field("context"),
+            Some("rest checkout"),
+            "{events:#?}"
         );
     }
 

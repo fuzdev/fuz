@@ -38,6 +38,8 @@
 //!   [`InertActionPeer`], [`MemoryBootstrapTokenStore`],
 //!   [`dispatch_options`], [`perform_as`],
 //!   [`assert_rpc_ok`], [`assert_rpc_err`].
+//! - **Logs** — [`LogCapture`], the `tracing` events a test triggers on its
+//!   thread, each a [`CapturedEvent`] (level, target, message, fields).
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_spine_run_options`],
 //!   [`testing_standard_specs`], [`testing_action_manifest_factory`], the
 //!   `_testing_*` specs,
@@ -297,6 +299,7 @@ mod id_access_census;
 mod id_seeding;
 mod list_paging_census;
 mod lock_wait;
+mod log_capture;
 mod migration_tables;
 mod password_argon2;
 mod pool_census;
@@ -357,6 +360,7 @@ pub use lock_wait::{
     LOCK_WAIT_DEADLINE, backend_pid, blocked_by, commit_as_dispatcher, lock_waiters,
     until_blocked_by, until_blocked_by_or, until_lock_waiters, until_lock_waiters_or,
 };
+pub use log_capture::{CapturedEvent, LogCapture};
 pub use migration_tables::migration_created_tables;
 pub use password_argon2::{TESTING_DUMMY_HASH, TestingArgon2idHasher};
 pub use pool_census::{
