@@ -365,6 +365,21 @@ const OFFER_TERMINAL_COLUMNS: [&str; 4] = [
     "superseded_at",
 ];
 
+/// The `role_grant` columns a single revoke returns for its audit event and
+/// fan-out ([`query_revoke_role_grant`]) — a subset of
+/// [`ROLE_GRANT_COLUMNS`](crate::actor_queries::ROLE_GRANT_COLUMNS), held to
+/// it by the unit test.
+const REVOKED_GRANT_COLUMNS: [&str; 4] = ["id", "role", "scope_kind", "scope_id"];
+
+/// The `role_grant` columns the scope-wide revoke returns per grant
+/// ([`query_role_grant_revoke_for_scope`]): [`REVOKED_GRANT_COLUMNS`] plus
+/// the holder, whose `account_id` the outer join appends at
+/// `REVOKED_GRANT_AT_SCOPE_COLUMNS.len()`. Held to
+/// [`ROLE_GRANT_COLUMNS`](crate::actor_queries::ROLE_GRANT_COLUMNS) by
+/// the unit test.
+const REVOKED_GRANT_AT_SCOPE_COLUMNS: [&str; 5] =
+    ["id", "role", "scope_kind", "scope_id", "actor_id"];
+
 /// `AND`-joiner for the one-line `ON CONFLICT ... WHERE` index predicate.
 const PENDING_JOIN_INLINE: &str = " AND ";
 /// `AND`-joiner for a top-level `WHERE` chain's continuation indent.
@@ -1655,22 +1670,26 @@ pub async fn query_revoke_role_grant(
         target_scope_id.as_ref(),
     )
     .await?;
+    let revoke_sql = format!(
+        "UPDATE role_grant
+         SET revoked_at = NOW(), revoked_by = $3, revoked_reason = $4
+         WHERE id = $1 AND actor_id = $2 AND revoked_at IS NULL
+         RETURNING {columns}",
+        columns = qualify_columns(&REVOKED_GRANT_COLUMNS, "role_grant", |_| None),
+    );
     let row = client
         .query_opt(
-            "UPDATE role_grant
-             SET revoked_at = NOW(), revoked_by = $3, revoked_reason = $4
-             WHERE id = $1 AND actor_id = $2 AND revoked_at IS NULL
-             RETURNING id, role, scope_kind, scope_id",
+            revoke_sql.as_str(),
             &[&role_grant_id, &actor_id, &revoked_by, &reason],
         )
         .await?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let revoked_id: Uuid = row.get(0);
-    let revoked_role: String = row.get(1);
-    let revoked_scope_kind: Option<String> = row.get(2);
-    let revoked_scope_id: Option<Uuid> = row.get(3);
+    let revoked_id: Uuid = row.get(col!(REVOKED_GRANT_COLUMNS, "id"));
+    let revoked_role: String = row.get(col!(REVOKED_GRANT_COLUMNS, "role"));
+    let revoked_scope_kind: Option<String> = row.get(col!(REVOKED_GRANT_COLUMNS, "scope_kind"));
+    let revoked_scope_id: Option<Uuid> = row.get(col!(REVOKED_GRANT_COLUMNS, "scope_id"));
 
     // CTE join on `actor` after the supersede UPDATE — each row carries
     // the grantor's `account_id` for the caller's notification fan-out.
@@ -2059,34 +2078,36 @@ pub async fn query_role_grant_revoke_for_scope(
     // The grants are locked in id order (the subselect) whatever plan the
     // UPDATE takes, and returned in id order, so the teardown's audit rows come
     // in one order on both twins.
+    let revoke_sql = format!(
+        "WITH updated AS (
+            UPDATE role_grant
+            SET revoked_at = NOW(), revoked_by = $2, revoked_reason = $3
+            WHERE id IN (
+                SELECT id FROM role_grant
+                WHERE scope_id = $1 AND revoked_at IS NULL
+                ORDER BY id FOR UPDATE
+            ) AND scope_id = $1 AND revoked_at IS NULL
+            RETURNING {returning}
+         )
+         SELECT {columns}, a.account_id
+         FROM updated u
+         JOIN actor a ON a.id = u.actor_id
+         ORDER BY u.id",
+        returning = qualify_columns(&REVOKED_GRANT_AT_SCOPE_COLUMNS, "role_grant", |_| None),
+        columns = qualify_columns(&REVOKED_GRANT_AT_SCOPE_COLUMNS, "u", |_| None),
+    );
     let revoked_rows = client
-        .query(
-            "WITH updated AS (
-                UPDATE role_grant
-                SET revoked_at = NOW(), revoked_by = $2, revoked_reason = $3
-                WHERE id IN (
-                    SELECT id FROM role_grant
-                    WHERE scope_id = $1 AND revoked_at IS NULL
-                    ORDER BY id FOR UPDATE
-                ) AND scope_id = $1 AND revoked_at IS NULL
-                RETURNING id, role, scope_kind, scope_id, actor_id
-             )
-             SELECT u.id, u.role, u.scope_kind, u.scope_id, u.actor_id, a.account_id
-             FROM updated u
-             JOIN actor a ON a.id = u.actor_id
-             ORDER BY u.id",
-            &[&scope_id, &revoked_by, &reason],
-        )
+        .query(revoke_sql.as_str(), &[&scope_id, &revoked_by, &reason])
         .await?;
     let revoked: Vec<RevokedGrantAtScope> = revoked_rows
         .iter()
         .map(|row| RevokedGrantAtScope {
-            role_grant_id: row.get(0),
-            role: row.get(1),
-            scope_kind: row.get(2),
-            scope_id: row.get(3),
-            actor_id: row.get(4),
-            account_id: row.get(5),
+            role_grant_id: row.get(col!(REVOKED_GRANT_AT_SCOPE_COLUMNS, "id")),
+            role: row.get(col!(REVOKED_GRANT_AT_SCOPE_COLUMNS, "role")),
+            scope_kind: row.get(col!(REVOKED_GRANT_AT_SCOPE_COLUMNS, "scope_kind")),
+            scope_id: row.get(col!(REVOKED_GRANT_AT_SCOPE_COLUMNS, "scope_id")),
+            actor_id: row.get(col!(REVOKED_GRANT_AT_SCOPE_COLUMNS, "actor_id")),
+            account_id: row.get(REVOKED_GRANT_AT_SCOPE_COLUMNS.len()),
         })
         .collect();
 
@@ -2118,8 +2139,27 @@ pub async fn query_role_grant_revoke_for_scope(
 
 #[cfg(test)]
 mod tests {
-    use super::{ROLE_GRANT_OFFER_COLUMNS, RoleGrantOffer, SupersededOffer};
+    use super::{
+        REVOKED_GRANT_AT_SCOPE_COLUMNS, REVOKED_GRANT_COLUMNS, ROLE_GRANT_OFFER_COLUMNS,
+        RoleGrantOffer, SupersededOffer,
+    };
+    use crate::actor_queries::ROLE_GRANT_COLUMNS;
+    use fuz_db::columns_not_in;
     use uuid::Uuid;
+
+    #[test]
+    fn revoked_grant_columns_are_subsets_of_the_table() {
+        for shape in [
+            &REVOKED_GRANT_COLUMNS[..],
+            &REVOKED_GRANT_AT_SCOPE_COLUMNS[..],
+        ] {
+            let strays = columns_not_in(shape, &ROLE_GRANT_COLUMNS);
+            assert!(
+                strays.is_empty(),
+                "{shape:?}: not in ROLE_GRANT_COLUMNS: {strays:?}"
+            );
+        }
+    }
 
     fn offer_with_every_field_set() -> RoleGrantOffer {
         RoleGrantOffer {

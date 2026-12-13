@@ -83,6 +83,13 @@ fn decode_api_token_list_row(row: &tokio_postgres::Row) -> ApiTokenListRow {
     }
 }
 
+/// The columns [`query_validate_api_token`] reads to resolve a credential —
+/// [`API_TOKEN_COLUMNS`] narrowed to the identity and the scope, in the table
+/// const's order (pinned by the `resolve_columns_pin_to_the_derivation`
+/// test). The remaining lifetime is appended after them, at
+/// `API_TOKEN_RESOLVE_COLUMNS.len()`.
+const API_TOKEN_RESOLVE_COLUMNS: [&str; 3] = ["id", "account_id", "scope"];
+
 /// The `WHERE` fragment that makes an `api_token` row **live**: not expired
 /// (an eternal token has no expiry).
 ///
@@ -118,16 +125,19 @@ pub async fn query_validate_api_token(
     token_hash: &str,
 ) -> Result<Option<ApiTokenRow>, tokio_postgres::Error> {
     let sql = format!(
-        "SELECT id, account_id, scope::text, {EXPIRES_IN_MS_SQL} FROM api_token
-         WHERE token_hash = $1 AND {API_TOKEN_IS_LIVE}"
+        "SELECT {columns}, {EXPIRES_IN_MS_SQL} FROM api_token
+         WHERE token_hash = $1 AND {API_TOKEN_IS_LIVE}",
+        columns = qualify_columns(&API_TOKEN_RESOLVE_COLUMNS, "api_token", |col| {
+            (col == "scope").then(|| "api_token.scope::text".to_owned())
+        }),
     );
     let row = client.query_opt(&sql, &[&token_hash]).await?;
 
     let Some(row) = row else {
         return Ok(None);
     };
-    let id: String = row.get(0);
-    let scope_text: String = row.get(2);
+    let id: String = row.get(col!(API_TOKEN_RESOLVE_COLUMNS, "id"));
+    let scope_text: String = row.get(col!(API_TOKEN_RESOLVE_COLUMNS, "scope"));
     let scope = match TokenScopeDocument::parse(&scope_text) {
         Ok(doc) => doc.to_scope(),
         Err(e) => {
@@ -140,10 +150,10 @@ pub async fn query_validate_api_token(
         }
     };
 
-    let expires_in: Option<f64> = row.get(3);
+    let expires_in: Option<f64> = row.get(API_TOKEN_RESOLVE_COLUMNS.len());
     Ok(Some(ApiTokenRow {
         id,
-        account_id: row.get(1),
+        account_id: row.get(col!(API_TOKEN_RESOLVE_COLUMNS, "account_id")),
         scope,
         expires_in: expires_in.map(remaining_from_db_ms),
     }))
@@ -441,6 +451,24 @@ mod tests {
         assert_eq!(
             API_TOKEN_CLIENT_COLUMNS.to_vec(),
             omit_columns(&API_TOKEN_COLUMNS, &["token_hash"])
+        );
+    }
+
+    #[test]
+    fn resolve_columns_pin_to_the_derivation() {
+        assert_eq!(
+            API_TOKEN_RESOLVE_COLUMNS.to_vec(),
+            omit_columns(
+                &API_TOKEN_COLUMNS,
+                &[
+                    "name",
+                    "token_hash",
+                    "expires_at",
+                    "last_used_at",
+                    "last_used_ip",
+                    "created_at"
+                ]
+            )
         );
     }
 

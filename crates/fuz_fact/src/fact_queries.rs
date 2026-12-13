@@ -12,7 +12,7 @@
 
 use deadpool_postgres::GenericClient;
 use fuz_crypto::ContentHash;
-use fuz_db::{col, iso8601_timestamp_column, iso8601_timestamp_expr, qualify_columns};
+use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 use crate::error::FactError;
 
@@ -469,6 +469,16 @@ const ORPHAN_FACT_NOT_RECENTLY_HELD: &str = "NOT EXISTS ( \
          AND h.created_at >= $1::text::timestamptz \
      )";
 
+/// The [`OrphanFactSample`] column list — the orphan listing's preview rows,
+/// `created_at` as the ISO-8601 wire string. A subset of [`FACT_COLUMNS`],
+/// held to it by the unit test.
+const ORPHAN_FACT_SAMPLE_COLUMNS: [&str; 4] = ["hash", "size", "created_at", "external_url"];
+
+/// The [`OrphanFact`] column list — what the orphan sweep's `DELETE` returns
+/// for the caller to unlink. A subset of [`FACT_COLUMNS`], held to it by the
+/// unit test.
+const ORPHAN_FACT_COLUMNS: [&str; 3] = ["hash", "size", "external_url"];
+
 /// Compute the orphan-fact set: rows in `fact` no active (non-tombstone)
 /// `cell.refs` array contains and no row of `references` names.
 ///
@@ -516,14 +526,18 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
     let sample_rows = client
         .query(
             &format!(
-                "SELECT hash, size, {}, external_url \
+                "SELECT {columns} \
                  FROM fact f \
                  WHERE {not_referenced} \
                  AND ($1::text::timestamptz IS NULL \
                       OR (f.created_at < $1::text::timestamptz AND {ORPHAN_FACT_NOT_RECENTLY_HELD})) \
                  ORDER BY f.created_at ASC, f.hash ASC \
                  LIMIT $2",
-                iso8601_timestamp_column("f", "created_at")
+                columns = qualify_columns(
+                    &ORPHAN_FACT_SAMPLE_COLUMNS,
+                    "f",
+                    iso8601_timestamp_expr(&ORPHAN_FACT_SAMPLE_COLUMNS, &["created_at"], "f"),
+                ),
             ),
             &[&older_than, &sample_limit],
         )
@@ -534,10 +548,10 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
         sample: sample_rows
             .iter()
             .map(|r| OrphanFactSample {
-                hash: r.get(0),
-                size: r.get(1),
-                created_at: r.get(2),
-                external_url: r.get(3),
+                hash: r.get(col!(ORPHAN_FACT_SAMPLE_COLUMNS, "hash")),
+                size: r.get(col!(ORPHAN_FACT_SAMPLE_COLUMNS, "size")),
+                created_at: r.get(col!(ORPHAN_FACT_SAMPLE_COLUMNS, "created_at")),
+                external_url: r.get(col!(ORPHAN_FACT_SAMPLE_COLUMNS, "external_url")),
             })
             .collect(),
     })
@@ -646,7 +660,8 @@ pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
                    AND f.created_at < $1::text::timestamptz \
                    AND {ORPHAN_FACT_NOT_RECENTLY_HELD} \
                  ) \
-                 RETURNING hash, size, external_url"
+                 RETURNING {columns}",
+                columns = qualify_columns(&ORPHAN_FACT_COLUMNS, "fact", |_| None),
             ),
             &[&older_than, &locked],
         )
@@ -654,9 +669,9 @@ pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
     let mut deleted: Vec<OrphanFact> = rows
         .iter()
         .map(|r| OrphanFact {
-            hash: r.get(0),
-            size: r.get(1),
-            external_url: r.get(2),
+            hash: r.get(col!(ORPHAN_FACT_COLUMNS, "hash")),
+            size: r.get(col!(ORPHAN_FACT_COLUMNS, "size")),
+            external_url: r.get(col!(ORPHAN_FACT_COLUMNS, "external_url")),
         })
         .collect();
     // `RETURNING` comes in plan order
@@ -667,7 +682,7 @@ pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fuz_db::omit_columns;
+    use fuz_db::{iso8601_timestamp_column, omit_columns};
 
     #[test]
     fn row_column_lists_pin_to_their_derivations() {
@@ -679,6 +694,17 @@ mod tests {
             FACT_META_COLUMNS.to_vec(),
             omit_columns(&FACT_COLUMNS, &["hash", "bytes"])
         );
+    }
+
+    #[test]
+    fn orphan_column_lists_are_subsets_of_the_table() {
+        for shape in [&ORPHAN_FACT_SAMPLE_COLUMNS[..], &ORPHAN_FACT_COLUMNS[..]] {
+            let strays = fuz_db::columns_not_in(shape, &FACT_COLUMNS);
+            assert!(
+                strays.is_empty(),
+                "{shape:?}: not in FACT_COLUMNS: {strays:?}"
+            );
+        }
     }
 
     #[test]

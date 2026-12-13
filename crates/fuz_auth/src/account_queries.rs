@@ -60,7 +60,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use crate::account_schema::{AccountRow, AccountSummaryRow, AccountWithPasswordHash};
-use fuz_db::{col, iso8601_timestamp_column, iso8601_timestamp_expr, qualify_columns};
+use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 /// The `account` table's columns.
 ///
@@ -758,6 +758,12 @@ pub struct LockedParties {
     actors: Vec<LockedPartyActor>,
 }
 
+/// The actor columns [`query_account_lock_live_parties`] reads under the lock
+/// — the identity pair, with the liveness flag appended at
+/// `LOCKED_PARTY_ACTOR_COLUMNS.len()`. A subset of
+/// [`ACTOR_COLUMNS`](crate::actor_queries::ACTOR_COLUMNS), held to it by the unit test.
+const LOCKED_PARTY_ACTOR_COLUMNS: [&str; 2] = ["id", "account_id"];
+
 #[derive(Debug, Clone, Copy)]
 struct LockedPartyActor {
     id: uuid::Uuid,
@@ -866,19 +872,20 @@ pub async fn query_account_lock_live_parties(
         .iter()
         .map(|row| row.get(0))
         .collect();
+    let actor_sql = format!(
+        "SELECT {columns}, deleted_at IS NULL FROM actor
+         WHERE id = ANY($1::uuid[]) OR account_id = ANY($2::uuid[])
+         ORDER BY created_at, id",
+        columns = qualify_columns(&LOCKED_PARTY_ACTOR_COLUMNS, "actor", |_| None),
+    );
     let actors = client
-        .query(
-            "SELECT id, account_id, deleted_at IS NULL FROM actor
-             WHERE id = ANY($1::uuid[]) OR account_id = ANY($2::uuid[])
-             ORDER BY created_at, id",
-            &[&actor_ids, &locked],
-        )
+        .query(actor_sql.as_str(), &[&actor_ids, &locked])
         .await?
         .iter()
         .map(|row| LockedPartyActor {
-            id: row.get(0),
-            account_id: row.get(1),
-            live: row.get(2),
+            id: row.get(col!(LOCKED_PARTY_ACTOR_COLUMNS, "id")),
+            account_id: row.get(col!(LOCKED_PARTY_ACTOR_COLUMNS, "account_id")),
+            live: row.get(LOCKED_PARTY_ACTOR_COLUMNS.len()),
         })
         .collect();
     Ok(LockedParties {
@@ -1051,36 +1058,49 @@ pub async fn query_account_undelete(
     Ok(row.map(|r| decode_account_identity_snapshot(&r)))
 }
 
-/// The [`PendingOfferSummary`] projection over the `po`-aliased
-/// `role_grant_offer` JOIN — a positive hand-spelled subset of
-/// `ROLE_GRANT_OFFER_COLUMNS` plus the grantor's username, kept explicit
+/// The `role_grant_offer` columns of the [`PendingOfferSummary`] listing — a
+/// positive hand-spelled subset of `ROLE_GRANT_OFFER_COLUMNS`, kept explicit
 /// rather than derived (eight omissions would obscure what the listing
-/// carries; mirrors TS `PendingOfferRow`). Decoded positionally by
-/// [`decode_pending_offer_row`], which also returns the recipient
-/// `to_account_id` the caller groups by.
+/// carries; mirrors TS `PendingOfferRow`). The unit test holds it to a subset
+/// of the table const.
+const PENDING_OFFER_COLUMNS: [&str; 8] = [
+    "id",
+    "to_account_id",
+    "from_actor_id",
+    "role",
+    "scope_kind",
+    "scope_id",
+    "created_at",
+    "expires_at",
+];
+
+/// The [`PendingOfferSummary`] projection over the `po`-aliased
+/// `role_grant_offer` JOIN: [`PENDING_OFFER_COLUMNS`], timestamps as
+/// ISO-8601 wire strings, then the grantor's username at
+/// `PENDING_OFFER_COLUMNS.len()`.
 fn pending_offer_columns() -> String {
-    format!(
-        "po.id, po.to_account_id, po.from_actor_id, po.role, po.scope_kind, po.scope_id,
-         {created_at}, {expires_at}, a.username AS from_username",
-        created_at = iso8601_timestamp_column("po", "created_at"),
-        expires_at = iso8601_timestamp_column("po", "expires_at"),
-    )
+    let columns = qualify_columns(
+        &PENDING_OFFER_COLUMNS,
+        "po",
+        iso8601_timestamp_expr(&PENDING_OFFER_COLUMNS, &["created_at", "expires_at"], "po"),
+    );
+    format!("{columns}, a.username AS from_username")
 }
 
 /// Decode the [`pending_offer_columns`] projection positionally into
-/// `(to_account_id, summary)`.
+/// `(to_account_id, summary)`, the recipient the caller groups by.
 fn decode_pending_offer_row(row: &tokio_postgres::Row) -> (uuid::Uuid, PendingOfferSummary) {
     (
-        row.get(1),
+        row.get(col!(PENDING_OFFER_COLUMNS, "to_account_id")),
         PendingOfferSummary {
-            id: row.get(0),
-            from_actor_id: row.get(2),
-            role: row.get(3),
-            scope_kind: row.get(4),
-            scope_id: row.get(5),
-            created_at: row.get(6),
-            expires_at: row.get(7),
-            from_username: row.get(8),
+            id: row.get(col!(PENDING_OFFER_COLUMNS, "id")),
+            from_actor_id: row.get(col!(PENDING_OFFER_COLUMNS, "from_actor_id")),
+            role: row.get(col!(PENDING_OFFER_COLUMNS, "role")),
+            scope_kind: row.get(col!(PENDING_OFFER_COLUMNS, "scope_kind")),
+            scope_id: row.get(col!(PENDING_OFFER_COLUMNS, "scope_id")),
+            created_at: row.get(col!(PENDING_OFFER_COLUMNS, "created_at")),
+            expires_at: row.get(col!(PENDING_OFFER_COLUMNS, "expires_at")),
+            from_username: row.get(PENDING_OFFER_COLUMNS.len()),
         },
     )
 }
@@ -1231,6 +1251,7 @@ pub async fn query_admin_account_list(
 mod tests {
     use super::*;
     use fuz_db::columns_not_in;
+    use fuz_db::iso8601_timestamp_column;
     use fuz_db::omit_columns;
 
     #[test]
@@ -1247,6 +1268,35 @@ mod tests {
                 "{shape:?}: not in ACCOUNT_COLUMNS: {strays:?}"
             );
         }
+    }
+
+    #[test]
+    fn narrow_reads_of_other_tables_are_subsets_of_them() {
+        let strays = columns_not_in(
+            &LOCKED_PARTY_ACTOR_COLUMNS,
+            &crate::actor_queries::ACTOR_COLUMNS,
+        );
+        assert!(strays.is_empty(), "not in ACTOR_COLUMNS: {strays:?}");
+        let strays = columns_not_in(
+            &PENDING_OFFER_COLUMNS,
+            &crate::role_grant_offer_queries::ROLE_GRANT_OFFER_COLUMNS,
+        );
+        assert!(
+            strays.is_empty(),
+            "not in ROLE_GRANT_OFFER_COLUMNS: {strays:?}"
+        );
+    }
+
+    #[test]
+    fn pending_offer_columns_follow_the_const_order() {
+        assert_eq!(
+            pending_offer_columns(),
+            format!(
+                "po.id, po.to_account_id, po.from_actor_id, po.role, po.scope_kind, po.scope_id, {}, {}, a.username AS from_username",
+                iso8601_timestamp_column("po", "created_at"),
+                iso8601_timestamp_column("po", "expires_at"),
+            )
+        );
     }
 
     #[test]
