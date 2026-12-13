@@ -582,7 +582,8 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
 
 /// Build a 200 response with the fact headers. `x_accel_redirect`, when set,
 /// is emitted as `X-Accel-Redirect` (the body is then empty — nginx serves the
-/// bytes). `Content-Disposition` is deliberately **not** set — facts serve
+/// bytes); a value the header can't carry answers a logged 500 instead.
+/// `Content-Disposition` is deliberately **not** set — facts serve
 /// inline (e.g. images render in-page) — but the untrusted-content hardening
 /// headers (`X-Content-Type-Options: nosniff` +
 /// `Content-Security-Policy: default-src 'none'; sandbox`) are always set, so a
@@ -621,10 +622,23 @@ fn body_response(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(FACT_CONTENT_SECURITY_POLICY),
     );
-    if let Some(redirect) = x_accel_redirect
-        && let Ok(value) = HeaderValue::from_str(redirect)
-    {
-        headers.insert(HeaderName::from_static("x-accel-redirect"), value);
+    if let Some(redirect) = x_accel_redirect {
+        // Unreachable for a validated prefix and a hex path, but a value the
+        // header can't carry must not answer 200 with the empty body.
+        match HeaderValue::from_str(redirect) {
+            Ok(value) => {
+                headers.insert(HeaderName::from_static("x-accel-redirect"), value);
+            }
+            Err(e) => {
+                let error: &(dyn std::error::Error + 'static) = &e;
+                tracing::error!(
+                    error,
+                    redirect,
+                    "serve_fact: invalid X-Accel-Redirect value"
+                );
+                return fuz_http::internal_error_response();
+            }
+        }
     }
     (StatusCode::OK, headers, body).into_response()
 }
@@ -637,7 +651,18 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt as _;
 
-    use super::{FactServingRouteState, StatusCode, bare_fact_router, cell_fact_router};
+    use super::{
+        FactServingRouteState, StatusCode, bare_fact_router, body_response, cell_fact_router,
+    };
+
+    /// A redirect the header can't carry answers a logged 500, never a 200
+    /// with the empty body nginx was meant to fill.
+    #[test]
+    fn an_invalid_x_accel_redirect_answers_500() {
+        let response = body_response(Body::empty(), "text/plain", 1, Some("/facts/ab\ncd"));
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(response.headers().get("x-accel-redirect").is_none());
+    }
 
     /// A route state over a **lazily-created** pool: `fuz_db::create_pool`
     /// parses the URL and builds the deadpool manager without dialing, so a
