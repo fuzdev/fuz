@@ -15,7 +15,9 @@ use crate::ws_close_codes::{
     WS_CLOSE_INTERNAL_ERROR_REASON, WS_CLOSE_PERMISSION_REVOKED,
     WS_CLOSE_PERMISSION_REVOKED_REASON, WS_CLOSE_SESSION_REVOKED,
 };
-use crate::ws_endpoint::{LoopExit, REFUSED_UPGRADE_CLOSE_LINGER, UpgradeRefusal, refuse_upgrade};
+use crate::ws_endpoint::{
+    LoopExit, REFUSED_UPGRADE_CLOSE_LINGER, UpgradeRefusal, WS_CLOSE_WRITE_TIMEOUT, refuse_upgrade,
+};
 
 /// Every frame [`refuse_upgrade`] writes for `refusal`, and how long it
 /// took to return (on tokio's clock — the callers pause it, so the linger
@@ -157,4 +159,66 @@ async fn a_failed_close_write_does_not_linger() {
         started.elapsed() < REFUSED_UPGRADE_CLOSE_LINGER,
         "no linger when the peer is already gone"
     );
+}
+
+/// A socket whose client never reads: its send buffer is full, so a write
+/// never completes. Counts the polls, so a test can see the write was tried.
+struct NeverWritable {
+    polls: usize,
+}
+
+impl futures::Sink<Message> for NeverWritable {
+    type Error = std::convert::Infallible;
+
+    fn poll_ready(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.polls += 1;
+        std::task::Poll::Pending
+    }
+
+    fn start_send(self: std::pin::Pin<&mut Self>, _item: Message) -> Result<(), Self::Error> {
+        unreachable!("never ready, so never sent to")
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Pending
+    }
+
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Pending
+    }
+}
+
+/// A close the client never takes is abandoned at the close-write bound, and
+/// the socket dropped then, with no linger: a refused socket whose client's
+/// receive window is closed cannot hold its upgrade hold, and with it a
+/// shutdown's drain, past that bound.
+#[tokio::test(start_paused = true)]
+async fn a_close_the_client_never_takes_is_cut_at_its_bound() {
+    for refusal in [UpgradeRefusal::Revoked, UpgradeRefusal::ShuttingDown] {
+        let mut socket = NeverWritable { polls: 0 };
+        let started = tokio::time::Instant::now();
+        // a guard far past the bound, so an unbounded write fails the test
+        // rather than hanging it
+        tokio::time::timeout(
+            WS_CLOSE_WRITE_TIMEOUT * 10,
+            refuse_upgrade(&mut socket, refusal),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{refusal:?}: the close write held the socket past its bound"));
+        assert!(socket.polls > 0, "{refusal:?}: the close write was tried");
+        assert_eq!(
+            started.elapsed(),
+            WS_CLOSE_WRITE_TIMEOUT,
+            "{refusal:?}: cut at the bound, no linger after it"
+        );
+    }
 }

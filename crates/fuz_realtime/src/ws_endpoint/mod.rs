@@ -509,7 +509,8 @@ const _: () =
 /// A close frame is a few bytes following frames that were each flushed, so a
 /// client that is reading takes it at once; one that is not must not hold a
 /// closed connection's socket. Equal to [`SHUTDOWN_CLOSE_TIMEOUT`], the bound
-/// the shutdown puts on the same write.
+/// the shutdown puts on the same write. A refused upgrade's close
+/// ([`refuse_upgrade`]) is held to it too.
 const WS_CLOSE_WRITE_TIMEOUT: Duration = SHUTDOWN_CLOSE_TIMEOUT;
 
 /// How long a loop closed for a revocation waits for the responses it still
@@ -625,7 +626,8 @@ impl WriteError {
 /// abandoned wherever it was and the socket must take nothing more — no
 /// close frame after a cut-off write, since a frame abandoned part-way
 /// leaves nothing a close could follow. A refused upgrade's close
-/// ([`refuse_upgrade`]) runs no loop and is under none of them.
+/// ([`refuse_upgrade`]) runs no loop and is under none of them; its write has
+/// a bound of its own, `WS_CLOSE_WRITE_TIMEOUT`.
 #[derive(Debug)]
 struct WriteBudget<'a> {
     closing: &'a CancellationToken,
@@ -893,25 +895,6 @@ impl From<NotAdmitted> for UpgradeRefusal {
     }
 }
 
-/// Write `frame` as the socket's close and, when it was written and `linger`
-/// is set, hold the socket that long before returning — the one close path
-/// for a socket the server ends, so every exit that leaves an unread inbound
-/// tail lingers the same way ([`UNREAD_TAIL_CLOSE_LINGER`]).
-///
-/// Best-effort — the connection may already be gone, and a failed write
-/// skips the linger: there is no frame for the client to read. `send`
-/// flushes, so on success the frame is in the kernel's send buffer.
-async fn send_close<S>(tx: &mut S, frame: CloseFrame, linger: Option<Duration>)
-where
-    S: Sink<Message> + Unpin,
-{
-    if tx.send(Message::Close(Some(frame))).await.is_ok()
-        && let Some(linger) = linger
-    {
-        tokio::time::sleep(linger).await;
-    }
-}
-
 /// Close an upgraded socket that was refused at admission.
 ///
 /// Writes the refusal's close frame, holds the socket for a short bounded
@@ -923,11 +906,12 @@ where
 /// The registration itself is already gone, so the linger holds a socket,
 /// not a slot.
 ///
-/// The close write is not held to the loop's shutdown bound
-/// (`SHUTDOWN_CLOSE_TIMEOUT`): during a shutdown, a write that cannot
-/// complete (a client whose receive window is closed) stays pending and keeps
-/// its [`ConnectionRegistry::hold_upgrade`] alive, so it can hold the drain to
-/// the server's drain timeout.
+/// The close write is bounded, shutdown or not, by the bound on a loop's
+/// close (`WS_CLOSE_WRITE_TIMEOUT`, which is `SHUTDOWN_CLOSE_TIMEOUT`): a
+/// write that cannot complete (a client whose receive window is closed) is
+/// abandoned there and the socket dropped without the frame or the linger, so
+/// a refused socket holds its [`ConnectionRegistry::hold_upgrade`], and a
+/// shutdown's drain, for at most that bound and the linger.
 ///
 /// Generic over the sink so it takes the upgraded `WebSocket` directly and a
 /// channel in tests.
@@ -935,12 +919,17 @@ pub async fn refuse_upgrade<S>(mut socket: S, refusal: UpgradeRefusal)
 where
     S: Sink<Message> + Unpin,
 {
-    send_close(
-        &mut socket,
-        refusal.close_frame(),
-        Some(REFUSED_UPGRADE_CLOSE_LINGER),
-    )
-    .await;
+    // `send` flushes, so a written frame is in the kernel's send buffer; a
+    // failed write (the peer already gone) leaves nothing to linger for
+    let close = socket.send(Message::Close(Some(refusal.close_frame())));
+    match tokio::time::timeout(WS_CLOSE_WRITE_TIMEOUT, close).await {
+        Ok(Ok(())) => tokio::time::sleep(REFUSED_UPGRADE_CLOSE_LINGER).await,
+        Ok(Err(_)) => {}
+        Err(_) => tracing::debug!(
+            code = refusal.close_code(),
+            "a refused upgrade's close write was cut at its bound; socket dropped without it"
+        ),
+    }
 }
 
 /// The exit for a connection whose sender the registry dropped.
@@ -1186,7 +1175,7 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///    its close, or given up at the shutdown bound. A refusal is closed
 ///    with [`refuse_upgrade`] instead of reaching this loop, under a
 ///    [`ConnectionRegistry::hold_upgrade`] taken before the handshake so
-///    the shutdown waits for that frame too.
+///    the shutdown waits for that frame, or its bound, too.
 ///    (`fuz_actions::admit_upgrade` is this step.)
 /// 3. Spawning this future on the upgraded socket with the admitted
 ///    [`Connection`].
@@ -1290,7 +1279,8 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   `SHUTDOWN_CLOSE_TIMEOUT` as well, whatever the loop is closing for, so
 ///   a client that stopped reading cannot hold the shutdown past it. A write
 ///   cut off at the bound ends the loop without a close frame. A refusal's
-///   close ([`refuse_upgrade`]) is outside all three bounds.
+///   close ([`refuse_upgrade`]) is outside all three, under a bound of its
+///   own, the same `SHUTDOWN_CLOSE_TIMEOUT`.
 /// - Final `signal.cancel()` + `remove_connection` + `drain_connection`
 ///   on exit, on every path — any still-pending server-initiated request on
 ///   this socket resolves `PeerError::ConnectionGone`, and the in-flight

@@ -175,9 +175,8 @@
 //! already blocked on a client that stopped reading, and the close (what
 //! was queued is discarded with the close-all) — share one short bound
 //! ([`run_ws_connection`](crate::run_ws_connection)), whatever the loop is
-//! closing for. A refused upgrade's close write is not under that bound: a
-//! write that cannot complete (a client whose receive window is closed)
-//! holds its hold, and so the wait, to the server's drain timeout
+//! closing for. A refused upgrade's close write has a bound of the same
+//! length, shutdown or not, and only a written close lingers after it
 //! ([`refuse_upgrade`](crate::refuse_upgrade)).
 //!
 //! ## `ConnectionCloser` impl
@@ -995,7 +994,7 @@ impl ShutdownCloser for ConnectionRegistry {
     /// Resolve once `close_all_connections` has run and every [`ConnectionGuard`]
     /// and [`UpgradeHold`] is gone — every loop has written its close frame
     /// or given up at the shutdown bound, every refused upgrade has written
-    /// its refusal.
+    /// its refusal or given up at its own bound.
     fn wait_closed(&self) -> ShutdownFuture<'_> {
         Box::pin(self.closers.wait())
     }
