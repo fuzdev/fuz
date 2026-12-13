@@ -8,7 +8,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// Audit log row as materialized by the INSERT … RETURNING * call.
+/// Audit log row over `AUDIT_LOG_COLUMNS`: what the emitter's `INSERT … RETURNING` and the admin list read.
 ///
 /// Mirrors `fuz_app`'s `AuditLogEvent`. Field nullability matches the
 /// table DDL. Listeners read this through the audit emitter chain.

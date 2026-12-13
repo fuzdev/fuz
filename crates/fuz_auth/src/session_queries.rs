@@ -3,9 +3,9 @@
 //!
 //! Server-side sessions: blake3 hash of the random token is the primary
 //! key (`id`), the raw token never touches the DB. Mirrors `fuz_app`'s
-//! `session_queries.ts` (and its `create_session_and_set_cookie`, minus the
-//! cookie half — Rust's three creation sites each do their own thing with the
-//! returned token).
+//! `session_queries.ts`, whose `create_capped_session` is this composite's
+//! twin — neither touches a response; each creation site does its own thing
+//! with the returned token.
 
 use serde::Serialize;
 

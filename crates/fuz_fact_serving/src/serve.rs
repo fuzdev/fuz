@@ -195,7 +195,7 @@ use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{can_view_cell, cell_steward_admits};
 use fuz_crypto::ContentHash;
-use fuz_fact::{parse_fact_file_url, query_get_fact, query_get_fact_meta};
+use fuz_fact::{fact_disk_join, parse_fact_file_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
     ClientIp, RouteParams, assert_known_query_keys, invalid_query_params_response,
     invalid_route_params_response, is_valid_uuid, query_first, read_query_pairs,
@@ -565,7 +565,7 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
     }
 
     // Dev / tests: stream from disk.
-    let path = state.facts_dir.join(&parsed.shard).join(&parsed.rest);
+    let path = fact_disk_join(&state.facts_dir, &parsed);
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
             let stream = tokio_util::io::ReaderStream::new(file);

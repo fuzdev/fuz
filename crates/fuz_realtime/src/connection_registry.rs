@@ -801,11 +801,7 @@ fn evict_oldest_for_account(
     let excess = owned.len() + 1 - max.get();
     for id in &owned[..excess] {
         if let Some(info) = conns.remove(id) {
-            // Reason first: the loop reads it once the sender drop below
-            // closes its channel. A fresh entry's cell is never already set.
-            let _ = info.close_reason.set(CloseReason::Superseded);
-            info.signal.cancel();
-            drop(info);
+            close_entry(info, CloseReason::Superseded);
         }
     }
     excess

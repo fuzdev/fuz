@@ -10,7 +10,7 @@
 //! scans. Mirrors `fuz_app`'s `db/cell_audit_queries.ts`.
 
 use deadpool_postgres::GenericClient;
-use fuz_db::iso8601_timestamp_column;
+use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cell_audit_schema::CellAuditEventRow;
@@ -29,6 +29,19 @@ const CELL_AUDIT_METADATA_KEYS: &[&str] = &[
     "parent_id",
     "child_id",
     "target_id",
+];
+
+/// The columns the timeline reads: `fuz_auth`'s `AUDIT_LOG_COLUMNS` narrowed
+/// to the [`CellAuditEventRow`] fields, in the table const's order (pinned by
+/// the `cell_audit_event_columns_pin_to_the_derivation` test). The TS twin
+/// reads the whole row; the RPC output carries only these.
+const CELL_AUDIT_EVENT_COLUMNS: [&str; 6] = [
+    "id",
+    "seq",
+    "event_type",
+    "outcome",
+    "actor_id",
+    "created_at",
 ];
 
 /// Fetch one page of the audit rows mentioning `cell_id` on any cell-domain
@@ -58,23 +71,22 @@ pub async fn query_audit_log_list_by_cell<C: GenericClient + ?Sized>(
         .map(|key| format!("metadata @> jsonb_build_object('{key}', $1::text)"))
         .collect::<Vec<_>>()
         .join(" OR ");
-    // TODO: the one `fuz_cell` projection outside the `*_COLUMNS` / `col!`
-    // discipline — a hand-listed SELECT decoded by hand-written index. The
-    // table's const is `fuz_auth::audit_log_queries::AUDIT_LOG_COLUMNS` and
-    // this read is a narrowing of it, so the shape it should take is a
-    // derived const pinned by `omit_columns` with the decoder on `col!`.
     let cursor = if seq_before.is_some() {
         "AND seq < $3"
     } else {
         ""
     };
     let sql = format!(
-        "SELECT id, seq, event_type, outcome, actor_id, {created_at}
+        "SELECT {columns}
          FROM audit_log
          WHERE ({containment}) {cursor}
          ORDER BY seq DESC
          LIMIT $2",
-        created_at = iso8601_timestamp_column("", "created_at"),
+        columns = qualify_columns(
+            &CELL_AUDIT_EVENT_COLUMNS,
+            "audit_log",
+            iso8601_timestamp_expr(&CELL_AUDIT_EVENT_COLUMNS, &["created_at"], "audit_log"),
+        ),
     );
     let cell_id_text = cell_id.to_string();
     let rows = match &seq_before {
@@ -88,12 +100,36 @@ pub async fn query_audit_log_list_by_cell<C: GenericClient + ?Sized>(
     Ok(rows
         .iter()
         .map(|row| CellAuditEventRow {
-            id: row.get(0),
-            seq: row.get(1),
-            event_type: row.get(2),
-            outcome: row.get(3),
-            actor_id: row.get(4),
-            created_at: row.get(5),
+            id: row.get(col!(CELL_AUDIT_EVENT_COLUMNS, "id")),
+            seq: row.get(col!(CELL_AUDIT_EVENT_COLUMNS, "seq")),
+            event_type: row.get(col!(CELL_AUDIT_EVENT_COLUMNS, "event_type")),
+            outcome: row.get(col!(CELL_AUDIT_EVENT_COLUMNS, "outcome")),
+            actor_id: row.get(col!(CELL_AUDIT_EVENT_COLUMNS, "actor_id")),
+            created_at: row.get(col!(CELL_AUDIT_EVENT_COLUMNS, "created_at")),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fuz_auth::audit_log_queries::AUDIT_LOG_COLUMNS;
+    use fuz_db::omit_columns;
+
+    #[test]
+    fn cell_audit_event_columns_pin_to_the_derivation() {
+        assert_eq!(
+            CELL_AUDIT_EVENT_COLUMNS.to_vec(),
+            omit_columns(
+                &AUDIT_LOG_COLUMNS,
+                &[
+                    "account_id",
+                    "target_account_id",
+                    "target_actor_id",
+                    "ip",
+                    "metadata"
+                ]
+            )
+        );
+    }
 }

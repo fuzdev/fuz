@@ -193,7 +193,7 @@ pub struct ListPageParams {
 /// [`parse_pagination_params`]; `cursor`, absent or `null` for the first page,
 /// must be a `v1` cursor over `id_kind`. Every refusal carries its field's declared
 /// reason: [`ERROR_LIMIT_INVALID`] or [`ERROR_CURSOR_INVALID`], as the twin's
-/// `list_page_input` fields declare them.
+/// `page_limit`, `InviteListCursor`, and `AdminSessionListCursor` fields declare them.
 ///
 /// # Errors
 ///

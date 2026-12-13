@@ -424,7 +424,7 @@ impl OfferGrantorCheck<'_> {
 /// itself confers no power to offer it (no holder-propagation). The global
 /// check keys on
 /// `has_scoped_role(ADMIN, None)` so a *scoped* `admin` can't escalate into
-/// global authority over the offer surface. Mirrors TS `default_authorize`.
+/// global authority over the offer surface. Mirrors TS `admin_offer_authorize`.
 /// The behaviour `build_auth_spec_set` wires when a consumer supplies no custom
 /// predicate; a consumer wanting scoped delegation supplies its own
 /// `OfferCreateAuthorize` (e.g. one that lets the holder of a scoped grant

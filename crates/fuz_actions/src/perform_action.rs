@@ -71,11 +71,13 @@
 //!    through [`fuz_auth::queue_connection_close`] or
 //!    [`PostCommitEffects::push_revocation`] is not covered.
 //!
-//! ## DEV-only output validation
+//! ## Output validation
 //!
-//! DEV-vs-production output validation: TS gates it on `esm-env`, Rust on
-//! `#[cfg(debug_assertions)]`. Currently a no-op — codegen lands the output schema and the validation
-//! site is `#[cfg(debug_assertions)]` gated when it does.
+//! The TS twin validates a handler's output against `spec.output` under DEV
+//! (`esm-env`). Rust has no equivalent: a [`crate::ActionSpec`] carries no output
+//! schema, so nothing here validates output. A Rust server's success bodies are
+//! held to the TS `spec.output` from outside, by `fuz_app`'s cross-backend
+//! round-trip suites.
 
 use std::sync::Arc;
 
@@ -411,10 +413,6 @@ pub(crate) async fn perform_action_with(
             .await
         }
     };
-
-    // 8. Output validation (DEV-only). No-op today — codegen lands it.
-    #[cfg(debug_assertions)]
-    let _ = &result;
 
     // A handler's `Err` is its answer, logged by whoever built it, never here.
     // One settled after its request was cancelled is traced at debug. The TS
