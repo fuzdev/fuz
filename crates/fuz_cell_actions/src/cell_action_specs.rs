@@ -502,6 +502,9 @@ pub const CELL_KIND_LENGTH_MAX: usize = 64;
 ///
 /// Beyond it the relation is `*_truncated: true` and the client paginates
 /// via the explicit `cell_field_list` / `cell_item_list` verbs.
+///
+/// Also the most fields, and the most items, one `cell_clone` copies; past it
+/// the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
 pub const CELL_RELATIONS_BUNDLE_LIMIT: i64 = 500;
 
 /// Bound on the `data` one `cell_clone` writes: the new root's, its patch
@@ -510,7 +513,7 @@ pub const CELL_RELATIONS_BUNDLE_LIMIT: i64 = 500;
 ///
 /// About a request body ([`fuz_http::DEFAULT_BODY_LIMIT_BYTES`]), so a clone,
 /// which spends the same budget as a create, can't write many times what a
-/// create can, nor grow a cell by a patch at a time. jsonb text can exceed the
+/// create can, nor grow a cell one patch at a time. jsonb text can exceed the
 /// body a cell was written from, so a cell near the limit may not clone. Past
 /// it the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
 pub const CELL_CLONE_DATA_BYTES_MAX: i64 = 1024 * 1024;
