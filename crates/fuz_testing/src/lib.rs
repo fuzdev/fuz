@@ -28,8 +28,9 @@
 //!   ([`assert_column_projections`], [`assert_expected_schema_fixture`],
 //!   [`assert_expected_schema_fragment`], [`migration_created_tables`]).
 //! - **Fixtures** — the seeding ([`seed_account_actor`], [`grant_role`],
-//!   [`refuse_audit_rows`]) and the credential mints ([`mint_session_cookie`],
-//!   [`mint_api_token`], [`resolve_test_credential`]).
+//!   [`refuse_audit_rows`]), the credential mints ([`mint_session_cookie`],
+//!   [`mint_api_token`], [`resolve_test_credential`]), and [`TestDir`], a
+//!   temp directory removed on drop.
 //! - **Races** — [`TestingTableLock`], the lock-wait observers
 //!   ([`until_lock_waiters`], [`until_blocked_by`]), and the [`in_tx!`] and
 //!   [`race!`] macros, which commit as the dispatcher does
@@ -308,6 +309,7 @@ mod request_reads_census;
 mod schema_fixture;
 mod seed;
 mod table_lock;
+mod test_dir;
 mod testing_action_manifest;
 mod testing_credential_read;
 mod testing_db_invariants;
@@ -384,6 +386,7 @@ pub use seed::{
     seed_account_actor_with_email, seed_extra_actor,
 };
 pub use table_lock::TestingTableLock;
+pub use test_dir::TestDir;
 pub use testing_action_manifest::create_testing_action_manifest_action_spec;
 pub use testing_credential_read::create_testing_credential_read_action_spec;
 pub use testing_db_invariants::create_testing_db_invariants_action_spec;

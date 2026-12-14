@@ -1308,6 +1308,11 @@ modules are private and its API is the crate root, one path per item
   match word for word (the TS twin's name-detected nil line needs an input
   schema, so here such a field fails when it runs). The spine runs it over its own specs
   (`fuz_cell_actions/tests/id_seeding.rs`), with a planted existence oracle.
+  Rows a method's run left are cleared after it, from every table that was
+  empty when the runner began, so a seeder can't share a world across
+  methods, and a run's time doesn't grow with what ran before it.
+- `TestDir`: a `0700` directory under the system temp directory, removed on
+  drop, for a test that writes files.
 - The id-access census (`assert_id_access_census`, `check_id_access_census`):
   each spec's `id_access` declarations (`fuz_auth::IdAccess` per id field,
   set by `ActionSpec::with_id_access` or an `AuthActionEntry`) declare each

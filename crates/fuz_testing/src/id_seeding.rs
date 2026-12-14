@@ -42,6 +42,11 @@
 //! `nil`. A world's owner holds no global `admin` or `keeper` unless the
 //! seeder's `admin_owner` says why.
 //!
+//! After each method the runner deletes what its worlds left, from every table
+//! that held no row when the run began, so a seeder builds its worlds afresh
+//! on each call and shares none between methods; rows seeded before the run
+//! stay.
+//!
 //! The spine's seeders ([`SPINE_ID_SEEDERS`]) are inherited; a consumer's
 //! own seeder at an inherited key replaces the spine's only with
 //! `replaces_inherited` saying why, and a skip drops an inherited one.
@@ -61,6 +66,7 @@ use fuz_actions::server::AppBackend;
 use fuz_auth::{CredentialType, IdAccess, ROLE_ADMIN, ROLE_KEEPER, ResolvedAuth};
 use fuz_db::Pool;
 use serde_json::{Value, json};
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::pool_census::{CensusRig, CensusedCall};
@@ -199,7 +205,8 @@ impl IdSeedingContext<'_> {
 }
 
 /// Build one world through the backend's public verbs, with fresh accounts —
-/// called twice per method, so the two worlds share nothing.
+/// called twice per method, so the two worlds share nothing, and their rows
+/// are gone by the next method's.
 pub type IdWorldSeeder = for<'c> fn(&'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld>;
 
 /// How to seed a method's worlds and name their rows. Twin of `fuz_app`'s
@@ -691,6 +698,77 @@ async fn run_method(
     problems
 }
 
+/// The tables a run clears after each method: those holding no row when it
+/// began. A table that held one, a migration's or the caller's, is left alone.
+///
+/// Each method seeds worlds of its own, so no method reads an earlier one's,
+/// and rows left behind slow every later query: pglet joins whole tables, so a
+/// run's time would grow much faster than its methods. The rows go by table,
+/// not by deleting the seeded accounts, since a consumer's foreign key to
+/// `actor` may restrict, and a row naming no actor would stay.
+struct ScratchTables(Vec<String>);
+
+impl ScratchTables {
+    /// The empty tables of `pool`'s schema.
+    async fn read(pool: &Pool) -> Self {
+        let client = pool.get().await.expect("pool.get");
+        let tables = client
+            .query(
+                "SELECT table_name::text FROM information_schema.tables
+                 WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
+                 ORDER BY table_name",
+                &[],
+            )
+            .await
+            .expect("list the tables");
+        let mut empty = Vec::new();
+        for table in tables {
+            let table: String = table.get(0);
+            let held = client
+                .query_opt(&format!("SELECT 1 FROM \"{table}\" LIMIT 1"), &[])
+                .await
+                .unwrap_or_else(|e| panic!("id seeding: read {table}: {e:?}"));
+            if held.is_none() {
+                empty.push(table);
+            }
+        }
+        Self(empty)
+    }
+
+    /// Delete every row of the tables. One whose rows another table's still
+    /// reference waits for a later pass; one referenced from a table left
+    /// alone keeps its rows, which costs time and nothing else.
+    async fn clear(&self, pool: &Pool) {
+        let client = pool.get().await.expect("pool.get");
+        let mut left: Vec<&str> = self.0.iter().map(String::as_str).collect();
+        loop {
+            let mut blocked = Vec::new();
+            for &table in &left {
+                match client
+                    .execute(&format!("DELETE FROM \"{table}\""), &[])
+                    .await
+                {
+                    Ok(_) => {}
+                    // `ON DELETE RESTRICT` has a code of its own from PostgreSQL 18 on
+                    Err(e)
+                        if matches!(
+                            e.code(),
+                            Some(&SqlState::FOREIGN_KEY_VIOLATION | &SqlState::RESTRICT_VIOLATION)
+                        ) =>
+                    {
+                        blocked.push(table);
+                    }
+                    Err(e) => panic!("id seeding: clear {table}: {e:?}"),
+                }
+            }
+            if blocked.is_empty() || blocked.len() == left.len() {
+                return;
+            }
+            left = blocked;
+        }
+    }
+}
+
 /// The runner: the coverage lines, then every seeded method's lines.
 ///
 /// Builds the specs with `specs` over `backend`, as the pool census does,
@@ -724,6 +802,7 @@ where
         .collect();
     crate::pool_census::assert_census_pool(&backend.pool).await;
     let rig = CensusRig::new(backend, specs);
+    let scratch = ScratchTables::read(&backend.pool).await;
     let seeded = AtomicUsize::new(0);
     let context = IdSeedingContext {
         backend,
@@ -732,6 +811,15 @@ where
     };
     for (method, seeder, masked) in plan {
         problems.extend(run_method(&rig, &context, method, seeder, &masked).await);
+        // no detached write lands after the clear
+        backend.background_writes().drain().await;
+        if !crate::pool_census::settled(&backend.pool).await {
+            problems.push(format!(
+                "{method}: the pool hands out no client after its run — the methods after it didn't run"
+            ));
+            return problems;
+        }
+        scratch.clear(&backend.pool).await;
     }
     problems
 }
@@ -1210,8 +1298,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        IdSeeder, IdSeedingOptions, SPINE_ID_SEEDERS, check_id_seeding_coverage, get_field, nil_of,
-        with_field,
+        IdSeeder, IdSeedingOptions, SPINE_ID_SEEDERS, ScratchTables, check_id_seeding_coverage,
+        get_field, nil_of, with_field,
     };
 
     fn spec(method: &'static str, id_access: fuz_auth::IdAccessDecls) -> ActionSpec {
@@ -1370,5 +1458,51 @@ mod tests {
                 "stale id seeding skip: absent — no such method is mounted",
             ]
         );
+    }
+
+    /// The clear empties the tables that held nothing at the read, whatever
+    /// order their restricting foreign keys need, and keeps every row of one
+    /// that did, with what such a row references.
+    #[tokio::test]
+    async fn the_clear_keeps_tables_that_held_rows() {
+        let db = crate::fresh_test_db(crate::TestingDbOptions {
+            suite: "fuz_testing",
+            migrations: &[],
+            setup_sql: Some(
+                "CREATE TABLE a_parent (id int PRIMARY KEY);
+                 CREATE TABLE b_child (id int PRIMARY KEY, parent_id int REFERENCES a_parent (id) ON DELETE RESTRICT);
+                 CREATE TABLE c_pinned (id int PRIMARY KEY);
+                 CREATE TABLE kept (id int PRIMARY KEY, pinned_id int REFERENCES c_pinned (id));
+                 INSERT INTO kept VALUES (1, NULL);",
+            ),
+            engine: crate::TestEngine::Any,
+        })
+        .await;
+        let scratch = ScratchTables::read(&db).await;
+        assert_eq!(scratch.0, ["a_parent", "b_child", "c_pinned"]);
+        let client = db.get().await.unwrap();
+        client
+            .batch_execute(
+                "INSERT INTO a_parent VALUES (1);
+                 INSERT INTO b_child VALUES (1, 1);
+                 INSERT INTO c_pinned VALUES (1);
+                 INSERT INTO kept VALUES (2, 1);",
+            )
+            .await
+            .unwrap();
+        scratch.clear(&db).await;
+        for (table, rows) in [
+            ("a_parent", 0),
+            ("b_child", 0),
+            ("c_pinned", 1),
+            ("kept", 2),
+        ] {
+            let count: i64 = client
+                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(count, rows, "{table}");
+        }
     }
 }

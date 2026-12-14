@@ -417,7 +417,7 @@ pub async fn assert_census_pool(pool: &Pool) {
 
 /// Whether the pool hands out a client within the deadline (and takes it
 /// straight back).
-async fn settled(pool: &Pool) -> bool {
+pub async fn settled(pool: &Pool) -> bool {
     matches!(
         tokio::time::timeout(POOL_CENSUS_ANSWER_DEADLINE, pool.get()).await,
         Ok(Ok(_))
