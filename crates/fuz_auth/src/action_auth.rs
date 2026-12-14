@@ -294,13 +294,18 @@ impl AuthSpec {
         // Invariant 5: an empty credential allowlist admits nothing, which is
         // never what a spec means — it renders the action unreachable while
         // reading like a gate. `CredentialGate::Any` is how you spell
-        // "unconstrained".
+        // "unconstrained". An empty role allowlist likewise admits nobody.
         if let CredentialGate::Only(types) = self.credentials
             && types.is_empty()
         {
             return Err(
                 "auth.credentials = Only(&[]) admits no credential — use CredentialGate::Any",
             );
+        }
+        if let Some(roles) = self.roles
+            && roles.is_empty()
+        {
+            return Err("auth.roles = Some(&[]) admits nobody — use None for no role gate");
         }
         Ok(())
     }
@@ -497,6 +502,12 @@ mod tests {
         // while reading like a gate. Refused at registry compile so it fails
         // at startup, not in production traffic.
         let spec = AuthSpec::authenticated(CredentialGate::Only(&[]));
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn validate_invariant_5_rejects_an_empty_role_allowlist() {
+        let spec = AuthSpec::authenticated_gated(CredentialGate::Any, &[]);
         assert!(spec.validate().is_err());
     }
 

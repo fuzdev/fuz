@@ -20,7 +20,7 @@
 //!   `fuz_auth::AuthSpec::validate` runs at compile, returning
 //!   [`RegistryBuildError::InvalidAuthSpec`] on a violation (roles ⟹
 //!   actor required; no accountless actors; the unrestricted leaf
-//!   declares no role / credential gates; no empty credential allowlist).
+//!   declares no role / credential gates; no empty credential or role allowlist).
 //!   Mirrors `fuz_app`'s `assert_route_auth_invariants`.
 //! - **Rate-limit / account axis** — an account-keyed class
 //!   ([`RateLimitClass::Account`] / [`RateLimitClass::Both`] /
@@ -164,7 +164,7 @@ pub enum RegistryBuildError {
     EmptyMethod,
     /// A spec's [`fuz_auth::AuthSpec`] violated a cross-axis registry invariant
     /// (1: roles ⟹ actor required; 3: no accountless actors; 4: unrestricted
-    /// is leaf; 5: no empty credential allowlist). Fail loud at
+    /// is leaf; 5: no empty credential or role allowlist). Fail loud at
     /// registry-compile time, mirroring `fuz_app`'s `assert_route_auth_invariants`.
     #[error("invalid auth spec for method '{method}': {reason}")]
     InvalidAuthSpec {
