@@ -31,7 +31,10 @@ use fuz_cell::cell_item_queries::{
     query_cell_item_delete, query_cell_item_insert, query_cell_item_list_for_child,
     query_cell_item_list_for_parent, query_cell_item_move,
 };
-use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_load_many};
+use fuz_cell::cell_queries::{
+    query_cell_create, query_cell_data_bytes, query_cell_delete, query_cell_get,
+    query_cell_load_many, query_cell_load_many_within,
+};
 use fuz_cell::cell_view_sql::CellViewer;
 use fuz_db::{Pool, is_pg_unique_violation};
 use serde_json::json;
@@ -569,6 +572,51 @@ async fn load_many_returns_active_only() {
             .expect("empty")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn load_many_within_weighs_each_slot_the_viewer_sees() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let owner = seed_actor(&pool, "owner").await;
+    let stranger = seed_actor(&pool, "stranger").await;
+    let a = seed_cell(&pool, owner).await;
+    let dead = seed_cell(&pool, owner).await;
+    query_cell_delete(&client, dead, Some(owner))
+        .await
+        .expect("delete");
+    let data = query_cell_get(&client, a).await.unwrap().unwrap().data;
+    let one = query_cell_data_bytes(&client, &data).await.expect("bytes");
+    let viewer = CellViewer::for_actor(owner, []);
+    // two slots of `a`, a tombstone, and an unknown id: `a` weighs twice and
+    // loads once
+    let ids = [a, a, dead, Uuid::new_v4()];
+
+    let at_bound = query_cell_load_many_within(&client, &viewer, &ids, one * 2)
+        .await
+        .expect("at the bound")
+        .expect("the bound is inclusive");
+    assert_eq!(at_bound.iter().map(|c| c.id).collect::<Vec<_>>(), [a]);
+    assert!(
+        query_cell_load_many_within(&client, &viewer, &ids, one * 2 - 1)
+            .await
+            .expect("past the bound")
+            .is_none()
+    );
+    // nothing to load is an empty set, never a refusal
+    for (viewer, ids) in [
+        (&viewer, &[][..]),
+        (&viewer, &[dead][..]),
+        (&CellViewer::for_actor(stranger, []), &[a][..]),
+    ] {
+        assert!(
+            query_cell_load_many_within(&client, viewer, ids, 0)
+                .await
+                .expect("empty")
+                .expect("not a refusal")
+                .is_empty()
+        );
+    }
 }
 
 // -- cell_audit -------------------------------------------------------------

@@ -316,6 +316,101 @@ pub async fn query_cell_load_many<C: GenericClient + ?Sized>(
     rows.iter().map(decode_row).collect()
 }
 
+/// The bytes of `data` as jsonb text — what [`query_cell_load_many_within`]
+/// weighs, for a value not stored yet.
+///
+/// Asked of the database so both spines measure alike. It can exceed the JSON
+/// the value arrived as: jsonb text spaces its separators and writes a number
+/// out in full.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on driver failure.
+pub async fn query_cell_data_bytes<C: GenericClient + ?Sized>(
+    client: &C,
+    data: &Value,
+) -> Result<i64, CellError> {
+    let row = client
+        .query_one(
+            "SELECT octet_length($1::text::jsonb::text)::bigint",
+            &[&data.to_string()],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Bulk-load the active cells among `ids` that `viewer` may view, refusing a
+/// set too large to copy.
+///
+/// Each occurrence in `ids` counts, so a cell named twice weighs twice — what
+/// a copy of every slot would write. The weight is the `data` in bytes of
+/// jsonb text. `None` when the total passes `data_bytes_max`. One statement
+/// checks the view, weighs, and loads, so no row is loaded past the bound and
+/// none can grow or turn private between the steps. Tombstones, unmatched ids,
+/// and cells the viewer can't view are absent and weigh nothing.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure.
+pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
+    client: &C,
+    viewer: &CellViewer<'_>,
+    ids: &[Uuid],
+    data_bytes_max: i64,
+) -> Result<Option<Vec<CellRow>>, CellError> {
+    if ids.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    // `weight` is always one row, so a refusal and an empty set stay apart:
+    // both answer a single row with no cell, and `within` tells them apart.
+    let sql = format!(
+        "WITH {caller_role_grants}, slot AS (
+           SELECT id, COUNT(*) AS n FROM unnest($1::uuid[]) AS s(id) GROUP BY id
+         ), visible AS (
+           SELECT c.id, octet_length(c.data::text)::bigint * slot.n AS bytes
+           FROM slot JOIN cell c ON c.id = slot.id
+           WHERE c.deleted_at IS NULL AND {can_view}
+         ), weight AS (
+           SELECT COALESCE(SUM(bytes), 0) <= $2::bigint AS within FROM visible
+         )
+         SELECT {cols}, weight.within
+         FROM weight
+         LEFT JOIN visible ON weight.within
+         LEFT JOIN cell ON cell.id = visible.id",
+        caller_role_grants = caller_role_grants_cte("$5", "$6"),
+        can_view = can_view_cell_sql(
+            "c",
+            CellViewerSqlParams {
+                is_admin: "$3",
+                actor_id: "$4",
+            }
+        ),
+        cols = cell_columns("cell"),
+    );
+    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let rows = client
+        .query(
+            &sql,
+            &[&ids, &data_bytes_max, is_admin, actor_id, roles, scope_ids],
+        )
+        .await?;
+    // `within` follows the projection's appended `grant_count`
+    if !rows
+        .first()
+        .is_some_and(|row| row.get(CELL_COLUMNS.len() + 1))
+    {
+        return Ok(None);
+    }
+    rows.iter()
+        .filter(|row| {
+            row.get::<_, Option<Uuid>>(col!(CELL_COLUMNS, "id"))
+                .is_some()
+        })
+        .map(decode_row)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 /// The columns a view check reads ([`CellViewRow`]) — a subset of
 /// [`CELL_COLUMNS`], pinned to it by a unit test, so the base const's drift
 /// guard covers it. Twin of `fuz_app`'s `CELL_VIEW_COLUMNS`.

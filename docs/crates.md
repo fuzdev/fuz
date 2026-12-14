@@ -1061,7 +1061,8 @@ verbs.
 `fuz_cell_actions` is the RPC verb set (`build_cell_spec_set`, its seams on
 `CellSpecSetOptions`): the core, ACL, field, item, and audit verbs. Its error
 mapping mirrors TS, every write emits its audit event in-tx, and
-`CellContributionAuthorize` covers every cell `cell_clone` writes too.
+`CellContributionAuthorize` covers every cell `cell_clone` writes too. A clone
+is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
 **Review is a record over content revisions**: `revision` moves once per
 applied content write (a `cell_update` touching more than `visibility`, a
 field write on the cell, an item write under it, an admitted proposal's whole

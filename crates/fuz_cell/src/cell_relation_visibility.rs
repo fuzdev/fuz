@@ -3,9 +3,9 @@
 //! Forward relation reads must not surface edges whose target the caller
 //! cannot view — otherwise an editor of a public parent could enumerate
 //! private children by id, or a public cell could leak the existence of
-//! private linked cells. The `cell_get` bundle and the clone walk filter the
-//! edges they read through this helper; the `cell_field_list` /
-//! `cell_item_list` pages apply the same predicate in SQL instead
+//! private linked cells. The `cell_get` bundle filters the edges it
+//! reads through this helper; the `cell_field_list` / `cell_item_list` pages
+//! and `cell_clone` apply the same predicate in SQL instead
 //! ([`crate::cell_view_sql`]), before their limit.
 //!
 //! This helper bulk-loads the candidate cells' view facts

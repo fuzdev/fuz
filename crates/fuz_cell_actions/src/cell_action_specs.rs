@@ -60,9 +60,10 @@ use fuz_cell::cell_item_queries::{query_cell_item_insert, query_cell_item_list_f
 use fuz_cell::cell_proposal_schema::{CellProposalOp, CellProposalUpdateOp};
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellListParams, CellSetPolicyResult,
-    query_cell_bump_revision, query_cell_create, query_cell_delete, query_cell_get,
-    query_cell_get_by_path, query_cell_list, query_cell_load_many, query_cell_lock_for_write,
-    query_cell_set_policy, query_cell_set_review_state, query_cell_update,
+    query_cell_bump_revision, query_cell_create, query_cell_data_bytes, query_cell_delete,
+    query_cell_get, query_cell_get_by_path, query_cell_list, query_cell_load_many_within,
+    query_cell_lock_for_write, query_cell_set_policy, query_cell_set_review_state,
+    query_cell_update,
 };
 use fuz_cell::cell_relation_visibility::filter_visible_targets;
 use fuz_cell::cell_review::{
@@ -410,6 +411,13 @@ pub const ERROR_CELL_REVIEW_OWN_CONTRIBUTION: &str = "cell_review_own_contributi
 /// that isn't. The gate is the `cell_ref_admission` module.
 pub const ERROR_CELL_REF_NOT_HELD: &str = "cell_ref_not_held";
 
+/// `cell_clone` would copy more than one call may.
+///
+/// A **400**. Past [`CELL_RELATIONS_BUNDLE_LIMIT`] fields or items, or
+/// [`CELL_CLONE_DATA_BYTES_MAX`] of `data`, the patched root's included. Only what the
+/// caller may view is counted, so the answer says nothing of hidden children.
+pub const ERROR_CELL_CLONE_TOO_LARGE: &str = "cell_clone_too_large";
+
 /// `cell_review` target has no governing root (`root_id` is null) — it is a
 /// root or an unparented cell, not a gated contribution, so there is nothing to
 /// review. A **400** `invalid_params`.
@@ -495,6 +503,17 @@ pub const CELL_KIND_LENGTH_MAX: usize = 64;
 /// Beyond it the relation is `*_truncated: true` and the client paginates
 /// via the explicit `cell_field_list` / `cell_item_list` verbs.
 pub const CELL_RELATIONS_BUNDLE_LIMIT: i64 = 500;
+
+/// Bound on the `data` one `cell_clone` writes: the new root's, its patch
+/// merged, and in a deep clone each item's child, in bytes of jsonb text
+/// (mirrors the TS `CELL_CLONE_DATA_BYTES_MAX`).
+///
+/// About a request body ([`fuz_http::DEFAULT_BODY_LIMIT_BYTES`]), so a clone,
+/// which spends the same budget as a create, can't write many times what a
+/// create can, nor grow a cell by a patch at a time. jsonb text can exceed the
+/// body a cell was written from, so a cell near the limit may not clone. Past
+/// it the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
+pub const CELL_CLONE_DATA_BYTES_MAX: i64 = 1024 * 1024;
 
 /// Cap on a `cell_field_list` / `cell_item_list` page, forward and reverse
 /// alike (mirrors the TS `CELL_RELATION_LIST_LIMIT_MAX`).
@@ -1725,6 +1744,14 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(|e| map_cell_error(e, false))
 }
 
+/// The refusal of a clone past its bounds.
+fn cell_clone_too_large() -> JsonrpcError {
+    fuz_http::invalid_params(
+        "cell is too large to clone",
+        Some(ERROR_CELL_CLONE_TOO_LARGE),
+    )
+}
+
 async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     ctx: &ActionContext<'_>,
@@ -1743,6 +1770,61 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     }
     let deep = input.deep == Some(true);
 
+    // Strict target-visibility: only edges whose target the caller may view
+    // are read, so clone isn't a side door to owning edges into private cells.
+    // The bound is on those alone, one read past it: counting the raw edges
+    // would leak that some are hidden.
+    let viewer = CellViewer::new(Some(auth));
+    let source_fields = query_cell_field_list_for_source(
+        client,
+        &viewer,
+        source.id,
+        Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
+        None,
+    )
+    .await
+    .map_err(|e| map_cell_error(e, false))?;
+    let source_items = query_cell_item_list_for_parent(
+        client,
+        &viewer,
+        source.id,
+        Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
+        None,
+    )
+    .await
+    .map_err(|e| map_cell_error(e, false))?;
+    let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap_or(usize::MAX);
+    if source_fields.len() > cap || source_items.len() > cap {
+        return Err(cell_clone_too_large());
+    }
+    let root_bytes = query_cell_data_bytes(client, &merge_clone_data(&source.data, patch))
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    if root_bytes > CELL_CLONE_DATA_BYTES_MAX {
+        return Err(cell_clone_too_large());
+    }
+    // Deep mode: bulk-load the children once (not a per-child get in the
+    // loop). Every item weighs, not every distinct child, since a child held
+    // at two positions is copied twice. Shallow mode copies edges and needs no
+    // row loads.
+    let children: std::collections::HashMap<Uuid, CellRow> = if deep {
+        let ids: Vec<Uuid> = source_items.iter().map(|i| i.child_id).collect();
+        query_cell_load_many_within(
+            client,
+            &viewer,
+            &ids,
+            CELL_CLONE_DATA_BYTES_MAX - root_bytes,
+        )
+        .await
+        .map_err(|e| map_cell_error(e, false))?
+        .ok_or_else(cell_clone_too_large)?
+        .into_iter()
+        .map(|c| (c.id, c))
+        .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
+
     // Validate the patch and create the root before any relation copy — the
     // dispatcher wraps the whole handler in a transaction, so a later
     // failure rolls the root + its edges back together.
@@ -1750,74 +1832,25 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
         clone_one_cell_row(client, &ctx.db, &source, auth, patch, validator, authorizer).await?;
 
     // Outgoing fields copy shallowly — the clone points at the same targets
-    // (fields are references, not contents). Strict target-visibility:
-    // only copy edges whose target the caller may view, so clone isn't a
-    // side door to owning edges into private cells.
-    let source_fields = query_cell_field_list_for_source(
-        client,
-        &CellViewer::unrestricted(),
-        source.id,
-        None,
-        None,
-    )
-    .await
-    .map_err(|e| map_cell_error(e, false))?;
-    let field_target_ids: Vec<Uuid> = source_fields.iter().map(|f| f.target_id).collect();
-    let field_visible = filter_visible_targets(client, Some(auth), &field_target_ids)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
+    // (fields are references, not contents).
     for f in &source_fields {
-        if !field_visible.contains(&f.target_id) {
-            continue;
-        }
         query_cell_field_set(client, cloned_root.id, &f.name, f.target_id)
             .await
             .map_err(|e| map_cell_error(e, false))?;
     }
 
-    // Items: deep clones each viewable direct child and re-attaches at the
-    // source position (the clone's slot is fresh, no collision); shallow
-    // copies the edge sharing both `child_id` and `position`. Either way,
-    // non-viewable children are dropped silently.
-    let source_items =
-        query_cell_item_list_for_parent(client, &CellViewer::unrestricted(), source.id, None, None)
-            .await
-            .map_err(|e| map_cell_error(e, false))?;
-    let child_ids: Vec<Uuid> = source_items.iter().map(|i| i.child_id).collect();
-    let child_visible = filter_visible_targets(client, Some(auth), &child_ids)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    // Deep mode: bulk-load the viewable children once (not a per-child get in
-    // the loop) so the walk is two reads + the irreducible per-child clone,
-    // not an N+1. Shallow mode copies edges and needs no row loads.
-    let viewable_children: std::collections::HashMap<Uuid, CellRow> = if deep {
-        let ids: Vec<Uuid> = child_ids
-            .iter()
-            .copied()
-            .filter(|id| child_visible.contains(id))
-            .collect();
-        query_cell_load_many(client, &ids)
-            .await
-            .map_err(|e| map_cell_error(e, false))?
-            .into_iter()
-            .map(|c| (c.id, c))
-            .collect()
-    } else {
-        std::collections::HashMap::new()
-    };
+    // Items: deep clones each child and re-attaches at the source position
+    // (the clone's slot is fresh, no collision); shallow copies the edge
+    // sharing both `child_id` and `position`.
     // `item_count` mirrors the TS metadata: deep-cloned children (0 in shallow
     // mode, where edges are merely copied). No skipped-child count is tracked
-    // — surfacing it would leak the source's hidden-child count to the cloner
-    // — so non-viewable children are dropped silently.
+    // — surfacing it would leak the source's hidden-child count to the cloner.
     let mut cloned_child_count: i64 = 0;
     for item in &source_items {
-        if !child_visible.contains(&item.child_id) {
-            continue;
-        }
         let child_id = if deep {
-            // Absent => raced with a deleter between the filter and the bulk
-            // load; drop silently.
-            let Some(child) = viewable_children.get(&item.child_id) else {
+            // Absent => deleted or turned private between the item read and
+            // the bulk load; drop silently.
+            let Some(child) = children.get(&item.child_id) else {
                 continue;
             };
             let cloned =

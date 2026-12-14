@@ -72,7 +72,9 @@
 //! `cell_clone` deep-walks viewable direct children (depth 1), reparents
 //! at the source positions, copies outgoing fields shallowly (viewable
 //! targets only), nulls `path`, and stamps the caller as owner with zero
-//! grants.
+//! grants. It refuses `400 cell_clone_too_large` past
+//! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or items, or
+//! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`.
 //!
 //! `cell_create`, `cell_update`, and `cell_clone` gate the fact refs their
 //! `data` introduces on **possession**: a non-admin write may add a ref only
@@ -95,16 +97,17 @@ pub mod cell_proposal_action_specs;
 mod cell_ref_admission;
 
 pub use cell_action_specs::{
-    CELL_RELATIONS_BUNDLE_LIMIT, CellContributionAuthorize, CellContributionAuthorizeInput,
-    CellContributionOp, CellContributionVerdict, CellDataValidator, CellReviewOutcomeInput,
-    CellReviewTarget, CellSpecSetOptions, ERROR_CELL_CREATE_FORBIDDEN,
-    ERROR_CELL_GET_REQUIRES_ID_OR_PATH, ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA,
-    ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH, ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH,
-    ERROR_CELL_NOT_A_CONTRIBUTION, ERROR_CELL_NOT_FOUND, ERROR_CELL_NOT_PENDING,
-    ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN, ERROR_CELL_POLICY_INVALID,
-    ERROR_CELL_POLICY_MANAGE_ONLY, ERROR_CELL_POLICY_ROOT_ONLY, ERROR_CELL_POLICY_UNSUPPORTED,
-    ERROR_CELL_REF_NOT_HELD, ERROR_CELL_REVIEW_FORBIDDEN, ERROR_CELL_REVIEW_OWN_CONTRIBUTION,
-    ERROR_CELL_REVIEW_STALE, ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set,
+    CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellContributionAuthorize,
+    CellContributionAuthorizeInput, CellContributionOp, CellContributionVerdict, CellDataValidator,
+    CellReviewOutcomeInput, CellReviewTarget, CellSpecSetOptions, ERROR_CELL_CLONE_TOO_LARGE,
+    ERROR_CELL_CREATE_FORBIDDEN, ERROR_CELL_GET_REQUIRES_ID_OR_PATH, ERROR_CELL_KIND_EMPTY,
+    ERROR_CELL_KIND_IN_DATA, ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH,
+    ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_NOT_A_CONTRIBUTION, ERROR_CELL_NOT_FOUND,
+    ERROR_CELL_NOT_PENDING, ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN,
+    ERROR_CELL_POLICY_INVALID, ERROR_CELL_POLICY_MANAGE_ONLY, ERROR_CELL_POLICY_ROOT_ONLY,
+    ERROR_CELL_POLICY_UNSUPPORTED, ERROR_CELL_REF_NOT_HELD, ERROR_CELL_REVIEW_FORBIDDEN,
+    ERROR_CELL_REVIEW_OWN_CONTRIBUTION, ERROR_CELL_REVIEW_STALE, ERROR_CELL_VISIBILITY_MANAGE_ONLY,
+    build_cell_spec_set,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
 pub use cell_field_action_specs::{

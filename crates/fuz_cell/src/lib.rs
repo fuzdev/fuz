@@ -41,9 +41,9 @@
 //! decision names the revision it read; a reviewed edit of an admitted
 //! contribution is staged as a `cell_proposal`, and every decision is a
 //! `cell_review_decision` row), the view predicate's SQL form
-//! ([`cell_view_sql`], which the relation lists and `cell_list` apply before
-//! their limit), and [`filter_visible_targets`] (the strict relation-read
-//! filter the `cell_get` bundle and the clone walk compose). The RPC verbs
+//! ([`cell_view_sql`], which the relation lists, `cell_list`, and
+//! `cell_clone` apply before their limit), and [`filter_visible_targets`] (the
+//! strict relation-read filter the `cell_get` bundle composes). The RPC verbs
 //! that build on these live in `fuz_cell_actions`.
 
 pub mod cell_audit_queries;

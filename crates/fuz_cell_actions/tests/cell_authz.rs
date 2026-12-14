@@ -130,10 +130,11 @@ use fuz_cell::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
 };
 use fuz_cell_actions::{
-    CellContributionAuthorize, CellContributionAuthorizeInput, CellContributionVerdict,
-    CellDataValidator, CellGrantCreateAuthorize, CellGrantCreateAuthorizeInput,
-    CellGrantRevokeAuthorize, CellGrantRevokeAuthorizeInput, CellSpecSetOptions,
-    ERROR_CELL_POLICY_INVALID, build_cell_spec_set,
+    CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellContributionAuthorize,
+    CellContributionAuthorizeInput, CellContributionVerdict, CellDataValidator,
+    CellGrantCreateAuthorize, CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize,
+    CellGrantRevokeAuthorizeInput, CellSpecSetOptions, ERROR_CELL_POLICY_INVALID,
+    build_cell_spec_set,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_fact::{FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_delete};
@@ -727,6 +728,137 @@ async fn cell_clone_runs_the_create_authorizer() {
         assert_rpc_ok(run(&options, "cell_clone", json!({"source_id": note}), &member).await);
     assert_ne!(shallow["cell"]["id"], json!(note));
     assert_rpc_ok(run(&options, "cell_clone", json!({"source_id": space}), &admin).await);
+}
+
+/// Put `child` at `count` positions under `parent`, past the RPC budget.
+async fn seed_items(pool: &Pool, parent: Uuid, child: Uuid, prefix: &str, count: i32) {
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO cell_item (parent_id, position, child_id)
+             SELECT $1, $2::text || lpad(n::text, 6, '0') || '1', $3
+             FROM generate_series(1, $4::int) AS n",
+            &[&parent, &prefix, &child, &count],
+        )
+        .await
+        .expect("seed items");
+}
+
+#[tokio::test]
+async fn cell_clone_refuses_past_its_bounds() {
+    const TOO_LARGE: (u16, &str) = (400, "cell_clone_too_large");
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (cloner, _) = seed(&pool, "cloner").await;
+    let limit = i32::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap();
+    let clone = async |source: Uuid, deep: bool, caller: &AccountRow| {
+        run(
+            &options,
+            "cell_clone",
+            json!({"source_id": source, "deep": deep}),
+            caller,
+        )
+        .await
+    };
+
+    // Edges: the limit clones, one more is refused, shallow and deep alike.
+    let wide = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let child = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    seed_items(&pool, wide, child, "a", limit).await;
+    for deep in [false, true] {
+        assert_rpc_ok(clone(wide, deep, &owner).await);
+    }
+    seed_items(&pool, wide, child, "b", 1).await;
+    let before = count_cells(&pool).await;
+    for deep in [false, true] {
+        let (status, reason) = refusal(&clone(wide, deep, &owner).await);
+        assert_eq!((status, reason.as_str()), TOO_LARGE, "deep {deep}");
+    }
+    // A `kind` in the patch answers first, on both spines.
+    let both = run(
+        &options,
+        "cell_clone",
+        json!({"source_id": wide, "with_data_patch": {"kind": "x"}}),
+        &owner,
+    )
+    .await;
+    assert_eq!(refusal(&both), (400, "cell_kind_in_data".to_owned()));
+    assert_eq!(count_cells(&pool).await, before, "nothing was written");
+
+    let fielded = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let seed_fields = async |prefix: &str, count: i32| {
+        pool.get()
+            .await
+            .unwrap()
+            .execute(
+                "INSERT INTO cell_field (source_id, name, target_id)
+                 SELECT $1, $2::text || n::text, $3 FROM generate_series(1, $4::int) AS n",
+                &[&fielded, &prefix, &child, &count],
+            )
+            .await
+            .expect("seed fields");
+    };
+    seed_fields("a", limit).await;
+    assert_rpc_ok(clone(fielded, false, &owner).await);
+    seed_fields("b", 1).await;
+    let (status, reason) = refusal(&clone(fielded, false, &owner).await);
+    assert_eq!((status, reason.as_str()), TOO_LARGE);
+
+    // Bytes: a child past half the bound clones once and not twice. It is
+    // private, so a caller who can't view it weighs nothing. Many short
+    // strings, since pglet's `idx_cell_data` can't hold one long one.
+    let source = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let parts = usize::try_from(CELL_CLONE_DATA_BYTES_MAX / 2 / 2000 + 1).unwrap();
+    let created = assert_rpc_ok(
+        run(
+            &options,
+            "cell_create",
+            json!({"kind": "note", "data": {"parts": vec!["x".repeat(2000); parts]}}),
+            &owner,
+        )
+        .await,
+    );
+    let heavy = Uuid::parse_str(created["cell"]["id"].as_str().unwrap()).unwrap();
+    seed_items(&pool, source, heavy, "a", 1).await;
+    assert_rpc_ok(clone(source, true, &owner).await);
+    // The root and the children share one total: each half fits alone.
+    let patch = |key: &str| json!({key: vec!["x".repeat(2000); parts]});
+    let halves = run(
+        &options,
+        "cell_clone",
+        json!({"source_id": source, "deep": true, "with_data_patch": patch("more")}),
+        &owner,
+    )
+    .await;
+    let (status, reason) = refusal(&halves);
+    assert_eq!((status, reason.as_str()), TOO_LARGE);
+    seed_items(&pool, source, heavy, "b", 1).await;
+    let (status, reason) = refusal(&clone(source, true, &owner).await);
+    assert_eq!((status, reason.as_str()), TOO_LARGE);
+    assert_rpc_ok(clone(source, false, &owner).await);
+    assert_rpc_ok(clone(source, true, &cloner).await);
+
+    // The root weighs with its patch, so cloning a clone can't grow a cell.
+    let grown = assert_rpc_ok(
+        run(
+            &options,
+            "cell_clone",
+            json!({"source_id": child, "with_data_patch": patch("one")}),
+            &owner,
+        )
+        .await,
+    );
+    let grown_again = run(
+        &options,
+        "cell_clone",
+        json!({"source_id": grown["cell"]["id"], "with_data_patch": patch("two")}),
+        &owner,
+    )
+    .await;
+    let (status, reason) = refusal(&grown_again);
+    assert_eq!((status, reason.as_str()), TOO_LARGE);
 }
 
 /// Seed a public space with a post under it through the dispatcher, assert a
