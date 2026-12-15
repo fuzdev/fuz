@@ -14,8 +14,9 @@ getrandom.workspace = true
 time.workspace = true
 libc.workspace = true
 # Adds the nix crate's `signal` feature (unions with the workspace `fs`) for
-# `pid::{send_signal,is_pid_alive}` — typed `kill(2)`, no `kill(1)` subprocess.
-nix = { workspace = true, features = ["signal"] }
+# `pid::{send_signal,is_pid_alive}` — typed `kill(2)`, no `kill(1)` subprocess —
+# and `user` for `secure_file`'s owner check (`geteuid`).
+nix = { workspace = true, features = ["signal", "user"] }
 
 # Optional — linked only by the features below, so the minimal default
 # footprint (what the `fuz` CLI and other sync-only consumers pull) stays

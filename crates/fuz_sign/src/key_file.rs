@@ -5,8 +5,8 @@
 //! `cargo xtask release-log`, `cargo xtask key info` / `export`, and
 //! `fuzf tool publish` — resolve it here: the path the caller names, or
 //! `signing.key` in the fuz config directory. The read is
-//! `fuz_sys::secure_file::load_secure_file` (no symlink, a regular file, owner
-//! access only, bounded) and the parse is [`parse_key_file`].
+//! `fuz_sys::secure_file::load_secure_file` (no symlink, a regular file, owned
+//! by the reader or root, owner access only, bounded) and the parse is [`parse_key_file`].
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -88,6 +88,9 @@ impl KeyFileError {
                 SecureFileError::InsecurePermissions(..) => {
                     Some("a signing key file is its owner's alone: `chmod 600` it")
                 }
+                SecureFileError::UnexpectedOwner(..) => Some(
+                    "a signing key file is owned by the user who reads it, or root: `chown` it, or run as its owner",
+                ),
                 SecureFileError::Symlink(_)
                 | SecureFileError::FileTooLarge(..)
                 | SecureFileError::NotRegularFile(_)

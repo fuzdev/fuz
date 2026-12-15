@@ -1434,6 +1434,7 @@ impl ReleaseLogError {
                 ) => true,
                 CacheProblem::File(
                     SecureFileError::NotFound(_)
+                    | SecureFileError::UnexpectedOwner(_, _, _)
                     | SecureFileError::InsecurePermissions(_, _)
                     | SecureFileError::UnexpectedLinkCount(_, _)
                     | SecureFileError::FileTooLarge(_, _, _)

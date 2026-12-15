@@ -108,7 +108,10 @@ entry, never following or recursing, a missing one counted as burned
 `SecureReadOptions`: `require_single_link` refuses a link count other than 1
 (`SecureFileError::UnexpectedLinkCount`): a second hard link a burn would leave
 readable under its other name, or 0, an entry already unlinked;
-`load_secure_file` reads with the defaults and refuses no link count.
+`load_secure_file` reads with the defaults and refuses no link count. Both
+refuse a file owned by anyone but the effective uid or root
+(`SecureFileError::UnexpectedOwner`), as ssh's `StrictModes` does, so another
+user able to write the directory can't plant a secret there.
 `fs::sweep_stale_staging_dirs` is the age-gated sweep of crash-leaked staging
 dirs.
 

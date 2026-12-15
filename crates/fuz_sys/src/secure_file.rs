@@ -39,6 +39,13 @@ pub enum SecureFileError {
     #[error("file is a symlink: {0}")]
     Symlink(PathBuf),
 
+    /// The file is owned by a uid other than the reader's effective uid or
+    /// root: another user able to write in its directory could have planted
+    /// it, at a mode the permission check accepts. Root is accepted, as ssh's
+    /// `StrictModes` accepts it: root could change the file anyway.
+    #[error("file owned by another user: {0} (uid {1}, expected {2} or root)")]
+    UnexpectedOwner(PathBuf, u32, u32),
+
     /// Insecure file permissions
     #[error("insecure permissions on {0}: {1:o} (expected 0600)")]
     InsecurePermissions(PathBuf, u32),
@@ -76,7 +83,9 @@ pub enum SecureFileError {
 ///   refuses the FIFO, a device node, or a directory before the mode check
 /// - `O_NOCTTY` keeps a terminal device at the path from becoming the
 ///   process's controlling terminal in the moment before that check refuses it
-/// - Permission check on fd, not path (attacker can't swap after open)
+/// - Owner and permission checks on fd, not path (attacker can't swap after
+///   open): a file owned by anyone but the effective uid or root is refused,
+///   then any group/world access
 /// - Size limit prevents `DoS` from large files
 /// - `take()` limits actual read to handle file growth between stat and read
 ///
@@ -86,6 +95,7 @@ pub enum SecureFileError {
 /// - File not found
 /// - File is a symlink
 /// - File is not a regular file (FIFO, device, socket, directory)
+/// - File is owned by another user (not the effective uid or root)
 /// - Permissions allow group/world access (not 0600 or 0400)
 /// - File exceeds 4KB size limit
 /// - I/O error occurs
@@ -120,6 +130,8 @@ pub fn load_secure_file_with(
     options: SecureReadOptions,
 ) -> Result<Vec<u8>, SecureFileError> {
     let (file, fd_meta) = open_nofollow_regular(path)?;
+
+    check_owner(path, fd_meta.uid(), nix::unistd::geteuid().as_raw())?;
 
     // Check permissions on the open file descriptor (not the path)
     // This prevents TOCTOU: attacker can't swap file between check and read
@@ -160,6 +172,20 @@ fn check_single_link(path: &Path, links: u64) -> Result<(), SecureFileError> {
         Err(SecureFileError::UnexpectedLinkCount(
             path.to_path_buf(),
             links,
+        ))
+    }
+}
+
+/// Refuse a file owned by anyone but `reader` or root, its owner read from the
+/// descriptor's `fstat`. Twin of `fuz_app`'s `assert_secure_owner`.
+fn check_owner(path: &Path, owner: u32, reader: u32) -> Result<(), SecureFileError> {
+    if owner == reader || owner == 0 {
+        Ok(())
+    } else {
+        Err(SecureFileError::UnexpectedOwner(
+            path.to_path_buf(),
+            owner,
+            reader,
         ))
     }
 }
@@ -640,6 +666,29 @@ mod tests {
             assert_eq!(
                 error.to_string(),
                 format!("file link count is {links}: /token (expected 1)")
+            );
+        }
+    }
+
+    /// The reader's own file and root's pass; another uid's is refused, root
+    /// reading included, and the message names both uids.
+    #[test]
+    fn check_owner_admits_the_reader_and_root() {
+        let path = Path::new("/token");
+        assert!(check_owner(path, 1000, 1000).is_ok());
+        assert!(check_owner(path, 0, 1000).is_ok());
+        assert!(check_owner(path, 0, 0).is_ok());
+        for (owner, reader) in [(1001, 1000), (1000, 0)] {
+            let error = check_owner(path, owner, reader).expect_err("refused");
+            assert!(
+                matches!(&error, SecureFileError::UnexpectedOwner(p, o, r) if p == path && *o == owner && *r == reader),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "file owned by another user: /token (uid {owner}, expected {reader} or root)"
+                )
             );
         }
     }

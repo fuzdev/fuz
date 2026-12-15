@@ -94,8 +94,13 @@ fn map_meta_read_error(e: SecureFileError) -> ArtifactError {
             ArtifactError::MetadataTooLarge { path, size, max }
         }
         SecureFileError::Io(path, source) => ArtifactError::MetadataReadFailed(path, source),
-        // `load_bounded_file` checks no permission bits; kept total rather than
-        // folded into a wildcard so a new variant has to be classified here.
+        // `load_bounded_file` checks neither owner nor permission bits; kept total
+        // rather than folded into a wildcard so a new variant has to be
+        // classified here.
+        SecureFileError::UnexpectedOwner(path, owner, _) => ArtifactError::MetadataReadFailed(
+            path,
+            std::io::Error::other(format!("unexpected owner uid {owner}")),
+        ),
         SecureFileError::InsecurePermissions(path, mode) => ArtifactError::MetadataReadFailed(
             path,
             std::io::Error::other(format!("unexpected mode {mode:o}")),

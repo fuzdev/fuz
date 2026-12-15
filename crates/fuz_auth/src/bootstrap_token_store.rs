@@ -10,9 +10,10 @@
 //! presenting it mints the keeper account — so [`FileBootstrapTokenStore`]
 //! reads it through [`fuz_sys::secure_file::load_secure_file_with`] rather
 //! than a bare read: `O_NOFOLLOW` (symlink rejection with no TOCTOU window), a
-//! regular-file check and permission check on the *descriptor* (a FIFO or
-//! device node is refused without waiting on it; any group/other access is
-//! refused), a size cap, and — asked of this read alone — a link count of 1
+//! regular-file, owner, and permission check on the *descriptor* (a FIFO or
+//! device node is refused without waiting on it; a file owned by anyone but
+//! the server's effective uid or root is refused, so another user can't plant
+//! a token; any group/other access is refused), a size cap, and — asked of this read alone — a link count of 1
 //! (`require_single_link`), since the burn is an unlink and a second hard
 //! link would keep the token readable under the other name. The deploy recipe already publishes it `0600`
 //! owned by the service user, so the check ratifies the shape zap produces; a
@@ -81,7 +82,8 @@ const BOOTSTRAP_TOKEN_READ_OPTIONS: fuz_sys::secure_file::SecureReadOptions =
 ///
 /// Returns an `io::Error` carrying the underlying
 /// [`fuz_sys::secure_file::SecureFileError`] — not found, symlink, not a
-/// regular file, group/other-accessible mode, a link count other than 1, or
+/// regular file, owned by another user, group/other-accessible mode, a link
+/// count other than 1, or
 /// over the size cap.
 pub(crate) async fn read_bootstrap_token_file(path: PathBuf) -> std::io::Result<Vec<u8>> {
     tokio::task::spawn_blocking(move || {
