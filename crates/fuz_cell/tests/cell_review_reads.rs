@@ -30,13 +30,16 @@ use fuz_auth::{
 };
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
+use fuz_cell::cell_proposal_queries::{
+    CellProposalListParams, CellProposalOpen, query_cell_proposal_list, query_cell_proposal_open,
+};
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_get, query_cell_list,
 };
 use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{
-    CellScopeExists, CellVisibility, can_steward_cell, can_view_cell, cell_review_admits_audience,
-    cell_review_admits_editor, cell_review_is_stewardable,
+    CellProposalState, CellScopeExists, CellVisibility, can_steward_cell, can_view_cell,
+    cell_review_admits_audience, cell_review_admits_editor, cell_review_is_stewardable,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -666,4 +669,66 @@ async fn the_review_record_checks_refuse_malformed_rows() {
         .execute(&proposal("0", "0", "[]"), &[&cell, &root, &owner])
         .await
         .expect("an empty op list writes");
+}
+
+/// `query_cell_proposal_list` lists another actor's proposal only to a
+/// reviewer of its root: its manager, or a moderator, "an active grant of a
+/// role with `scope_authority: 'moderator'` scoped to the root". A role with
+/// no scope authority held at the root, `member` or a scoped `admin` row,
+/// lists none; the moderator role held there is the control. Mirrors the TS
+/// `src/test/db/cell_proposal_queries.list.db.test.ts`.
+#[tokio::test]
+async fn proposal_list_needs_a_moderator_role_at_the_root() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let root_owner = seed_actor(&pool, "pl_root_owner").await;
+    let author = seed_actor(&pool, "pl_author").await;
+    let caller = seed_actor(&pool, "pl_caller").await;
+    let root = create_in_tree(&client, root_owner, "forum", None, None).await;
+    let contribution = create_in_tree(
+        &client,
+        author,
+        "post",
+        Some((root, root)),
+        Some("admitted"),
+    )
+    .await;
+    let proposal = query_cell_proposal_open(
+        &client,
+        CellProposalOpen {
+            cell_id: contribution,
+            root_id: root,
+            created_by: author,
+            base_revision: 0,
+            op: &json!({}),
+        },
+    )
+    .await
+    .expect("open proposal");
+    let moderator_roles = [MODERATOR_ROLE.to_owned()];
+    for (role, want) in [
+        (ROLE, vec![]),
+        (fuz_auth::ROLE_ADMIN, vec![]),
+        (MODERATOR_ROLE, vec![proposal.id]),
+    ] {
+        let ctx = ctx_with(caller, &[(role, Some(root))]);
+        let listed: Vec<Uuid> = query_cell_proposal_list(
+            &client,
+            &CellProposalListParams {
+                viewer: CellViewer::new(Some(&ctx)),
+                moderator_roles: &moderator_roles,
+                cell_id: None,
+                root_id: None,
+                state: CellProposalState::Open,
+                limit: 100,
+                offset: 0,
+            },
+        )
+        .await
+        .expect("list")
+        .iter()
+        .map(|p| p.id)
+        .collect();
+        assert_eq!(listed, want, "{role} at the root");
+    }
 }

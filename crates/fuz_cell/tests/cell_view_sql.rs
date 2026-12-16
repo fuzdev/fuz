@@ -11,6 +11,15 @@
 //! grant holder, role grant holder, stranger, admin), that each list and
 //! `cell_list` return exactly the cells `can_view_cell` admits. A tombstoned
 //! cell rides along to pin the liveness clause.
+//!
+//! Beside the comparison, what a comparison with `can_view_cell` can't make:
+//! no listing form returns a deleted cell, whatever grants it kept; the
+//! `shared_with` list never holds a cell the caller owns; and the stated
+//! role-scope cases, each answer written out, run against the SQL forms (each
+//! `query_cell_list` shape, `load_many_within`, a relation list standing for
+//! the rest, `grants_for_caller`).
+//! Mirrors the TS `src/test/db/cell_view_sql.db.test.ts`,
+//! `cell_queries.shared_with.db.test.ts` and `cell_view_sql.role_scope.db.test.ts`.
 
 mod common;
 
@@ -18,17 +27,21 @@ use std::collections::{BTreeSet, HashMap};
 
 use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
+use fuz_cell::CellError;
 use fuz_cell::can_view_cell;
 use fuz_cell::cell_field_queries::{
     query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
 };
-use fuz_cell::cell_grant_queries::{query_cell_grant_create, query_cell_grant_list_for_cells};
+use fuz_cell::cell_grant_queries::{
+    query_cell_grant_create, query_cell_grant_list_for_cells, query_cell_grants_for_caller_in_cells,
+};
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput, CellGrantRow};
 use fuz_cell::cell_item_queries::{
     query_cell_item_insert, query_cell_item_list_for_child, query_cell_item_list_for_parent,
 };
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_list, query_cell_load_many,
+    query_cell_load_many_within,
 };
 use fuz_cell::cell_schema::CellVisibility;
 use fuz_cell::cell_view_sql::CellViewer;
@@ -517,5 +530,662 @@ async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
             .map(|i| i.parent_id)
             .collect();
         assert_eq!(got, expected, "{label}: reverse items");
+    }
+}
+
+/// The ids `query_cell_list` answers `viewer`, in either shape.
+async fn list_ids(
+    client: &deadpool_postgres::Object,
+    viewer: &RequestActorContext,
+    ids: Option<&[Uuid]>,
+    shared_with_caller_only: bool,
+) -> Result<BTreeSet<Uuid>, CellError> {
+    let rows = query_cell_list(
+        client,
+        &CellListParams {
+            ids,
+            viewer: CellViewer::new(Some(viewer)),
+            shared_with_caller_only,
+            limit: 1_000,
+            ..CellListParams::default()
+        },
+    )
+    .await?;
+    Ok(rows.iter().map(|c| c.id).collect())
+}
+
+/// A cell grant to seed: its level and principal.
+type GrantSpec = (CellGrantLevel, CellGrantPrincipalInput);
+
+/// No listing form returns a deleted cell to anyone, whatever grants it kept:
+/// a delete leaves its grant rows, and no read takes a deleted row.
+#[tokio::test]
+async fn no_listing_form_returns_a_deleted_cell() {
+    let pool = fresh_db().await;
+    let owner = seed_caller(&pool, "owner", &[MEMBER_ROLE]).await;
+    let holder = seed_caller(&pool, "holder", &[MEMBER_ROLE]).await;
+    let admin = seed_caller(&pool, "admin", &[ROLE_ADMIN]).await;
+    let client = pool.get().await.unwrap();
+    let create = async |visibility, created_by: Option<Uuid>| {
+        query_cell_create(
+            &client,
+            &json!({}),
+            Some("note"),
+            Some(visibility),
+            None,
+            None,
+            None,
+            None,
+            None,
+            created_by,
+        )
+        .await
+        .expect("create cell")
+        .id
+    };
+    let holder_grant = (
+        CellGrantLevel::Viewer,
+        CellGrantPrincipalInput::Actor {
+            actor_id: holder.actor.id,
+        },
+    );
+    let role_grant = (
+        CellGrantLevel::Editor,
+        CellGrantPrincipalInput::Role {
+            role: MEMBER_ROLE.to_owned(),
+            scope_id: None,
+        },
+    );
+    let source = create(CellVisibility::Public, None).await;
+    let target = create(CellVisibility::Public, None).await;
+    let parent = create(CellVisibility::Public, None).await;
+    let child = create(CellVisibility::Public, None).await;
+    // every arm that would admit each one if it were live
+    let shapes: [(CellVisibility, Option<Uuid>, Vec<&GrantSpec>); 5] = [
+        (CellVisibility::Public, Some(owner.actor.id), vec![]),
+        (
+            CellVisibility::Private,
+            Some(owner.actor.id),
+            vec![&holder_grant],
+        ),
+        (
+            CellVisibility::Private,
+            Some(owner.actor.id),
+            vec![&role_grant],
+        ),
+        (CellVisibility::Private, Some(holder.actor.id), vec![]),
+        (
+            CellVisibility::Private,
+            None,
+            vec![&holder_grant, &role_grant],
+        ),
+    ];
+    let mut deleted: Vec<Uuid> = Vec::new();
+    for (visibility, created_by, grants) in &shapes {
+        let cell = create(*visibility, *created_by).await;
+        for (level, principal) in grants {
+            query_cell_grant_create(&client, cell, *level, principal, Some(owner.actor.id))
+                .await
+                .expect("grant");
+        }
+        deleted.push(cell);
+    }
+    // the control: live, granted to the holder, so every form returns it to them
+    let live = create(CellVisibility::Private, Some(owner.actor.id)).await;
+    query_cell_grant_create(
+        &client,
+        live,
+        holder_grant.0,
+        &holder_grant.1,
+        Some(owner.actor.id),
+    )
+    .await
+    .expect("grant");
+    let all: Vec<Uuid> = deleted.iter().copied().chain([live]).collect();
+    for (i, cell) in all.iter().enumerate() {
+        query_cell_field_set(&client, source, &format!("f{i:03}"), *cell)
+            .await
+            .unwrap();
+        query_cell_field_set(&client, *cell, "link", target)
+            .await
+            .unwrap();
+        query_cell_item_insert(&client, parent, &format!("p{i:03}"), *cell)
+            .await
+            .unwrap();
+        query_cell_item_insert(&client, *cell, "a0", child)
+            .await
+            .unwrap();
+    }
+    for cell in &deleted {
+        assert!(query_cell_delete(&client, *cell, None).await.unwrap());
+    }
+    assert_eq!(
+        query_cell_grant_list_for_cells(&client, &deleted)
+            .await
+            .unwrap()
+            .len(),
+        4,
+        "the deleted cells kept their grants"
+    );
+
+    let callers: [(&str, Option<&RequestActorContext>); 4] = [
+        ("anonymous", None),
+        ("holder", Some(&holder)),
+        ("owner", Some(&owner)),
+        ("admin", Some(&admin)),
+    ];
+    for (label, auth) in callers {
+        let viewer = CellViewer::new(auth);
+        let mut forms: Vec<(&str, BTreeSet<Uuid>)> = Vec::new();
+        for shared_with_caller_only in [false, true] {
+            let listed = query_cell_list(
+                &client,
+                &CellListParams {
+                    viewer: CellViewer::new(auth),
+                    shared_with_caller_only,
+                    limit: 1_000,
+                    ..CellListParams::default()
+                },
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+            let name = if shared_with_caller_only {
+                "cell_list shared_with"
+            } else {
+                "cell_list"
+            };
+            forms.push((name, listed));
+        }
+        let within = query_cell_load_many_within(&client, &viewer, &all, 1_000_000)
+            .await
+            .unwrap()
+            .expect("within its bound");
+        forms.push(("load_many_within", within.iter().map(|c| c.id).collect()));
+        forms.push((
+            "forward fields",
+            query_cell_field_list_for_source(&client, &viewer, source, None, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|f| f.target_id)
+                .collect(),
+        ));
+        forms.push((
+            "reverse fields",
+            query_cell_field_list_for_target(&client, &viewer, target, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|f| f.source_id)
+                .collect(),
+        ));
+        forms.push((
+            "forward items",
+            query_cell_item_list_for_parent(&client, &viewer, parent, None, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|i| i.child_id)
+                .collect(),
+        ));
+        forms.push((
+            "reverse items",
+            query_cell_item_list_for_child(&client, &viewer, child, None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|i| i.parent_id)
+                .collect(),
+        ));
+        for (form, ids) in &forms {
+            assert!(
+                deleted.iter().all(|d| !ids.contains(d)),
+                "{label}: {form} returned a deleted cell"
+            );
+            if label == "holder" {
+                assert!(ids.contains(&live), "{label}: {form} control");
+            }
+        }
+    }
+}
+
+/// `shared_with: 'me'` lists what a grant lets the caller view and the caller
+/// doesn't own: an owned cell never appears, even under a grant naming the
+/// caller by actor or by a role it holds.
+#[tokio::test]
+async fn shared_with_never_lists_a_cell_the_caller_owns() {
+    let pool = fresh_db().await;
+    let caller = seed_caller(&pool, "caller", &[MEMBER_ROLE]).await;
+    let other = seed_caller(&pool, "other", &[]).await;
+    let client = pool.get().await.unwrap();
+    let granted_cell = async |created_by: Uuid| {
+        let cell = query_cell_create(
+            &client,
+            &json!({}),
+            Some("note"),
+            Some(CellVisibility::Private),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(created_by),
+        )
+        .await
+        .expect("create cell")
+        .id;
+        query_cell_grant_create(
+            &client,
+            cell,
+            CellGrantLevel::Viewer,
+            &CellGrantPrincipalInput::Actor {
+                actor_id: caller.actor.id,
+            },
+            Some(created_by),
+        )
+        .await
+        .expect("actor grant");
+        query_cell_grant_create(
+            &client,
+            cell,
+            CellGrantLevel::Editor,
+            &CellGrantPrincipalInput::Role {
+                role: MEMBER_ROLE.to_owned(),
+                scope_id: None,
+            },
+            Some(created_by),
+        )
+        .await
+        .expect("role grant");
+        cell
+    };
+    let owned = granted_cell(caller.actor.id).await;
+    let shared = granted_cell(other.actor.id).await;
+    let listed = list_ids(&client, &caller, None, true).await.unwrap();
+    assert_eq!(listed, BTreeSet::from([shared]));
+    assert!(!listed.contains(&owned));
+}
+
+/// One stated role-scope case for the SQL forms: the caller holds `member`
+/// at `held`; the private cell another actor owns carries one role-shaped
+/// grant. `names_caller` is whether the grant names the caller (its role, at
+/// the held scope or any), `view` whether the cell reaches the caller.
+struct SqlScopeCase {
+    name: &'static str,
+    held: Option<Uuid>,
+    level: CellGrantLevel,
+    role: &'static str,
+    scope: Option<Uuid>,
+    review_state: Option<&'static str>,
+    names_caller: bool,
+    view: bool,
+}
+
+/// The stated role-scope cases, each answer written out, against every SQL
+/// form: `cell_list` in both shapes, `load_many_within` and a relation list
+/// give the cell exactly when the case gives view; `grants_for_caller` returns
+/// the grant exactly when it names the caller, whatever its level or the
+/// cell's review marker. Mirrors the TS `cell_view_sql.role_scope.db.test.ts`.
+#[tokio::test]
+async fn role_scope_matching_as_stated_in_every_sql_form() {
+    use CellGrantLevel::{Editor, Viewer};
+    let pool = fresh_db().await;
+    let owner = seed_caller(&pool, "owner", &[]).await;
+    let caller_actor = seed_caller(&pool, "caller", &[]).await.actor.id;
+    let client = pool.get().await.unwrap();
+    let s = Some(Uuid::new_v4());
+    let t = Some(Uuid::new_v4());
+    let case = |name, held, level, role, scope, review_state, names_caller, view| SqlScopeCase {
+        name,
+        held,
+        level,
+        role,
+        scope,
+        review_state,
+        names_caller,
+        view,
+    };
+    let p = Some("pending");
+    let cases = [
+        case(
+            "held S, viewer at S",
+            s,
+            Viewer,
+            "member",
+            s,
+            None,
+            true,
+            true,
+        ),
+        case(
+            "held S, editor at S",
+            s,
+            Editor,
+            "member",
+            s,
+            None,
+            true,
+            true,
+        ),
+        case(
+            "held S, viewer at T",
+            s,
+            Viewer,
+            "member",
+            t,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held S, editor at T",
+            s,
+            Editor,
+            "member",
+            t,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held S, viewer at any",
+            s,
+            Viewer,
+            "member",
+            None,
+            None,
+            true,
+            true,
+        ),
+        case(
+            "held S, editor at any",
+            s,
+            Editor,
+            "member",
+            None,
+            None,
+            true,
+            true,
+        ),
+        case(
+            "held global, viewer at S",
+            None,
+            Viewer,
+            "member",
+            s,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held global, editor at S",
+            None,
+            Editor,
+            "member",
+            s,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held global, viewer at any",
+            None,
+            Viewer,
+            "member",
+            None,
+            None,
+            true,
+            true,
+        ),
+        case(
+            "held global, editor at any",
+            None,
+            Editor,
+            "member",
+            None,
+            None,
+            true,
+            true,
+        ),
+        case(
+            "held S, other role viewer at S",
+            s,
+            Viewer,
+            "other",
+            s,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held S, other role editor at S",
+            s,
+            Editor,
+            "other",
+            s,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held global, other role editor at any",
+            None,
+            Editor,
+            "other",
+            None,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "held S, other role viewer at any",
+            s,
+            Viewer,
+            "other",
+            None,
+            None,
+            false,
+            false,
+        ),
+        case(
+            "admitted, held S, viewer at S",
+            s,
+            Viewer,
+            "member",
+            s,
+            Some("admitted"),
+            true,
+            true,
+        ),
+        case(
+            "rejected, held S, editor at S",
+            s,
+            Editor,
+            "member",
+            s,
+            Some("rejected"),
+            true,
+            false,
+        ),
+        case(
+            "pending, held S, viewer at S",
+            s,
+            Viewer,
+            "member",
+            s,
+            p,
+            true,
+            false,
+        ),
+        case(
+            "pending, held S, editor at S",
+            s,
+            Editor,
+            "member",
+            s,
+            p,
+            true,
+            true,
+        ),
+        case(
+            "pending, held S, editor at T",
+            s,
+            Editor,
+            "member",
+            t,
+            p,
+            false,
+            false,
+        ),
+        case(
+            "pending, held global, editor at any",
+            None,
+            Editor,
+            "member",
+            None,
+            p,
+            true,
+            true,
+        ),
+    ];
+    let hub = query_cell_create(
+        &client,
+        &json!({}),
+        None,
+        Some(CellVisibility::Public),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("hub")
+    .id;
+    let mut wrong: Vec<String> = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        let cell = query_cell_create(
+            &client,
+            &json!({}),
+            Some("note"),
+            Some(CellVisibility::Private),
+            None,
+            None,
+            None,
+            c.review_state,
+            None,
+            Some(owner.actor.id),
+        )
+        .await
+        .expect("create cell")
+        .id;
+        let grant = query_cell_grant_create(
+            &client,
+            cell,
+            c.level,
+            &CellGrantPrincipalInput::Role {
+                role: c.role.to_owned(),
+                scope_id: c.scope,
+            },
+            Some(owner.actor.id),
+        )
+        .await
+        .expect("grant");
+        query_cell_item_insert(&client, hub, &format!("p{i:03}"), cell)
+            .await
+            .unwrap();
+        let caller = scoped_caller_ctx(caller_actor, &[(MEMBER_ROLE, c.held)]);
+        let viewer = CellViewer::new(Some(&caller));
+        let answers = [
+            (
+                "cell_list",
+                list_ids(&client, &caller, Some(&[cell]), false)
+                    .await
+                    .unwrap()
+                    .contains(&cell),
+                c.view,
+            ),
+            (
+                "cell_list shared_with",
+                list_ids(&client, &caller, Some(&[cell]), true)
+                    .await
+                    .unwrap()
+                    .contains(&cell),
+                c.view,
+            ),
+            (
+                "load_many_within",
+                query_cell_load_many_within(&client, &viewer, &[cell], 1_000_000)
+                    .await
+                    .unwrap()
+                    .expect("within its bound")
+                    .iter()
+                    .any(|r| r.id == cell),
+                c.view,
+            ),
+            (
+                "item_list_for_parent",
+                query_cell_item_list_for_parent(&client, &viewer, hub, None, None)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.child_id == cell),
+                c.view,
+            ),
+            (
+                "grants_for_caller",
+                {
+                    let ids: Vec<Uuid> =
+                        query_cell_grants_for_caller_in_cells(&client, &[cell], &viewer)
+                            .await
+                            .unwrap()
+                            .iter()
+                            .map(|g| g.id)
+                            .collect();
+                    assert!(ids.iter().all(|id| *id == grant.id), "{}", c.name);
+                    !ids.is_empty()
+                },
+                c.names_caller,
+            ),
+        ];
+        for (form, got, want) in answers {
+            if got != want {
+                wrong.push(format!("{form}: {}: got {got}", c.name));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "cases a form answers otherwise than stated: {wrong:#?}"
+    );
+}
+
+/// A caller context for the seeded actor `actor_id` holding `grants`, as
+/// `(role, scope)` pairs.
+fn scoped_caller_ctx(actor_id: Uuid, grants: &[(&str, Option<Uuid>)]) -> RequestActorContext {
+    let account_id = Uuid::new_v4();
+    RequestActorContext {
+        account: AccountRow {
+            id: account_id,
+            username: "caller".to_owned(),
+        },
+        actor: ActorRow {
+            id: actor_id,
+            account_id,
+            name: "caller".to_owned(),
+        },
+        role_grants: grants
+            .iter()
+            .map(|(role, scope_id)| RoleGrantRow {
+                id: Uuid::nil(),
+                actor_id,
+                role: (*role).to_owned(),
+                scope_id: *scope_id,
+            })
+            .collect(),
     }
 }

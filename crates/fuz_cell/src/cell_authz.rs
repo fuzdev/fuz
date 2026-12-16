@@ -908,4 +908,302 @@ mod tests {
         )];
         assert!(!can_edit_cell(Some(&teacher), &c, Some(&wrong_scope)));
     }
+
+    /// One stated role-scope case: the caller holds `member` at `held`
+    /// (`None` is global); the private cell another actor owns carries one
+    /// role-shaped grant; `view` and `edit` are what the statement gives.
+    struct ScopeCase {
+        name: &'static str,
+        held: Option<Uuid>,
+        level: CellGrantLevel,
+        role: &'static str,
+        scope: Option<Uuid>,
+        review_state: Option<&'static str>,
+        view: bool,
+        edit: bool,
+    }
+
+    /// Role-scope matching as the statement gives it ("Who reaches a cell"):
+    /// a grant naming a role admits a holder of the role at the scope it
+    /// names, or at any scope when it names none; a global holder holds the
+    /// role at no scope, so it doesn't match a grant naming one; a `viewer` grant gives view
+    /// while unreviewed or admitted, an `editor` grant view while not
+    /// rejected and edit on an owned cell. Each case's answer is written out,
+    /// not derived. Mirrors the TS `src/test/cell_role_scope_cases.ts`.
+    #[test]
+    fn role_scope_matching_as_stated() {
+        use CellGrantLevel::{Editor, Viewer};
+        let s = Some(Uuid::new_v4());
+        let t = Some(Uuid::new_v4());
+        let case = |name, held, level, role, scope, review_state, view, edit| ScopeCase {
+            name,
+            held,
+            level,
+            role,
+            scope,
+            review_state,
+            view,
+            edit,
+        };
+        let cases = [
+            case(
+                "held S, viewer at S",
+                s,
+                Viewer,
+                "member",
+                s,
+                None,
+                true,
+                false,
+            ),
+            case(
+                "held S, editor at S",
+                s,
+                Editor,
+                "member",
+                s,
+                None,
+                true,
+                true,
+            ),
+            case(
+                "held S, viewer at T",
+                s,
+                Viewer,
+                "member",
+                t,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held S, editor at T",
+                s,
+                Editor,
+                "member",
+                t,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held S, viewer at any",
+                s,
+                Viewer,
+                "member",
+                None,
+                None,
+                true,
+                false,
+            ),
+            case(
+                "held S, editor at any",
+                s,
+                Editor,
+                "member",
+                None,
+                None,
+                true,
+                true,
+            ),
+            case(
+                "held global, viewer at S",
+                None,
+                Viewer,
+                "member",
+                s,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held global, editor at S",
+                None,
+                Editor,
+                "member",
+                s,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held global, viewer at any",
+                None,
+                Viewer,
+                "member",
+                None,
+                None,
+                true,
+                false,
+            ),
+            case(
+                "held global, editor at any",
+                None,
+                Editor,
+                "member",
+                None,
+                None,
+                true,
+                true,
+            ),
+            case(
+                "held S, other role viewer at S",
+                s,
+                Viewer,
+                "other",
+                s,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held S, other role editor at S",
+                s,
+                Editor,
+                "other",
+                s,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held global, other role editor at any",
+                None,
+                Editor,
+                "other",
+                None,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "held S, other role viewer at any",
+                s,
+                Viewer,
+                "other",
+                None,
+                None,
+                false,
+                false,
+            ),
+            case(
+                "admitted, held S, viewer at S",
+                s,
+                Viewer,
+                "member",
+                s,
+                Some("admitted"),
+                true,
+                false,
+            ),
+            case(
+                "rejected, held S, editor at S",
+                s,
+                Editor,
+                "member",
+                s,
+                Some("rejected"),
+                false,
+                false,
+            ),
+            case(
+                "pending, held S, viewer at S",
+                s,
+                Viewer,
+                "member",
+                s,
+                Some("pending"),
+                false,
+                false,
+            ),
+            case(
+                "pending, held S, editor at S",
+                s,
+                Editor,
+                "member",
+                s,
+                Some("pending"),
+                true,
+                true,
+            ),
+            case(
+                "pending, held S, editor at T",
+                s,
+                Editor,
+                "member",
+                t,
+                Some("pending"),
+                false,
+                false,
+            ),
+            case(
+                "pending, held global, editor at any",
+                None,
+                Editor,
+                "member",
+                None,
+                Some("pending"),
+                true,
+                true,
+            ),
+        ];
+        for c in cases {
+            let caller = scoped_ctx(Uuid::new_v4(), "member", c.held);
+            let mut cell = cell(CellVisibility::Private, Some(Uuid::new_v4()));
+            cell.review_state = c.review_state.map(str::to_owned);
+            let grants = [role_grant_row(cell.id, c.role, c.scope, c.level)];
+            assert_eq!(
+                can_view_cell(Some(&caller), &cell, Some(&grants)),
+                c.view,
+                "{}: view",
+                c.name
+            );
+            assert_eq!(
+                can_edit_cell(Some(&caller), &cell, Some(&grants)),
+                c.edit,
+                "{}: edit",
+                c.name
+            );
+            assert!(!can_manage_cell(Some(&caller), &cell), "{}: manage", c.name);
+            // without the held grant the cell is closed: the grant decided it
+            let bare = actor_ctx(caller.actor.id, &[]);
+            assert!(
+                !can_view_cell(Some(&bare), &cell, Some(&grants)),
+                "{}: bare",
+                c.name
+            );
+        }
+    }
+
+    /// A scoped `admin` row at a root is no reviewer of it: a root's manager
+    /// is a global admin or its owner, and `admin` has no scope authority.
+    #[test]
+    fn a_scoped_admin_at_a_root_reviews_nothing() {
+        let roles = moderated_roles();
+        let root = cell(CellVisibility::Public, Some(Uuid::new_v4()));
+        let scoped_admin = scoped_ctx(Uuid::new_v4(), fuz_auth::ROLE_ADMIN, Some(root.id));
+        assert_eq!(root_reviewer(Some(&scoped_admin), &root, &roles), None);
+        let moderator = scoped_ctx(Uuid::new_v4(), MODERATOR_ROLE, Some(root.id));
+        for review_state in ["pending", "rejected"] {
+            let mut c = cell(CellVisibility::Private, Some(Uuid::new_v4()));
+            c.root_id = Some(root.id);
+            c.parent_id = Some(root.id);
+            c.review_state = Some(review_state.to_owned());
+            assert!(
+                !can_steward_cell(Some(&scoped_admin), &c, &root, &roles),
+                "{review_state}"
+            );
+            // the control: a moderator at the root stewards it
+            assert!(
+                can_steward_cell(Some(&moderator), &c, &root, &roles),
+                "{review_state}: control"
+            );
+        }
+        // the control: a global admin manages the root
+        let admin = scoped_ctx(Uuid::new_v4(), fuz_auth::ROLE_ADMIN, None);
+        assert_eq!(
+            root_reviewer(Some(&admin), &root, &roles),
+            Some(RootReviewer::Manager)
+        );
+    }
 }
