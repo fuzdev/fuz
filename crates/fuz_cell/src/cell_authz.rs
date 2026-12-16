@@ -31,7 +31,8 @@
 //!
 //! The admin bypass on every tier is the **global** `admin` grant
 //! (`has_scoped_role(ROLE_ADMIN, None)`): a scoped `admin` row — which no
-//! grant path mints, builtin roles being global-only — confers nothing.
+//! grant path mints, builtin roles being global-only — is no bypass. It still
+//! matches a `cell_grant` naming `admin`, as any held role does.
 //!
 //! Grant-admit: actor-shaped grants match `auth.actor.id`; role-shaped
 //! grants match a held `role_grant` with the same role and either a matching

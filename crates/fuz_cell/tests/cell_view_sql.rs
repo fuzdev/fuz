@@ -347,7 +347,7 @@ async fn seed_scoped_caller(
 #[tokio::test]
 async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
     // Scoped role grants on both sides, a scoped (non-global) admin grant, an
-    // editor-level grant, a multi-role caller, and an empty-string marker.
+    // editor-level grant, and a multi-role caller.
     let pool = fresh_db().await;
     let scope_a = Uuid::new_v4();
     let scope_b = Uuid::new_v4();
