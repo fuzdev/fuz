@@ -655,17 +655,17 @@ async fn require_admitted_cell<C: deadpool_postgres::GenericClient + ?Sized>(
 /// Load the cell at `cell_id` and gate the caller on [`can_edit_cell`],
 /// 404-masking a miss and a denial alike. Returns the loaded row.
 ///
-/// The write tier: `cell_update` / `cell_delete`, the `source` a
-/// `cell_field_set` / `cell_field_delete` writes, and the `parent` every
-/// `cell_item_*` mutation writes. Denial is [`cell_not_found`] rather than a
-/// 403 because a 403 confirms the row exists — a caller with no authority
-/// could otherwise walk ids and read a private cell's existence off the
-/// difference between the two answers, so miss and deny carry one wire shape
-/// (the IDOR mask), as on the TS twin.
+/// The write tier: `cell_update`, the `source` a `cell_field_set` /
+/// `cell_field_delete` writes, and the `parent` every `cell_item_*` mutation
+/// writes; `cell_delete` is the manage tier ([`require_manageable_cell`]).
+/// Denial is [`cell_not_found`] rather than a 403 because a 403 confirms the
+/// row exists — a caller with no authority could otherwise walk ids and read a
+/// private cell's existence off the difference between the two answers, so
+/// miss and deny carry one wire shape (the IDOR mask), as on the TS twin.
 ///
-/// The row comes back so a caller that needs it — `cell_delete`'s audit
-/// metadata, `cell_update`'s visibility comparison — doesn't re-read it; a
-/// caller that wants only the gate drops it.
+/// The row comes back so a caller that needs it — `cell_update`'s visibility
+/// comparison — doesn't re-read it; a caller that wants only the gate drops
+/// it.
 pub(crate) async fn require_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -774,16 +774,17 @@ pub(crate) async fn reads_viewable_or_stewarded_cell<
 /// Load the cell at `cell_id` and gate the caller on [`can_manage_cell`],
 /// 404-masking a miss and a denial alike. Returns the loaded row.
 ///
-/// The manage tier — `cell_audit_list` plus the `cell_grant_create` /
-/// `cell_grant_list` ACL surfaces. [`can_manage_cell`] is admin-or-owner and
-/// consults no grants (manage is not a grant level), so this tier issues **no**
-/// grant query at all; that is its one structural difference from the three
-/// siblings, and why it doesn't route through `require_admitted_cell`.
+/// The manage tier — `cell_delete`, `cell_audit_list`, and the
+/// `cell_grant_create` / `cell_grant_list` ACL surfaces. [`can_manage_cell`]
+/// is admin-or-owner and consults no grants (manage is not a grant level), so
+/// this tier issues **no** grant query at all; that is its one structural
+/// difference from the three siblings, and why it doesn't route through
+/// `require_admitted_cell`.
 ///
-/// The tier sits above [`can_view_cell`] deliberately: an audit timeline and a
-/// share list both say who touched the cell, which is more sensitive than the
-/// content, so a viewer or an editor gets the same [`cell_not_found`] mask a
-/// stranger does.
+/// A viewer or an editor gets the same [`cell_not_found`] mask a stranger
+/// does, though either may read the cell: the 404 keeps one refusal shape
+/// across the tier, so a manage verb's answer never differs by what grant the
+/// caller holds, as on the TS twin.
 pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -1455,7 +1456,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     input: CellDeleteInput,
     roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
-    let existing = require_editable_cell(client, auth, input.cell_id).await?;
+    let existing = require_manageable_cell(client, auth, input.cell_id).await?;
     // The cell may be a scope (`CellScopeExists`): take its scope lock
     // exclusive before the row, so a grant, an assign or an accept at it either
     // commits first or waits and reads it deleted. After the gate, so a
@@ -2508,7 +2509,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             },
         )
         .with_rate_limit(RateLimitClass::Mutation)
-        .with_id_access(&[("cell_id", IdAccess::Edit)]),
+        .with_id_access(&[("cell_id", IdAccess::Manage)]),
         ActionSpec::read_only(
             "cell_list",
             AuthSpec::optional_identity(CredentialGate::Any),

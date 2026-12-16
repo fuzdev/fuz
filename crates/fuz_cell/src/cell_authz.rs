@@ -17,8 +17,8 @@
 //!   `rejected`). NULL `created_by` is admin-only (system-origin
 //!   defense-in-depth) — grants do NOT bypass that guard.
 //! - [`can_manage_cell`] — admin / owner only. Not delegable, not a grant
-//!   level. Gates `visibility` writes + all grant management. Grants are
-//!   not consulted.
+//!   level. Gates `cell_delete`, `visibility` writes + all grant management.
+//!   Grants are not consulted.
 //! - [`root_reviewer`] — whether `auth` reviews the contributions under a
 //!   root: [`RootReviewer::Manager`] ([`can_manage_cell`] on the root) or
 //!   [`RootReviewer::Moderator`] (an active grant of a
@@ -243,9 +243,9 @@ pub fn can_steward_cell(
         && root_reviewer(auth, root, roles).is_some()
 }
 
-/// Manage authorization: admin or owner. Gates `visibility` writes, all
-/// grant management, and the per-cell audit timeline. Not delegable, not a
-/// grant level.
+/// Manage authorization: admin or owner. Gates `cell_delete`, `visibility`
+/// writes, all grant management, and the per-cell audit timeline. Not
+/// delegable, not a grant level.
 #[must_use]
 pub fn can_manage_cell(auth: Option<&RequestActorContext>, cell: &CellRow) -> bool {
     let Some(auth) = auth else { return false };

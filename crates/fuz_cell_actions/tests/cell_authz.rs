@@ -35,8 +35,8 @@
 //!   is never consulted.
 //! - **Review gates the grant arms past reads.** An editor grant minted
 //!   while a contribution was admitted admits no write once it is rejected —
-//!   `cell_update`, `cell_field_set`, `cell_item_insert`, and `cell_delete`
-//!   answer the read's 404 — while the author keeps the owner arm; a holder
+//!   `cell_update`, `cell_field_set`, and `cell_item_insert` answer the
+//!   read's 404 — while the author keeps the owner arm; a holder
 //!   leaving a rejected cell hears `still_admitted: false` despite a remaining
 //!   role grant.
 //! - **A grant needs an admitted cell.** `cell_grant_create` on a cell whose
@@ -1157,7 +1157,6 @@ async fn editor_grant_on_a_rejected_contribution_stops_admitting_writes() {
             "cell_item_insert",
             json!({"parent_id": post, "child_id": other, "position": "a0"}),
         ),
-        ("cell_delete", json!({"cell_id": post})),
     ];
     for (method, params) in writes {
         let result = run(&options, method, params, &editor).await;

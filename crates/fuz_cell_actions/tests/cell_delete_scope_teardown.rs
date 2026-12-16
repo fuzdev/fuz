@@ -11,7 +11,8 @@
 //! ([`fuz_auth::emit_scope_teardown_audits`]). Any other cell's delete — a kind
 //! no scope kind names, a cell with no kind, a kind whose resolver is not over
 //! cells — revokes nothing, and a delete is not recursive, so a scope cell
-//! beneath the deleted one keeps its grants.
+//! beneath the deleted one keeps its grants. Deleting needs manage, so an
+//! `editor` grant on a scope cell tears nothing down.
 //!
 //! Twin of `fuz_app`'s `src/test/auth/cell_actions.scope_teardown.db.test.ts`.
 
@@ -410,6 +411,70 @@ async fn a_refused_delete_tears_nothing_down() {
     );
     assert!(!offer_superseded(&pool, offer).await, "the offer stays");
     assert_eq!(audit_rows_after(&pool, seq).await, Vec::<Value>::new());
+}
+
+/// Deleting needs manage, so an `editor` grant on an owned scope cell is
+/// refused the delete with the stranger's mask: the scope's role grants and
+/// pending offers survive, and the owner can still tear it down.
+#[tokio::test]
+async fn an_editor_grant_cannot_delete_a_scope_cell() {
+    let pool = DB.open().await;
+    let options = options(&pool, CellScopeExists::new(SCOPE_KIND));
+    let (owner, owner_actor) = seed_account_actor(&pool, "editor_teardown_owner").await;
+    let (editor, editor_actor) = seed_account_actor(&pool, "editor_teardown_editor").await;
+    let (_, member) = seed_account_actor(&pool, "editor_teardown_member").await;
+    let (recipient, _) = seed_account_actor(&pool, "editor_teardown_recipient").await;
+    let space = seed_cell(&pool, Some(SCOPE_KIND), None, owner_actor).await;
+    assert_rpc_ok(
+        perform_as(
+            &options,
+            "cell_grant_create",
+            json!({
+                "cell_id": space,
+                "level": "editor",
+                "principal": { "kind": "actor", "actor_id": editor_actor },
+            }),
+            owner,
+            CredentialType::Session,
+        )
+        .await,
+    );
+    let grant = seed_grant(&pool, member, Some(space)).await;
+    let offer = seed_offer(&pool, owner_actor, recipient, space).await;
+    let seq = audit_seq(&pool).await;
+
+    let refused = perform_as(
+        &options,
+        "cell_delete",
+        json!({ "cell_id": space }),
+        editor,
+        CredentialType::Session,
+    )
+    .await;
+    let (status, reason) = rpc_refusal(&refused);
+    assert_eq!((status.as_u16(), reason), (404, Some(ERROR_CELL_NOT_FOUND)));
+    assert_eq!(
+        grant_revocation(&pool, grant).await,
+        None,
+        "the grant stays"
+    );
+    assert!(!offer_superseded(&pool, offer).await, "the offer stays");
+    assert_eq!(audit_rows_after(&pool, seq).await, Vec::<Value>::new());
+
+    assert_rpc_ok(
+        perform_as(
+            &options,
+            "cell_delete",
+            json!({ "cell_id": space }),
+            owner,
+            CredentialType::Session,
+        )
+        .await,
+    );
+    assert!(
+        grant_revocation(&pool, grant).await.is_some(),
+        "the owner tears it down"
+    );
 }
 
 /// Deleting a scope cell already deleted is a 404 that revokes nothing — a

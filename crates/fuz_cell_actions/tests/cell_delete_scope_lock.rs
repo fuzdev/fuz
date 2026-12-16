@@ -3,8 +3,8 @@
 //!
 //! A cell may be a scope ([`fuz_cell::CellScopeExists`]), so `cell_delete`
 //! takes the cell's scope lock exclusive
-//! ([`fuz_auth::query_scope_lock_exclusive`]) before its row, after its edit
-//! gate. Every write that brings a grant or an offer into a scope takes it
+//! ([`fuz_auth::query_scope_lock_exclusive`]) before its row, after its
+//! manage gate. Every write that brings a grant or an offer into a scope takes it
 //! shared first, so a delete across an uncommitted grant at the cell waits on
 //! it, then deletes the cell. A cell of a registered scope kind is torn down
 //! with it, so the grant committed first is revoked
