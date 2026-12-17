@@ -1269,7 +1269,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     // relation size before the visibility filter.
     let raw_fields = query_cell_field_list_for_source(
         client,
-        &CellViewer::unrestricted(),
+        &CellViewer::Unrestricted,
         row.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -1278,7 +1278,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(|e| map_cell_error(e, false))?;
     let raw_items = query_cell_item_list_for_parent(
         client,
-        &CellViewer::unrestricted(),
+        &CellViewer::Unrestricted,
         row.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,

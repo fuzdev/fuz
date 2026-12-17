@@ -342,9 +342,9 @@ async fn list_visibility_predicate_filters_by_viewer() {
 
     let params = |actor: Option<uuid::Uuid>, is_admin: bool| CellListParams {
         viewer: match (actor, is_admin) {
-            (_, true) => CellViewer::unrestricted(),
+            (_, true) => CellViewer::Unrestricted,
             (Some(actor), false) => CellViewer::for_actor(actor, []),
-            (None, false) => CellViewer::default(),
+            (None, false) => CellViewer::Anonymous,
         },
         limit: 50,
         ..Default::default()
@@ -396,7 +396,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
         &client,
         &CellListParams {
             kind: Some("open"),
-            viewer: CellViewer::unrestricted(),
+            viewer: CellViewer::Unrestricted,
             limit: 50,
             ..Default::default()
         },

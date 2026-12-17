@@ -154,7 +154,7 @@ async fn list_gates_the_public_and_grant_arms_on_review() {
     }
 
     let viewer = |actor: Option<Uuid>| CellListParams {
-        viewer: actor.map_or_else(CellViewer::default, |a| CellViewer::for_actor(a, [])),
+        viewer: actor.map_or(CellViewer::Anonymous, |a| CellViewer::for_actor(a, [])),
         limit: 500,
         ..Default::default()
     };
@@ -174,7 +174,7 @@ async fn list_gates_the_public_and_grant_arms_on_review() {
     let admins = list_ids(
         &client,
         &CellListParams {
-            viewer: CellViewer::unrestricted(),
+            viewer: CellViewer::Unrestricted,
             ..viewer(None)
         },
     )
