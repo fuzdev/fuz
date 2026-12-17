@@ -206,12 +206,14 @@ pub async fn query_cell_grant_list_for_cells<C: GenericClient + ?Sized>(
 
 /// Caller-matched grant enrichment across many cells.
 ///
-/// Returns only the grants in `cell_ids` that admit `viewer` — the
+/// Returns only the grants in `cell_ids` that name `viewer` — the
 /// actor-shaped grant on its actor, or a role-shaped grant matching one of
-/// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any);
-/// its admin flag is not consulted. Feeds `cell_list`'s `cell_grants` map on the
-/// `shared_with: 'me'` path so the UI can label each shared cell with the
-/// caller's own admit grants. Twin of the TS
+/// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any) —
+/// whatever their level or the cell's review state, so a `viewer` grant on a
+/// pending cell is returned though it admits nothing; its admin flag is not
+/// consulted. Feeds `cell_list`'s `cell_grants` map on the `shared_with: 'me'`
+/// path so the UI can label each shared cell with the caller's own grants.
+/// Twin of the TS
 /// `query_cell_grants_for_caller_in_cells`.
 ///
 /// # Errors
