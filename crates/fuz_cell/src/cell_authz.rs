@@ -273,6 +273,7 @@ mod tests {
     use crate::cell_grant_schema::{CellGrantLevel, CellGrantRow};
     use crate::cell_schema::{CellRow, CellVisibility};
     use crate::cell_scope::CellScopeExists;
+    use serde::Deserialize;
 
     /// Build a `RequestActorContext` with the given actor id and global
     /// (unscoped) role grants.
@@ -909,16 +910,79 @@ mod tests {
         assert!(!can_edit_cell(Some(&teacher), &c, Some(&wrong_scope)));
     }
 
-    /// One stated role-scope case: the caller holds `member` at `held`
-    /// (`None` is global); the private cell another actor owns carries one
-    /// role-shaped grant; `view` and `edit` are what the statement gives.
-    struct ScopeCase {
-        name: &'static str,
-        held: Option<Uuid>,
+    /// A scope symbol of the stated role-scope cases: two distinct scopes,
+    /// each mapped to an id of the run's own.
+    #[derive(Debug, Clone, Copy, Deserialize)]
+    enum ScopeSym {
+        S,
+        T,
+    }
+
+    /// A contribution's review marker, as the table spells it.
+    #[derive(Debug, Clone, Copy, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum ScopeReview {
+        Admitted,
+        Pending,
+        Rejected,
+    }
+
+    impl ScopeReview {
+        /// The marker as the `review_state` column holds it.
+        const fn as_str(self) -> &'static str {
+            match self {
+                Self::Admitted => "admitted",
+                Self::Pending => "pending",
+                Self::Rejected => "rejected",
+            }
+        }
+    }
+
+    /// The stated role-scope table. Every key is declared, so a misspelled or
+    /// unknown one fails the parse; the ones this reader doesn't take are
+    /// named with a leading `_`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ScopeCaseTable {
+        #[serde(rename = "about")]
+        _about: serde::de::IgnoredAny,
+        cases: Vec<ScopeCase>,
+    }
+
+    /// The role grant the caller holds: a role at a scope, or global (`null`,
+    /// which the table must write out).
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ScopeCaseHeld {
+        role: String,
+        #[serde(deserialize_with = "Option::deserialize")]
+        scope: Option<ScopeSym>,
+    }
+
+    /// The role-shaped cell grant: a role at a scope, or at any (`null`, which
+    /// the table must write out).
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ScopeCaseGrant {
         level: CellGrantLevel,
-        role: &'static str,
-        scope: Option<Uuid>,
-        review_state: Option<&'static str>,
+        role: String,
+        #[serde(deserialize_with = "Option::deserialize")]
+        scope: Option<ScopeSym>,
+    }
+
+    /// One stated case: the caller holds `held`; the private cell another
+    /// actor owns carries `grant` and the review marker `review` (`null` is
+    /// unreviewed, written out). `view` and `edit` are what the statement gives.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ScopeCase {
+        name: String,
+        held: ScopeCaseHeld,
+        grant: ScopeCaseGrant,
+        #[serde(deserialize_with = "Option::deserialize")]
+        review: Option<ScopeReview>,
+        #[serde(rename = "names_caller")]
+        _names_caller: bool,
         view: bool,
         edit: bool,
     }
@@ -926,232 +990,35 @@ mod tests {
     /// Role-scope matching as the statement gives it ("Who reaches a cell"):
     /// a grant naming a role admits a holder of the role at the scope it
     /// names, or at any scope when it names none; a global holder holds the
-    /// role at no scope, so it doesn't match a grant naming one; a `viewer` grant gives view
-    /// while unreviewed or admitted, an `editor` grant view while not
-    /// rejected and edit on an owned cell. Each case's answer is written out,
-    /// not derived. Mirrors the TS `src/test/cell_role_scope_cases.ts`.
+    /// role at no scope, so it doesn't match a grant naming one; a `viewer`
+    /// grant gives view while unreviewed or admitted, an `editor` grant view
+    /// while not rejected and edit on an owned cell. Each case's answer is
+    /// written out, not derived, in `cell_role_scope_cases.json`, a
+    /// byte-identical copy of the table `fuz_app`'s `src/test/` runs against its
+    /// own forms.
     #[test]
     fn role_scope_matching_as_stated() {
-        use CellGrantLevel::{Editor, Viewer};
-        let s = Some(Uuid::new_v4());
-        let t = Some(Uuid::new_v4());
-        let case = |name, held, level, role, scope, review_state, view, edit| ScopeCase {
-            name,
-            held,
-            level,
-            role,
-            scope,
-            review_state,
-            view,
-            edit,
+        let table: ScopeCaseTable =
+            serde_json::from_str(include_str!("cell_role_scope_cases.json")).expect("the table");
+        assert!(!table.cases.is_empty(), "no stated cases");
+        let s = Uuid::new_v4();
+        let t = Uuid::new_v4();
+        let scope_id = |sym: Option<ScopeSym>| {
+            sym.map(|sym| match sym {
+                ScopeSym::S => s,
+                ScopeSym::T => t,
+            })
         };
-        let cases = [
-            case(
-                "held S, viewer at S",
-                s,
-                Viewer,
-                "member",
-                s,
-                None,
-                true,
-                false,
-            ),
-            case(
-                "held S, editor at S",
-                s,
-                Editor,
-                "member",
-                s,
-                None,
-                true,
-                true,
-            ),
-            case(
-                "held S, viewer at T",
-                s,
-                Viewer,
-                "member",
-                t,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held S, editor at T",
-                s,
-                Editor,
-                "member",
-                t,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held S, viewer at any",
-                s,
-                Viewer,
-                "member",
-                None,
-                None,
-                true,
-                false,
-            ),
-            case(
-                "held S, editor at any",
-                s,
-                Editor,
-                "member",
-                None,
-                None,
-                true,
-                true,
-            ),
-            case(
-                "held global, viewer at S",
-                None,
-                Viewer,
-                "member",
-                s,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held global, editor at S",
-                None,
-                Editor,
-                "member",
-                s,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held global, viewer at any",
-                None,
-                Viewer,
-                "member",
-                None,
-                None,
-                true,
-                false,
-            ),
-            case(
-                "held global, editor at any",
-                None,
-                Editor,
-                "member",
-                None,
-                None,
-                true,
-                true,
-            ),
-            case(
-                "held S, other role viewer at S",
-                s,
-                Viewer,
-                "other",
-                s,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held S, other role editor at S",
-                s,
-                Editor,
-                "other",
-                s,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held global, other role editor at any",
-                None,
-                Editor,
-                "other",
-                None,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "held S, other role viewer at any",
-                s,
-                Viewer,
-                "other",
-                None,
-                None,
-                false,
-                false,
-            ),
-            case(
-                "admitted, held S, viewer at S",
-                s,
-                Viewer,
-                "member",
-                s,
-                Some("admitted"),
-                true,
-                false,
-            ),
-            case(
-                "rejected, held S, editor at S",
-                s,
-                Editor,
-                "member",
-                s,
-                Some("rejected"),
-                false,
-                false,
-            ),
-            case(
-                "pending, held S, viewer at S",
-                s,
-                Viewer,
-                "member",
-                s,
-                Some("pending"),
-                false,
-                false,
-            ),
-            case(
-                "pending, held S, editor at S",
-                s,
-                Editor,
-                "member",
-                s,
-                Some("pending"),
-                true,
-                true,
-            ),
-            case(
-                "pending, held S, editor at T",
-                s,
-                Editor,
-                "member",
-                t,
-                Some("pending"),
-                false,
-                false,
-            ),
-            case(
-                "pending, held global, editor at any",
-                None,
-                Editor,
-                "member",
-                None,
-                Some("pending"),
-                true,
-                true,
-            ),
-        ];
-        for c in cases {
-            let caller = scoped_ctx(Uuid::new_v4(), "member", c.held);
+        for c in table.cases {
+            let caller = scoped_ctx(Uuid::new_v4(), &c.held.role, scope_id(c.held.scope));
             let mut cell = cell(CellVisibility::Private, Some(Uuid::new_v4()));
-            cell.review_state = c.review_state.map(str::to_owned);
-            let grants = [role_grant_row(cell.id, c.role, c.scope, c.level)];
+            cell.review_state = c.review.map(|r| r.as_str().to_owned());
+            let grants = [role_grant_row(
+                cell.id,
+                &c.grant.role,
+                scope_id(c.grant.scope),
+                c.grant.level,
+            )];
             assert_eq!(
                 can_view_cell(Some(&caller), &cell, Some(&grants)),
                 c.view,

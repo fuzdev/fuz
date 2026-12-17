@@ -1,0 +1,325 @@
+{
+	"about": "Role-scope matching for cell grants, as stated cases: the caller holds one role grant (a role at scope S, or globally when its scope is null), a private cell another actor owns carries one role-shaped grant (a level, a role, at scope S or T, or at any scope when null), and the cell's review marker is unset or a contribution's. names_caller is whether the grant names the caller (its role, at the held scope or any); view and edit are what the statement gives the caller. S and T are symbols each reader maps to two distinct ids of its own. Each answer is written out from the statement, not derived. Byte-identical copies are read by both twins - fuz_app src/test/cell_role_scope_cases.json and the Rust fuz_cell crate src/cell_role_scope_cases.json - so change both together.",
+	"cases": [
+		{
+			"name": "held at S, viewer grant at S: view",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": null,
+			"names_caller": true,
+			"view": true,
+			"edit": false
+		},
+		{
+			"name": "held at S, editor grant at S: view and edit",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": null,
+			"names_caller": true,
+			"view": true,
+			"edit": true
+		},
+		{
+			"name": "held at S, viewer grant at T: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": "T"
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held at S, editor grant at T: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": "T"
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held at S, viewer grant at any scope: view",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": null
+			},
+			"review": null,
+			"names_caller": true,
+			"view": true,
+			"edit": false
+		},
+		{
+			"name": "held at S, editor grant at any scope: view and edit",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": null
+			},
+			"review": null,
+			"names_caller": true,
+			"view": true,
+			"edit": true
+		},
+		{
+			"name": "held globally, viewer grant at S: nothing",
+			"held": {
+				"role": "member",
+				"scope": null
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held globally, editor grant at S: nothing",
+			"held": {
+				"role": "member",
+				"scope": null
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held globally, viewer grant at any scope: view",
+			"held": {
+				"role": "member",
+				"scope": null
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": null
+			},
+			"review": null,
+			"names_caller": true,
+			"view": true,
+			"edit": false
+		},
+		{
+			"name": "held globally, editor grant at any scope: view and edit",
+			"held": {
+				"role": "member",
+				"scope": null
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": null
+			},
+			"review": null,
+			"names_caller": true,
+			"view": true,
+			"edit": true
+		},
+		{
+			"name": "held at S, viewer grant of another role at S: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "other",
+				"scope": "S"
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held at S, editor grant of another role at S: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "other",
+				"scope": "S"
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held globally, editor grant of another role at any scope: nothing",
+			"held": {
+				"role": "member",
+				"scope": null
+			},
+			"grant": {
+				"level": "editor",
+				"role": "other",
+				"scope": null
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "held at S, viewer grant of another role at any scope: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "other",
+				"scope": null
+			},
+			"review": null,
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "admitted, held at S, viewer grant at S: view",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": "admitted",
+			"names_caller": true,
+			"view": true,
+			"edit": false
+		},
+		{
+			"name": "rejected, held at S, editor grant at S: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": "rejected",
+			"names_caller": true,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "pending, held at S, viewer grant at S: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "viewer",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": "pending",
+			"names_caller": true,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "pending, held at S, editor grant at S: view and edit",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": "S"
+			},
+			"review": "pending",
+			"names_caller": true,
+			"view": true,
+			"edit": true
+		},
+		{
+			"name": "pending, held at S, editor grant at T: nothing",
+			"held": {
+				"role": "member",
+				"scope": "S"
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": "T"
+			},
+			"review": "pending",
+			"names_caller": false,
+			"view": false,
+			"edit": false
+		},
+		{
+			"name": "pending, held globally, editor grant at any scope: view and edit",
+			"held": {
+				"role": "member",
+				"scope": null
+			},
+			"grant": {
+				"level": "editor",
+				"role": "member",
+				"scope": null
+			},
+			"review": "pending",
+			"names_caller": true,
+			"view": true,
+			"edit": true
+		}
+	]
+}
