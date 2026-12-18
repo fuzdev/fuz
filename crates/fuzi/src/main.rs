@@ -564,6 +564,25 @@ fn error_json(e: &FuziError) -> Value {
             put("problems", to_value(problems));
             put("next_step", json!(VERIFY_FAILED_NEXT_STEP));
         }
+        FuziError::PackageNotFound { name } => put("package", json!(name)),
+        FuziError::VersionNotFound { name, version } => {
+            put("package", json!(name));
+            put("version", json!(version));
+        }
+        FuziError::PackumentMalformed { name, detail } => {
+            put("package", json!(name));
+            put("detail", json!(detail));
+        }
+        FuziError::OfflineMetadataMiss { name, cause } => {
+            put("package", json!(name));
+            put("cause", to_value(cause));
+        }
+        // The engine's `fetch` / `fetch_permanent` payload shape: an agent
+        // branching on the kind reads one `failures` array either way.
+        FuziError::MetadataFetch { name, reason }
+        | FuziError::MetadataFetchPermanent { name, reason } => {
+            put("failures", json!([{ "package": name, "reason": reason }]));
+        }
         FuziError::Package(p) => match p {
             PackageError::NodeModulesMountPoint
             | PackageError::NodeModulesNotRenameable
@@ -1255,6 +1274,47 @@ mod tests {
                     "problems": [{"package": "node_modules/v", "kind": "missing", "detail": "d"}],
                     "next_step": "`fuzi install --force` repairs the tree"
                 }),
+            ),
+            (
+                FuziError::PackageNotFound {
+                    name: "@s/a".into(),
+                },
+                json!({"package": "@s/a"}),
+            ),
+            (
+                FuziError::VersionNotFound {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                },
+                json!({"package": "a", "version": "1.0.0"}),
+            ),
+            (
+                FuziError::PackumentMalformed {
+                    name: "a".into(),
+                    detail: "d".into(),
+                },
+                json!({"package": "a", "detail": "d"}),
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: "a".into(),
+                    cause: fuz_npm::MetadataMissCause::Corrupt,
+                },
+                json!({"package": "a", "cause": "corrupt"}),
+            ),
+            (
+                FuziError::MetadataFetch {
+                    name: "a".into(),
+                    reason: "503".into(),
+                },
+                json!({"failures": [{"package": "a", "reason": "503"}]}),
+            ),
+            (
+                FuziError::MetadataFetchPermanent {
+                    name: "a".into(),
+                    reason: "403".into(),
+                },
+                json!({"failures": [{"package": "a", "reason": "403"}]}),
             ),
         ];
         for (err, payload) in &cases {

@@ -21,7 +21,8 @@
 //! │   ├── socket.lock   # fuzd's socket ownership lock (flock)
 //! │   └── artifact.lock # Artifact lock: builds and `current` changes (flock)
 //! ├── cache/            # Regenerable caches
-//! │   └── npm/          # fuzi's npm tarball CAS
+//! │   ├── npm/          # fuzi's npm tarball CAS
+//! │   └── npm-meta/     # fuzi's npm registry metadata cache
 //! └── state/            # Persistent state
 //!     ├── history.json  # Artifact switch history
 //!     ├── release_log/  # head.json — the last accepted release log head
@@ -86,6 +87,13 @@ pub const CACHE_DIR: &str = "cache";
 /// Held *unsealed*: trust-anchored by npm's own integrity metadata, not an
 /// @fuzdev signature.
 pub const NPM_CACHE_DIR: &str = "npm";
+
+/// npm registry metadata subdirectory under the cache (`~/.fuz/cache/npm-meta/`).
+///
+/// fuzi's packument cache, one directory per registry host
+/// (`fuz_npm`'s metadata cache owns the layout under it). Regenerable: every
+/// entry is a registry response, revalidated by its `ETag`.
+pub const NPM_META_CACHE_DIR: &str = "npm-meta";
 
 //
 // File names
@@ -364,9 +372,10 @@ pub fn get_tool_current_link(name: &str) -> Result<PathBuf, FuzHomeError> {
 /// Not created by [`ensure_fuz_home`] — caches are created on demand by the
 /// tool that owns them (e.g. fuzi), at `fuz_sys::SECURE_DIR_MODE`.
 ///
-/// Crate-internal — not re-exported. The only cache with an owner today is
-/// fuzi's npm CAS, which consumers reach through [`get_npm_cache_dir`]; a
-/// second cache adds its own accessor beside that one.
+/// Crate-internal — not re-exported. The caches with an owner are fuzi's npm
+/// CAS and its registry metadata cache, which consumers reach through
+/// [`get_npm_cache_dir`] and [`get_npm_meta_cache_dir`]; another cache adds
+/// its own accessor beside those.
 ///
 /// # Errors
 /// Returns an error if the fuz home cannot be resolved (see [`get_fuz_home`]).
@@ -380,6 +389,15 @@ pub fn get_cache_dir() -> Result<PathBuf, FuzHomeError> {
 /// Returns an error if the fuz home cannot be resolved (see [`get_fuz_home`]).
 pub fn get_npm_cache_dir() -> Result<PathBuf, FuzHomeError> {
     Ok(get_cache_dir()?.join(NPM_CACHE_DIR))
+}
+
+/// Get the npm registry metadata cache directory (`~/.fuz/cache/npm-meta/`) —
+/// fuzi's packument cache.
+///
+/// # Errors
+/// Returns an error if the fuz home cannot be resolved (see [`get_fuz_home`]).
+pub fn get_npm_meta_cache_dir() -> Result<PathBuf, FuzHomeError> {
+    Ok(get_cache_dir()?.join(NPM_META_CACHE_DIR))
 }
 
 /// Ensure `FUZ_HOME` directory structure exists with secure permissions (mode 0700).

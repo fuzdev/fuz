@@ -4,7 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "fuz npm bridge: package-lock.json reader, entry classification and resolved-URL policy, and the npm tarball source"
+description = "fuz npm bridge: package-lock.json reader, entry classification and resolved-URL policy, the npm tarball source, and the npm registry metadata client"
+
+[features]
+# Test-only: `FixtureMetadata`, the in-memory packument source, for a
+# dependent crate's resolver tests. Enabled only from a `[dev-dependencies]`
+# edge; `cargo xtask check-release` refuses a `test_*` feature on a
+# production edge.
+test_fixtures = []
 
 [dependencies]
 fuz_package.workspace = true
@@ -17,11 +24,14 @@ url.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+fuz_home.workspace = true
+flate2.workspace = true
+blake3.workspace = true
+semver.workspace = true
 
 [dev-dependencies]
 fuz_package = { workspace = true, features = ["test_fixtures"] }
 tempfile.workspace = true
-flate2.workspace = true
 nix.workspace = true
 
 [lints]

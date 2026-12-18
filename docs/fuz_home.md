@@ -28,7 +28,8 @@
 │   ├── socket.lock         # fuzd's socket ownership lock (flock, 0600)
 │   └── artifact.lock       # every build / `current` change (flock)
 ├── cache/                  # Regenerable (0700)
-│   └── npm/                # fuzi's tarball CAS: sha512-<hex>/package.tgz (unsealed)
+│   ├── npm/                # fuzi's tarball CAS: sha512-<hex>/package.tgz (unsealed)
+│   └── npm-meta/           # npm registry metadata: <registry-host>/<encoded name>.<abbrev|full>.json (0600)
 └── state/                  # Persistent (0700)
     ├── history.json        # Artifact switch history
     ├── release_log/head.json  # Last accepted release log head (0600; only with
@@ -65,6 +66,10 @@ Matrix). The `.lock` files are never removed (`socket.lock`:
 - `run/` — the CLI, except fuzd's `socket` and `socket.lock`.
 - `cache/` — `fuzi`, which leaves a crashed download's `cache/npm/.dl-<rand>`
   until it is an hour old, since a younger one may be another fuzi's.
+  `cache/npm-meta/` is `fuz_npm`'s registry metadata client's (the entry
+  format and name encoding: its rustdoc); no `fuzi` verb reads or writes it
+  yet. A crashed write's `.<file>.tmp.<pid>` stays until it is an hour old,
+  the same rule.
 - `state/` — the CLI.
 
 The daemon writes nothing but `run/socket` and `run/socket.lock`, and it never

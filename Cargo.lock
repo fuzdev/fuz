@@ -1077,13 +1077,16 @@ dependencies = [
 name = "fuz_npm"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "flate2",
  "fuz_crypto",
+ "fuz_home",
  "fuz_package",
  "fuz_sys",
  "nix",
  "reqwest",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

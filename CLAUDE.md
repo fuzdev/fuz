@@ -159,9 +159,11 @@ path itself — is a **dev-dependency-only `test_*` feature**:
 `fuz_http/test_router_access` (`GatedRouter::send_for_testing` and
 `into_router_for_testing`, for in-process router tests),
 `fuz_artifact/test_binary_stubs` (minimal executables per target for the
-publish and install suites, kept beside the header parser they invert), and
+publish and install suites, kept beside the header parser they invert),
 `fuz_package/test_fixtures` (the engine's `test_support` fixtures, for
-`fuz_npm`'s tests — fixtures, not a seam). `cargo xtask check-release`
+`fuz_npm`'s tests — fixtures, not a seam), and `fuz_npm/test_fixtures`
+(`FixtureMetadata`, the in-memory packument source, for a dependent's
+resolver tests — fixtures, not a seam). `cargo xtask check-release`
 refuses any `test_*` feature enabled on a normal or build edge. Don't "fix"
 these into separate crates.
 

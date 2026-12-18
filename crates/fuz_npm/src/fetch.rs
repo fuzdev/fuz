@@ -27,43 +27,13 @@
 
 use std::convert::Infallible;
 use std::path::Path;
-use std::time::Duration;
 
-use reqwest::redirect;
 use tokio::io::AsyncWriteExt as _;
 
 use fuz_package::MAX_NPM_TARBALL_SIZE;
 use fuz_package::{FetchError, TarballSource, removing_dest_on_error};
 
-/// Connection-establishment timeout — a registry that won't connect promptly is
-/// down/unreachable; fail fast rather than hang.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Idle (between-chunk) read timeout — kills a slow-loris / stalled stream
-/// without penalizing a large-but-steady download (so there is *no* overall cap).
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The HTTPS client fetching tarballs could not be built — a deterministic
-/// failure of this machine, the same on every run.
-///
-/// [`LazySource`](fuz_package::LazySource) builds the client at the first
-/// download and returns this to every fetch as [`FetchError::ClientInit`],
-/// which the fetch phase never collects: it aborts as
-/// [`FuziError::UnsupportedCpu`](crate::FuziError::UnsupportedCpu) or
-/// [`FuziError::HttpClient`](crate::FuziError::HttpClient).
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum ClientInitError {
-    /// This CPU can't run the TLS provider (`fuz_sys::tls`).
-    #[error(transparent)]
-    UnsupportedCpu(#[from] fuz_sys::tls::UnsupportedCpu),
-    /// The client builder failed — this machine's TLS setup (its certificate
-    /// trust store, say) is unusable.
-    #[error("{reason}")]
-    Build {
-        /// The client builder's failure detail.
-        reason: String,
-    },
-}
+use crate::registry_http::{ClientInitError, StatusClass, classify_send_error, status_class};
 
 /// A `reqwest`-backed tarball downloader.
 #[derive(Debug, Clone)]
@@ -74,12 +44,13 @@ pub struct NpmTarballSource {
 }
 
 impl NpmTarballSource {
-    /// Build a source with a fresh HTTP client and the default per-tarball cap.
+    /// A source over the process's shared registry client (`registry_http`'s,
+    /// built at the first call) and the default per-tarball cap.
     ///
-    /// The client **refuses redirects** ([`redirect::Policy::none`]) — fuzi
-    /// contacts exactly the lockfile's `resolved` URL, so the `https`-only gate
-    /// can't be sidestepped via a 3xx (which instead surfaces as a teaching
-    /// transport error). Connect + idle-read timeouts bound a stalled registry.
+    /// The client **refuses redirects** — fuzi contacts exactly the lockfile's
+    /// `resolved` URL, so the `https`-only gate can't be sidestepped via a 3xx
+    /// (which instead surfaces as a teaching transport error). Connect +
+    /// idle-read timeouts bound a stalled registry.
     ///
     /// # Errors
     ///
@@ -87,33 +58,8 @@ impl NpmTarballSource {
     /// constructed — deterministic, so the caller keeps it out of the "re-run
     /// to retry" fetch class.
     pub fn new() -> Result<Self, ClientInitError> {
-        // IMPORTANT — do NOT enable reqwest's transfer-decompression (`gzip` /
-        // `brotli` / `deflate` features), for *both* correctness and performance:
-        //   - Correctness: fuzi hashes the **raw transferred bytes** against the
-        //     lockfile sha512, which is computed over the *gzipped* `.tar.gz`. If
-        //     reqwest auto-decompressed a `Content-Encoding`-marked body, every
-        //     integrity check would mismatch.
-        //   - Performance: there is nothing to gain — the payload is *already* gzip,
-        //     and HTTP-recompressing high-entropy data saves ~0 bytes while costing
-        //     CPU on both ends. npm registries serve `.tgz` as identity-encoded
-        //     `application/octet-stream`, and without the feature reqwest advertises
-        //     no `Accept-Encoding`, so we receive exactly the raw bytes we hash.
-        // The workspace `reqwest` features are `["json", "rustls-no-provider",
-        // "stream"]` (no decompression) by design — this comment guards that
-        // against a future feature bump. TLS verification is on (rustls + the
-        // graviola provider that `fuz_sys::tls` installs as the process default).
-        fuz_sys::tls::ensure_crypto_provider()?;
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("fuzi/", env!("CARGO_PKG_VERSION")))
-            .redirect(redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .build()
-            .map_err(|e| ClientInitError::Build {
-                reason: e.to_string(),
-            })?;
         Ok(Self {
-            client,
+            client: crate::registry_http::shared_client()?,
             max_bytes: MAX_NPM_TARBALL_SIZE,
         })
     }
@@ -145,34 +91,40 @@ impl NpmTarballSource {
             .map_err(|e| classify_send_error(url, &e))?;
 
         let status = response.status();
-        if status.is_redirection() {
-            // `Policy::none` does not chase the redirect (it could escape the
-            // https-only gate); teach what happened rather than failing opaquely.
-            // Permanent: the same request gets the same 3xx forever.
-            return Err(FetchError::Permanent(format!(
-                "{url}: registry redirected (HTTP {status}); fuzi fetches the resolved URL directly — regenerate the lockfile against a direct registry, or file an issue and we can add support"
-            )));
-        }
-        if is_transient_client_status(status) {
-            // The 4xx codes that mean "not now", not "never" — a rate limit or
-            // a request timeout. Re-running is the retry.
-            return Err(FetchError::Transport(format!(
-                "{url}: HTTP {status} — the registry asked fuzi to back off; re-run later"
-            )));
-        }
-        if status.is_client_error() {
-            // Every other 4xx is the registry's definitive answer — a
-            // yanked/renamed tarball (404), or auth fuzi does not implement
-            // (401/403). Classing it transient would exit EX_TEMPFAIL "re-run to
-            // retry" and send an agent obeying the taxonomy into an endless retry
-            // loop.
-            return Err(FetchError::Permanent(format!(
-                "{url}: HTTP {status} — the registry will not serve this tarball; re-running will not help (regenerate the lockfile, or check registry credentials)"
-            )));
-        }
-        if !status.is_success() {
-            // 5xx and anything else non-2xx: the registry may recover.
-            return Err(FetchError::Transport(format!("{url}: HTTP {status}")));
+        match status_class(status) {
+            StatusClass::Success => {}
+            // fuzi sends no conditional header for a tarball, so a 304 is one
+            // more redirect it won't follow.
+            StatusClass::NotModified | StatusClass::Redirect => {
+                // `Policy::none` does not chase the redirect (it could escape
+                // the https-only gate); teach what happened rather than failing
+                // opaquely. Permanent: the same request gets the same 3xx
+                // forever.
+                return Err(FetchError::Permanent(format!(
+                    "{url}: registry redirected (HTTP {status}); fuzi fetches the resolved URL directly — regenerate the lockfile against a direct registry, or file an issue and we can add support"
+                )));
+            }
+            StatusClass::Busy => {
+                // The 4xx codes that mean "not now", not "never" — a rate limit
+                // or a request timeout. Re-running is the retry.
+                return Err(FetchError::Transport(format!(
+                    "{url}: HTTP {status} — the registry asked fuzi to back off; re-run later"
+                )));
+            }
+            StatusClass::NotFound | StatusClass::Refused => {
+                // Every other 4xx is the registry's definitive answer — a
+                // yanked/renamed tarball (404), or auth fuzi does not implement
+                // (401/403). Classing it transient would exit EX_TEMPFAIL
+                // "re-run to retry" and send an agent obeying the taxonomy into
+                // an endless retry loop.
+                return Err(FetchError::Permanent(format!(
+                    "{url}: HTTP {status} — the registry will not serve this tarball; re-running will not help (regenerate the lockfile, or check registry credentials)"
+                )));
+            }
+            StatusClass::Unavailable => {
+                // 5xx and anything else non-2xx: the registry may recover.
+                return Err(FetchError::Transport(format!("{url}: HTTP {status}")));
+            }
         }
 
         // Content-Length is a hint — reject an oversized body up front, but the
@@ -219,98 +171,6 @@ impl NpmTarballSource {
 
         Ok(total)
     }
-}
-
-/// Sort a failed `send()` — no response arrived — into the TLS-certificate
-/// class or the transient one.
-///
-/// A rejected server certificate is deterministic: the same chain checked
-/// against the same trust fails the same way on every run, so exiting 75
-/// "re-run to retry" would loop an agent. It is the machine's (or its proxy's)
-/// trust that must change, so it becomes [`FetchError::TlsCertificate`] and
-/// exits `EX_CONFIG` (78). Everything else here — refused connection, timeout,
-/// reset, DNS — stays transient.
-///
-/// The residual: a DNS `NXDOMAIN` also stays transient. Through reqwest it is
-/// indistinguishable from an offline resolver (both arrive as a connect error
-/// with the resolver's message), and misreading "offline" as permanent would be
-/// the worse error.
-fn classify_send_error(url: &str, error: &reqwest::Error) -> FetchError {
-    tls_certificate_rejection(error).map_or_else(
-        || FetchError::Transport(format!("request to {url} failed: {error}")),
-        |rejection| FetchError::TlsCertificate {
-            host: url::Url::parse(url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_else(|| url.to_owned()),
-            reason: rejection.to_string(),
-        },
-    )
-}
-
-/// The rustls certificate verdict anywhere in `error`'s source chain.
-///
-/// Matched: [`rustls::Error::InvalidCertificate`] (expired, unknown issuer,
-/// wrong name, revoked, bad signature …), [`rustls::Error::NoCertificatesPresented`],
-/// and [`rustls::Error::InvalidCertRevocationList`] — each is fuzi's own
-/// verdict on what the server presented, measured against local trust, and so
-/// repeats on a re-run. Not matched: an alert the *peer* sent
-/// (`AlertReceived`, possibly about its own state) and the negotiation
-/// failures (`PeerIncompatible` / `PeerMisbehaved`), which are not a question
-/// of trust and can be a middlebox's transient fault.
-/// (`InvalidCertRevocationList` is unreachable today — fuzi configures no CRLs —
-/// and is listed so a future CRL setup stays in the class.)
-///
-/// An [`std::io::Error`] link is followed through `get_ref()`, not
-/// `source()`: `source()` skips the error it wraps (returning *that* error's
-/// source), and the handshake failure reaches hyper as rustls's verdict inside
-/// an `io::Error` inside another `io::Error` — a `source()` walk never sees it.
-fn tls_certificate_rejection<'e>(
-    error: &'e (dyn std::error::Error + 'static),
-) -> Option<&'e rustls::Error> {
-    let is_certificate = |e: &rustls::Error| {
-        matches!(
-            e,
-            rustls::Error::InvalidCertificate(_)
-                | rustls::Error::NoCertificatesPresented
-                | rustls::Error::InvalidCertRevocationList(_)
-        )
-    };
-    let mut link = Some(error);
-    while let Some(e) = link {
-        if let Some(tls) = e.downcast_ref::<rustls::Error>() {
-            return is_certificate(tls).then_some(tls);
-        }
-        link = e.downcast_ref::<std::io::Error>().map_or_else(
-            || e.source(),
-            |io| {
-                io.get_ref()
-                    .map(|inner| -> &(dyn std::error::Error + 'static) { inner })
-            },
-        );
-    }
-    None
-}
-
-/// The 4xx statuses that are a registry's "not now" rather than its "never":
-/// `408 Request Timeout` and `429 Too Many Requests` (a rate limit — the common
-/// one on a cold install's burst of tarball fetches).
-///
-/// They take the transient class so the exit-code taxonomy's "re-run to retry"
-/// stays true in both directions: a yanked tarball never loops an agent, and a
-/// rate-limited one is not reported as a lockfile the user must change.
-///
-/// `425 Too Early` is deliberately **not** here. It refuses a request sent as
-/// TLS 1.3 early data (0-RTT), and fuzi never sends any — reqwest leaves
-/// `tls_early_data` off and this client does not turn it on — so a 425 is not
-/// the replay refusal a re-run would clear: it is a registry or intermediary
-/// answering a request it should not, and it takes the permanent class with
-/// every other 4xx.
-fn is_transient_client_status(status: reqwest::StatusCode) -> bool {
-    matches!(
-        status,
-        reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
-    )
 }
 
 #[cfg(test)]
@@ -618,7 +478,7 @@ mod tests {
         fuz_sys::tls::ensure_crypto_provider().unwrap();
         NpmTarballSource::with_cap(
             reqwest::Client::builder()
-                .redirect(redirect::Policy::none())
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),
             max_bytes,
@@ -799,45 +659,6 @@ mod tests {
             other => panic!("expected TlsCertificate, got {other:?}"),
         }
         assert!(!dest.exists());
-    }
-
-    #[test]
-    fn certificate_verdicts_are_found_through_a_wrapping_io_error() {
-        // `io::Error::source` skips the error it wraps, which is how rustls's
-        // verdict travels — the walk must open each `io::Error` itself.
-        // The shape reqwest produces: rustls inside `io::Error` inside `io::Error`.
-        let wrapped = std::io::Error::other(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
-        ));
-        let outer = Outer(wrapped);
-        assert!(matches!(
-            tls_certificate_rejection(&outer),
-            Some(rustls::Error::InvalidCertificate(_))
-        ));
-        // A non-certificate TLS failure stays out of the class (transient).
-        let other = Outer(std::io::Error::other(rustls::Error::PeerIncompatible(
-            rustls::PeerIncompatible::Tls13RequiredForQuic,
-        )));
-        assert!(tls_certificate_rejection(&other).is_none());
-        let plain = Outer(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
-        assert!(tls_certificate_rejection(&plain).is_none());
-    }
-
-    /// One link of wrapping above an `io::Error`, as hyper's connect error is.
-    #[derive(Debug)]
-    struct Outer(std::io::Error);
-
-    impl std::fmt::Display for Outer {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("connect error")
-        }
-    }
-
-    impl std::error::Error for Outer {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            Some(&self.0)
-        }
     }
 
     // --- the client-init cut: the engine carries the source's init failure

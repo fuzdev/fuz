@@ -35,6 +35,8 @@ mod fetch;
 mod lockfile;
 mod plan;
 mod prune;
+mod registry;
+mod registry_http;
 mod resolved;
 mod verify;
 
@@ -42,14 +44,26 @@ mod verify;
 // `pub` item in a private module is otherwise unnameable to a consumer.
 pub use classify::{EntryDisposition, Refusal, RefuseReason, classify};
 pub use drift::{DriftReport, drift_against, drift_check};
-pub use error::{EX_NOINPUT, EX_USAGE, FuziError, ProjectFile, VERIFY_FAILED_NEXT_STEP};
-pub use fetch::{ClientInitError, NpmTarballSource};
+pub use error::{
+    EX_NOINPUT, EX_USAGE, FuziError, MetadataMissCause, ProjectFile, VERIFY_FAILED_NEXT_STEP,
+};
+pub use fetch::NpmTarballSource;
 pub use lockfile::{
     KNOWN_INERT_ENTRY_FIELDS, RawLockfile, RawPackageEntry, parse_lockfile, read_lockfile,
     unknown_entry_fields,
 };
 pub use plan::{build_plan, build_plan_with_drift};
 pub use prune::reachable_set;
+#[cfg(any(test, feature = "test_fixtures"))]
+pub use registry::FixtureMetadata;
+pub use registry::{
+    ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, CacheLookup, CachedPackument, DEFAULT_REGISTRY, Dist,
+    Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM, MAX_FULL_SIZE,
+    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MetadataCache, MetadataSession, OfflineMetadata,
+    OnlineMetadata, PackageName, Packument, PackumentSource, PeerDependencyMeta, PublishTimes,
+    Registry, RegistrySignature, VersionMeta, parse_timestamp, publish_times,
+};
+pub use registry_http::ClientInitError;
 pub use verify::{VerifyProblem, VerifyProblemKind, VerifyReport, verify, verify_against};
 
 use std::path::PathBuf;

@@ -1435,10 +1435,32 @@ until `fuzp` exists)**.
   `fuz_sys::limits::MAX_BUFFERED_SIZE` and a file over it is refused (`io`,
   74), never truncated. `verify`'s per-package `package.json` read is the same
   but no-follow.
+- **The registry metadata client** (`registry`, not yet wired to a verb; the
+  resolver will be its caller): `PackageName` (npm's grammar for existing
+  packages, checked before any URL or path is built), the `Packument` model
+  (unknown fields ignored — a third party's wire format — and what fuzi
+  relies on checked at load), the `MetadataCache` under
+  `~/.fuz/cache/npm-meta/<registry-host>/` (one header line + the decoded
+  body, blake3-checked on read; no lock, no eviction), and the
+  `PackumentSource` trait with `OnlineMetadata` (ETag revalidation, npm's
+  `Accept` strings, gzip asked for and decoded by hand under a decoded-size
+  cap), `OfflineMetadata`, and `FixtureMetadata`. `MetadataSession` holds a
+  run's memo and the refetch-once rule. The registry base is held to the
+  same policy as a lockfile's `resolved` when it is built, and a
+  packument's `dist.tarball` is readable only through
+  `VersionMeta::checked_tarball`, which applies that policy.
+- The `test_fixtures` feature exposes `FixtureMetadata` (the in-memory
+  packument source) to a dependent's tests; only a `[dev-dependencies]` edge
+  may enable it, and none does yet.
+- **One HTTPS client** (`registry_http`): metadata and tarballs share a
+  lazily built client and the status classes (no redirects, timeouts, the
+  TLS verdicts); a tarball request still sends no `Accept-Encoding`.
 - `FuziError` holds the reader's own failures (usage, missing input, lockfile,
-  drift, refusals, the HTTPS client's build failures, verify) and wraps
-  `PackageError` transparently, so the exit codes and `kind`s are one table.
-  Prints nothing.
+  drift, refusals, the HTTPS client's build failures, verify, the registry
+  metadata kinds) and wraps `PackageError` transparently, so the exit codes
+  and `kind`s are one table. A packument fetch failure takes the tarball
+  fetch's kinds (`fetch`, `fetch_permanent`, `tls_certificate`). Prints
+  nothing.
 
 ## Spine cross-crate rules
 

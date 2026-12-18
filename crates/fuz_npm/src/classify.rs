@@ -348,6 +348,22 @@ pub enum EntryDisposition {
     Skip(InstallPath),
 }
 
+/// The refusal a tarball URL earns under the resolved-URL policy
+/// (`resolved.rs`: `https` to a public host, nothing else), or `None` when it
+/// may be fetched. One rule for a lockfile's `resolved` and a packument's
+/// `dist.tarball`.
+pub fn resolved_refusal(resolved: &str) -> Option<RefuseReason> {
+    match classify_resolved(resolved) {
+        ResolvedKind::Https => None,
+        ResolvedKind::Git => Some(RefuseReason::GitDep(resolved.to_string())),
+        ResolvedKind::File => Some(RefuseReason::FileDep(resolved.to_string())),
+        ResolvedKind::NonHttps => Some(RefuseReason::NonHttpsResolved(resolved.to_string())),
+        ResolvedKind::Blocked(reason) => Some(RefuseReason::BlockedResolvedHost(format!(
+            "{resolved}: {reason}"
+        ))),
+    }
+}
+
 /// Classify every entry.
 ///
 /// Returns dispositions in deterministic (`BTreeMap`) order plus accumulated
@@ -505,20 +521,10 @@ fn classify_one(
     }
 
     // 5. Resolved scheme.
-    if let Some(resolved) = entry.resolved.as_deref() {
-        match classify_resolved(resolved) {
-            ResolvedKind::Https => {}
-            ResolvedKind::Git => return Err(RefuseReason::GitDep(resolved.to_string())),
-            ResolvedKind::File => return Err(RefuseReason::FileDep(resolved.to_string())),
-            ResolvedKind::NonHttps => {
-                return Err(RefuseReason::NonHttpsResolved(resolved.to_string()));
-            }
-            ResolvedKind::Blocked(reason) => {
-                return Err(RefuseReason::BlockedResolvedHost(format!(
-                    "{resolved}: {reason}"
-                )));
-            }
-        }
+    if let Some(resolved) = entry.resolved.as_deref()
+        && let Some(refusal) = resolved_refusal(resolved)
+    {
+        return Err(refusal);
     }
     // absent `resolved` falls through to step 6 (the missing-integrity path).
 

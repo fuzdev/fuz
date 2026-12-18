@@ -1,0 +1,633 @@
+//! The registry's per-package metadata document (a *packument*), as fuzi reads
+//! it.
+//!
+//! Two shapes come from one URL, chosen by `Accept` ([`Doctype`]): the
+//! **abbreviated** document (`application/vnd.npm.install-v1+json`: `name`,
+//! `dist-tags`, `versions`, `modified`) and the **full** one
+//! (`application/json`), which adds `time` — each version's publish time —
+//! among much else fuzi doesn't read.
+//!
+//! **Unknown fields are ignored**, a deliberate exception to the workspace's
+//! `deny_unknown_fields` for input. This is a third party's wire format, which
+//! adds fields on its own schedule (`attestations`, `npm-signature`,
+//! `fileCount`, `funding`, … are there today and unread); refusing every
+//! packument the day the registry adds one would break every install with no
+//! security gained, since a field fuzi doesn't read changes nothing it does.
+//! What fuzi does rely on is checked at load ([`Packument::from_json`]): the
+//! name is the one asked for, every version key is a version and matches its
+//! entry's `version`, every `dist.integrity` parses, and every timestamp the
+//! release cooldown reads (`modified`, `time.<version>`) is one.
+//!
+//! The field types follow what the registry serves, not what npm's docs
+//! promise — measured over a large sample of real packuments: `bin` is a map or a
+//! single path, `deprecated` a string or (rarely) a bool, `engines` an object,
+//! array, or string (kept as raw JSON: fuzi checks no engines), and `libc` can
+//! hold a `null` element. An abbreviated document carries no `libc` at all
+//! (none seen); only the full one does.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Deserializer};
+
+use fuz_package::{Integrity, IntegrityParse};
+
+use super::name::PackageName;
+use crate::classify::{RefuseReason, resolved_refusal};
+
+/// npm's `Accept` for the abbreviated document (pacote's `corgiDoc`).
+pub const ACCEPT_ABBREVIATED: &str =
+    "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
+
+/// npm's `Accept` for the full document (pacote's `fullDoc`).
+pub const ACCEPT_FULL: &str = "application/json";
+
+/// The largest abbreviated document fuzi reads, decoded: 32 MiB. The largest
+/// measured is ~10 MiB (`typescript`'s ~8.8 MB among them), so the cap is
+/// headroom, not a fit.
+pub const MAX_ABBREVIATED_SIZE: u64 = 32 * 1024 * 1024;
+
+/// The largest full document fuzi reads, decoded: 64 MiB. The largest
+/// measured is ~39 MB (`vite`).
+pub const MAX_FULL_SIZE: u64 = 64 * 1024 * 1024;
+
+/// Which of the registry's two documents for a package.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, Deserialize,
+)]
+pub enum Doctype {
+    /// The abbreviated ("corgi") document: what resolution needs.
+    #[serde(rename = "abbrev")]
+    Abbreviated,
+    /// The full document: adds `time`, each version's publish time.
+    #[serde(rename = "full")]
+    Full,
+}
+
+impl Doctype {
+    /// The `Accept` header that asks the registry for this document.
+    #[must_use]
+    pub const fn accept(self) -> &'static str {
+        match self {
+            Self::Abbreviated => ACCEPT_ABBREVIATED,
+            Self::Full => ACCEPT_FULL,
+        }
+    }
+
+    /// The tag in the cache file name (`<name>.<tag>.json`).
+    #[must_use]
+    pub const fn file_tag(self) -> &'static str {
+        match self {
+            Self::Abbreviated => "abbrev",
+            Self::Full => "full",
+        }
+    }
+
+    /// The decoded-size cap for this document.
+    #[must_use]
+    pub const fn max_size(self) -> u64 {
+        match self {
+            Self::Abbreviated => MAX_ABBREVIATED_SIZE,
+            Self::Full => MAX_FULL_SIZE,
+        }
+    }
+}
+
+/// A package's registry metadata. Unknown fields are ignored (module doc).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Packument {
+    /// The package name — checked against the one asked for.
+    pub name: String,
+    /// Tag → version (`latest`, `next`, …).
+    #[serde(rename = "dist-tags", default)]
+    pub dist_tags: BTreeMap<String, String>,
+    /// Version → that version's metadata. Absent (an unpublished package)
+    /// reads as empty.
+    #[serde(default)]
+    pub versions: BTreeMap<String, VersionMeta>,
+    /// When anything in the document last changed (both shapes carry it).
+    #[serde(default)]
+    pub modified: Option<String>,
+    /// The full document's publish times: `created`, `modified`, and one key
+    /// per version. Raw JSON, since an unpublished package's `unpublished`
+    /// key holds an object; [`Packument::published_at`] reads a version's.
+    #[serde(default)]
+    pub time: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+/// One version's metadata, as the registry serves it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionMeta {
+    /// The version — equal to its key in [`Packument::versions`].
+    pub version: String,
+    /// Runtime dependencies: name → range.
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, String>,
+    /// Optional dependencies: name → range.
+    #[serde(default)]
+    pub optional_dependencies: BTreeMap<String, String>,
+    /// Peer dependencies: name → range.
+    #[serde(default)]
+    pub peer_dependencies: BTreeMap<String, String>,
+    /// Per-peer flags (`optional`).
+    #[serde(default)]
+    pub peer_dependencies_meta: BTreeMap<String, PeerDependencyMeta>,
+    /// Development dependencies (the abbreviated document carries them; a
+    /// resolver reads them for the root only).
+    #[serde(default)]
+    pub dev_dependencies: BTreeMap<String, String>,
+    /// The executables the package ships.
+    #[serde(default)]
+    pub bin: Option<Bin>,
+    /// The operating systems it supports (npm's `os`, `!`-negations included).
+    #[serde(default)]
+    pub os: Vec<String>,
+    /// The CPU architectures it supports.
+    #[serde(default)]
+    pub cpu: Vec<String>,
+    /// The libcs it supports. A `null` element is what the registry holds for
+    /// some packages; it is kept, not guessed at.
+    #[serde(default)]
+    pub libc: Vec<Option<String>>,
+    /// `engines`, as served (an object, array, or string; fuzi checks none).
+    #[serde(default)]
+    pub engines: Option<serde_json::Value>,
+    /// The deprecation message: `Some("")` for a bare `true`, `None` when not
+    /// deprecated (absent, `false`, or `null`).
+    #[serde(default, deserialize_with = "deprecation")]
+    pub deprecated: Option<String>,
+    /// Whether the package declares an install script (fuzi never runs one).
+    #[serde(default)]
+    pub has_install_script: bool,
+    /// Where the tarball is and how it is checked.
+    pub dist: Dist,
+}
+
+/// One peer dependency's flags.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct PeerDependencyMeta {
+    /// A peer the package works without.
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// A version's `bin`: a map of command → path, or a single path whose command
+/// is the package's unscoped name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Bin {
+    /// `{ "cmd": "path" }`.
+    Map(BTreeMap<String, String>),
+    /// `"path"`.
+    Single(String),
+}
+
+/// A version's `dist`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Dist {
+    /// The tarball URL, private: [`VersionMeta::checked_tarball`] is its one
+    /// reader, so nothing reaches it unchecked.
+    tarball: String,
+    /// The SRI integrity, as served (an old version may carry only `shasum`).
+    /// Kept as written: it is part of the message the registry signs.
+    #[serde(default)]
+    pub integrity: Option<String>,
+    /// The legacy sha1 hex.
+    #[serde(default)]
+    pub shasum: Option<String>,
+    /// The registry's ECDSA signatures over `<name>@<version>:<integrity>`.
+    #[serde(default)]
+    pub signatures: Vec<RegistrySignature>,
+}
+
+/// One `dist.signatures` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RegistrySignature {
+    /// `SHA256:` and the unpadded base64 of the signing key's SHA-256
+    /// fingerprint.
+    pub keyid: String,
+    /// The DER signature, base64.
+    pub sig: String,
+}
+
+/// `deprecated` as a string, or a bool (`true` with no message), or `null`.
+fn deprecation<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Message(String),
+        Flag(bool),
+    }
+    Ok(match Option::<Raw>::deserialize(deserializer)? {
+        Some(Raw::Message(message)) => Some(message),
+        Some(Raw::Flag(true)) => Some(String::new()),
+        Some(Raw::Flag(false)) | None => None,
+    })
+}
+
+impl Packument {
+    /// Parse a document fetched (or cached) for `name`, and check what fuzi
+    /// relies on (module doc).
+    ///
+    /// # Errors
+    ///
+    /// The detail for [`FuziError::PackumentMalformed`](crate::FuziError::PackumentMalformed):
+    /// the parser's message, or the check that refused.
+    pub fn from_json(body: &[u8], name: &PackageName) -> Result<Self, String> {
+        let packument: Self = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+        packument.check(name)?;
+        Ok(packument)
+    }
+
+    /// The load-time checks.
+    fn check(&self, name: &PackageName) -> Result<(), String> {
+        if self.name != name.as_str() {
+            return Err(format!(
+                "it names {:?}, not the package asked for",
+                self.name
+            ));
+        }
+        if let Some(modified) = &self.modified
+            && parse_timestamp(modified).is_none()
+        {
+            return Err(format!("`modified` {modified:?} is not a timestamp"));
+        }
+        for (key, meta) in &self.versions {
+            if semver::Version::parse(key).is_err() {
+                return Err(format!("version key {key:?} is not a version"));
+            }
+            if meta.version != *key {
+                return Err(format!(
+                    "version key {key:?} holds version {:?}",
+                    meta.version
+                ));
+            }
+            if let IntegrityParse::Malformed(why) = Integrity::parse(meta.dist.integrity.as_deref())
+            {
+                return Err(format!("{key}: integrity does not parse: {why}"));
+            }
+            if let Some(time) = &self.time
+                && let Some(published) = time.get(key)
+                && published.as_str().and_then(parse_timestamp).is_none()
+            {
+                return Err(format!(
+                    "{key}: publish time {published} is not a timestamp"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `modified` as a time (checked at load, so `None` only when absent).
+    #[must_use]
+    pub fn modified_at(&self) -> Option<SystemTime> {
+        self.modified.as_deref().and_then(parse_timestamp)
+    }
+
+    /// When `version` was published — the full document's `time.<version>`;
+    /// `None` from an abbreviated document, which has no `time`.
+    #[must_use]
+    pub fn published_at(&self, version: &str) -> Option<SystemTime> {
+        self.time
+            .as_ref()?
+            .get(version)?
+            .as_str()
+            .and_then(parse_timestamp)
+    }
+}
+
+impl VersionMeta {
+    /// `dist.tarball`, once it passes the same policy a lockfile's `resolved`
+    /// does (`https` to a public host). Nothing may fetch a packument's
+    /// tarball URL without it.
+    ///
+    /// # Errors
+    ///
+    /// The [`RefuseReason`] the policy gives (`non_https_resolved`,
+    /// `blocked_resolved_host`, …), for the caller to raise as a
+    /// [`Refusal`](crate::Refusal).
+    pub fn checked_tarball(&self) -> Result<&str, RefuseReason> {
+        resolved_refusal(&self.dist.tarball).map_or(Ok(self.dist.tarball.as_str()), Err)
+    }
+}
+
+/// Where a release cooldown gets a package's publish times from, by the rule
+/// the abbreviated document allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishTimes {
+    /// The abbreviated document's `modified` is at least the window old, and
+    /// no version can be newer than the document that lists it: every version
+    /// is outside the window, with no further fetch.
+    AllOutsideWindow,
+    /// Something changed within the window (or `modified` is absent or in the
+    /// future): the package's full document has each version's publish time.
+    FullDocument,
+}
+
+/// Decide [`PublishTimes`] for a package from its abbreviated document,
+/// measured at `now` against a cooldown `window`. No policy here — the
+/// resolver applies one.
+#[must_use]
+pub fn publish_times(abbreviated: &Packument, window: Duration, now: SystemTime) -> PublishTimes {
+    match abbreviated
+        .modified_at()
+        .and_then(|modified| now.duration_since(modified).ok())
+    {
+        Some(age) if age >= window => PublishTimes::AllOutsideWindow,
+        _ => PublishTimes::FullDocument,
+    }
+}
+
+/// Parse a registry timestamp, the one form the registry writes.
+///
+/// RFC 3339 in UTC: `YYYY-MM-DDTHH:MM:SS`, an optional fraction of up to nine
+/// digits, and `Z`. Dates before 1970 are refused (no package predates npm).
+#[must_use]
+pub fn parse_timestamp(text: &str) -> Option<SystemTime> {
+    let b = text.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' {
+        return None;
+    }
+    if b[16] != b':' || *b.last()? != b'Z' {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let digits = text.get(range)?;
+        if !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    };
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let fraction = &text[19..text.len() - 1];
+    let nanos = match fraction.strip_prefix('.') {
+        None if fraction.is_empty() => 0,
+        Some(digits)
+            if (1..=9).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit()) =>
+        {
+            let scale = 10_u32.pow(9 - u32::try_from(digits.len()).ok()?);
+            digits.parse::<u32>().ok()? * scale
+        }
+        _ => return None,
+    };
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    if hour > 23 || minute > 59 || second > 59 || year < 1970 {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), month, day);
+    let seconds =
+        days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(u64::try_from(seconds).ok()?, nanos))
+}
+
+/// Days in `month` of `year` (Gregorian).
+const fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`).
+const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_from_march = (month as i64 + 9) % 12;
+    let day_of_year = (153 * month_from_march + 2) / 5 + day as i64 - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(raw: &str) -> PackageName {
+        PackageName::parse(raw).unwrap()
+    }
+
+    const SHA512: &str = "sha512-2YU/U7NOZETqZwyug2CM/tGF361yMEq6XwRvs1pArKGUixpLTbPKUN8oFuDi26Vtzj0QDuullT3NEAuRW4j0FQ==";
+
+    fn doc(extra_version_fields: &str) -> String {
+        format!(
+            r#"{{"name":"a","dist-tags":{{"latest":"1.0.0"}},"modified":"2026-12-15T08:09:34.943Z",
+            "versions":{{"1.0.0":{{"name":"a","version":"1.0.0",{extra_version_fields}
+            "dist":{{"tarball":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"{SHA512}","shasum":"00","fileCount":1}}}}}},
+            "unknownTopLevel":{{"x":1}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_minimal_document_parses_ignoring_unknown_fields() {
+        let p = Packument::from_json(doc(r#""funding":"x","#).as_bytes(), &name("a")).unwrap();
+        assert_eq!(p.dist_tags["latest"], "1.0.0");
+        let v = &p.versions["1.0.0"];
+        assert_eq!(v.dist.integrity.as_deref(), Some(SHA512));
+        assert!(v.dist.signatures.is_empty());
+        assert!(v.deprecated.is_none());
+        assert!(!v.has_install_script);
+        assert!(p.time.is_none());
+        assert!(p.modified_at().is_some());
+    }
+
+    /// A real abbreviated document — svelte's, trimmed to two versions, as
+    /// the registry served it to npm.
+    const SVELTE_ABBREVIATED: &[u8] = include_bytes!("testdata/svelte.abbrev.json");
+
+    #[test]
+    fn a_real_abbreviated_document_parses() {
+        let p = Packument::from_json(SVELTE_ABBREVIATED, &name("svelte")).unwrap();
+        assert_eq!(p.dist_tags["latest"], "5.61.1");
+        assert!(p.time.is_none());
+        assert!(p.modified_at().is_some());
+        let v = &p.versions["5.61.1"];
+        assert_eq!(v.dependencies["acorn"], "^8.18.0");
+        assert_eq!(v.dist.signatures.len(), 2);
+        assert_eq!(
+            v.checked_tarball().unwrap(),
+            "https://registry.npmjs.org/svelte/-/svelte-5.61.1.tgz"
+        );
+        assert!(matches!(
+            Integrity::parse(v.dist.integrity.as_deref()),
+            IntegrityParse::Ok(_)
+        ));
+        assert_eq!(p.versions["4.2.19"].dist.signatures.len(), 1);
+    }
+
+    #[test]
+    fn the_wire_shapes_the_registry_serves() {
+        let fields = r#""bin":"./cli.js","deprecated":true,"engines":["node >=0.6"],
+            "libc":[null,"glibc"],"os":["linux"],"cpu":["x64"],"hasInstallScript":true,
+            "peerDependencies":{"p":"^1"},"peerDependenciesMeta":{"p":{"optional":true,"other":1}},
+            "optionalDependencies":{"o":"1"},"dependencies":{"d":"^2"},"#;
+        let p = Packument::from_json(doc(fields).as_bytes(), &name("a")).unwrap();
+        let v = &p.versions["1.0.0"];
+        assert_eq!(v.bin, Some(Bin::Single("./cli.js".into())));
+        assert_eq!(v.deprecated.as_deref(), Some(""));
+        assert_eq!(v.libc, vec![None, Some("glibc".into())]);
+        assert!(v.has_install_script);
+        assert!(v.peer_dependencies_meta["p"].optional);
+        assert_eq!(v.dependencies["d"], "^2");
+        assert_eq!(v.optional_dependencies["o"], "1");
+        let p = Packument::from_json(
+            doc(r#""bin":{"x":"b.js"},"deprecated":false,"#).as_bytes(),
+            &name("a"),
+        )
+        .unwrap();
+        let v = &p.versions["1.0.0"];
+        assert_eq!(
+            v.bin,
+            Some(Bin::Map(BTreeMap::from([("x".into(), "b.js".into())])))
+        );
+        assert!(v.deprecated.is_none());
+    }
+
+    #[test]
+    fn checks_refuse_what_fuzi_relies_on() {
+        let refuse = |body: String, who: &str, want: &str| {
+            let err = Packument::from_json(body.as_bytes(), &name(who)).unwrap_err();
+            assert!(err.contains(want), "{err}");
+        };
+        refuse(doc(""), "b", "not the package asked for");
+        refuse(
+            doc("").replace("\"1.0.0\":{", "\"one\":{"),
+            "a",
+            "not a version",
+        );
+        refuse(
+            doc("").replace("\"version\":\"1.0.0\"", "\"version\":\"1.0.1\""),
+            "a",
+            "holds version",
+        );
+        refuse(
+            doc("").replace(SHA512, "sha512-notbase64!"),
+            "a",
+            "integrity does not parse",
+        );
+        refuse(
+            doc("").replace("2026-12-15T08:09:34.943Z", "yesterday"),
+            "a",
+            "is not a timestamp",
+        );
+        refuse(
+            doc("").replace("\"modified\"", "\"time\":{\"1.0.0\":\"soon\"},\"modified\""),
+            "a",
+            "publish time",
+        );
+        refuse("not json".into(), "a", "expected");
+        refuse(doc("").replace("\"dist\":", "\"distx\":"), "a", "dist");
+    }
+
+    #[test]
+    fn a_sha1_only_or_absent_integrity_is_not_malformed() {
+        // An old version may carry only `shasum`: the resolver refuses to
+        // select it, but the document is well-formed.
+        let body = doc("").replace(&format!(",\"integrity\":\"{SHA512}\""), "");
+        let p = Packument::from_json(body.as_bytes(), &name("a")).unwrap();
+        assert!(p.versions["1.0.0"].dist.integrity.is_none());
+        let body = doc("").replace(SHA512, "sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        assert!(Packument::from_json(body.as_bytes(), &name("a")).is_ok());
+    }
+
+    #[test]
+    fn full_document_times() {
+        let body = doc("").replace(
+            "\"modified\"",
+            r#""time":{"created":"2020-01-01T00:00:00.000Z","1.0.0":"2026-12-14T00:00:00Z","unpublished":{"time":"x"}},"modified""#,
+        );
+        let p = Packument::from_json(body.as_bytes(), &name("a")).unwrap();
+        assert_eq!(
+            p.published_at("1.0.0"),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_hours(499_224))
+        );
+        assert_eq!(p.published_at("2.0.0"), None);
+    }
+
+    #[test]
+    fn timestamps() {
+        let at = |s| parse_timestamp(s);
+        let secs = |n| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(n));
+        assert_eq!(at("1970-01-01T00:00:00Z"), secs(0));
+        assert_eq!(at("2000-03-01T00:00:00Z"), secs(951_868_800));
+        assert_eq!(at("2024-02-29T12:00:00Z"), secs(1_709_208_000));
+        assert_eq!(
+            at("2026-12-15T08:09:34.943Z"),
+            Some(SystemTime::UNIX_EPOCH + Duration::new(1_797_322_174, 943_000_000))
+        );
+        for bad in [
+            "2026-12-15T08:09:34",
+            "2026-12-15 08:09:34Z",
+            "2026-13-01T00:00:00Z",
+            "2023-02-29T00:00:00Z",
+            "2026-12-15T24:00:00Z",
+            "2026-12-15T08:09:34.Z",
+            "2026-12-15T08:09:34.1234567890Z",
+            "2026-12-15T08:09:34+00:00",
+            "1969-12-31T23:59:59Z",
+            "+026-12-15T08:09:34Z",
+            "",
+        ] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn publish_times_follow_modified() {
+        const DAY: Duration = Duration::from_hours(24);
+        let p = Packument::from_json(doc("").as_bytes(), &name("a")).unwrap();
+        let modified = p.modified_at().unwrap();
+        assert_eq!(
+            publish_times(&p, DAY, modified + DAY),
+            PublishTimes::AllOutsideWindow
+        );
+        assert_eq!(
+            publish_times(&p, DAY, modified + DAY - Duration::from_millis(1)),
+            PublishTimes::FullDocument
+        );
+        // A `modified` in the future proves nothing.
+        assert_eq!(
+            publish_times(&p, DAY, modified - DAY),
+            PublishTimes::FullDocument
+        );
+        let mut absent = p;
+        absent.modified = None;
+        assert_eq!(
+            publish_times(&absent, DAY, modified + DAY * 30),
+            PublishTimes::FullDocument
+        );
+    }
+
+    #[test]
+    fn a_tarball_url_passes_the_resolved_policy_first() {
+        let mut p = Packument::from_json(doc("").as_bytes(), &name("a")).unwrap();
+        let v = p.versions.get_mut("1.0.0").unwrap();
+        assert_eq!(
+            v.checked_tarball().unwrap(),
+            "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
+        );
+        for (url, code) in [
+            ("http://registry.npmjs.org/a.tgz", "non_https_resolved"),
+            ("https://169.254.169.254/a.tgz", "blocked_resolved_host"),
+            ("https://localhost/a.tgz", "blocked_resolved_host"),
+            (
+                "https://metadata.google.internal/a.tgz",
+                "blocked_resolved_host",
+            ),
+            ("git+https://x.com/a.git", "git_dep"),
+            ("file:../a.tgz", "file_dep"),
+        ] {
+            v.dist.tarball = url.into();
+            assert_eq!(v.checked_tarball().unwrap_err().code(), code, "{url}");
+        }
+    }
+}

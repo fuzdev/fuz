@@ -1,0 +1,37 @@
+//! The npm registry metadata client: package names and their URLs, the
+//! packument model, the on-disk metadata cache, and the sources a resolver
+//! reads packuments from.
+//!
+//! - `name` — [`PackageName`], validated before any URL or path is built
+//!   from it.
+//! - `endpoint` — [`Registry`], the base URL, held to the resolved-URL policy.
+//! - `packument` — [`Packument`] and [`VersionMeta`], unknown fields ignored,
+//!   and the release cooldown's data rule ([`publish_times`]).
+//! - `cache` — [`MetadataCache`] under `~/.fuz/cache/npm-meta/`.
+//! - `online` — [`OnlineMetadata`], the registry over HTTPS through the cache.
+//! - `source` — [`PackumentSource`], [`OfflineMetadata`], `FixtureMetadata`
+//!   (tests only: the `test_fixtures` feature), and [`MetadataSession`] (the
+//!   memo and the refetch-once rule).
+//!
+//! No resolver, cooldown policy, or lock writing lives here: this is what one
+//! reads.
+
+mod cache;
+mod endpoint;
+mod name;
+mod online;
+mod packument;
+mod source;
+
+pub use cache::{CacheLookup, CachedPackument, MAX_HEADER_LEN, MetadataCache};
+pub use endpoint::{DEFAULT_REGISTRY, Registry};
+pub use name::{InvalidPackageName, MAX_CACHE_STEM, MAX_PACKAGE_NAME_LEN, PackageName};
+pub use online::OnlineMetadata;
+pub use packument::{
+    ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, Dist, Doctype, MAX_ABBREVIATED_SIZE, MAX_FULL_SIZE,
+    Packument, PeerDependencyMeta, PublishTimes, RegistrySignature, VersionMeta, parse_timestamp,
+    publish_times,
+};
+#[cfg(any(test, feature = "test_fixtures"))]
+pub use source::FixtureMetadata;
+pub use source::{MetadataSession, OfflineMetadata, PackumentSource};

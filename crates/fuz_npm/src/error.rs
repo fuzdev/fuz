@@ -280,11 +280,110 @@ pub enum FuziError {
         problems: Vec<crate::verify::VerifyProblem>,
     },
 
+    /// The registry has no package by this name: its metadata URL answered
+    /// `404`.
+    #[error("{} is not in the registry", escape_untrusted(.name))]
+    PackageNotFound {
+        /// The package name asked for.
+        name: String,
+    },
+
+    /// The registry's metadata for a package has no such version, even after
+    /// the one unconditional refetch a run allows per document
+    /// ([`MetadataSession::version`](crate::MetadataSession::version)).
+    #[error(
+        "{}@{} is not in the registry's metadata (refetched once) — check the version, or wait for the registry to publish it",
+        escape_untrusted(.name),
+        escape_untrusted(.version)
+    )]
+    VersionNotFound {
+        /// The package name.
+        name: String,
+        /// The version asked for.
+        version: String,
+    },
+
+    /// The registry's metadata for a package didn't parse, or isn't the
+    /// shape fuzi relies on: a name other than the one asked for, a version
+    /// key that isn't a version, an `integrity` that doesn't parse, a
+    /// timestamp that isn't one.
+    #[error(
+        "the registry's metadata for {} is malformed: {}",
+        escape_untrusted(.name),
+        escape_untrusted(.detail)
+    )]
+    PackumentMalformed {
+        /// The package name.
+        name: String,
+        /// What was wrong, as given by the parser or the check that refused.
+        detail: String,
+    },
+
+    /// `--offline` needs registry metadata the cache can't give: none is
+    /// cached for the package, the cached copy failed its check, or it lacks
+    /// the version asked for (which only a fetch could add).
+    #[error(
+        "metadata for {} is not cached (re-run without --offline to fetch it)",
+        escape_untrusted(.name)
+    )]
+    OfflineMetadataMiss {
+        /// The package name.
+        name: String,
+        /// Why the cache couldn't answer.
+        cause: MetadataMissCause,
+    },
+
+    /// Fetching a package's registry metadata failed transiently — the
+    /// connection, a timeout, a `5xx`, or a "not now" `408` / `429`. Shares
+    /// [`PackageError::Fetch`]'s kind and exit code (75): re-running is the
+    /// retry.
+    #[error(
+        "fetching the registry's metadata for {} failed (re-run to retry): {}",
+        escape_untrusted(.name),
+        escape_untrusted(.reason)
+    )]
+    MetadataFetch {
+        /// The package name.
+        name: String,
+        /// What failed.
+        reason: String,
+    },
+
+    /// The registry refused a package's metadata request outright — a refused
+    /// redirect, a `4xx` other than `404` / `408` / `429`, an unsupported
+    /// `Content-Encoding`, or a body over fuzi's cap. Shares
+    /// [`PackageError::FetchPermanent`]'s kind and exit code (65).
+    #[error(
+        "fetching the registry's metadata for {} failed permanently (re-running will not help): {}",
+        escape_untrusted(.name),
+        escape_untrusted(.reason)
+    )]
+    MetadataFetchPermanent {
+        /// The package name.
+        name: String,
+        /// What the registry answered.
+        reason: String,
+    },
+
     /// A package-engine error — the fetch phase, the cache, the staging tree,
     /// or `node_modules` materialization. Its exit code and kind are the
     /// engine's own.
     #[error(transparent)]
     Package(#[from] PackageError),
+}
+
+/// Why [`FuziError::OfflineMetadataMiss`] found nothing usable in the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataMissCause {
+    /// Nothing is cached for the package.
+    Absent,
+    /// The cached entry failed its check (header, length, blake3, or parse) —
+    /// an online run replaces it.
+    Corrupt,
+    /// The cached metadata lacks the version asked for; only a fetch could
+    /// add it.
+    Stale,
 }
 
 /// What to do about a [`FuziError::VerifyFailed`]: a forced install rebuilds
@@ -294,9 +393,9 @@ pub const VERIFY_FAILED_NEXT_STEP: &str = "`fuzi install --force` repairs the tr
 
 /// Each init failure to its own variant: a CPU the TLS provider can't run on
 /// is not a trust-store problem, and its message must not say it is.
-impl From<crate::fetch::ClientInitError> for FuziError {
-    fn from(e: crate::fetch::ClientInitError) -> Self {
-        use crate::fetch::ClientInitError;
+impl From<crate::registry_http::ClientInitError> for FuziError {
+    fn from(e: crate::registry_http::ClientInitError) -> Self {
+        use crate::registry_http::ClientInitError;
         match e {
             ClientInitError::UnsupportedCpu(cpu) => Self::UnsupportedCpu(cpu),
             ClientInitError::Build { reason } => Self::HttpClient { reason },
@@ -341,7 +440,19 @@ impl FuziError {
             Self::Lockfile { .. }
             | Self::Drift { .. }
             | Self::Refused { .. }
-            | Self::VerifyFailed { .. } => 65,
+            | Self::VerifyFailed { .. }
+            // EX_DATAERR too: the registry's answer about a package — absent,
+            // lacking the version, malformed, or refusing the request — which
+            // a re-run gets again.
+            | Self::PackageNotFound { .. }
+            | Self::VersionNotFound { .. }
+            | Self::PackumentMalformed { .. }
+            | Self::MetadataFetchPermanent { .. } => 65,
+            // EX_UNAVAILABLE — what `--offline` can't reach, as the engine's
+            // `offline_cache_miss`.
+            Self::OfflineMetadataMiss { .. } => 69,
+            // EX_TEMPFAIL, as the engine's `fetch`.
+            Self::MetadataFetch { .. } => 75,
             Self::MissingInput { .. } => EX_NOINPUT,
             // EX_CONFIG — the host must change (its TLS client setup, or a CPU
             // the TLS provider can run on); a re-run fails the same way.
@@ -367,6 +478,14 @@ impl FuziError {
             Self::HttpClient { .. } => "http_client",
             Self::UnsupportedCpu(_) => "unsupported_cpu",
             Self::VerifyFailed { .. } => "verify_failed",
+            Self::PackageNotFound { .. } => "package_not_found",
+            Self::VersionNotFound { .. } => "version_not_found",
+            Self::PackumentMalformed { .. } => "packument_malformed",
+            Self::OfflineMetadataMiss { .. } => "offline_metadata_miss",
+            // The engine's fetch kinds: an agent branches on the class of
+            // failure, which is the same for a tarball and a packument.
+            Self::MetadataFetch { .. } => "fetch",
+            Self::MetadataFetchPermanent { .. } => "fetch_permanent",
             Self::Package(e) => e.kind(),
         }
     }
@@ -665,6 +784,42 @@ mod tests {
                 },
                 4,
             ),
+            (FuziError::PackageNotFound { name: evil() }, 1),
+            (
+                FuziError::VersionNotFound {
+                    name: evil(),
+                    version: evil(),
+                },
+                1,
+            ),
+            (
+                FuziError::PackumentMalformed {
+                    name: evil(),
+                    detail: evil(),
+                },
+                1,
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: evil(),
+                    cause: MetadataMissCause::Corrupt,
+                },
+                1,
+            ),
+            (
+                FuziError::MetadataFetch {
+                    name: evil(),
+                    reason: evil(),
+                },
+                1,
+            ),
+            (
+                FuziError::MetadataFetchPermanent {
+                    name: evil(),
+                    reason: evil(),
+                },
+                1,
+            ),
         ];
         for (err, lines) in &cases {
             let shown = err.to_string();
@@ -675,6 +830,43 @@ mod tests {
             );
             assert_eq!(shown.lines().count(), *lines, "{kind}: {shown:?}");
             assert!(shown.contains("\\u{1b}[2J\\n"), "{kind}: {shown:?}");
+        }
+    }
+
+    /// The owner-approved texts, verbatim.
+    #[test]
+    fn registry_metadata_texts() {
+        let cases = [
+            (
+                FuziError::PackageNotFound {
+                    name: "@s/a".into(),
+                },
+                "@s/a is not in the registry",
+            ),
+            (
+                FuziError::VersionNotFound {
+                    name: "@s/a".into(),
+                    version: "1.2.3".into(),
+                },
+                "@s/a@1.2.3 is not in the registry's metadata (refetched once) — check the version, or wait for the registry to publish it",
+            ),
+            (
+                FuziError::PackumentMalformed {
+                    name: "@s/a".into(),
+                    detail: "version key \"x\" is not a version".into(),
+                },
+                "the registry's metadata for @s/a is malformed: version key \"x\" is not a version",
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: "@s/a".into(),
+                    cause: MetadataMissCause::Stale,
+                },
+                "metadata for @s/a is not cached (re-run without --offline to fetch it)",
+            ),
+        ];
+        for (err, text) in cases {
+            assert_eq!(err.to_string(), text);
         }
     }
 
@@ -846,6 +1038,52 @@ mod tests {
                 FuziError::Package(PackageError::UnsafeStagingPath { key: "/abs".into() }),
                 73,
                 "unsafe_staging_path",
+            ),
+            (
+                FuziError::PackageNotFound { name: "a".into() },
+                65,
+                "package_not_found",
+            ),
+            (
+                FuziError::VersionNotFound {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                },
+                65,
+                "version_not_found",
+            ),
+            (
+                FuziError::PackumentMalformed {
+                    name: "a".into(),
+                    detail: "d".into(),
+                },
+                65,
+                "packument_malformed",
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: "a".into(),
+                    cause: MetadataMissCause::Absent,
+                },
+                69,
+                "offline_metadata_miss",
+            ),
+            // A packument fetch shares the tarball fetch's kinds and codes.
+            (
+                FuziError::MetadataFetch {
+                    name: "a".into(),
+                    reason: "r".into(),
+                },
+                75,
+                "fetch",
+            ),
+            (
+                FuziError::MetadataFetchPermanent {
+                    name: "a".into(),
+                    reason: "r".into(),
+                },
+                65,
+                "fetch_permanent",
             ),
         ];
         for (err, code, kind) in cases {
