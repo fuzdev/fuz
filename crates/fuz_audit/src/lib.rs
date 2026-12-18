@@ -415,11 +415,11 @@ pub struct PerBinaryForbid<'a> {
 /// - `fuz_cell` is the cell **storage/authz** half and must not reach
 ///   `fuz_actions` (the verb/dispatch layer that `fuz_cell_actions` owns). This
 ///   is the structural half of the `fuz_cell` / `fuz_cell_actions` split, and
-///   it's load-bearing: `fuz_fact_serving` composes `fuz_cell::can_view_cell`
+///   it's load-bearing: `fuz_fact_serving` gates on `fuz_cell`'s one cell read
 ///   *without* the RPC verbs, which only holds because `fuz_cell` itself stays
 ///   off `fuz_actions`. Note this rule is narrower than `fuz_fact`'s — it cannot
 ///   forbid `axum`/`fuz_http`, since `fuz_cell` legitimately reaches both
-///   *transitively through `fuz_auth`* (its authz predicates need the auth
+///   *transitively through `fuz_auth`* (its authz reads need the auth
 ///   types), which the runtime-graph BFS would flag.
 /// - `fuz_sys` (the generic OS/system leaf) must not reach `axum` / `fuz_http`,
 ///   and `fuz_home` (the `~/.fuz` layer) must not reach `axum` / `fuz_db` /

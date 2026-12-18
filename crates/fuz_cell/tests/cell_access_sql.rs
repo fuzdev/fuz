@@ -1,58 +1,84 @@
-//! PG-backed equivalence of `can_view_cell_sql` with `can_view_cell`, and of
-//! the one read's level (`query_cell_for_viewer`) with the in-memory
-//! predicates.
+//! Every listing form admits exactly what the one read admits.
 //!
-//! The relation lists and `cell_list` filter in SQL, before their limit, with
-//! the predicate `cell_access_sql` builds; the verb gates and the `cell_get`
-//! bundle run `can_view_cell` in memory. The two must admit exactly the same
-//! cells, so this seeds a matrix — every review marker (unset, admitted,
-//! pending, rejected) × visibility × grant (none, actor-shaped, role-shaped,
-//! each at `viewer` and `editor`) × owner (an actor, system) — links each
-//! cell into all four
-//! relation lists, and checks, for every caller kind (anonymous, owner, actor
-//! grant holder, role grant holder, stranger, admin), that each list and
-//! `cell_list` return exactly the cells `can_view_cell` admits. A tombstoned
-//! cell rides along to pin the liveness clause.
+//! Every listing form embeds the one read's view text (`can_view_cell_sql`),
+//! so this holds each form's embedding (its binding, liveness clause, joins
+//! and limit placement), not the rule: a mistake in the shared text moves both
+//! sides alike. The stated cases (`cell_for_viewer.rs`, and the role-scope
+//! cases below) hold the rule itself.
 //!
-//! Beside the comparison, what a comparison with `can_view_cell` can't make:
-//! no listing form returns a deleted cell, whatever grants it kept; the
-//! `shared_with` list never holds a cell the caller owns; and the stated
-//! role-scope cases (`src/cell_role_scope_cases.json`, the table both spines
-//! run), each answer written out, run against the SQL forms (each
-//! `query_cell_list` shape, `load_many_within`, a relation list standing for
-//! the rest, `grants_for_caller`).
+//! The relation lists, `cell_list` and the visible-ids read filter in SQL,
+//! before their limit; the verb gates decide on the one read
+//! (`query_cell_for_viewer`). This seeds a matrix — every review marker
+//! (unset, admitted, pending, rejected) × visibility × grant (none,
+//! actor-shaped, role-shaped, each at `viewer` and `editor`) × owner (an
+//! actor, system) — links each cell into all four relation lists, and checks,
+//! for every caller kind (anonymous, owner, actor grant holder, role grant
+//! holder, stranger, admin), that each list, `cell_list` and
+//! `query_cell_visible_ids` return exactly the cells the one read admits the
+//! caller to view. A tombstoned cell rides along to pin the liveness clause.
+//!
+//! Beside the comparison, what a comparison with the one read (which reads a
+//! live row) can't make: no listing form returns a deleted cell, whatever
+//! grants it kept; the `shared_with` list never holds a cell the caller owns;
+//! and the stated role-scope cases (`src/cell_role_scope_cases.json`, the
+//! table both spines run), each answer written out, run against the SQL forms
+//! (each `query_cell_list` shape, `load_many_within`, a relation list standing
+//! for the rest, `grants_for_caller`) and the one read's level.
 //! Mirrors the TS `src/test/db/cell_access_sql.db.test.ts`,
 //! `cell_queries.shared_with.db.test.ts` and `cell_access_sql.role_scope.db.test.ts`.
 
 mod common;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
+use fuz_cell::CellAccess;
 use fuz_cell::CellError;
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_field_queries::{
     query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
 };
 use fuz_cell::cell_grant_queries::{
-    query_cell_grant_create, query_cell_grant_list_for_cells, query_cell_grants_for_caller_in_cells,
+    query_cell_grant_create, query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
 };
-use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput, CellGrantRow};
+use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_item_queries::{
     query_cell_item_insert, query_cell_item_list_for_child, query_cell_item_list_for_parent,
 };
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer, query_cell_list,
-    query_cell_load_many, query_cell_load_many_within, query_cell_visible_ids,
+    query_cell_load_many_within, query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::CellVisibility;
-use fuz_cell::{CellAccess, can_edit_cell, can_manage_cell, can_view_cell};
 use fuz_db::Pool;
 use fuz_testing::seed_account_actor;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
+
+/// The cells among `ids` the one read admits `auth` to view — the reference
+/// each listing form is held to.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper outside a `#[test]` fn panics on a failed read"
+)]
+async fn viewable_ids(
+    client: &deadpool_postgres::Object,
+    auth: Option<&RequestActorContext>,
+    ids: &[Uuid],
+) -> BTreeSet<Uuid> {
+    let mut viewable = BTreeSet::new();
+    for id in ids {
+        let read = query_cell_for_viewer(client, auth, *id)
+            .await
+            .expect("one read");
+        if read.is_some_and(|read| read.access != CellAccess::None) {
+            viewable.insert(*id);
+        }
+    }
+    viewable
+}
 
 /// The role a role-shaped grant in the matrix names.
 const MEMBER_ROLE: &str = "member";
@@ -165,7 +191,7 @@ async fn seed_view_matrix(
 }
 
 #[tokio::test]
-async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
+async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
     let pool = fresh_db().await;
     let owner = seed_caller(&pool, "owner", &[]).await;
     let grantee = seed_caller(&pool, "grantee", &[]).await;
@@ -223,16 +249,6 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
             .unwrap()
     );
 
-    // What `can_view_cell` admits, over the rows and grants the verbs load.
-    let rows = query_cell_load_many(&client, &matrix).await.unwrap();
-    let grants = query_cell_grant_list_for_cells(&client, &matrix)
-        .await
-        .unwrap();
-    let mut grants_by_cell: HashMap<Uuid, Vec<CellGrantRow>> = HashMap::new();
-    for g in grants {
-        grants_by_cell.entry(g.cell_id).or_default().push(g);
-    }
-
     let callers: [(&str, Option<&RequestActorContext>); 6] = [
         ("anonymous", None),
         ("owner", Some(&owner)),
@@ -242,14 +258,7 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
         ("admin", Some(&admin)),
     ];
     for (label, auth) in callers {
-        let expected: BTreeSet<Uuid> = rows
-            .iter()
-            .filter(|row| {
-                let grants = grants_by_cell.get(&row.id).map_or(&[][..], Vec::as_slice);
-                can_view_cell(auth, *row, Some(grants))
-            })
-            .map(|row| row.id)
-            .collect();
+        let expected = viewable_ids(&client, auth, &matrix).await;
         assert!(!expected.is_empty(), "{label}: the matrix admits something");
         assert!(
             !expected.contains(&tombstoned),
@@ -257,10 +266,16 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
         );
         if label != "admin" {
             assert!(
-                expected.len() < rows.len(),
+                expected.len() < matrix.len() - 1,
                 "{label}: the matrix refuses something"
             );
         }
+        let visible: BTreeSet<Uuid> = query_cell_visible_ids(&client, auth, &matrix)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(visible, expected, "{label}: the visible ids");
 
         let viewer = CellViewer::new(auth);
         let forward_fields: BTreeSet<Uuid> =
@@ -313,88 +328,6 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
         .map(|c| c.id)
         .collect();
         assert_eq!(listed, expected, "{label}: cell_list");
-    }
-}
-
-/// The one read (`query_cell_for_viewer`) and the visible-ids read answer
-/// what the in-memory predicates answer over the view matrix, for every
-/// caller: `Manage` where `can_manage_cell` admits, `Edit` where
-/// `can_edit_cell` admits and manage doesn't, `View` where only
-/// `can_view_cell` admits, else `None`, and no row for a tombstone. Holds the
-/// SQL forms to the predicates until the predicates go.
-#[tokio::test]
-async fn the_one_read_answers_what_the_predicates_answer() {
-    let pool = fresh_db().await;
-    let owner = seed_caller(&pool, "owner", &[]).await;
-    let grantee = seed_caller(&pool, "grantee", &[]).await;
-    let member = seed_caller(&pool, "member", &[MEMBER_ROLE]).await;
-    let stranger = seed_caller(&pool, "stranger", &[]).await;
-    let admin = seed_caller(&pool, "admin", &[ROLE_ADMIN]).await;
-    let client = pool.get().await.unwrap();
-    let (matrix, tombstoned) = seed_view_matrix(&client, &owner, &grantee).await;
-    let rows = query_cell_load_many(&client, &matrix).await.unwrap();
-    assert!(
-        query_cell_delete(&client, tombstoned, Some(owner.actor.id))
-            .await
-            .unwrap()
-    );
-    let grants = query_cell_grant_list_for_cells(&client, &matrix)
-        .await
-        .unwrap();
-    let mut grants_by_cell: HashMap<Uuid, Vec<CellGrantRow>> = HashMap::new();
-    for g in grants {
-        grants_by_cell.entry(g.cell_id).or_default().push(g);
-    }
-
-    let callers: [(&str, Option<&RequestActorContext>); 6] = [
-        ("anonymous", None),
-        ("owner", Some(&owner)),
-        ("actor grant holder", Some(&grantee)),
-        ("role grant holder", Some(&member)),
-        ("stranger", Some(&stranger)),
-        ("admin", Some(&admin)),
-    ];
-    for (label, auth) in callers {
-        let mut levels_seen = BTreeSet::new();
-        let mut expected_visible = BTreeSet::new();
-        for row in &rows {
-            let read = query_cell_for_viewer(&client, auth, row.id).await.unwrap();
-            if row.id == tombstoned {
-                assert!(read.is_none(), "{label}: a tombstone has no row");
-                continue;
-            }
-            let read = read.expect("a live cell has a row");
-            assert_eq!(read.cell.id, row.id);
-            let grants = grants_by_cell.get(&row.id).map_or(&[][..], Vec::as_slice);
-            let expected = if can_manage_cell(auth, row) {
-                CellAccess::Manage
-            } else if can_edit_cell(auth, row, Some(grants)) {
-                CellAccess::Edit
-            } else if can_view_cell(auth, row, Some(grants)) {
-                CellAccess::View
-            } else {
-                CellAccess::None
-            };
-            assert_eq!(
-                read.access, expected,
-                "{label}: the level on {:?} {:?} owned by {:?}",
-                row.visibility, row.review_state, row.created_by
-            );
-            if expected != CellAccess::None {
-                expected_visible.insert(row.id);
-            }
-            levels_seen.insert(expected.as_str());
-        }
-        let visible: BTreeSet<Uuid> = query_cell_visible_ids(&client, auth, &matrix)
-            .await
-            .unwrap()
-            .into_iter()
-            .collect();
-        assert_eq!(visible, expected_visible, "{label}: the visible ids");
-        assert!(
-            levels_seen.len() > 1 || label == "admin",
-            "{label}: the matrix tells levels apart"
-        );
     }
 }
 
@@ -479,7 +412,7 @@ async fn seed_scoped_caller(
 }
 
 #[tokio::test]
-async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
+async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits() {
     // Scoped role grants on both sides, a scoped (non-global) admin grant, an
     // editor-level grant, and a multi-role caller.
     let pool = fresh_db().await;
@@ -587,14 +520,6 @@ async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
             .await
             .unwrap();
     }
-    let rows = query_cell_load_many(&client, &matrix).await.unwrap();
-    let mut grants_by_cell: HashMap<Uuid, Vec<CellGrantRow>> = HashMap::new();
-    for g in query_cell_grant_list_for_cells(&client, &matrix)
-        .await
-        .unwrap()
-    {
-        grants_by_cell.entry(g.cell_id).or_default().push(g);
-    }
     let callers: [(&str, &RequestActorContext); 6] = [
         ("scoped admin", &scoped_admin),
         ("member global", &member_global),
@@ -605,21 +530,14 @@ async fn scoped_principals_admit_the_same_cells_in_sql_and_in_memory() {
     ];
     for (label, auth) in callers {
         let auth = Some(auth);
-        let expected: BTreeSet<Uuid> = rows
-            .iter()
-            .filter(|row| {
-                let grants = grants_by_cell.get(&row.id).map_or(&[][..], Vec::as_slice);
-                can_view_cell(auth, *row, Some(grants))
-            })
-            .map(|row| row.id)
-            .collect();
+        let expected = viewable_ids(&client, auth, &matrix).await;
         // a scoped admin grant is no admin: every matrix cell is private
         assert_eq!(
             expected.is_empty(),
             label == "scoped admin",
             "{label}: admits"
         );
-        assert!(expected.len() < rows.len(), "{label}: refuses something");
+        assert!(expected.len() < matrix.len(), "{label}: refuses something");
         let viewer = CellViewer::new(auth);
         let got: BTreeSet<Uuid> =
             query_cell_field_list_for_source(&client, &viewer, source, None, None)
@@ -780,14 +698,14 @@ async fn no_listing_form_returns_a_deleted_cell() {
     for cell in &deleted {
         assert!(query_cell_delete(&client, *cell, None).await.unwrap());
     }
-    assert_eq!(
-        query_cell_grant_list_for_cells(&client, &deleted)
+    let mut kept = 0;
+    for cell in &deleted {
+        kept += query_cell_grant_list_for_cell(&client, *cell)
             .await
             .unwrap()
-            .len(),
-        4,
-        "the deleted cells kept their grants"
-    );
+            .len();
+    }
+    assert_eq!(kept, 4, "the deleted cells kept their grants");
 
     let callers: [(&str, Option<&RequestActorContext>); 4] = [
         ("anonymous", None),
@@ -994,7 +912,7 @@ struct ScopeCaseGrant {
 /// actor owns carries `grant` and the review marker `review` (`null` is
 /// unreviewed, written out). `names_caller` is whether the grant names the
 /// caller (its role, at the held scope or any), `view` whether the cell
-/// reaches the caller.
+/// reaches the caller, `edit` whether the caller edits it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScopeCase {
@@ -1005,15 +923,16 @@ struct ScopeCase {
     review: Option<ScopeReview>,
     names_caller: bool,
     view: bool,
-    #[serde(rename = "edit")]
-    _edit: bool,
+    edit: bool,
 }
 
 /// The stated role-scope cases, each answer written out, against every SQL
 /// form: `cell_list` in both shapes, `load_many_within` and a relation list
 /// give the cell exactly when the case gives view; `grants_for_caller` returns
 /// the grant exactly when it names the caller, whatever its level or the
-/// cell's review marker. The cases are `src/cell_role_scope_cases.json`, a
+/// cell's review marker; and the one read answers the level the case gives
+/// (`Edit`, else `View`, else `None`), never `Manage`, and `None` without the
+/// held grant, so the grant decided it. The cases are `src/cell_role_scope_cases.json`, a
 /// byte-identical copy of the table the TS
 /// `cell_access_sql.role_scope.db.test.ts` runs.
 #[tokio::test]
@@ -1082,6 +1001,29 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
             .unwrap();
         let caller = scoped_caller_ctx(caller_actor, &[(&c.held.role, scope_id(c.held.scope))]);
         let viewer = CellViewer::new(Some(&caller));
+        let level = async |auth: &RequestActorContext| {
+            query_cell_for_viewer(&client, Some(auth), cell)
+                .await
+                .unwrap()
+                .expect("a live cell has a row")
+                .access
+        };
+        let want = if c.edit {
+            CellAccess::Edit
+        } else if c.view {
+            CellAccess::View
+        } else {
+            CellAccess::None
+        };
+        let got = level(&caller).await;
+        if got != want {
+            wrong.push(format!("the one read's level: {}: got {got:?}", c.name));
+        }
+        let bare = scoped_caller_ctx(caller_actor, &[]);
+        let got = level(&bare).await;
+        if got != CellAccess::None {
+            wrong.push(format!("without the held grant: {}: got {got:?}", c.name));
+        }
         let answers = [
             (
                 "cell_list",

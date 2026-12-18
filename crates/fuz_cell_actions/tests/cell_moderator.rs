@@ -29,8 +29,8 @@ use fuz_cell::cell_queries::query_cell_create;
 use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
 use fuz_cell_actions::{
     CellContributionAuthorize, CellContributionAuthorizeInput, CellContributionVerdict,
-    CellSpecSetOptions, ERROR_CELL_POLICY_MANAGE_ONLY, ERROR_CELL_REVIEW_FORBIDDEN,
-    ERROR_CELL_REVIEW_OWN_CONTRIBUTION, build_cell_spec_set,
+    CellSpecSetOptions, ERROR_CELL_NOT_FOUND, ERROR_CELL_POLICY_MANAGE_ONLY,
+    ERROR_CELL_REVIEW_FORBIDDEN, ERROR_CELL_REVIEW_OWN_CONTRIBUTION, build_cell_spec_set,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::JsonrpcError;
@@ -702,21 +702,25 @@ async fn a_moderator_holds_no_manage_power() {
         (403, Some(ERROR_CELL_POLICY_MANAGE_ONLY)),
         "policy set"
     );
-    assert!(
-        w.run(
-            "cell_grant_create",
-            json!({"cell_id": post, "level": "viewer",
-                   "principal": {"kind": "actor", "actor_id": w.moderator.actor}}),
-            &w.moderator,
-        )
-        .await
-        .is_err(),
+    assert_eq!(
+        refusal(
+            &w.run(
+                "cell_grant_create",
+                json!({"cell_id": post, "level": "viewer",
+                       "principal": {"kind": "actor", "actor_id": w.moderator.actor}}),
+                &w.moderator,
+            )
+            .await
+        ),
+        (404, Some(ERROR_CELL_NOT_FOUND)),
         "grant create"
     );
-    assert!(
-        w.run("cell_delete", json!({"cell_id": post}), &w.moderator)
-            .await
-            .is_err(),
+    assert_eq!(
+        refusal(
+            &w.run("cell_delete", json!({"cell_id": post}), &w.moderator)
+                .await
+        ),
+        (404, Some(ERROR_CELL_NOT_FOUND)),
         "delete"
     );
     assert_eq!(

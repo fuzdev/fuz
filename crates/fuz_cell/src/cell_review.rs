@@ -1,6 +1,6 @@
-//! The `cell.review_state` rules: the read rules in pure and SQL form side by
-//! side, and the review outcome a contribution or a proposal reaches over its
-//! decisions.
+//! The `cell.review_state` rules: the read rules in SQL (audience admission
+//! in pure form too, for the grant verb's refusal), and the review outcome a
+//! contribution or a proposal reaches over its decisions.
 //!
 //! `review_state` is `NULL` or one of the three markers below — the table's
 //! `cell_review_state_known` CHECK holds it there. Each rule is still an
@@ -11,28 +11,27 @@
 //! [`cell_review_admits_audience_sql`]: unreviewed (`NULL`) or
 //! `admitted`. A cell's effective audience is its visibility (or grants)
 //! **and** its admission, so the public and `viewer` grant read arms of
-//! [`crate::can_view_cell`] require it, as do the matching arms of
-//! [`crate::cell_queries::query_cell_list`] (general and `shared_with`
-//! shapes). The owner and global-admin arms don't: an author keeps reading
+//! [`crate::cell_access_sql::can_view_cell_sql`] require it, as does the
+//! `shared_with` rule. A grant on a cell that doesn't admit an audience is
+//! refused at `cell_grant_create`, through the pure form. The owner and global-admin arms don't: an author keeps reading
 //! and editing their own pending or rejected contribution, and an admin
 //! reads everything.
 //!
-//! **Editor admission** — [`cell_review_admits_editor`] and
-//! [`cell_review_admits_editor_sql`]: unreviewed, `admitted`, or
-//! `pending` — every marker but `rejected`. What an `editor` grant admits
-//! under, for writes ([`crate::can_edit_cell`]) and reads alike: an editor
+//! **Editor admission** — [`cell_review_admits_editor_sql`]: unreviewed,
+//! `admitted`, or `pending` — every marker but `rejected`. What an `editor`
+//! grant admits under, for writes ([`crate::cell_access_sql::cell_access_sql`]'s
+//! edit arm) and reads alike: an editor
 //! who could write a pending contribution but not read it would be
 //! incoherent. A `viewer` grant stays on audience admission.
 //!
-//! **Stewardship** — [`cell_review_is_stewardable`] and
-//! [`cell_review_is_stewardable_sql`]: exactly `pending` or `rejected`,
-//! the states in which a reviewer of the governing root reads a contribution its
-//! audience can't ([`crate::can_steward_cell`]). An unknown marker is neither
-//! admitted nor stewardable, so only its owner and admins read it.
+//! **Stewardship** — [`cell_review_is_stewardable_sql`]: exactly `pending` or
+//! `rejected`, the states in which a reviewer of the governing root reads a
+//! contribution its audience can't
+//! ([`crate::cell_access_sql::cell_steward_sql`]). An unknown marker is
+//! neither admitted nor stewardable, so only its owner and admins read it.
 //!
-//! The pure and SQL forms are written once each here, next to each other,
-//! over the same literal constants; every predicate and query composes them
-//! rather than restating the rule.
+//! Each form is written once here, over the same literal constants; every
+//! fragment and query composes them rather than restating the rule.
 //!
 //! **Review outcome** — [`cell_review_outcome`]: the spine's default rule
 //! over a target's decisions (a contribution's create review, or one
@@ -70,16 +69,11 @@ pub fn cell_review_admits_audience_sql(alias: &str) -> String {
     format!("({alias}.review_state IS NULL OR {alias}.review_state = '{CELL_REVIEW_ADMITTED}')")
 }
 
-/// Whether a cell's `review_state` marker admits an `editor` grant — every
-/// marker [`cell_review_admits_audience`] admits, plus `pending`;
-/// `rejected` and any unknown marker do not.
-#[must_use]
-pub fn cell_review_admits_editor(review_state: Option<&str>) -> bool {
-    review_state.is_none_or(|m| m == CELL_REVIEW_ADMITTED || m == CELL_REVIEW_PENDING)
-}
-
-/// SQL form of [`cell_review_admits_editor`] over the cell alias `alias`
-/// (a parenthesized boolean expression).
+/// Whether a cell's `review_state` marker admits an `editor` grant.
+///
+/// Over the cell alias `alias` (a parenthesized boolean expression): every
+/// marker [`cell_review_admits_audience_sql`] admits, plus `pending`;
+/// `rejected` does not.
 #[must_use]
 pub fn cell_review_admits_editor_sql(alias: &str) -> String {
     format!(
@@ -87,14 +81,9 @@ pub fn cell_review_admits_editor_sql(alias: &str) -> String {
     )
 }
 
-/// Whether a cell's `review_state` marker is one its governing root's reviewer
-/// stewards — exactly `pending` or `rejected`.
-#[must_use]
-pub fn cell_review_is_stewardable(review_state: Option<&str>) -> bool {
-    review_state.is_some_and(|m| m == CELL_REVIEW_PENDING || m == CELL_REVIEW_REJECTED)
-}
-
-/// SQL form of [`cell_review_is_stewardable`] over the cell alias `alias`.
+/// Whether a cell's `review_state` marker is one its governing root's
+/// reviewer stewards — exactly `pending` or `rejected` — over the cell alias
+/// `alias`.
 #[must_use]
 pub fn cell_review_is_stewardable_sql(alias: &str) -> String {
     format!("{alias}.review_state IN ('{CELL_REVIEW_PENDING}', '{CELL_REVIEW_REJECTED}')")
@@ -140,8 +129,8 @@ pub fn cell_review_is_decidable(current: Option<&str>, verdict: CellReviewVerdic
 mod tests {
     use super::{
         CELL_REVIEW_ADMITTED, CELL_REVIEW_PENDING, CELL_REVIEW_REJECTED,
-        cell_review_admits_audience, cell_review_admits_audience_sql, cell_review_admits_editor,
-        cell_review_admits_editor_sql, cell_review_is_stewardable, cell_review_is_stewardable_sql,
+        cell_review_admits_audience, cell_review_admits_audience_sql,
+        cell_review_admits_editor_sql, cell_review_is_stewardable_sql,
     };
 
     #[test]
@@ -165,13 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_admission_is_every_marker_but_rejected() {
-        assert!(cell_review_admits_editor(None));
-        assert!(cell_review_admits_editor(Some(CELL_REVIEW_ADMITTED)));
-        assert!(cell_review_admits_editor(Some(CELL_REVIEW_PENDING)));
-        assert!(!cell_review_admits_editor(Some(CELL_REVIEW_REJECTED)));
-        assert!(!cell_review_admits_editor(Some("approved")));
-        assert!(!cell_review_admits_editor(Some("")));
+    fn editor_admission_sql_is_every_marker_but_rejected() {
         assert_eq!(
             cell_review_admits_editor_sql("c"),
             "(c.review_state IS NULL OR c.review_state IN ('admitted', 'pending'))"
@@ -179,12 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn stewardship_is_exactly_pending_or_rejected() {
-        assert!(cell_review_is_stewardable(Some(CELL_REVIEW_PENDING)));
-        assert!(cell_review_is_stewardable(Some(CELL_REVIEW_REJECTED)));
-        assert!(!cell_review_is_stewardable(None));
-        assert!(!cell_review_is_stewardable(Some(CELL_REVIEW_ADMITTED)));
-        assert!(!cell_review_is_stewardable(Some("Pending")));
+    fn stewardship_sql_is_exactly_pending_or_rejected() {
         assert_eq!(
             cell_review_is_stewardable_sql("c"),
             "c.review_state IN ('pending', 'rejected')"

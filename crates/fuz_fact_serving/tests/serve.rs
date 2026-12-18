@@ -10,7 +10,7 @@
 //! dispositions on the cell-scoped route** (session / daemon-token / full
 //! bearer all resolve; a scope-narrowed bearer is downgraded to anonymous
 //! rather than refused — including on an *admin* account, whose
-//! `can_view_cell` short-circuit the downgrade must precede, and behind a
+//! admin arm of the view rule the downgrade must precede, and behind a
 //! session cookie, which wins the leg precedence and keeps full visibility),
 //! the bare-hash route's **admin gate + `?acting=`
 //! resolution**, the **`X-Accel-Redirect`** emission for external facts,
@@ -456,8 +456,8 @@ async fn cell_fact_unviewable_cell_answers_alike_whatever_it_references() {
     // The view check runs before the edge check, so a signed-in caller that
     // can't view a private cell gets one answer whether or not the cell
     // references the hash: the masked 404 on a healthy database, and — with the
-    // grant read broken, so the view check's own work shows — the flat 500 for
-    // both, never a 404 for the hash the cell doesn't reference.
+    // one read's grant arm broken, so the view check's own work shows — the
+    // flat 500 for both, never a 404 for the hash the cell doesn't reference.
     for break_grants in [false, true] {
         let pool = DB.open().await;
         let keyring = keyring();
@@ -471,7 +471,7 @@ async fn cell_fact_unviewable_cell_answers_alike_whatever_it_references() {
         if break_grants {
             execute(
                 &pool,
-                "ALTER TABLE cell_grant RENAME COLUMN granted_by TO granted_by_gone",
+                "ALTER TABLE cell_grant RENAME COLUMN level TO level_gone",
             )
             .await;
         }
@@ -608,9 +608,9 @@ async fn cell_fact_narrowed_bearer_still_reads_a_public_cell_200() {
 
 #[tokio::test]
 async fn cell_fact_narrowed_bearer_on_an_admin_account_is_404() {
-    // The most adversarial input the rule faces. `can_view_cell` short-circuits
-    // on the global admin grant (`has_scoped_role(ROLE_ADMIN, None)`) *before*
-    // the public-visibility branch, so an admin context sees every cell —
+    // The most adversarial input the rule faces. The level's first arm is the
+    // global admin grant (`has_scoped_role(ROLE_ADMIN, None)`), ahead of the
+    // public-visibility arm, so an admin context sees every cell —
     // which means the downgrade has to happen upstream, at context
     // construction, or a `Methods(∅)` token on an admin account reads every
     // private cell in the database.
@@ -1044,7 +1044,8 @@ async fn cell_fact_internal_failures_answer_the_flat_500_body() {
     // each arm that drifted.
     let mut mismatches: Vec<String> = Vec::new();
 
-    // The cell read.
+    // The cell read: the row, the caller's level and the steward arm, in one
+    // statement.
     {
         let pool = DB.open().await;
         let hash = hash_of(b"cell-read-fails");
@@ -1054,29 +1055,6 @@ async fn cell_fact_internal_failures_answer_the_flat_500_body() {
         let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
         if let Some(m) = internal_error_mismatch(get(router, &uri, None).await).await {
             mismatches.push(format!("cell read: {m}"));
-        }
-    }
-
-    // The grant list — read only for a resolved caller, so the owner asks.
-    // The cell read counts the cell's `cell_grant` rows, so the table has to
-    // stay: a column only the grant projection names is what goes.
-    {
-        let pool = DB.open().await;
-        let keyring = keyring();
-        let hash = hash_of(b"grant-list-fails");
-        let (account, owner) = seed_account_actor(&pool, "owner").await;
-        seed_embedded_fact(&pool, &hash, b"grant-list-fails", "text/plain").await;
-        let cell_id = seed_cell(&pool, "private", &[&hash.to_prefixed()], Some(owner)).await;
-        let cookie = mint_session_cookie(&pool, &keyring, account).await;
-        execute(
-            &pool,
-            "ALTER TABLE cell_grant RENAME COLUMN granted_by TO granted_by_gone",
-        )
-        .await;
-        let router = cell_fact_router(state(pool.clone(), keyring, None));
-        let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
-        if let Some(m) = internal_error_mismatch(get(router, &uri, Some(&cookie)).await).await {
-            mismatches.push(format!("grant list: {m}"));
         }
     }
 

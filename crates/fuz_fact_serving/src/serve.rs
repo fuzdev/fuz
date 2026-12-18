@@ -5,10 +5,11 @@
 //!
 //! - `GET /api/cells/{cell_id}/facts/{hash}` — the **per-reference read**. The
 //!   request names the referencing cell; authz is scoped to that one edge:
-//!   `(can_view_cell(caller, cell) OR the steward arm) AND cell.refs includes
-//!   hash` — the steward arm being a reviewer of the governing root (its
-//!   manager, or a moderator of it, by [`FactServingRouteState::roles`])
-//!   reading a pending or rejected contribution (`fuz_cell::cell_steward`). This is the
+//!   `(the caller views the cell OR the steward arm) AND cell.refs includes
+//!   hash`, read in one query (`fuz_cell`'s `query_cell_for_viewer_with_review`)
+//!   — the steward arm being a reviewer of the governing root (its manager, or
+//!   a moderator of it, by [`FactServingRouteState::roles`]) reading a pending
+//!   or rejected contribution (`fuz_cell::cell_access_sql::cell_steward_sql`). This is the
 //!   path non-admin callers use, and the only path for confidential content.
 //! - `GET /api/facts/{hash}` — the **bare-hash read**, admin-only.
 //!
@@ -191,9 +192,8 @@ use axum::routing::get;
 use deadpool_postgres::GenericClient;
 use fuz_auth::route_helpers::require_acting_actor;
 use fuz_auth::{AuthGate, ROLE_ADMIN, RoleRegistry, parse_acting_query};
-use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
-use fuz_cell::cell_queries::query_cell_get;
-use fuz_cell::{can_view_cell, cell_steward_admits};
+use fuz_cell::CellAccess;
+use fuz_cell::cell_queries::query_cell_for_viewer_with_review;
 use fuz_crypto::ContentHash;
 use fuz_fact::{fact_disk_join, parse_fact_file_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
@@ -311,8 +311,7 @@ async fn cell_fact_handler(
     // middleware resolves the credential ahead of the handler body.
     //
     // Unauthenticated / multi-actor / narrowed-token callers resolve to `None`
-    // and are admitted only by a public cell (which `can_view_cell` handles
-    // without consulting grants). A fault answers per its kind: the credential
+    // and are admitted only by a public cell. A fault answers per its kind: the credential
     // walk's 503 (checkout) or plain-text 500 (query), the caller checkout's
     // flat 503, or the flat 500 for the actor and role-grant reads.
     // The twin reads the actor after the cell, so with those reads failing it
@@ -328,46 +327,31 @@ async fn cell_fact_handler(
         Err(e) => return fuz_http::db_unavailable_response_with_source("cell_fact: pool get", &e),
     };
 
-    // Resolve the named cell. Missing / soft-deleted → 404 (masked).
-    let cell = match query_cell_get(&client, cell_id).await {
-        Ok(Some(cell)) => cell,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(e) => return fuz_http::internal_error_response_with_source("cell_fact: cell_get", &e),
-    };
-
+    // Resolve the named cell with the caller's standing on it, in one read.
     // Per-reference view check — scoped to *this* cell only. It runs before the
     // edge check, so a cell the caller can't view does the same work, and
-    // answers the same 404, whether or not it references the hash — the edge
-    // stays unobservable to a non-viewer. An anonymous caller skips the grant
-    // fetch entirely: no grant can admit a `None` context, whose only admit
-    // path is `can_view_cell`'s public-visibility branch, which reads no
-    // grants.
-    let grants = if req_ctx.is_some() {
-        match query_cell_grant_list_for_cell(&client, cell.id).await {
-            Ok(g) => Some(g),
-            Err(e) => {
-                return fuz_http::internal_error_response_with_source("cell_fact: grant_list", &e);
-            }
+    // answers the same 404 as a missing or soft-deleted one, whether or not it
+    // references the hash — the edge stays unobservable to a non-viewer. A
+    // reviewer of the governing root (its manager or a moderator) also reads a
+    // pending or rejected contribution's facts (the steward arm).
+    let read = match query_cell_for_viewer_with_review(
+        &client,
+        req_ctx.as_ref(),
+        cell_id,
+        state.roles.moderator_roles(),
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(e) => {
+            return fuz_http::internal_error_response_with_source("cell_fact: cell read", &e);
         }
-    } else {
-        None
     };
-    // A reviewer of the governing root (its manager or a moderator) also
-    // reads a pending or rejected contribution's facts (the steward arm,
-    // `fuz_cell::cell_steward`), checked only once the view check denies.
-    if !can_view_cell(req_ctx.as_ref(), &cell, grants.as_deref()) {
-        match cell_steward_admits(&client, req_ctx.as_ref(), &cell, &state.roles).await {
-            Ok(true) => {}
-            // 404 (not 403) so an unviewable cell→fact edge doesn't leak.
-            Ok(false) => return StatusCode::NOT_FOUND.into_response(),
-            Err(e) => {
-                return fuz_http::internal_error_response_with_source(
-                    "cell_fact: steward root load",
-                    &e,
-                );
-            }
-        }
-    }
+    let cell = match read {
+        Some(read) if read.access != CellAccess::None || read.steward => read.cell,
+        // 404 (not 403) so an unviewable cell→fact edge doesn't leak.
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
 
     // The cell→fact edge: the cell must actually reference the hash. Missing
     // edge → 404 (masked), never "exists elsewhere".

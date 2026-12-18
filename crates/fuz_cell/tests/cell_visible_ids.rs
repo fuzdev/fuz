@@ -1,19 +1,19 @@
-//! PG-backed integration tests for `filter_visible_targets` — the strict
-//! relation-read visibility filter.
+//! PG-backed integration tests for `query_cell_visible_ids` — the strict
+//! relation-read visibility filter, one query through the view rule's SQL
+//! form (`can_view_cell_sql`).
 //!
-//! The `cell_get` bundle and the deep-clone walk run every candidate target id
-//! through this filter so an editor of a public parent can't enumerate private
-//! children by id, and a public cell can't leak the existence of private
-//! linked cells (the relation lists apply the same predicate in SQL — see
-//! `cell_access_sql.rs`). The `cell_authz` *predicates* are
-//! unit-tested in `cell_authz.rs`; this pins the *batched DB wiring* around them
-//! — the bulk cell + grant loads, the auth-gated grant skip, and the
-//! soft-deleted / absent → not-viewable collapse.
+//! The `cell_get` bundle runs every far-end id through this filter so an
+//! editor of a public parent can't enumerate private children by id, and a
+//! public cell can't leak the existence of private linked cells (the relation
+//! lists apply the same predicate in SQL — see `cell_access_sql.rs`, which
+//! also holds this read to the one read over its matrix). This pins its own
+//! shape: the soft-deleted / absent → not-viewable collapse, duplicates, and
+//! the arms by caller and review marker, each expectation written out.
 //!
 //! `fuz_cell_actions`' verb-layer use of this filter (the `cell_get` bundle
-//! drop, the clone silent-drop) stays exercised by `fuz_app`'s cross-backend
-//! `cell.cross.test.ts` against `testing_spine_stub`; this is the primitive's
-//! own crate-local coverage, which the survey flagged as missing.
+//! drop) stays exercised by `fuz_app`'s cross-backend `cell_relations` suite
+//! against `testing_spine_stub`. Mirrors the TS
+//! `src/test/db/cell_queries.visible_ids.db.test.ts`.
 
 #![expect(
     clippy::unwrap_used,
@@ -27,8 +27,7 @@ use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
-use fuz_cell::cell_queries::{query_cell_create, query_cell_delete};
-use fuz_cell::cell_relation_visibility::filter_visible_targets;
+use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_visible_ids};
 use fuz_cell::cell_schema::CellVisibility;
 use fuz_db::Pool;
 use fuz_testing::seed_account_actor;
@@ -84,11 +83,11 @@ async fn seed_cell(pool: &Pool, visibility: CellVisibility, owner: Option<Uuid>)
 
 #[tokio::test]
 async fn public_target_is_visible_to_anonymous() {
-    // A public cell admits via the public branch alone — no auth, no grant load.
+    // A public cell admits via the public arm alone, no auth.
     let pool = fresh_db().await;
     let cell = seed_cell(&pool, CellVisibility::Public, None).await;
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, None, &[cell])
+    let visible = query_cell_visible_ids(&client, None, &[cell])
         .await
         .unwrap();
     assert!(visible.contains(&cell));
@@ -103,7 +102,7 @@ async fn private_target_is_hidden_from_a_non_owner() {
     let stranger = seed_caller(&pool, "stranger", &[]).await;
     let cell = seed_cell(&pool, CellVisibility::Private, Some(owner.actor.id)).await;
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, Some(&stranger), &[cell])
+    let visible = query_cell_visible_ids(&client, Some(&stranger), &[cell])
         .await
         .unwrap();
     assert!(!visible.contains(&cell));
@@ -115,7 +114,7 @@ async fn private_target_is_visible_to_its_owner() {
     let owner = seed_caller(&pool, "owner", &[]).await;
     let cell = seed_cell(&pool, CellVisibility::Private, Some(owner.actor.id)).await;
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, Some(&owner), &[cell])
+    let visible = query_cell_visible_ids(&client, Some(&owner), &[cell])
         .await
         .unwrap();
     assert!(visible.contains(&cell));
@@ -123,14 +122,14 @@ async fn private_target_is_visible_to_its_owner() {
 
 #[tokio::test]
 async fn private_target_is_visible_to_admin_without_a_grant() {
-    // Admin short-circuits `can_view_cell` — visible with neither ownership nor
+    // A global admin views every cell — visible with neither ownership nor
     // a grant.
     let pool = fresh_db().await;
     let owner = seed_caller(&pool, "owner", &[]).await;
     let admin = seed_caller(&pool, "admin", &[ROLE_ADMIN]).await;
     let cell = seed_cell(&pool, CellVisibility::Private, Some(owner.actor.id)).await;
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, Some(&admin), &[cell])
+    let visible = query_cell_visible_ids(&client, Some(&admin), &[cell])
         .await
         .unwrap();
     assert!(visible.contains(&cell));
@@ -138,8 +137,8 @@ async fn private_target_is_visible_to_admin_without_a_grant() {
 
 #[tokio::test]
 async fn viewer_grant_admits_the_grantee() {
-    // A `viewer` grant to the caller's actor admits a private target — exercises
-    // the auth-gated grant load (skipped entirely for anonymous callers).
+    // A `viewer` grant to the caller's actor admits a private target — the
+    // grant arm.
     let pool = fresh_db().await;
     let owner = seed_caller(&pool, "owner", &[]).await;
     let grantee = seed_caller(&pool, "grantee", &[]).await;
@@ -159,7 +158,7 @@ async fn viewer_grant_admits_the_grantee() {
         .expect("grant");
     }
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, Some(&grantee), &[cell])
+    let visible = query_cell_visible_ids(&client, Some(&grantee), &[cell])
         .await
         .unwrap();
     assert!(visible.contains(&cell));
@@ -181,7 +180,7 @@ async fn soft_deleted_target_is_absent_even_for_the_owner() {
         );
     }
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, Some(&owner), &[cell])
+    let visible = query_cell_visible_ids(&client, Some(&owner), &[cell])
         .await
         .unwrap();
     assert!(!visible.contains(&cell));
@@ -191,7 +190,7 @@ async fn soft_deleted_target_is_absent_even_for_the_owner() {
 async fn nonexistent_id_is_absent() {
     let pool = fresh_db().await;
     let client = pool.get().await.unwrap();
-    let visible = filter_visible_targets(&client, None, &[Uuid::new_v4()])
+    let visible = query_cell_visible_ids(&client, None, &[Uuid::new_v4()])
         .await
         .unwrap();
     assert!(visible.is_empty());
@@ -206,8 +205,8 @@ async fn mixed_set_returns_only_the_viewable_subset_and_dedups() {
     let public = seed_cell(&pool, CellVisibility::Public, None).await;
     let private = seed_cell(&pool, CellVisibility::Private, Some(owner.actor.id)).await;
     let client = pool.get().await.unwrap();
-    // `public` listed twice to exercise the dedup before the bulk load.
-    let visible = filter_visible_targets(&client, None, &[public, private, public])
+    // `public` listed twice to exercise the dedup.
+    let visible = query_cell_visible_ids(&client, None, &[public, private, public])
         .await
         .unwrap();
     assert!(visible.contains(&public));
@@ -218,7 +217,7 @@ async fn mixed_set_returns_only_the_viewable_subset_and_dedups() {
 #[tokio::test]
 async fn review_gates_the_public_and_grant_arms() {
     // A pending public target and a rejected granted one admit only their
-    // owner — the filter runs `can_view_cell`, review admission included.
+    // owner — the filter runs the view rule, review admission included.
     let pool = fresh_db().await;
     let owner = seed_caller(&pool, "owner", &[]).await;
     let grantee = seed_caller(&pool, "grantee", &[]).await;
@@ -258,16 +257,16 @@ async fn review_gates_the_public_and_grant_arms() {
     }
     let ids = [pending_public, rejected_granted];
     let client = pool.get().await.unwrap();
-    let anon = filter_visible_targets(&client, None, &ids).await.unwrap();
+    let anon = query_cell_visible_ids(&client, None, &ids).await.unwrap();
     assert!(anon.is_empty(), "anon sees neither");
-    let granted = filter_visible_targets(&client, Some(&grantee), &ids)
+    let granted = query_cell_visible_ids(&client, Some(&grantee), &ids)
         .await
         .unwrap();
     assert!(
         granted.is_empty(),
         "the grant admits nothing while rejected"
     );
-    let own = filter_visible_targets(&client, Some(&owner), &ids)
+    let own = query_cell_visible_ids(&client, Some(&owner), &ids)
         .await
         .unwrap();
     assert_eq!(own.len(), 2, "the owner sees both");

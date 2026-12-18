@@ -20,9 +20,9 @@
 //! - `list` — bidirectional, either direction a page of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) items whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
-//!   limit. Forward (`parent_id`) gates on `can_view_cell(parent)`, then pages
+//!   limit. Forward (`parent_id`) gates on view of `parent`, then pages
 //!   the items whose child is viewable (strict target-visibility). Reverse
-//!   (`child_id`) gates on `can_view_cell(child)`, then pages the items whose
+//!   (`child_id`) gates on view of `child`, then pages the items whose
 //!   parent is viewable.
 //!
 //! All paths 404-mask on cell-miss / tier-denial — every cell gate here is
@@ -318,8 +318,10 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
     }
 
     if let Some(parent_id) = input.parent_id {
-        // Forward: gate on can_view_cell(parent), then page the viewable children.
-        let parent = require_viewable_cell_optional_auth(client, auth, parent_id).await?;
+        // Forward: gate on view of `parent`, then page the viewable children.
+        let parent = require_viewable_cell_optional_auth(client, auth, parent_id)
+            .await?
+            .cell;
         let rows = query_cell_item_list_for_parent(
             client,
             &CellViewer::new(auth),
@@ -336,7 +338,7 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         return Ok(json!({ "items": items }));
     }
 
-    // Reverse: 2-layer authz. Gate on can_view_cell(child), then page the
+    // Reverse: 2-layer authz. Gate on view of child, then page the
     // items whose parent is viewable. The XOR check above guarantees
     // `child_id` is set here; the let-else is a lint-safe fallback rather
     // than an unwrap.
@@ -346,7 +348,9 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
             Some(ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD),
         ));
     };
-    let child = require_viewable_cell_optional_auth(client, auth, child_id).await?;
+    let child = require_viewable_cell_optional_auth(client, auth, child_id)
+        .await?
+        .cell;
     let rows =
         query_cell_item_list_for_child(client, &CellViewer::new(auth), child.id, Some(limit))
             .await

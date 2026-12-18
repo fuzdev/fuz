@@ -48,23 +48,19 @@ use crate::cell_ref_admission::require_new_refs_held;
 use fuz_auth::account_queries::query_account_lock_live_parties;
 use fuz_auth::actor_queries::query_actor_on_account;
 use fuz_auth::role_grant_offer_queries::query_actor_authority_context;
-use fuz_cell::cell_access_sql::{CellViewer, RootReviewer};
-use fuz_cell::cell_authz::{can_edit_cell, can_manage_cell, can_view_cell, root_reviewer};
+use fuz_cell::cell_access_sql::{CellAccess, CellViewer, RootReviewer};
 use fuz_cell::cell_field_queries::{query_cell_field_list_for_source, query_cell_field_set};
-use fuz_cell::cell_grant_queries::{
-    query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
-};
-use fuz_cell::cell_grant_schema::CellGrantRow;
+use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
 use fuz_cell::cell_item_queries::{query_cell_item_insert, query_cell_item_list_for_parent};
 use fuz_cell::cell_proposal_schema::{CellProposalOp, CellProposalUpdateOp};
 use fuz_cell::cell_queries::{
-    CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellListParams, CellSetPolicyResult,
-    query_cell_bump_revision, query_cell_create, query_cell_data_bytes, query_cell_delete,
-    query_cell_get, query_cell_get_by_path, query_cell_list, query_cell_load_many_within,
-    query_cell_lock_for_write, query_cell_set_policy, query_cell_set_review_state,
-    query_cell_update,
+    CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForViewer, CellForViewerWithReview,
+    CellListParams, CellSetPolicyResult, query_cell_bump_revision, query_cell_create,
+    query_cell_data_bytes, query_cell_delete, query_cell_for_viewer,
+    query_cell_for_viewer_with_review, query_cell_get, query_cell_get_by_path, query_cell_list,
+    query_cell_load_many_within, query_cell_lock_for_write, query_cell_set_policy,
+    query_cell_set_review_state, query_cell_update, query_cell_visible_ids,
 };
-use fuz_cell::cell_relation_visibility::filter_visible_targets;
 use fuz_cell::cell_review::{
     CELL_REVIEW_ADMITTED, CELL_REVIEW_PENDING, cell_review_is_decidable, cell_review_outcome,
 };
@@ -80,7 +76,6 @@ use fuz_cell::cell_schema::{
     CellListOrderBy, CellListOrderDir, CellPolicy, CellPolicySetInput, CellReviewInput,
     CellReviewState, CellRow, CellUpdateInput,
 };
-use fuz_cell::cell_steward::cell_steward_admits;
 use fuz_cell::error::CellError;
 
 /// Consumer-injectable per-kind validator for cell `data` payloads.
@@ -112,7 +107,7 @@ pub enum CellContributionOp {
     Create,
     /// A content write on an existing `admitted` contribution: the verdict
     /// decides only whether the write needs review (staged as a proposal) —
-    /// edit authority itself stays [`can_edit_cell`].
+    /// edit authority itself stays the edit rule's.
     Edit,
 }
 
@@ -181,7 +176,7 @@ pub enum CellContributionVerdict {
     /// was viewable, or it is a root creation — an unviewable parent is
     /// already 404-masked upstream, before the authorizer runs). On an edit,
     /// the write needs review (fail closed — the edit itself was already
-    /// admitted by [`can_edit_cell`]).
+    /// admitted by the edit gate).
     Deny,
     /// Admit the contribution. `review_required` decides review: on a
     /// create, `true` → born `pending` (awaits a `cell_review` admission) and
@@ -602,56 +597,35 @@ pub(crate) fn validate_list_offset(offset: Option<i64>, method: &str) -> Result<
     Ok(())
 }
 
-/// Load a cell's grants only when the caller is authenticated — `None` auth
-/// admits solely via the public branch of `can_view_cell`, so the grant
-/// load is wasted work. Mirrors the per-call skip in the TS handlers. Its
-/// sole caller is `require_admitted_cell`, and that is what keeps the skip
-/// earning its place: the four optional-auth call sites reach it only
-/// through the core.
-pub(crate) async fn load_grants_if_authed<C: deadpool_postgres::GenericClient + ?Sized>(
+/// Whether a level reaches edit: `Edit` or `Manage`.
+pub(crate) const fn access_edits(access: CellAccess) -> bool {
+    matches!(access, CellAccess::Edit | CellAccess::Manage)
+}
+
+/// The one read and the gate every tier below shares: the cell at `cell_id`
+/// with the caller's level on it, in one statement
+/// ([`query_cell_for_viewer`]), refused with the same [`cell_not_found`] for
+/// a miss (a missing or soft-deleted id) and for a level `admits` refuses.
+/// The tier wrappers say why that mask is the point. Twin of the TS
+/// `require_cell_access`.
+async fn require_cell_access<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     cell_id: Uuid,
-) -> Result<Option<Vec<CellGrantRow>>, JsonrpcError> {
-    if auth.is_none() {
-        return Ok(None);
-    }
-    let grants = query_cell_grant_list_for_cell(client, cell_id)
+    admits: fn(CellAccess) -> bool,
+) -> Result<CellForViewer, JsonrpcError> {
+    let read = query_cell_for_viewer(client, auth, cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    Ok(Some(grants))
-}
-
-/// The `load → 404 → grants → predicate → 404` sequence the three
-/// grant-consulting tiers below share.
-///
-/// `admits` is what names the tier — [`can_edit_cell`] for the write tier,
-/// [`can_view_cell`] for the two read tiers. Grants load through
-/// `load_grants_if_authed` (so an unauthenticated caller runs no grant
-/// query) and are read from the **loaded row's** id, not the caller's input.
-/// Both refusals — the row absent, and the predicate denying — answer with the
-/// same [`cell_not_found`]; the tier wrappers say why that mask is the point.
-async fn require_admitted_cell<C: deadpool_postgres::GenericClient + ?Sized>(
-    client: &C,
-    auth: Option<&RequestActorContext>,
-    cell_id: Uuid,
-    admits: fn(Option<&RequestActorContext>, &CellRow, Option<&[CellGrantRow]>) -> bool,
-) -> Result<CellRow, JsonrpcError> {
-    let row = query_cell_get(client, cell_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    let Some(row) = row else {
-        return Err(cell_not_found());
-    };
-    let grants = load_grants_if_authed(client, auth, row.id).await?;
-    if !admits(auth, &row, grants.as_deref()) {
-        return Err(cell_not_found());
+    match read {
+        Some(read) if admits(read.access) => Ok(read),
+        _ => Err(cell_not_found()),
     }
-    Ok(row)
 }
 
-/// Load the cell at `cell_id` and gate the caller on [`can_edit_cell`],
-/// 404-masking a miss and a denial alike. Returns the loaded row.
+/// Load the cell at `cell_id` and gate the caller on edit
+/// ([`CellAccess::Edit`] or [`CellAccess::Manage`]), 404-masking a miss and a
+/// denial alike, in one query. Returns the loaded row and the level.
 ///
 /// The write tier: `cell_update`, the `source` a `cell_field_set` /
 /// `cell_field_delete` writes, and the `parent` every `cell_item_*` mutation
@@ -661,29 +635,29 @@ async fn require_admitted_cell<C: deadpool_postgres::GenericClient + ?Sized>(
 /// private cell's existence off the difference between the two answers, so
 /// miss and deny carry one wire shape (the IDOR mask), as on the TS twin.
 ///
-/// The row comes back so a caller that needs it — `cell_update`'s visibility
-/// comparison — doesn't re-read it; a caller that wants only the gate drops
-/// it.
+/// The row and level come back so a caller that needs them — `cell_update`'s
+/// visibility check — doesn't re-read; a caller that wants only the gate
+/// drops them.
 pub(crate) async fn require_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<CellRow, JsonrpcError> {
-    require_admitted_cell(client, Some(auth), cell_id, can_edit_cell).await
+) -> Result<CellForViewer, JsonrpcError> {
+    require_cell_access(client, Some(auth), cell_id, access_edits).await
 }
 
-/// Load the cell at `cell_id` and gate an authenticated caller on
-/// [`can_view_cell`], 404-masking a miss and a denial alike. Returns the
-/// loaded row.
+/// Load the cell at `cell_id` and gate an authenticated caller on view (a
+/// level above [`CellAccess::None`]), 404-masking a miss and a denial alike,
+/// in one query. Returns the loaded row and the level.
 ///
 /// The read tier of the paths that already hold an actor: `cell_create`'s
-/// parent, `cell_clone`'s source, and the far endpoint a write links to (`cell_field_set`'s `target`,
+/// parent, `cell_clone`'s source, `cell_policy_set`'s target, and the far
+/// endpoint a write links to (`cell_field_set`'s `target`,
 /// `cell_item_insert`'s `child`). That endpoint check is what keeps a link
 /// from being an existence oracle — without it a caller could point a field at
 /// any id and read the answer off whether the write succeeded. The denial
 /// carries the same mask, for the reason [`require_editable_cell`] gives.
-/// `cell_review`'s target goes through
-/// [`require_review_authority`] instead.
+/// `cell_review`'s target goes through [`require_review_authority`] instead.
 ///
 /// [`require_viewable_cell_optional_auth`] is this gate for the public reads,
 /// which admit an unauthenticated caller.
@@ -691,113 +665,70 @@ pub(crate) async fn require_viewable_cell<C: deadpool_postgres::GenericClient + 
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<CellRow, JsonrpcError> {
-    require_admitted_cell(client, Some(auth), cell_id, can_view_cell).await
+) -> Result<CellForViewer, JsonrpcError> {
+    require_viewable_cell_optional_auth(client, Some(auth), cell_id).await
 }
 
 /// Load the cell at `cell_id` and gate a possibly-unauthenticated caller on
-/// [`can_view_cell`], 404-masking a miss and a denial alike. Returns the
-/// loaded row.
+/// view, 404-masking a miss and a denial alike, in one query. Returns the
+/// loaded row and the level.
 ///
 /// The public-read call sites of this tier — the four bidirectional
 /// endpoints of `cell_field_list` / `cell_item_list`, whose specs are
 /// `optional_identity`. Not every `optional_identity` read routes here:
-/// `cell_get` keeps its own inline gate because it loads by id-or-path and
-/// then reads the grants back for the `can_edit` flag it returns, and
-/// `cell_list` has no per-id gate at all (its visibility predicate lives in
-/// the query).
+/// `cell_get` reads with the review answers too, for the steward arm and its
+/// `can_edit` / `can_grant` flags, and `cell_list` has no per-id gate at all
+/// (its visibility predicate lives in the query).
 ///
-/// An unauthenticated caller performs **zero** grant queries: the load runs
-/// through `load_grants_if_authed`, and only the `public` branch of
-/// [`can_view_cell`] can admit a `None` caller, so a grant read would be pure
-/// waste. The mask is [`require_editable_cell`]'s, and it carries the most
-/// weight here — these are the reads an anonymous prober can reach.
+/// A missing id and a hidden one cost the same one query. The mask is
+/// [`require_editable_cell`]'s, and it carries the most weight here — these
+/// are the reads an anonymous prober can reach.
 pub(crate) async fn require_viewable_cell_optional_auth<
     C: deadpool_postgres::GenericClient + ?Sized,
 >(
     client: &C,
     auth: Option<&RequestActorContext>,
     cell_id: Uuid,
-) -> Result<CellRow, JsonrpcError> {
-    require_admitted_cell(client, auth, cell_id, can_view_cell).await
+) -> Result<CellForViewer, JsonrpcError> {
+    require_cell_access(client, auth, cell_id, |access| access != CellAccess::None).await
 }
 
-/// Gate a loaded cell on [`can_view_cell`] or, when that denies, the steward
-/// arm ([`cell_steward_admits`] — a reviewer of the governing root reading a
-/// pending or rejected contribution), 404-masking a denial.
+/// Whether a caller reads a cell it was read for
+/// ([`query_cell_for_viewer_with_review`]): its view, or, where it has none,
+/// the steward arm — a reviewer of the governing root reading a pending or
+/// rejected contribution.
 ///
-/// The read gate of the surfaces a reviewer works from: `cell_get` and
-/// `cell_review`'s view step. It is **not** for `cell_clone`'s source, a
+/// The read a reviewer reads through: `cell_get`, `cell_review`'s mask for a
+/// caller without review authority, `cell_review_list`'s, and what the review
+/// verbs' outputs show. It is **not** for `cell_clone`'s source, a
 /// contribution's parent, the relation endpoint gates, or the grant paths —
-/// those keep [`can_view_cell`] alone (`fuz_cell::cell_steward` says why), so
-/// a later sweep must not route them here. The steward check runs only after
-/// the view check denies, so an admitted read costs no root load.
-pub(crate) async fn admit_viewable_or_stewarded_cell<
-    C: deadpool_postgres::GenericClient + ?Sized,
->(
-    client: &C,
-    auth: Option<&RequestActorContext>,
-    row: &CellRow,
-    grants: Option<&[CellGrantRow]>,
-    roles: &RoleRegistry,
-) -> Result<(), JsonrpcError> {
-    if reads_viewable_or_stewarded_cell(client, auth, row, grants, roles).await? {
-        Ok(())
-    } else {
-        Err(cell_not_found())
-    }
+/// those keep the view rule alone
+/// ([`cell_steward_sql`](fuz_cell::cell_access_sql::cell_steward_sql) says
+/// why), so a later sweep must not route them here. Twin of the TS
+/// `cell_read_admits`.
+pub(crate) fn cell_read_admits(read: &CellForViewerWithReview) -> bool {
+    read.access != CellAccess::None || read.steward
 }
 
-/// Whether `auth` reads `row` by [`can_view_cell`] or, past it, the steward
-/// arm — [`admit_viewable_or_stewarded_cell`] as a predicate, for an answer
-/// that omits the cell rather than masking the call (the review verbs'
-/// `cell`).
-pub(crate) async fn reads_viewable_or_stewarded_cell<
-    C: deadpool_postgres::GenericClient + ?Sized,
->(
-    client: &C,
-    auth: Option<&RequestActorContext>,
-    row: &CellRow,
-    grants: Option<&[CellGrantRow]>,
-    roles: &RoleRegistry,
-) -> Result<bool, JsonrpcError> {
-    if can_view_cell(auth, row, grants) {
-        return Ok(true);
-    }
-    cell_steward_admits(client, auth, row, roles)
-        .await
-        .map_err(|e| map_cell_error(e, false))
-}
-
-/// Load the cell at `cell_id` and gate the caller on [`can_manage_cell`],
-/// 404-masking a miss and a denial alike. Returns the loaded row.
+/// Load the cell at `cell_id` and gate the caller on manage
+/// ([`CellAccess::Manage`]: a global admin or the owner), 404-masking a miss
+/// and a denial alike, in one query. Returns the loaded row and the level.
 ///
 /// The manage tier — `cell_delete`, `cell_audit_list`, and the
-/// `cell_grant_create` / `cell_grant_list` ACL surfaces. [`can_manage_cell`]
-/// is admin-or-owner and consults no grants (manage is not a grant level), so
-/// this tier issues **no** grant query at all; that is its one structural
-/// difference from the three siblings, and why it doesn't route through
-/// `require_admitted_cell`.
-///
-/// A viewer or an editor gets the same [`cell_not_found`] mask a stranger
-/// does, though either may read the cell: the 404 keeps one refusal shape
-/// across the tier, so a manage verb's answer never differs by what grant the
-/// caller holds, as on the TS twin.
+/// `cell_grant_create` / `cell_grant_list` ACL surfaces. Manage is not a grant
+/// level. A viewer or an editor gets the same [`cell_not_found`] mask a
+/// stranger does, though either may read the cell: the 404 keeps one refusal
+/// shape across the tier, so a manage verb's answer never differs by what
+/// grant the caller holds, as on the TS twin.
 pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<CellRow, JsonrpcError> {
-    let row = query_cell_get(client, cell_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    let Some(row) = row else {
-        return Err(cell_not_found());
-    };
-    if !can_manage_cell(Some(auth), &row) {
-        return Err(cell_not_found());
-    }
-    Ok(row)
+) -> Result<CellForViewer, JsonrpcError> {
+    require_cell_access(client, Some(auth), cell_id, |access| {
+        access == CellAccess::Manage
+    })
+    .await
 }
 
 /// Whether a content write by `auth` to an `admitted` contribution `cell`
@@ -812,11 +743,11 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
 ///    same rule);
 /// 3. a missing or soft-deleted governing root → yes (fail closed: there is
 ///    no policy to ask);
-/// 4. the governing root's manager ([`can_manage_cell`] on the root) → no;
+/// 4. a manager of the governing root (its [`CellAccess`] is `Manage`) → no;
 /// 5. else the authorizer, asked with [`CellContributionOp::Edit`] over the
 ///    cell's kind, parent, and root policy, and `data` as the write leaves it:
 ///    `Allow` with `review_required` → yes, `Deny` → yes (fail closed —
-///    edit authority itself stays [`can_edit_cell`], the verdict decides only
+///    edit authority itself stays the edit rule's, the verdict decides only
 ///    review), `Allow` without → no.
 ///
 /// The root and the parent are read in-tx, as a create reads them; the
@@ -841,16 +772,16 @@ pub(crate) async fn cell_edit_needs_review<C: deadpool_postgres::GenericClient +
         return Ok(false);
     };
     // a reviewed cell is a contribution, so it has a root; none is a missing one
-    let root = match cell.root_id {
-        Some(root_id) => query_cell_get(client, root_id)
+    let read = match cell.root_id {
+        Some(root_id) => query_cell_for_viewer(client, Some(auth), root_id)
             .await
             .map_err(|e| map_cell_error(e, false))?,
         None => None,
     };
-    let Some(root) = root else {
+    let Some(CellForViewer { cell: root, access }) = read else {
         return Ok(true);
     };
-    if can_manage_cell(Some(auth), &root) {
+    if access == CellAccess::Manage {
         return Ok(false);
     }
     let parent_kind = match cell.parent_id {
@@ -898,7 +829,7 @@ pub(crate) enum ContentWrite {
 
 /// Lock the cell a content write targets and decide its path: the cell row
 /// under [`query_cell_lock_for_write`] (a cell deleted since its gate is the
-/// 404 mask), [`can_edit_cell`] again on the locked row (a grant revoked
+/// 404 mask), the caller's level read again after the lock (a grant revoked
 /// since the unlocked gate is the same 404 mask), then
 /// [`cell_edit_needs_review`] over the locked row, with
 /// `data` the cell's `data` once the write lands (`None` = unchanged).
@@ -907,6 +838,12 @@ pub(crate) enum ContentWrite {
 /// the write's first on the cell row, so a review decision and the write take
 /// turns there and a write never lands unreviewed on a cell admitted under
 /// it.
+///
+/// The level is a second statement after the lock ([`query_cell_for_viewer`]),
+/// never a column of the locking `SELECT`: at READ COMMITTED a lock that
+/// waited re-reads only the row it locked, while a subquery on `cell_grant`
+/// keeps the statement's first snapshot, so a grant revoked during the wait
+/// would still admit.
 pub(crate) async fn begin_content_write<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     db: &ActionDb<'_>,
@@ -919,10 +856,13 @@ pub(crate) async fn begin_content_write<C: deadpool_postgres::GenericClient + ?S
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
-    // the edit gate ran on an unlocked read: hold it again on the locked row,
-    // with the edit gate's mask, so a revoke that committed in between wins
-    let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-    if !can_edit_cell(Some(auth), &cell, grants.as_deref()) {
+    // the edit gate ran on an unlocked read: read the level again after the
+    // lock, in a statement of its own, with the edit gate's mask, so a revoke
+    // that committed in between wins
+    let read = query_cell_for_viewer(client, Some(auth), cell.id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    if !read.is_some_and(|read| access_edits(read.access)) {
         return Err(cell_not_found());
     }
     let data = data.unwrap_or(&cell.data);
@@ -1136,7 +1076,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     // written pointing at the tombstone, and an authorizer never sees a root id
     // it can't read.
     let (root_id, root_policy, parent_kind) = if let Some(parent_id) = input.parent_id {
-        let parent = require_viewable_cell(client, auth, parent_id).await?;
+        let parent = require_viewable_cell(client, auth, parent_id).await?.cell;
         let rid = parent.root_id.unwrap_or(parent.id);
         let root_policy = if rid == parent.id {
             parent.policy
@@ -1235,33 +1175,42 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         validate_cell_path(path)?;
     }
     // `id` precedence; both absent ⇒ invalid_params, as the TS handler's
-    // guard answers (its schema leaves both optional).
-    let row = if let Some(id) = input.id {
-        query_cell_get(client, id).await
+    // guard answers (its schema leaves both optional). A path resolves to its
+    // live cell's id, then reads as an id does.
+    let id = if let Some(id) = input.id {
+        Some(id)
     } else if let Some(path) = &input.path {
-        query_cell_get_by_path(client, path).await
+        query_cell_get_by_path(client, path)
+            .await
+            .map_err(|e| map_cell_error(e, false))?
+            .map(|row| row.id)
     } else {
         return Err(fuz_http::invalid_params(
             "cell_get requires id or path",
             Some(ERROR_CELL_GET_REQUIRES_ID_OR_PATH),
         ));
-    }
-    .map_err(|e| map_cell_error(e, false))?;
-
-    let Some(row) = row else {
+    };
+    // One read: the cell, the caller's level on it, and the steward arm. A
+    // miss and a cell the caller neither views nor stewards answer the same
+    // 404, so a private cell's existence doesn't leak; a reviewer of the
+    // governing root reads a pending or rejected contribution here, and
+    // `can_edit` / `can_grant` follow the level alone, so a steward reads
+    // `false` / `false`.
+    let read = match id {
+        Some(id) => query_cell_for_viewer_with_review(client, auth, id, roles.moderator_roles())
+            .await
+            .map_err(|e| map_cell_error(e, false))?,
+        None => None,
+    };
+    let Some(read) = read.filter(cell_read_admits) else {
         return Err(cell_not_found());
     };
-    // Grants feed the view / edit predicates (manage tier is grant-free).
-    let grants = query_cell_grant_list_for_cell(client, row.id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    // 404 covers miss + unauthorized so private-cell existence doesn't leak.
-    // A reviewer of the governing root also reads a pending or rejected
-    // contribution here (the steward arm); the `can_edit` / `can_grant` flags
-    // stay on the base predicates, so a steward reads `false` / `false`.
-    admit_viewable_or_stewarded_cell(client, auth, &row, Some(&grants), roles).await?;
-    let can_edit = can_edit_cell(auth, &row, Some(&grants));
-    let can_grant = can_manage_cell(auth, &row);
+    let can_edit = access_edits(read.access);
+    // `can_grant` gates the share UI — managing grants is a manage-tier
+    // affordance (admin / owner), so it tracks `Manage` rather than the
+    // broader `can_edit`.
+    let can_grant = read.access == CellAccess::Manage;
+    let row = read.cell;
     // Bundle the forward fields + items, one over the cap so truncation is
     // detectable without a count query. `*_truncated` reflects the raw
     // relation size before the visibility filter.
@@ -1290,12 +1239,13 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     let items_bundled = &raw_items[..raw_items.len().min(cap)];
     // Strict target-visibility: drop bundled relations whose target the
     // caller can't view, so a viewer of this cell can't enumerate private
-    // linked cells by id. One batched filter over both relation id-sets.
+    // linked cells by id. One batched filter over both relation id-sets, in
+    // SQL; `*_truncated` still reflects the raw relation size.
     let mut relation_ids: Vec<Uuid> =
         Vec::with_capacity(fields_bundled.len() + items_bundled.len());
     relation_ids.extend(fields_bundled.iter().map(|f| f.target_id));
     relation_ids.extend(items_bundled.iter().map(|i| i.child_id));
-    let visible = filter_visible_targets(client, auth, &relation_ids)
+    let visible = query_cell_visible_ids(client, auth, &relation_ids)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     let fields: Vec<Value> = fields_bundled
@@ -1342,12 +1292,15 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
             Some(ERROR_CELL_PATH_ADMIN_ONLY),
         ));
     }
-    let existing = require_editable_cell(client, auth, input.cell_id).await?;
+    let CellForViewer {
+        cell: existing,
+        access,
+    } = require_editable_cell(client, auth, input.cell_id).await?;
     // Visibility writes are manage-tier only — gated on an actual change so
     // a client round-tripping the unchanged value isn't rejected.
     if let Some(new_visibility) = input.visibility
         && new_visibility != existing.visibility
-        && !can_manage_cell(Some(auth), &existing)
+        && access != CellAccess::Manage
     {
         return Err(fuz_http::forbidden(
             "cell.visibility is manage-tier only",
@@ -1454,7 +1407,9 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     input: CellDeleteInput,
     roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
-    let existing = require_manageable_cell(client, auth, input.cell_id).await?;
+    let existing = require_manageable_cell(client, auth, input.cell_id)
+        .await?
+        .cell;
     // The cell may be a scope (`CellScopeExists`): take its scope lock
     // exclusive before the row, so a grant, an assign or an accept at it either
     // commits first or waits and reads it deleted. After the gate, so a
@@ -1763,7 +1718,9 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
     // 404 covers miss + unviewable so clones can't probe private existence.
-    let source = require_viewable_cell(client, auth, input.source_id).await?;
+    let source = require_viewable_cell(client, auth, input.source_id)
+        .await?
+        .cell;
     // A `kind` inside the clone patch is rejected — kind is the immutable
     // top-level column (copied verbatim from the source), never in `data`.
     let patch = input.with_data_patch.as_ref().map(CellData::as_value);
@@ -2040,38 +1997,74 @@ async fn handle_review<C: deadpool_postgres::GenericClient + ?Sized>(
         .map_or_else(|| json!({}), |cell| json!({ "cell": cell })))
 }
 
-/// `cell`'s wire value when `auth` reads it — [`can_view_cell`], or the
-/// steward arm — else `None`. The review verbs answer with it: a reviewer's
-/// authority over the root reaches a contribution narrowed out of their
-/// view, and the answer must not hand them what a read would refuse. A
-/// takedown leaves the cell `rejected`, which the steward arm then reads, as
-/// it reads any rejected contribution — so the takedown's own answer carries
-/// it.
+/// `cell`'s wire value when `auth` reads it ([`cell_read_admits`]: its
+/// view, or the steward arm), read afresh, else `None`. The review verbs
+/// answer with it: a reviewer's authority over the root reaches a
+/// contribution narrowed out of their view, and the answer must not hand them
+/// what a read would refuse. A takedown leaves the cell `rejected`, which the
+/// steward arm then reads, as it reads any rejected contribution — so the
+/// takedown's own answer carries it.
 pub(crate) async fn cell_if_readable<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     cell: &CellRow,
     roles: &RoleRegistry,
 ) -> Result<Option<Value>, JsonrpcError> {
-    let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-    if reads_viewable_or_stewarded_cell(client, Some(auth), cell, grants.as_deref(), roles).await? {
+    let read =
+        query_cell_for_viewer_with_review(client, Some(auth), cell.id, roles.moderator_roles())
+            .await
+            .map_err(|e| map_cell_error(e, false))?;
+    if read.as_ref().is_some_and(cell_read_admits) {
         cell_to_value(cell).map(Some)
     } else {
         Ok(None)
     }
 }
 
-/// Whether, and how, `auth` reviews under `root` — the governing root, live
-/// (`None` when missing or soft-deleted, which no one reviews under) — by
-/// [`root_reviewer`]: a global admin or the root's owner (a manager), or a
-/// moderator of the root. The one root-authority rule `cell_review` and the
-/// proposal verbs share.
-pub(crate) fn reviews_under_root(
+/// What [`cell_review_authority`] answers: the live governing root, and
+/// whether the caller reviews under it. Twin of the TS `CellReviewAuthority`.
+pub(crate) struct CellReviewAuthority {
+    /// The cell's governing root when it is live; `None` for a root, or a
+    /// soft-deleted or missing root.
+    pub root: Option<CellRow>,
+    /// How the caller reviews under `root`
+    /// ([`root_reviewer_sql`](fuz_cell::cell_access_sql::root_reviewer_sql)):
+    /// a manager (a global admin or the root's owner) or a moderator of the
+    /// root; `None` when the caller doesn't review there.
+    pub reviewer: Option<RootReviewer>,
+}
+
+/// The one root-authority check of the review verbs: whether, and how, `auth`
+/// reviews contributions under `cell`'s governing root — read with the live
+/// root in one query ([`query_cell_for_viewer_with_review`]). Any
+/// contribution under it, whatever its `review_state` or `visibility`:
+/// `cell_review` and the proposal verbs gate on this, never on the read
+/// rule, so a reviewer reaches a takedown of an admitted contribution
+/// narrowed to private. Twin of the TS `cell_review_authority`.
+pub(crate) async fn cell_review_authority<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
     auth: &RequestActorContext,
-    root: Option<&CellRow>,
+    cell: &CellRow,
     roles: &RoleRegistry,
-) -> Option<RootReviewer> {
-    root.and_then(|root| root_reviewer(Some(auth), root, roles))
+) -> Result<CellReviewAuthority, JsonrpcError> {
+    let read = match cell.root_id {
+        Some(root_id) => {
+            query_cell_for_viewer_with_review(client, Some(auth), root_id, roles.moderator_roles())
+                .await
+                .map_err(|e| map_cell_error(e, false))?
+        }
+        None => None,
+    };
+    Ok(match read {
+        Some(read) => CellReviewAuthority {
+            root: Some(read.cell),
+            reviewer: read.reviewer,
+        },
+        None => CellReviewAuthority {
+            root: None,
+            reviewer: None,
+        },
+    })
 }
 
 /// Whether one of the caller's account's actors is `author` — the self-review
@@ -2097,62 +2090,48 @@ pub(crate) fn cell_review_own_contribution() -> JsonrpcError {
     )
 }
 
-/// The live governing root of `cell` (`None` for a root, or a missing or
-/// soft-deleted governing root).
-pub(crate) async fn load_governing_root<C: deadpool_postgres::GenericClient + ?Sized>(
-    client: &C,
-    cell: &CellRow,
-) -> Result<Option<CellRow>, JsonrpcError> {
-    match cell.root_id {
-        Some(root_id) => query_cell_get(client, root_id)
-            .await
-            .map_err(|e| map_cell_error(e, false)),
-        None => Ok(None),
-    }
-}
-
-/// `cell_review`'s gate: load the live cell at `cell_id` and its governing
-/// root, and require review authority over that root
-/// ([`reviews_under_root`]). Returns `(cell, root, reviewer)`.
+/// `cell_review`'s gate: read the live cell at `cell_id` with the caller's
+/// standing on it, and require review authority over its governing root
+/// ([`cell_review_authority`]). Returns `(cell, root, reviewer)`.
 ///
 /// A reviewer under the root passes whatever the cell's visibility or
 /// marker — the takedown of an admitted contribution its author narrowed to
 /// private included. Anyone else: a miss, or a cell they neither view nor
-/// steward, is the 404 mask; a root cell is **400**
+/// steward ([`cell_read_admits`]), is the 404 mask; a root cell is **400**
 /// `cell_not_a_contribution`; a missing or soft-deleted root is the 404 mask;
 /// else **403** `cell_review_forbidden`. Read paths keep the steward rule
-/// alone (`fuz_cell::cell_steward`): this reach is the review verbs'.
+/// alone: this reach is the review verbs'.
 pub(crate) async fn require_review_authority<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
     roles: &RoleRegistry,
 ) -> Result<(CellRow, CellRow, RootReviewer), JsonrpcError> {
-    let cell = query_cell_get(client, cell_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?
-        .ok_or_else(cell_not_found)?;
-    let root = load_governing_root(client, &cell).await?;
-    if let Some(reviewer) = reviews_under_root(auth, root.as_ref(), roles)
-        && let Some(root) = root
-    {
-        return Ok((cell, root, reviewer));
+    let read =
+        query_cell_for_viewer_with_review(client, Some(auth), cell_id, roles.moderator_roles())
+            .await
+            .map_err(|e| map_cell_error(e, false))?
+            .ok_or_else(cell_not_found)?;
+    let admitted = cell_review_authority(client, auth, &read.cell, roles).await?;
+    if admitted.reviewer.is_none() && !cell_read_admits(&read) {
+        return Err(cell_not_found());
     }
-    let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-    admit_viewable_or_stewarded_cell(client, Some(auth), &cell, grants.as_deref(), roles).await?;
-    if cell.root_id.is_none() {
+    if read.cell.root_id.is_none() {
         return Err(fuz_http::invalid_params(
             "cell is not a contribution (no governing root to review under)",
             Some(ERROR_CELL_NOT_A_CONTRIBUTION),
         ));
     }
-    if root.is_none() {
+    let Some(root) = admitted.root else {
         return Err(cell_not_found());
-    }
-    Err(fuz_http::forbidden(
-        "cell_review requires review authority over the governing root",
-        Some(ERROR_CELL_REVIEW_FORBIDDEN),
-    ))
+    };
+    let Some(reviewer) = admitted.reviewer else {
+        return Err(fuz_http::forbidden(
+            "cell_review requires review authority over the governing root",
+            Some(ERROR_CELL_REVIEW_FORBIDDEN),
+        ));
+    };
+    Ok((read.cell, root, reviewer))
 }
 
 /// Judge the review authority [`require_review_authority`] admitted again,
@@ -2160,8 +2139,9 @@ pub(crate) async fn require_review_authority<C: deadpool_postgres::GenericClient
 /// verb writes anything: the governing root's scope lock shared
 /// ([`fuz_auth::query_scope_lock_shared`]), then the caller's account row
 /// `FOR SHARE` (`query_account_lock_live_parties`), then the root and the
-/// caller's authority read afresh (`query_actor_authority_context`) and
-/// [`root_reviewer`] judged again.
+/// caller's authority read afresh (`query_actor_authority_context`) and the
+/// root's reviewer judged again for that context
+/// ([`query_cell_for_viewer_with_review`]).
 ///
 /// The admission read the request's role snapshot and the root before any
 /// lock, so a removal committing while the verb runs would otherwise let its
@@ -2232,13 +2212,14 @@ pub(crate) async fn reconfirm_review_authority<C: deadpool_postgres::GenericClie
     let Some(current) = current else {
         return Err(refuse(Vec::new()));
     };
-    let root = query_cell_get(client, root_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    if let Some(root) = root
-        && let Some(reviewer) = root_reviewer(Some(&current), &root, roles)
+    let read =
+        query_cell_for_viewer_with_review(client, Some(&current), root_id, roles.moderator_roles())
+            .await
+            .map_err(|e| map_cell_error(e, false))?;
+    if let Some(read) = read
+        && let Some(reviewer) = read.reviewer
     {
-        return Ok((root, reviewer));
+        return Ok((read.cell, reviewer));
     }
     let mut ended: Vec<Uuid> = auth
         .role_grants
@@ -2287,8 +2268,11 @@ async fn handle_policy_set<C: deadpool_postgres::GenericClient + ?Sized>(
     input: CellPolicySetInput,
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
-    let existing = require_viewable_cell(client, auth, input.cell_id).await?;
-    if !can_manage_cell(Some(auth), &existing) {
+    let CellForViewer {
+        cell: existing,
+        access,
+    } = require_viewable_cell(client, auth, input.cell_id).await?;
+    if access != CellAccess::Manage {
         return Err(fuz_http::forbidden(
             "cell.policy is manage-tier only",
             Some(ERROR_CELL_POLICY_MANAGE_ONLY),
@@ -2401,7 +2385,7 @@ impl CellSpecSetOptions {
 /// item / audit verbs — each with its pinned rate-limit class, ready to
 /// concatenate into a consumer's [`fuz_actions::ActionRegistry`]. Reads
 /// (`cell_get` / `cell_list`) are `Public` (optional auth — per-row
-/// `can_view_cell` runs in the handler); writes are `Authenticated`. The
+/// view check runs in the handler); writes are `Authenticated`. The
 /// consumer's seams arrive on [`CellSpecSetOptions`].
 #[must_use]
 pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {

@@ -26,7 +26,7 @@ use crate::cell_access_sql::{
     root_reviewer_sql,
 };
 use crate::cell_schema::{
-    CellListOrderBy, CellListOrderDir, CellReviewOutcome, CellRow, CellViewRow, CellVisibility,
+    CellListOrderBy, CellListOrderDir, CellReviewOutcome, CellRow, CellVisibility,
 };
 use crate::error::CellError;
 
@@ -277,7 +277,7 @@ pub struct CellForViewerWithReview {
     /// Whether the steward arm admits the caller ([`cell_steward_sql`]): a
     /// reviewer of the cell's live governing root reading a pending or
     /// rejected contribution. Never part of `access`, since a steward may
-    /// lack view; only the surfaces [`crate::cell_steward`] names consult it.
+    /// lack view; only the surfaces [`cell_steward_sql`] names consult it.
     pub steward: bool,
 }
 
@@ -428,7 +428,7 @@ pub async fn query_cell_for_viewer_with_review<C: GenericClient + ?Sized>(
 ///
 /// Soft-deleted cells and ids with no cell are absent (not viewable).
 /// Duplicates in `ids` are harmless. The steward arm doesn't apply: a
-/// bundle's far end is no review queue ([`crate::cell_steward`]). Twin of TS
+/// bundle's far end is no review queue ([`cell_steward_sql`]). Twin of TS
 /// `query_cell_visible_ids`.
 ///
 /// # Errors
@@ -504,8 +504,8 @@ pub async fn query_cell_get_by_path<C: GenericClient + ?Sized>(
 /// Bulk-load active cells by id (no visibility filter).
 ///
 /// Tombstones and unmatched ids are simply absent — the caller indexes the
-/// result by `id` and decides viewability per row. A caller that needs only
-/// the view check reads [`query_cell_view_load_many`] instead.
+/// result by `id`. A caller that needs only which ids it may view reads
+/// [`query_cell_visible_ids`] instead.
 ///
 /// # Errors
 ///
@@ -618,51 +618,6 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
         .map(decode_row)
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
-}
-
-/// The columns a view check reads ([`CellViewRow`]) — a subset of
-/// [`CELL_COLUMNS`], pinned to it by a unit test, so the base const's drift
-/// guard covers it. Twin of `fuz_app`'s `CELL_VIEW_COLUMNS`.
-pub const CELL_VIEW_COLUMNS: [&str; 4] = ["id", "visibility", "review_state", "created_by"];
-
-/// Decode the [`CELL_VIEW_COLUMNS`] projection (`visibility` read as text).
-fn decode_view_row(row: &tokio_postgres::Row) -> Result<CellViewRow, CellError> {
-    let visibility_text: String = row.get(col!(CELL_VIEW_COLUMNS, "visibility"));
-    let visibility = CellVisibility::from_db(&visibility_text)
-        .ok_or_else(|| CellError::Decode(format!("visibility: {visibility_text:?}")))?;
-    Ok(CellViewRow {
-        id: row.get(col!(CELL_VIEW_COLUMNS, "id")),
-        visibility,
-        review_state: row.get(col!(CELL_VIEW_COLUMNS, "review_state")),
-        created_by: row.get(col!(CELL_VIEW_COLUMNS, "created_by")),
-    })
-}
-
-/// Bulk-load the active cells among `ids` for a view check.
-///
-/// Reads the [`CELL_VIEW_COLUMNS`] alone, not the payload. Soft-deleted cells
-/// and ids with no row are absent. Backs the batched relation-read filter
-/// ([`crate::cell_relation_visibility::filter_visible_targets`]).
-///
-/// # Errors
-///
-/// [`CellError`] on driver / decode failure.
-pub async fn query_cell_view_load_many<C: GenericClient + ?Sized>(
-    client: &C,
-    ids: &[Uuid],
-) -> Result<Vec<CellViewRow>, CellError> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let sql = format!(
-        "SELECT {cols} FROM cell WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL",
-        cols = qualify_columns(&CELL_VIEW_COLUMNS, "cell", |col| match col {
-            "visibility" => Some("cell.visibility::text".to_owned()),
-            _ => None,
-        }),
-    );
-    let rows = client.query(&sql, &[&ids]).await?;
-    rows.iter().map(decode_view_row).collect()
 }
 
 /// Lock a live cell's row for a content write and read it under the lock.
@@ -998,7 +953,8 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
 
 /// Filter + visibility params for [`query_cell_list`].
 ///
-/// The general predicate mirrors `can_view_cell || can_steward_cell`: admit
+/// The general predicate is the view rule ([`can_view_cell_sql`]) or the
+/// steward arm ([`cell_steward_sql`]): admit
 /// when admin, owner, or — while the cell's `review_state` admits an audience
 /// ([`crate::cell_review`]) — `public` or a `cell_grant` admits the
 /// caller (actor- or role-shaped), or — while it admits an editor (`pending`
@@ -1034,9 +990,9 @@ pub struct CellListParams<'a> {
     pub viewer: CellViewer<'a>,
     /// The registry's [`RoleRegistry::moderator_roles`](fuz_auth::RoleRegistry::moderator_roles)
     /// — the steward arm admits a caller holding one of them scoped to the
-    /// governing root (`root_reviewer`'s moderator arm), read from the
+    /// governing root ([`root_reviewer_sql`]'s moderator arm), read from the
     /// viewer's role grants. Empty (the default) admits no moderator, so a
-    /// direct caller passes `roles.moderator_roles()` to match `root_reviewer`.
+    /// direct caller passes `roles.moderator_roles()`, as the one read does.
     pub moderator_roles: &'a [String],
     /// Restrict the result to cells another actor owns that a grant admits
     /// the caller to (`shared_with: 'me'`,
@@ -1158,14 +1114,8 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
 mod tests {
     use serde_json::json;
 
-    use super::{CELL_COLUMNS, CELL_VIEW_COLUMNS, extract_refs};
+    use super::extract_refs;
     use crate::cell_schema::CellVisibility;
-
-    #[test]
-    fn view_columns_are_a_subset_of_the_cell_columns() {
-        // the base const's drift guard covers the narrow read through this pin
-        assert!(fuz_db::columns_not_in(&CELL_VIEW_COLUMNS, &CELL_COLUMNS).is_empty());
-    }
 
     /// A well-formed fact hash whose digest is `c` repeated.
     fn hash_of(c: char) -> String {

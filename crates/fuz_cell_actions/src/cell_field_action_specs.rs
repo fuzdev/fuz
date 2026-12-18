@@ -14,9 +14,9 @@
 //! - `list` — bidirectional, either direction a page of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) fields whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
-//!   limit. Forward (`source_id`) gates on `can_view_cell(source)`, then pages
+//!   limit. Forward (`source_id`) gates on view of `source`, then pages
 //!   the fields whose target is viewable (strict target-visibility). Reverse
-//!   (`target_id`) gates on `can_view_cell(target)`, then pages the fields
+//!   (`target_id`) gates on view of `target`, then pages the fields
 //!   whose source is viewable.
 //!
 //! All paths 404-mask on cell-miss / tier-denial — every cell gate here is
@@ -219,8 +219,10 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
     }
 
     if let Some(source_id) = input.source_id {
-        // Forward: gate on can_view_cell(source), then page the viewable targets.
-        let source = require_viewable_cell_optional_auth(client, auth, source_id).await?;
+        // Forward: gate on view of `source`, then page the viewable targets.
+        let source = require_viewable_cell_optional_auth(client, auth, source_id)
+            .await?
+            .cell;
         let rows = query_cell_field_list_for_source(
             client,
             &CellViewer::new(auth),
@@ -237,7 +239,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
         return Ok(json!({ "fields": fields }));
     }
 
-    // Reverse: 2-layer authz. Gate on can_view_cell(target), then page the
+    // Reverse: 2-layer authz. Gate on view of target, then page the
     // fields whose source is viewable. The XOR check above guarantees
     // `target_id` is set here; the let-else is a lint-safe fallback rather
     // than an unwrap.
@@ -247,7 +249,9 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
             Some(ERROR_CELL_FIELD_LIST_REQUIRES_SOURCE_OR_TARGET),
         ));
     };
-    let target = require_viewable_cell_optional_auth(client, auth, target_id).await?;
+    let target = require_viewable_cell_optional_auth(client, auth, target_id)
+        .await?
+        .cell;
     let rows =
         query_cell_field_list_for_target(client, &CellViewer::new(auth), target.id, Some(limit))
             .await

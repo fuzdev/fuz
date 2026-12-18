@@ -3,12 +3,12 @@
 //! The upper half of the cell layer: the self-contained
 //! [`build_cell_spec_set`] of [`fuz_actions::ActionSpec`]s and their
 //! handlers. `fuz_cell` owns the storage/authz/DDL half (queries, schema,
-//! `can_view_cell` & friends, migrations); this crate composes those into the
+//! the cell rule in SQL and the one read its gates decide on, migrations); this crate composes those into the
 //! RPC verbs consumers mount.
 //!
 //! The split mirrors the fact layer's `fuz_fact` (storage) / `fuz_fact_serving`
 //! (serving) cut: a consumer that wants cell *storage* without the RPC verbs
-//! (e.g. a serving facade composing `can_view_cell`) depends on `fuz_cell`
+//! (e.g. a serving facade gating on the one read) depends on `fuz_cell`
 //! alone; a consumer mounting the verb surface adds `fuz_cell_actions`.
 //!
 //! Consumers mount the layer exactly as they mount `fuz_auth`:
@@ -61,10 +61,11 @@
 //!
 //! Authz consults the `cell_grant` branch (actor- and role-shaped admits),
 //! and `cell_list` honors it too — grant-admitted cells appear, and
-//! `shared_with: 'me'` returns the caller's grant footprint via a
-//! grant-driven semi-join. `cell_get` bundles the forward fields + items,
-//! visibility-filtered (strict relation-read filter, see
-//! [`fuz_cell::filter_visible_targets`]) and truncation-flagged. Relation
+//! `shared_with: 'me'` returns the caller's grant footprint. `cell_get`
+//! bundles the forward fields + items, visibility-filtered (strict
+//! relation-read filter, see
+//! [`fuz_cell::cell_queries::query_cell_visible_ids`]) and
+//! truncation-flagged. Relation
 //! reads (`cell_field_list` / `cell_item_list`) are bidirectional: the
 //! cell named is view-gated, and a page holds the edges whose other end the
 //! caller may view, filtered in SQL before the limit.

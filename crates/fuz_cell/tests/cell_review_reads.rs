@@ -1,17 +1,18 @@
 //! PG-backed tests for how `cell.review_state` gates the `query_cell_list`
-//! read arms — the SQL twin of `can_view_cell`'s review rule.
+//! read arms — the view rule's review gate, as `can_view_cell_sql` writes it.
 //!
 //! A cell's effective audience is its visibility or grants **and** its
 //! review admission (unreviewed or `admitted`): the public and `viewer`
 //! grant arms of the general predicate and the `shared_with` semi-join
 //! require it, an `editor` grant admits a `pending` cell too, and the owner
-//! and admin arms don't consult it. The general predicate's steward arm (the
-//! SQL twin of `can_steward_cell`) admits the owner of a live governing root
+//! and admin arms don't consult it. The general predicate's steward arm
+//! (`cell_steward_sql`) admits the owner of a live governing root
 //! to the pending and rejected contributions under it — the review queue
 //! — and the `shared_with` semi-join has no steward arm. A moderator of the
 //! root — one of the registry's `moderator_roles` among the viewer's role
-//! grants, scoped to the root — is admitted alike, and the arm agrees with
-//! `can_steward_cell` cell for cell over the same grants. Mirrors the TS
+//! grants, scoped to the root — is admitted alike, and the list agrees with
+//! the one read (its view or steward answer) cell for cell over the same
+//! grants. Mirrors the TS
 //! `src/test/db/cell_queries.review.db.test.ts`.
 
 #![expect(
@@ -38,13 +39,9 @@ use fuz_cell::cell_proposal_queries::{
 };
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer_with_review,
-    query_cell_get, query_cell_list,
+    query_cell_list,
 };
-use fuz_cell::{
-    CellProposalState, CellScopeExists, CellVisibility, can_steward_cell, can_view_cell,
-    cell_review_admits_audience, cell_review_admits_editor, cell_review_is_stewardable,
-    root_reviewer,
-};
+use fuz_cell::{CellAccess, CellProposalState, CellScopeExists, CellVisibility};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -53,6 +50,22 @@ use uuid::Uuid;
 const MODERATIONS: [Option<&str>; 4] = [None, Some("admitted"), Some("pending"), Some("rejected")];
 
 const ROLE: &str = "member";
+
+/// Whether a marker admits an audience: unreviewed or `admitted`.
+fn admits_audience(review_state: Option<&str>) -> bool {
+    matches!(review_state, None | Some("admitted"))
+}
+
+/// Whether a marker admits an `editor` grant: every marker but `rejected`.
+fn admits_editor(review_state: Option<&str>) -> bool {
+    matches!(review_state, None | Some("admitted" | "pending"))
+}
+
+/// Whether a reviewer of the root stewards a marker: exactly `pending` or
+/// `rejected`.
+fn is_stewardable(review_state: Option<&str>) -> bool {
+    matches!(review_state, Some("pending" | "rejected"))
+}
 
 async fn list_ids(
     client: &deadpool_postgres::Object,
@@ -202,8 +215,8 @@ async fn list_gates_the_public_and_grant_arms_on_review() {
     .await;
 
     for cells in &all {
-        let admitted = cell_review_admits_audience(cells.review_state);
-        let editor_admitted = cell_review_admits_editor(cells.review_state);
+        let admitted = admits_audience(cells.review_state);
+        let editor_admitted = admits_editor(cells.review_state);
         let m = cells.review_state;
         assert_eq!(anon.contains(&cells.public), admitted, "anon public {m:?}");
         assert_eq!(
@@ -332,7 +345,7 @@ async fn list_steward_arm_admits_the_root_owner_to_pending_and_rejected() {
         // stewarded — it reads like any cell its author narrowed.
         assert_eq!(
             root_owners.contains(post),
-            cell_review_is_stewardable(*review_state),
+            is_stewardable(*review_state),
             "root owner {review_state:?}"
         );
     }
@@ -434,7 +447,7 @@ fn ctx_with(actor_id: Uuid, grants: &[(&str, Option<Uuid>)]) -> RequestActorCont
 }
 
 #[tokio::test]
-async fn list_steward_arm_admits_a_moderator_as_can_steward_cell_does() {
+async fn list_steward_arm_admits_a_moderator_as_the_one_read_does() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let roles = RoleRegistry::with_scope_kinds(
@@ -479,7 +492,7 @@ async fn list_steward_arm_admits_a_moderator_as_can_steward_cell_does() {
         for review_state in MODERATIONS {
             let id =
                 create_in_tree(&client, author, "post", Some((root, root)), review_state).await;
-            if root == root_a && cell_review_is_stewardable(review_state) {
+            if root == root_a && is_stewardable(review_state) {
                 a_stewardable.insert(id);
             }
             cells.push(id);
@@ -517,23 +530,22 @@ async fn list_steward_arm_admits_a_moderator_as_can_steward_cell_does() {
         .await;
         let mut admitted = HashSet::new();
         for id in &cells {
-            let row = query_cell_get(&client, *id)
-                .await
-                .expect("get")
-                .expect("live");
-            let root = query_cell_get(&client, row.root_id.expect("a contribution"))
-                .await
-                .expect("get root")
-                .expect("live root");
-            if can_view_cell(Some(&auth), &row, Some(&[]))
-                || can_steward_cell(Some(&auth), &row, &root, &roles)
-            {
+            let read = query_cell_for_viewer_with_review(
+                &client,
+                Some(&auth),
+                *id,
+                roles.moderator_roles(),
+            )
+            .await
+            .expect("one read")
+            .expect("a live cell has a row");
+            if read.access != CellAccess::None || read.steward {
                 admitted.insert(*id);
             }
         }
         assert_eq!(
             listed, admitted,
-            "{label}: the SQL arm agrees with the predicate"
+            "{label}: the list agrees with the one read"
         );
         assert_eq!(listed.len(), count, "{label}");
     }
@@ -582,119 +594,6 @@ fn moderator_registry() -> RoleRegistry {
         .expect("valid kinds"),
     )
     .expect("valid registry")
-}
-
-/// The one read's review answers agree with the in-memory predicates, cell
-/// for cell: `reviewer` with `root_reviewer` (any cell read as a root) and
-/// `steward` with `can_steward_cell` under the cell's governing root, over
-/// roots owned and ownerless and every review marker on their contributions,
-/// for an owner, an author, moderators scoped and global, an admin, a
-/// stranger and anonymous. Holds the SQL forms to the predicates until the
-/// predicates go.
-#[tokio::test]
-async fn the_one_read_reviews_as_the_predicates_do() {
-    let pool = fresh_db().await;
-    let client = pool.get().await.expect("pool.get");
-    let roles = moderator_registry();
-    let root_owner = seed_actor(&pool, "ror_root_owner").await;
-    let author = seed_actor(&pool, "ror_author").await;
-    let moderator = seed_actor(&pool, "ror_moderator").await;
-    let admin = seed_actor(&pool, "ror_admin").await;
-    let stranger = seed_actor(&pool, "ror_stranger").await;
-
-    let root_a = create_in_tree(&client, root_owner, "forum", None, None).await;
-    let root_b = create_in_tree(&client, root_owner, "forum", None, None).await;
-    let root_system = query_cell_create(
-        &client,
-        &json!({}),
-        Some("forum"),
-        Some(CellVisibility::Private),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("create")
-    .id;
-    let mut cells = vec![root_a, root_b, root_system];
-    for root in [root_a, root_b, root_system] {
-        for review_state in MODERATIONS {
-            cells.push(
-                create_in_tree(&client, author, "post", Some((root, root)), review_state).await,
-            );
-        }
-    }
-
-    let contexts = [
-        ("root owner", Some(ctx_with(root_owner, &[]))),
-        ("author", Some(ctx_with(author, &[]))),
-        (
-            "moderator of A",
-            Some(ctx_with(moderator, &[(MODERATOR_ROLE, Some(root_a))])),
-        ),
-        (
-            "moderator of the ownerless root",
-            Some(ctx_with(moderator, &[(MODERATOR_ROLE, Some(root_system))])),
-        ),
-        (
-            "a global moderator grant row",
-            Some(ctx_with(moderator, &[(MODERATOR_ROLE, None)])),
-        ),
-        (
-            "a role with no scope authority",
-            Some(ctx_with(moderator, &[(ROLE, Some(root_a))])),
-        ),
-        (
-            "admin",
-            Some(ctx_with(admin, &[(fuz_auth::ROLE_ADMIN, None)])),
-        ),
-        ("stranger", Some(ctx_with(stranger, &[]))),
-        ("anonymous", None),
-    ];
-    let mut stewards = 0;
-    for (label, ctx) in &contexts {
-        let auth = ctx.as_ref();
-        for id in &cells {
-            let row = query_cell_get(&client, *id)
-                .await
-                .expect("get")
-                .expect("live");
-            let read =
-                query_cell_for_viewer_with_review(&client, auth, *id, roles.moderator_roles())
-                    .await
-                    .expect("one read")
-                    .expect("a live cell has a row");
-            assert_eq!(
-                read.reviewer,
-                root_reviewer(auth, &row, &roles),
-                "{label}: the reviewer of {:?} {:?}",
-                row.kind,
-                row.review_state
-            );
-            let steward = match row.root_id {
-                Some(root_id) => {
-                    let root = query_cell_get(&client, root_id)
-                        .await
-                        .expect("get root")
-                        .expect("live root");
-                    can_steward_cell(auth, &row, &root, &roles)
-                }
-                None => false,
-            };
-            assert_eq!(
-                read.steward, steward,
-                "{label}: the steward arm on {:?} {:?}",
-                row.kind, row.review_state
-            );
-            if steward {
-                stewards += 1;
-            }
-        }
-    }
-    assert!(stewards > 0, "the domain has stewards");
 }
 
 /// The steward column is NULL, not false, for a contribution with no review
@@ -919,5 +818,88 @@ async fn proposal_list_needs_a_moderator_role_at_the_root() {
         .map(|p| p.id)
         .collect();
         assert_eq!(listed, want, "{role} at the root");
+    }
+}
+
+/// `query_cell_proposal_list`'s `cell_id` and `root_id` filters each narrow to
+/// their own column: proposals on two cells under each of two roots, listed
+/// to a global admin (who sees every one), filtered by a cell answer that
+/// cell's proposal alone and by a root that root's two. A filter bound to the
+/// other's placeholder answers nothing, so a swap of the two shows here.
+#[tokio::test]
+async fn proposal_list_filters_by_cell_and_by_root() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let root_owner = seed_actor(&pool, "pf_root_owner").await;
+    let author = seed_actor(&pool, "pf_author").await;
+    let admin = seed_actor(&pool, "pf_admin").await;
+    let admin_ctx = ctx_with(admin, &[(fuz_auth::ROLE_ADMIN, None)]);
+    let mut by_root: Vec<(Uuid, Vec<(Uuid, Uuid)>)> = Vec::new();
+    for _ in 0..2 {
+        let root = create_in_tree(&client, root_owner, "forum", None, None).await;
+        let mut proposals = Vec::new();
+        for _ in 0..2 {
+            let cell = create_in_tree(
+                &client,
+                author,
+                "post",
+                Some((root, root)),
+                Some("admitted"),
+            )
+            .await;
+            let proposal = query_cell_proposal_open(
+                &client,
+                CellProposalOpen {
+                    cell_id: cell,
+                    root_id: root,
+                    created_by: author,
+                    base_revision: 0,
+                    op: &json!({}),
+                },
+            )
+            .await
+            .expect("open proposal");
+            proposals.push((cell, proposal.id));
+        }
+        by_root.push((root, proposals));
+    }
+    let list = async |cell_id: Option<Uuid>, root_id: Option<Uuid>| -> HashSet<Uuid> {
+        query_cell_proposal_list(
+            &client,
+            &CellProposalListParams {
+                viewer: CellViewer::new(Some(&admin_ctx)),
+                moderator_roles: &[],
+                cell_id,
+                root_id,
+                state: CellProposalState::Open,
+                limit: 100,
+                offset: 0,
+            },
+        )
+        .await
+        .expect("list")
+        .iter()
+        .map(|p| p.id)
+        .collect()
+    };
+    assert_eq!(list(None, None).await.len(), 4, "the control: every one");
+    for (root, proposals) in &by_root {
+        assert_eq!(
+            list(None, Some(*root)).await,
+            proposals.iter().map(|(_, p)| *p).collect::<HashSet<_>>(),
+            "by root"
+        );
+        for (cell, proposal) in proposals {
+            assert_eq!(
+                list(Some(*cell), None).await,
+                HashSet::from([*proposal]),
+                "by cell"
+            );
+            assert_eq!(
+                list(Some(*cell), Some(*root)).await,
+                HashSet::from([*proposal]),
+                "by cell and its root"
+            );
+        }
     }
 }

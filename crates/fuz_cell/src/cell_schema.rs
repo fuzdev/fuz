@@ -152,55 +152,6 @@ pub struct CellRow {
     pub grant_count: i32,
 }
 
-/// The facts [`crate::cell_authz::can_view_cell`] reads off a cell — what a
-/// full [`CellRow`] and the narrow [`CellViewRow`] both carry, so a bulk
-/// visibility check need not load `data` / `refs`.
-///
-/// **Object-safe.**
-pub trait CellViewFacts {
-    /// The cell's `visibility`.
-    fn visibility(&self) -> CellVisibility;
-    /// The cell's `review_state` marker (`None` = unreviewed).
-    fn review_state(&self) -> Option<&str>;
-    /// The owning actor (`None` = system origin, owned by no one).
-    fn created_by(&self) -> Option<Uuid>;
-}
-
-impl CellViewFacts for CellRow {
-    fn visibility(&self) -> CellVisibility {
-        self.visibility
-    }
-    fn review_state(&self) -> Option<&str> {
-        self.review_state.as_deref()
-    }
-    fn created_by(&self) -> Option<Uuid> {
-        self.created_by
-    }
-}
-
-/// A cell read for its view check alone — the
-/// [`crate::cell_queries::CELL_VIEW_COLUMNS`] projection. Twin of
-/// `fuz_app`'s `CellViewRow`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CellViewRow {
-    pub id: Uuid,
-    pub visibility: CellVisibility,
-    pub review_state: Option<String>,
-    pub created_by: Option<Uuid>,
-}
-
-impl CellViewFacts for CellViewRow {
-    fn visibility(&self) -> CellVisibility {
-        self.visibility
-    }
-    fn review_state(&self) -> Option<&str> {
-        self.review_state.as_deref()
-    }
-    fn created_by(&self) -> Option<Uuid> {
-        self.created_by
-    }
-}
-
 // -- Cell data --------------------------------------------------------------
 
 /// The fields [`CellData`] types: each optional, a string when present.

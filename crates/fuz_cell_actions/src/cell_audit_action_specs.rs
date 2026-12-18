@@ -15,8 +15,8 @@
 //! reason, as on the TS twin, ahead of the manage gate. Rate-limited per
 //! account, which bounds how fast one account walks timelines.
 //!
-//! **Manage-tier only** (`can_manage_cell` = admin / owner). The timeline
-//! reveals who-touched-the-cell, so it is gated above `can_view_cell` —
+//! **Manage-tier only** (`CellAccess::Manage`: admin or owner). The timeline
+//! reveals who-touched-the-cell, so it is gated above view —
 //! viewers and editors get the IDOR-mask 404, same shape as `cell_get`.
 //! A `cell_review` / `cell_proposal_review` row's `actor_id` is `null` unless
 //! the caller reviews under the cell's governing root (a manager or a
@@ -37,8 +37,7 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    load_governing_root, map_cell_error, require_manageable_cell, reviews_under_root,
-    validate_list_limit,
+    cell_review_authority, map_cell_error, require_manageable_cell, validate_list_limit,
 };
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
 use fuz_cell::cell_audit_schema::{
@@ -67,7 +66,9 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     // Manage-tier gate (admin / owner). Viewers + editors fall through to
     // the IDOR-mask 404 — the timeline is more sensitive than the content.
-    let cell = require_manageable_cell(client, auth, input.cell_id).await?;
+    let cell = require_manageable_cell(client, auth, input.cell_id)
+        .await?
+        .cell;
     let limit = input.limit.unwrap_or(CELL_AUDIT_LIST_LIMIT_DEFAULT);
     let mut rows = query_audit_log_list_by_cell(client, cell.id, input.seq_before, limit)
         .await
@@ -75,9 +76,11 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
     // A review row names its reviewer only to the root's reviewers (a global
     // admin among them): the owner managing the cell reads the verdict on
     // the timeline, not who gave it — `cell_review_list`'s rule.
-    let root = load_governing_root(client, &cell).await?;
-    if reviews_under_root(auth, root.as_ref(), roles).is_none()
-        && !auth.has_scoped_role(ROLE_ADMIN, None)
+    if !auth.has_scoped_role(ROLE_ADMIN, None)
+        && cell_review_authority(client, auth, &cell, roles)
+            .await?
+            .reviewer
+            .is_none()
     {
         for row in &mut rows {
             if is_review_event(&row.event_type) {

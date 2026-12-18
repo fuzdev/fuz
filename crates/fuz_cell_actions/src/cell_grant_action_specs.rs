@@ -4,8 +4,8 @@
 //! `cell_grant_list`) bound to canonical [`ActionSpec`]s, concatenated
 //! into the cell spec set by `build_cell_spec_set`.
 //!
-//! Grant management is **manage-tier only** (`can_manage_cell` = admin /
-//! owner). Editor-grant holders may edit a cell's content but cannot
+//! Grant management is **manage-tier only** ([`CellAccess::Manage`]: admin
+//! or owner). Editor-grant holders may edit a cell's content but cannot
 //! manage its grants. Two revoke paths reach past the manager: self-revoke
 //! of an actor-shaped grant ("leave shared cell"), and — when the consumer
 //! mounts a [`CellGrantRevokeAuthorize`] — the steward of a scoped
@@ -63,7 +63,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cell_action_specs::{emit_cell_audit, map_cell_error, require_manageable_cell};
-use fuz_cell::cell_authz::{can_manage_cell, can_view_cell};
+use fuz_cell::cell_access_sql::CellAccess;
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_delete, query_cell_grant_get,
     query_cell_grant_list_for_cell,
@@ -72,7 +72,7 @@ use fuz_cell::cell_grant_schema::{
     CellGrantCreateInput, CellGrantLevel, CellGrantListInput, CellGrantPrincipalInput,
     CellGrantRevokeInput, CellGrantRow,
 };
-use fuz_cell::cell_queries::query_cell_get;
+use fuz_cell::cell_queries::{CellForViewer, query_cell_for_viewer};
 use fuz_cell::cell_review::cell_review_admits_audience;
 
 // -- Error reasons (mirror TS `cell_grant_action_specs.ts`) -----------------
@@ -256,10 +256,12 @@ async fn handle_grant_create<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     // Manage-tier only (admin / owner). Non-managers get the IDOR-mask 404,
     // same as a non-viewer on the read path.
-    let cell = require_manageable_cell(client, auth, input.cell_id).await?;
+    let cell = require_manageable_cell(client, auth, input.cell_id)
+        .await?
+        .cell;
     // A grant extends a cell's audience, and a contribution whose review
     // doesn't admit one (pending, rejected, or an unknown marker) has none
-    // past its author and admins — `can_view_cell`'s grant arm wouldn't admit
+    // past its author and admins — the view rule's grant arm wouldn't admit
     // on it — so refuse the grant rather than mint a row that would wake up on
     // admission. After the manage gate, so a non-manager keeps the 404 mask;
     // no admin exemption.
@@ -389,15 +391,15 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     let Some(grant) = grant else {
         return Err(grant_not_found());
     };
-    let cell = query_cell_get(client, grant.cell_id)
+    let read = query_cell_for_viewer(client, Some(auth), grant.cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let Some(cell) = cell else {
+    let Some(CellForViewer { cell, access }) = read else {
         // Grant exists but its cell is gone (soft-deleted). Treat as a
         // grant miss for the IDOR mask.
         return Err(grant_not_found());
     };
-    let is_manager = can_manage_cell(Some(auth), &cell);
+    let is_manager = access == CellAccess::Manage;
     // Self-revoke (leave shared cell) is open regardless of authority path,
     // but only for the caller's own actor-shaped grant. Owner-with-self-
     // grant can't happen (rejected at create time).
@@ -421,13 +423,14 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
         // 404 covers the gap.
         return Err(grant_not_found());
     };
-    // Recompute admit state against the remaining grants. Always true for a
-    // manager's revoke; a self-closer or a steward may have admitted through
-    // nothing else, so let `can_view_cell` decide — uniform shape.
-    let remaining = query_cell_grant_list_for_cell(client, cell.id)
+    // Recompute admit state against the remaining grants, read after the
+    // delete. Always true for a manager's revoke; a self-closer or a steward
+    // may have admitted through nothing else, so the recompute is uniform
+    // shape — the view rule decides, never the steward arm.
+    let after = query_cell_for_viewer(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let still_admitted = can_view_cell(Some(auth), &cell, Some(&remaining));
+    let still_admitted = after.is_some_and(|after| after.access != CellAccess::None);
     // Stamp `self: true` on a self-revoke (leave-shared-cell) and
     // `steward: true` on a scope steward's, so the audit trail distinguishes
     // both from a manager revoking someone else's grant.
@@ -451,7 +454,9 @@ async fn handle_grant_list<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     // Same gate as create — the share list is the manager's to curate;
     // viewers and editors alike fall through to the IDOR-mask 404.
-    let cell = require_manageable_cell(client, auth, input.cell_id).await?;
+    let cell = require_manageable_cell(client, auth, input.cell_id)
+        .await?
+        .cell;
     let grants = query_cell_grant_list_for_cell(client, cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;

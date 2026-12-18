@@ -477,8 +477,8 @@ impl RoleRegistry {
 
     /// The roles declaring [`ScopeAuthority::Moderator`], sorted — the roles
     /// whose active grant at a root makes its holder a moderator of the cells
-    /// under it (`fuz_cell`'s `root_reviewer`, and the review queues' SQL
-    /// arm). Empty for the default registry. Mirrors TS
+    /// under it (`fuz_cell`'s `root_reviewer_sql`, which the one cell read
+    /// and the review queues embed). Empty for the default registry. Mirrors TS
     /// `RoleRegistry.moderator_roles`.
     #[must_use]
     pub fn moderator_roles(&self) -> &[String] {

@@ -24,8 +24,7 @@ use fuz_cell::cell_field_queries::{
 };
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_delete, query_cell_grant_get,
-    query_cell_grant_list_for_cell, query_cell_grant_list_for_cells,
-    query_cell_grants_for_caller_in_cells,
+    query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
 };
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_item_queries::{
@@ -131,7 +130,7 @@ async fn grant_actor_upserts_and_round_trips() {
 }
 
 #[tokio::test]
-async fn grant_role_and_bulk_list_for_cells() {
+async fn grant_role_shape_lists_on_its_cell() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -165,17 +164,17 @@ async fn grant_role_and_bulk_list_for_cells() {
     .await
     .expect("role grant b");
 
-    let bulk = query_cell_grant_list_for_cells(&client, &[cell_a, cell_b])
-        .await
-        .expect("list_for_cells");
-    assert_eq!(bulk.len(), 2);
-    // Empty input → empty result, no query.
-    assert!(
-        query_cell_grant_list_for_cells(&client, &[])
+    for (cell, level) in [
+        (cell_a, CellGrantLevel::Viewer),
+        (cell_b, CellGrantLevel::Editor),
+    ] {
+        let listed = query_cell_grant_list_for_cell(&client, cell)
             .await
-            .expect("empty bulk")
-            .is_empty()
-    );
+            .expect("list_for_cell");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].level, level);
+        assert_eq!(listed[0].role.as_deref(), Some("teacher"));
+    }
 }
 
 #[tokio::test]

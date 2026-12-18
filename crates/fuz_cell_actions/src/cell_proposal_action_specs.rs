@@ -42,10 +42,8 @@ use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, IdAccessGrain, ROLE_ADMIN, RateLimitClass,
     RequestActorContext, RoleRegistry,
 };
-use fuz_cell::cell_access_sql::{CellViewer, RootReviewer};
-use fuz_cell::cell_authz::{can_edit_cell, can_manage_cell};
+use fuz_cell::cell_access_sql::{CellAccess, CellViewer, RootReviewer};
 use fuz_cell::cell_field_queries::{query_cell_field_delete, query_cell_field_set};
-use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_item_queries::{
     query_cell_item_delete, query_cell_item_insert, query_cell_item_move,
 };
@@ -60,7 +58,8 @@ use fuz_cell::cell_proposal_schema::{
     CellProposalReviewInput, CellProposalRow, CellProposalState, CellProposalWithdrawInput,
 };
 use fuz_cell::cell_queries::{
-    query_cell_bump_revision, query_cell_get, query_cell_lock_for_write, query_cell_update,
+    query_cell_bump_revision, query_cell_for_viewer, query_cell_for_viewer_with_review,
+    query_cell_get, query_cell_lock_for_write, query_cell_update,
 };
 use fuz_cell::cell_review_queries::{
     CellReviewDecisionCreate, query_cell_review_decision_create, query_cell_review_decision_list,
@@ -79,12 +78,11 @@ use uuid::Uuid;
 
 use crate::cell_action_specs::{
     CellContributionAuthorize, CellDataValidator, CellReviewOutcomeInput, CellReviewTarget,
-    ERROR_CELL_REVIEW_FORBIDDEN, admit_viewable_or_stewarded_cell, authored_by_caller_account,
-    cell_if_readable, cell_not_found, cell_review_own_contribution, decision_to_value,
-    emit_cell_audit, load_governing_root, load_grants_if_authed, map_cell_error,
-    reconfirm_review_authority, reject_kind_in_data, require_viewable_cell,
-    resolve_cell_review_outcome, review_reason, reviews_under_root, validate_list_limit,
-    validate_list_offset,
+    ERROR_CELL_REVIEW_FORBIDDEN, access_edits, authored_by_caller_account, cell_if_readable,
+    cell_not_found, cell_read_admits, cell_review_authority, cell_review_own_contribution,
+    decision_to_value, emit_cell_audit, map_cell_error, reconfirm_review_authority,
+    reject_kind_in_data, require_viewable_cell, resolve_cell_review_outcome, review_reason,
+    validate_list_limit, validate_list_offset,
 };
 use crate::cell_field_action_specs::validate_field_name;
 use crate::cell_item_action_specs::{map_item_write_error, validate_position};
@@ -363,9 +361,13 @@ async fn apply_proposal_op<C: GenericClient + ?Sized>(
 }
 
 /// The proposal's author as a request context — a live actor on a live
-/// account, its active role grants — while it still edits `cell`
-/// ([`can_edit_cell`] over the cell's grants, read now under the cell's row
-/// lock), else **409** [`ERROR_CELL_PROPOSAL_AUTHOR_FORBIDDEN`].
+/// account, its active role grants — while it still edits `cell`, else
+/// **409** [`ERROR_CELL_PROPOSAL_AUTHOR_FORBIDDEN`].
+///
+/// The author isn't the caller: the level is read for the author's context,
+/// read afresh, and after the cell's row lock as a statement of its own
+/// ([`query_cell_for_viewer`]), never a column of the locking `SELECT`,
+/// whose grant subqueries would keep the snapshot from before a wait.
 async fn require_author_edits<C: GenericClient + ?Sized>(
     client: &C,
     cell: &CellRow,
@@ -374,17 +376,22 @@ async fn require_author_edits<C: GenericClient + ?Sized>(
     let author = query_actor_authority_context(client, proposal.created_by)
         .await
         .map_err(|e| fuz_http::internal_error_with_source("proposal author read failed", &e))?;
-    let grants = query_cell_grant_list_for_cell(client, cell.id)
+    let refused = || {
+        fuz_http::conflict(
+            "the proposal's author can no longer edit the cell",
+            Some(ERROR_CELL_PROPOSAL_AUTHOR_FORBIDDEN),
+        )
+    };
+    let Some(author) = author else {
+        return Err(refused());
+    };
+    let read = query_cell_for_viewer(client, Some(&author), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    author
-        .filter(|author| can_edit_cell(Some(author), cell, Some(&grants)))
-        .ok_or_else(|| {
-            fuz_http::conflict(
-                "the proposal's author can no longer edit the cell",
-                Some(ERROR_CELL_PROPOSAL_AUTHOR_FORBIDDEN),
-            )
-        })
+    if !read.is_some_and(|read| access_edits(read.access)) {
+        return Err(refused());
+    }
+    Ok(author)
 }
 
 /// Apply an admitted proposal to `cell` (locked by the caller): every op
@@ -392,7 +399,7 @@ async fn require_author_edits<C: GenericClient + ?Sized>(
 /// cell as the apply leaves it.
 ///
 /// First the author's edit authority, read now under the cell's row lock: a
-/// live author whose [`can_edit_cell`] still admits the cell, else **409**
+/// live author whose level still reaches edit, else **409**
 /// [`ERROR_CELL_PROPOSAL_AUTHOR_FORBIDDEN`]. Then every op's checks read the
 /// author's current role grants (each op's target or child must be one the
 /// author views).
@@ -431,13 +438,13 @@ struct VisibleProposal {
     proposal: CellProposalRow,
     /// The proposal's live cell.
     cell: CellRow,
-    /// How the caller reviews under the root ([`reviews_under_root`]).
+    /// How the caller reviews under the root ([`cell_review_authority`]).
     reviewer: Option<RootReviewer>,
 }
 
 /// Load a proposal and the gate state around it. A missing proposal, a
 /// soft-deleted cell, and a caller who is neither its author nor a reviewer
-/// under its root ([`reviews_under_root`], the check `cell_review` takes) are
+/// under its root ([`cell_review_authority`], the check `cell_review` takes) are
 /// the 404 mask.
 async fn load_visible_proposal<C: GenericClient + ?Sized>(
     client: &C,
@@ -453,10 +460,9 @@ async fn load_visible_proposal<C: GenericClient + ?Sized>(
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(proposal_not_found)?;
-    let root = query_cell_get(client, proposal.root_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    let reviewer = reviews_under_root(auth, root.as_ref(), roles);
+    let reviewer = cell_review_authority(client, auth, &cell, roles)
+        .await?
+        .reviewer;
     if proposal.created_by != auth.actor.id && reviewer.is_none() {
         return Err(proposal_not_found());
     }
@@ -724,7 +730,7 @@ async fn handle_proposal_review<C: GenericClient + ?Sized>(
 /// cell. Every decision for the root's reviewers and the cell's managers
 /// (its owner); anyone else reads the decisions on the proposals it
 /// authored. `decided_by` names the reviewer only to a reviewer under the
-/// root ([`reviews_under_root`]) or a global admin; everyone else reads
+/// root ([`cell_review_authority`]) or a global admin; everyone else reads
 /// `null` there — the verdict, reason, time and target stay.
 async fn handle_review_list<C: GenericClient + ?Sized>(
     client: &C,
@@ -732,18 +738,27 @@ async fn handle_review_list<C: GenericClient + ?Sized>(
     input: CellReviewListInput,
     roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
-    let cell = query_cell_get(client, input.cell_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?
-        .ok_or_else(cell_not_found)?;
-    let root = load_governing_root(client, &cell).await?;
-    let reviewer = reviews_under_root(auth, root.as_ref(), roles).is_some();
-    if !reviewer {
-        let grants = load_grants_if_authed(client, Some(auth), cell.id).await?;
-        admit_viewable_or_stewarded_cell(client, Some(auth), &cell, grants.as_deref(), roles)
-            .await?;
+    let read = query_cell_for_viewer_with_review(
+        client,
+        Some(auth),
+        input.cell_id,
+        roles.moderator_roles(),
+    )
+    .await
+    .map_err(|e| map_cell_error(e, false))?
+    .ok_or_else(cell_not_found)?;
+    let reviewer = cell_review_authority(client, auth, &read.cell, roles)
+        .await?
+        .reviewer
+        .is_some();
+    // view, or the steward arm, unless the caller reviews the root
+    if !reviewer && !cell_read_admits(&read) {
+        return Err(cell_not_found());
     }
-    let reads_all = reviewer || can_manage_cell(Some(auth), &cell);
+    // the owner and the root's reviewers (managers and moderators) read every
+    // decision; anyone else the decisions on the proposals it authored
+    let reads_all = reviewer || read.access == CellAccess::Manage;
+    let cell = read.cell;
     let author_id = (!reads_all).then_some(auth.actor.id);
     let shows_decided_by = reviewer || auth.has_scoped_role(ROLE_ADMIN, None);
     let rows = query_cell_review_decision_list(

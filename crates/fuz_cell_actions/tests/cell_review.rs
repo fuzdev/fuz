@@ -816,7 +816,7 @@ async fn managers_admins_and_ungated_edits_are_direct() {
 }
 
 /// A refusing verdict on an edit stages it (fail closed) — the edit itself is
-/// still `can_edit_cell`'s to admit.
+/// still the edit level's to admit.
 #[tokio::test]
 async fn a_refusing_verdict_stages() {
     let w = world().await;

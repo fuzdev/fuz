@@ -461,6 +461,18 @@ async fn an_editor_grant_cannot_delete_a_scope_cell() {
     assert!(!offer_superseded(&pool, offer).await, "the offer stays");
     assert_eq!(audit_rows_after(&pool, seq).await, Vec::<Value>::new());
 
+    // the control: the editor reaches the cell, and edits it
+    assert_rpc_ok(
+        perform_as(
+            &options,
+            "cell_update",
+            json!({ "cell_id": space, "data": { "edited": true } }),
+            editor,
+            CredentialType::Session,
+        )
+        .await,
+    );
+
     assert_rpc_ok(
         perform_as(
             &options,

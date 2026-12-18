@@ -160,9 +160,9 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
     row.as_ref().map(decode_grant_row).transpose()
 }
 
-/// List all grants on a cell, oldest first. Used by `cell_grant_list` and
-/// by the CRUD handlers that need grants alongside the cell row for the
-/// authorize predicate.
+/// List all grants on a cell, oldest first — what `cell_grant_list` answers.
+/// No gate reads it: a cell gate decides on
+/// [`crate::cell_queries::query_cell_for_viewer`].
 ///
 /// # Errors
 ///
@@ -176,31 +176,6 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
         cols = grant_columns("cell_grant"),
     );
     let rows = client.query(&sql, &[&cell_id]).await?;
-    rows.iter().map(decode_grant_row).collect()
-}
-
-/// Bulk-list grants across many cells, oldest first.
-///
-/// Feeds the batched relation-read visibility filter
-/// ([`crate::cell_relation_visibility::filter_visible_targets`]) so a
-/// per-cell `query_cell_grant_list_for_cell` N+1 is avoided. The caller
-/// buckets the flat result by `cell_id`.
-///
-/// # Errors
-///
-/// [`CellError`] on driver / decode failure.
-pub async fn query_cell_grant_list_for_cells<C: GenericClient + ?Sized>(
-    client: &C,
-    cell_ids: &[Uuid],
-) -> Result<Vec<CellGrantRow>, CellError> {
-    if cell_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let sql = format!(
-        "SELECT {cols} FROM cell_grant WHERE cell_id = ANY($1::uuid[]) ORDER BY cell_id, created_at ASC, id ASC",
-        cols = grant_columns("cell_grant"),
-    );
-    let rows = client.query(&sql, &[&cell_ids]).await?;
     rows.iter().map(decode_grant_row).collect()
 }
 

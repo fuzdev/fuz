@@ -212,7 +212,6 @@ pub fn caller_role_grants_cte(roles: &str, scope_ids: &str) -> String {
 /// An actor-shaped grant matches the actor at placeholder `actor_id`; a
 /// role-shaped grant matches a `(role, scope_id)` pair in the
 /// `caller_role_grants` CTE (a NULL grant `scope_id` matches any scope).
-/// Mirrors `grant_admits` in [`crate::cell_authz`].
 #[must_use]
 pub fn cell_grant_admits_caller_sql(g: &str, actor_id: &str) -> String {
     format!(
@@ -304,7 +303,7 @@ impl CellAccess {
 }
 
 /// How a caller reviews the contributions under a root — what
-/// [`root_reviewer_sql`] and [`crate::cell_authz::root_reviewer`] answer.
+/// [`root_reviewer_sql`] answers.
 /// Twin of TS `RootReviewer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootReviewer {
@@ -414,6 +413,33 @@ pub fn root_reviewer_sql(
 /// cell with no review marker under a root the caller reviews, so a decoder
 /// reads it as `Option<bool>`. The inner root alias is `r`, so `c` must be
 /// another. Needs the [`caller_role_grants_cte`] in scope.
+///
+/// **Who reviews** is [`root_reviewer_sql`]: a manager of the governing root
+/// (a global admin or its owner), or a moderator of it (an active grant of a
+/// [`ScopeAuthority::Moderator`](fuz_auth::ScopeAuthority::Moderator) role
+/// scoped to the root). A moderator reviews and reads as a steward but holds
+/// no manage power, and is refused (`cell_review_own_contribution`) a
+/// decision on anything its own account authored.
+///
+/// **Where the steward arm applies** — the reads a reviewer works from:
+/// `cell_get`, `cell_review`'s mask and its output, `cell_proposal_review`'s
+/// output, `cell_review_list`, the cell-scoped fact route, and
+/// `cell_list`'s general predicate. A site consults it only once the level
+/// is [`CellAccess::None`]. The review verbs' own root-authority check is
+/// wider and is no read: it reaches any contribution under a root the caller
+/// reviews, an admitted one its author narrowed to private included.
+///
+/// **Where it must not** — every other read keeps the view rule alone:
+/// `cell_clone` (a steward copying a contribution out from under its
+/// review), the parent check on `cell_create` (a steward contributing under a
+/// pending post), the relation endpoint gates,
+/// [`query_cell_visible_ids`](crate::cell_queries::query_cell_visible_ids)
+/// (the `cell_get` bundle), the field / item lists' SQL view filter and
+/// `cell_item_move`'s slot filter, `cell_list`'s `shared_with` filter (a
+/// grant footprint, not a review queue), `cell_grant_revoke`'s
+/// `still_admitted` recompute, and the cell gates. Widening one of these is a
+/// decision, not a sweep. Twin of `fuz_app`'s `cell_steward_sql`, where
+/// `auth/cell_steward.ts` keeps these lists.
 #[must_use]
 pub fn cell_steward_sql(c: &str, params: CellViewerSqlParams<'_>, moderator_roles: &str) -> String {
     let actor_id = params.actor_id;
