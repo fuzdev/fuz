@@ -1273,6 +1273,11 @@ pub enum ReleaseLogError {
     },
     #[error("release log configuration error: {0}")]
     Config(#[from] LogConfigError),
+    /// A network origin's client (`https://`, or `http://` on loopback) can't be
+    /// built on this CPU (`fuz_sys::tls`). Not a configuration error: the same
+    /// origins work on another machine.
+    #[error(transparent)]
+    UnsupportedCpu(#[from] fuz_sys::tls::UnsupportedCpu),
 }
 
 impl From<serde_json::Error> for ReleaseLogError {
@@ -1391,6 +1396,11 @@ impl ReleaseLogError {
                  it against",
             ),
             Self::Config(e) => e.hint(),
+            Self::UnsupportedCpu(_) => Some(
+                "A network release log origin (https://, or http:// on loopback) needs an HTTP \
+                 client, which can't be built on this CPU - run fuz on a machine that has \
+                 those instructions",
+            ),
         }
     }
 
@@ -1448,7 +1458,8 @@ impl ReleaseLogError {
             | Self::Invalid(_)
             | Self::Canonical(_)
             | Self::Unconfirmed { .. }
-            | Self::Config(_) => false,
+            | Self::Config(_)
+            | Self::UnsupportedCpu(_) => false,
         }
     }
 
@@ -2627,6 +2638,7 @@ mod tests {
             ),
             (fuz_crypto::VerifyError::UnsupportedFormat(1).into(), true),
             (fuz_crypto::VerifyError::InvalidPublicKey.into(), true),
+            (fuz_sys::tls::UnsupportedCpu.into(), false),
         ];
         table.extend(every_violation().into_iter().map(|v| (v.into(), true)));
         table.extend(check_errors());
@@ -2647,7 +2659,8 @@ mod tests {
                 | ReleaseLogError::Unconfirmed { .. }
                 | ReleaseLogError::Contradiction(_)
                 | ReleaseLogError::CacheUnusable { .. }
-                | ReleaseLogError::Config(_) => {}
+                | ReleaseLogError::Config(_)
+                | ReleaseLogError::UnsupportedCpu(_) => {}
             }
         }
         table

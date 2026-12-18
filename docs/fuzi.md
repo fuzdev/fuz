@@ -49,6 +49,9 @@ fuzi clean [--dry-run] [--json]   # sweep crash-leaked staging trees
 - Tarballs are cached by integrity at
   `~/.fuz/cache/npm/sha512-<hex>/package.tgz` (./fuz_home.md); `--offline` uses
   only the cache.
+- An install its cache satisfies builds no HTTPS client, so it runs on a CPU
+  the TLS provider can't run on (./platform_support.md § TLS CPU floor);
+  `--dry-run` never builds one, so it doesn't predict that refusal.
 - The tree is built in a `.fuzi-installing-*` staging directory, then renamed
   over `node_modules`, keeping the previous tree as `.fuzi-old-*` until the
   swap completes. `node_modules` must be renameable in place: a symlink, a
@@ -69,7 +72,7 @@ fuzi clean [--dry-run] [--json]   # sweep crash-leaked staging trees
 | `73` | not enough disk space, or `node_modules` can't be created or replaced |
 | `74` | I/O, including an oversized project file and a tarball that won't extract because of the disk |
 | `75` | transient fetch failure, interrupted, or staging cut into |
-| `78` | TLS configuration |
+| `78` | TLS configuration, or a CPU the TLS provider can't run on |
 | `129` / `130` / `143` | SIGHUP / SIGINT / SIGTERM |
 
 ## Gate and bench

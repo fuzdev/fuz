@@ -769,3 +769,49 @@ fn untrusted_manifest_signature_exits_65() {
         assert!(stderr.contains("untrusted"), "{args:?}: {stderr}");
     }
 }
+
+/// On a CPU the TLS provider can't run on, an `https://` store or release log
+/// origin can't build its client: exit 1 with the provider's text, never the
+/// `2` and "invalid entry" of a release log configuration — no setting fixes
+/// a CPU.
+///
+/// Leans on graviola's debug-build hook: with `debug_assertions` its CPU
+/// probe honors `GRAVIOLA_CPU_DISABLE_<feature>`, and `aes` is required on
+/// both `x86_64` and `aarch64`. Without `debug_assertions` the test is
+/// compiled out.
+#[cfg(debug_assertions)]
+#[test]
+fn an_unsupported_cpu_exits_1_with_the_cpu_text() {
+    const TEXT: &str = "TLS is unavailable: this CPU lacks instructions the TLS provider needs (x86_64: AES-NI, PCLMULQDQ, AVX2, BMI1, ADX; aarch64: AES, SHA2, PMULL, NEON)";
+    let home = fresh_home();
+    let storage = tempfile::tempdir().unwrap();
+    let storage = storage.path().to_str().unwrap();
+    for (args, envs) in [
+        (
+            &[
+                "tool",
+                "install",
+                "fuzd",
+                "--storage",
+                "https://releases.invalid",
+            ][..],
+            &[("GRAVIOLA_CPU_DISABLE_aes", "1")][..],
+        ),
+        (
+            &["tool", "install", "fuzd", "--storage", storage],
+            &[
+                ("GRAVIOLA_CPU_DISABLE_aes", "1"),
+                ("FUZ_RELEASE_LOG_URL", "https://log.invalid"),
+            ],
+        ),
+    ] {
+        let out = run_with_env(home.path(), args, envs);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(TEXT), "{args:?}: {stderr}");
+        assert!(
+            !stderr.contains("FUZ_RELEASE_LOG_URL"),
+            "{args:?}: {stderr}"
+        );
+    }
+}

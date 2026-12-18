@@ -219,7 +219,7 @@ impl LogOrigins {
     ///
     /// Each origin is paired with its witness key from `witness_keys`, if it
     /// has one ([`WitnessKeys`]).
-    fn parse(list: &str, witness_keys: WitnessKeys<'_>) -> Result<Option<Self>, LogConfigError> {
+    fn parse(list: &str, witness_keys: WitnessKeys<'_>) -> Result<Option<Self>, ReleaseLogError> {
         let mut origins = Vec::new();
         for uri in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let invalid = |refusal| LogConfigError::InvalidOrigin {
@@ -232,9 +232,16 @@ impl LogOrigins {
                 return Err(invalid(StorageError::InvalidConfig {
                     message: "a release log origin is an https:// URL or a local directory"
                         .to_string(),
-                }));
+                })
+                .into());
             }
-            let storage = parse_existing_storage(uri).map_err(invalid)?;
+            // A CPU the TLS provider can't run on is no fault of the entry:
+            // it surfaces as itself, with its own message, not as an invalid
+            // origin whose refusal is kept from print.
+            let storage = parse_existing_storage(uri).map_err(|e| match e {
+                StorageError::UnsupportedCpu(cpu) => ReleaseLogError::UnsupportedCpu(cpu),
+                other => invalid(other).into(),
+            })?;
             origins.push(LogOrigin {
                 uri: shown(uri),
                 storage,
@@ -289,7 +296,8 @@ impl ReleaseLogPolicy {
     /// # Errors
     ///
     /// [`ReleaseLogError::Config`] for a switch value outside the set or an
-    /// entry that is not an origin.
+    /// entry that is not an origin, and [`ReleaseLogError::UnsupportedCpu`]
+    /// for a network origin on a CPU the TLS provider can't run on.
     pub fn from_env_values(
         url: Option<&str>,
         switch: Option<&str>,
@@ -1193,11 +1201,14 @@ async fn fetch_co_sign(
         Ok(Err(StorageError::TooLarge { size, .. })) => {
             return Err(unusable(CoSignProblem::TooLarge { size }));
         }
+        // `UnsupportedCpu` is not produced by a download (the client was
+        // built when the origins were parsed); classed with configuration.
         Ok(Err(
             error @ (StorageError::Unsupported { .. }
             | StorageError::InvalidKey { .. }
             | StorageError::InvalidConfig { .. }
-            | StorageError::LocalRootNotDir),
+            | StorageError::LocalRootNotDir
+            | StorageError::UnsupportedCpu(_)),
         )) => {
             return Err(LogConfigError::OriginUnusable {
                 origin: origin.uri.clone(),
@@ -1284,11 +1295,13 @@ fn classify_fetch_failure(origin: &str, error: StorageError) -> Result<String, R
         // key, or fails configuration this late (a local origin that is not a
         // directory is refused when the origins are parsed). If one does, the
         // origin can never serve a head and a retry changes nothing: a
-        // configuration error, not "unreachable".
+        // configuration error, not "unreachable". A CPU the TLS provider
+        // can't run on is refused when the origins are parsed, too.
         StorageError::Unsupported { .. }
         | StorageError::InvalidKey { .. }
         | StorageError::InvalidConfig { .. }
-        | StorageError::LocalRootNotDir => Err(LogConfigError::OriginUnusable {
+        | StorageError::LocalRootNotDir
+        | StorageError::UnsupportedCpu(_) => Err(LogConfigError::OriginUnusable {
             origin: origin.to_string(),
             source: error,
         }
@@ -1992,6 +2005,10 @@ mod tests {
                 "config",
             ),
             (StorageError::LocalRootNotDir, "config"),
+            (
+                StorageError::UnsupportedCpu(fuz_sys::tls::UnsupportedCpu),
+                "config",
+            ),
         ];
         // Compile-time tripwire: a new variant fails to build here until it is
         // added to the table above.
@@ -2006,7 +2023,8 @@ mod tests {
                 | StorageError::Io(..)
                 | StorageError::InvalidKey { .. }
                 | StorageError::InvalidConfig { .. }
-                | StorageError::LocalRootNotDir => {}
+                | StorageError::LocalRootNotDir
+                | StorageError::UnsupportedCpu(_) => {}
             }
         }
         table

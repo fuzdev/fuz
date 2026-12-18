@@ -47,6 +47,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use fuz_sys::tls::UnsupportedCpu;
+
 use crate::Storage;
 use crate::base_url::{self, BaseUrl, BaseUrlRefusal};
 use crate::error::{StorageBackendKind, StorageError};
@@ -136,11 +138,11 @@ impl ForgeStorage {
             });
         }
         let build = |redirects| {
-            forge_client_builder(&base, redirects).build().map_err(|e| {
-                StorageError::InvalidConfig {
+            forge_client_builder(&base, redirects)?
+                .build()
+                .map_err(|e| StorageError::InvalidConfig {
                     message: format!("failed to create HTTP client: {e}"),
-                }
-            })
+                })
         };
         Ok(Self {
             read_client: build(Redirects::Follow)?,
@@ -163,10 +165,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `ForgeStorage` builds both its clients from this, and `fuzf` its one. The
 /// loopback proxy bypass in the shared policy is what keeps the bearer token
 /// from reaching an environment proxy in the clear.
-pub fn forge_client_builder(base: &BaseUrl, redirects: Redirects) -> reqwest::ClientBuilder {
-    client_builder(base, redirects)
+///
+/// # Errors
+///
+/// Returns [`UnsupportedCpu`] when this CPU can't run the TLS provider, so no
+/// client can be built (`fuz_sys::tls`).
+pub fn forge_client_builder(
+    base: &BaseUrl,
+    redirects: Redirects,
+) -> Result<reqwest::ClientBuilder, UnsupportedCpu> {
+    Ok(client_builder(base, redirects)?
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT))
 }
 
 impl ForgeStorage {

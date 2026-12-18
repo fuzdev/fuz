@@ -11,7 +11,7 @@
 # fixtures, not the copies in the build stage.
 
 FROM rust:1.100.1-alpine AS build
-RUN apk add --no-cache build-base cmake perl
+RUN apk add --no-cache build-base
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

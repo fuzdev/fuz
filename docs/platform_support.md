@@ -120,16 +120,37 @@ Shipping macOS also needs a macOS CI runner and arm64 + x86_64 builds.
 
 `fuzi` builds musl-native in `rust:alpine` (`scripts/fuzi-gate/Dockerfile.musl`)
 and passes the gate's musl leg, which is run by hand (CI runs only the glibc
-leg). The other binaries aren't built for musl; the `rustls`/`ring` TLS choice
-keeps a static-musl build open. `install.sh` refuses a musl host before
-downloading (exit 1) rather than fetch a glibc binary that verifies and then
-fails at `self bootstrap`; an undetermined libc reads as glibc. Detection:
-`is_musl` in `scripts/install.sh`, covered by the `musl` and
-`libc_undetermined` cases (../scripts/install-test/README.md).
+leg). The other binaries aren't built for musl; the pure-Rust TLS provider
+(graviola, § TLS CPU floor) keeps a static-musl build open. `install.sh`
+refuses a musl host before downloading (exit 1) rather than fetch a glibc
+binary that verifies and then fails at `self bootstrap`; an undetermined libc
+reads as glibc. Detection: `is_musl` in `scripts/install.sh`, covered by the
+`musl` and `libc_undetermined` cases (../scripts/install-test/README.md).
 
 To ship musl builds: add the `*-unknown-linux-musl` targets, build and test
 them in CI, and map musl hosts to them in `install.sh`
 (./deferred.md § musl builds).
+
+## TLS CPU floor
+
+Every binary that builds an HTTP client, `http` or `https` — `fuz` (an
+`https://`, loopback `http://`, or `forge://` store, or a network release log
+origin), `fuzi`, `xtask`'s publish, and the consumer binaries over
+`fuz_storage` such as `fuzf` — installs graviola's rustls provider
+(`fuz_sys::tls`); reqwest needs one even for plain `http`. graviola needs these CPU instructions:
+
+- **x86_64**: AES-NI, PCLMULQDQ, AVX, AVX2, BMI1, ADX — Intel Broadwell (2014)
+  or AMD Zen (2017) onward; many low-power Atom, Celeron, and Pentium parts
+  lack them.
+- **aarch64**: AES, SHA2, PMULL, NEON — which excludes the Raspberry Pi 4 and
+  earlier.
+
+On a CPU without them, `fuz_sys::tls::ensure_crypto_provider` returns
+`UnsupportedCpu` and no client is built, so the command fails with that
+message (exit `1`; `fuzi` `78`) instead of aborting mid-request. `fuzi` builds
+its client only at its first download, so an install its cache satisfies
+still runs. A binary that builds no HTTP client, `fuzd` included, is
+unaffected.
 
 ## Windows
 

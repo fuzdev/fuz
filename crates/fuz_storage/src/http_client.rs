@@ -25,6 +25,8 @@
 //!
 //! Timeouts are each backend's own; they differ by what the backend serves.
 
+use fuz_sys::tls::UnsupportedCpu;
+
 use crate::base_url::{BaseUrl, has_userinfo, is_loopback_host};
 
 /// Redirect hops followed per request before the request fails.
@@ -57,8 +59,16 @@ pub enum Redirects {
 
 /// A client builder carrying the shared policy (see the module doc) for a
 /// backend rooted at `base`. The caller adds its timeouts and builds.
-pub fn client_builder(base: &BaseUrl, redirects: Redirects) -> reqwest::ClientBuilder {
-    fuz_sys::tls::ensure_crypto_provider();
+///
+/// # Errors
+///
+/// Returns [`UnsupportedCpu`] when this CPU can't run the TLS provider, so no
+/// client can be built (`fuz_sys::tls`).
+pub fn client_builder(
+    base: &BaseUrl,
+    redirects: Redirects,
+) -> Result<reqwest::ClientBuilder, UnsupportedCpu> {
+    fuz_sys::tls::ensure_crypto_provider()?;
     let mut builder = reqwest::Client::builder();
     if !base.is_https {
         builder = builder.no_proxy();
@@ -72,10 +82,10 @@ pub fn client_builder(base: &BaseUrl, redirects: Redirects) -> reqwest::ClientBu
         }),
         Redirects::Refuse => reqwest::redirect::Policy::none(),
     };
-    builder
+    Ok(builder
         .https_only(base.is_https)
         .referer(false)
-        .redirect(policy)
+        .redirect(policy))
 }
 
 /// Decide whether a redirect to `next` may be followed.

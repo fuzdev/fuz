@@ -85,8 +85,8 @@ pub use extract::{
     extract_package,
 };
 pub use fetch::{
-    ClientInitError, DEFAULT_FETCH_CONCURRENCY, FetchError, FixtureSource, NpmTarballSource,
-    TarballSource, run_fetch_phase,
+    ClientInitError, DEFAULT_FETCH_CONCURRENCY, FetchError, FixtureSource, LazySource,
+    NpmTarballSource, TarballSource, run_fetch_phase,
 };
 // Re-export the archive types fuzi's public surface returns/carries, so `fuzi`
 // doesn't depend on `fuz_archive` directly.
@@ -198,9 +198,10 @@ pub struct VerifyOptions {
 ///
 /// This is [`install_with`] over the real host, cache, and registry source,
 /// each set up only once it is needed: the host is detected first; the cache
-/// is opened (created, its stale download temps swept) and the HTTPS client
-/// built only after every pre-network check passes, and never under
-/// `--dry-run`, which reads the cache through a read-only probe. A warm dry run
+/// is opened (created, its stale download temps swept) only after every
+/// pre-network check passes, the HTTPS client built only at the first
+/// download (an install the cache satisfies never builds one), and neither
+/// under `--dry-run`, which reads the cache through a read-only probe. A warm dry run
 /// re-hashes the whole cache serially, so it can take longer than the real
 /// run's concurrent re-verify.
 ///
@@ -225,11 +226,9 @@ pub fn install(options: &InstallOptions) -> Result<InstallReport, FuziError> {
         dry_run_report_with(&plan, &probe, options.offline)?
     } else {
         let cache = NpmCache::open_default().map_err(error::io_from_cache)?;
-        let source = if options.offline {
-            None
-        } else {
-            Some(NpmTarballSource::new().map_err(|e| FuziError::HttpClient { reason: e.reason })?)
-        };
+        // Built on the first download, so a cache-satisfied install needs no
+        // HTTPS client (and runs where one can't be built).
+        let source = (!options.offline).then(|| LazySource::new(NpmTarballSource::new));
         fetch_and_materialize(&plan, &options.dir, &cache, source.as_ref())?
     };
     report.libc_warning = libc_warning;
@@ -1003,6 +1002,25 @@ mod tests {
         let report = install_with::<FixtureSource>(&offline, &host, &cache, None).unwrap();
         assert!(report.dry_run);
         assert_eq!((report.cached, report.fetched), (5, 0));
+
+        // Online with a source whose client can't be built (a CPU the TLS
+        // provider can't run on): the warm cache satisfies every tarball, so
+        // the client is never built and the install completes; a cold cache
+        // needs it, and the install stops with the client's own error.
+        let unbuildable = || {
+            LazySource::new(|| -> Result<FixtureSource, ClientInitError> {
+                Err(fuz_sys::tls::UnsupportedCpu.into())
+            })
+        };
+        let online = options(app.clone(), false);
+        let report = install_with(&online, &host, &cache, Some(&unbuildable())).unwrap();
+        assert_eq!((report.cached, report.fetched), (5, 0), "{report:?}");
+        verify_against(&raw, &host, &[], &app).unwrap();
+        let cold_root = tempfile::tempdir().unwrap();
+        let cold = NpmCache::open(cold_root.path().join("npm")).unwrap();
+        let err = install_with(&online, &host, &cold, Some(&unbuildable())).unwrap_err();
+        assert!(matches!(err, FuziError::UnsupportedCpu(_)), "{err:?}");
+        assert_eq!(err.exit_code(), 78);
     }
 
     #[test]

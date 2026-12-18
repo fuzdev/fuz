@@ -73,6 +73,11 @@ pub enum FetchError {
         reason: String,
     },
 
+    /// The source's HTTPS client could not be built ([`LazySource`]) — a
+    /// failure of this machine, the same for every tarball.
+    #[error(transparent)]
+    ClientInit(#[from] ClientInitError),
+
     /// Writing the temp file failed.
     #[error("{what}: {source}")]
     Io {
@@ -88,11 +93,13 @@ impl FetchError {
     /// True when re-running the same install cannot succeed: the registry
     /// refused this URL outright, or the tarball is over fuzi's cap.
     ///
-    /// Only meaningful for the *transport* outcomes. [`Io`](FetchError::Io) and
-    /// [`TlsCertificate`](FetchError::TlsCertificate) are neither — a local disk
-    /// failure or a rejected certificate is not a verdict about the tarball, so
-    /// neither reaches this predicate: callers match them out first and raise
-    /// [`FuziError::Io`] / [`FuziError::TlsCertificate`].
+    /// Only meaningful for the *transport* outcomes. [`Io`](FetchError::Io),
+    /// [`TlsCertificate`](FetchError::TlsCertificate), and
+    /// [`ClientInit`](FetchError::ClientInit) are none — a local disk failure,
+    /// a rejected certificate, or a client that can't be built is not a
+    /// verdict about the tarball, so none reaches this predicate: callers
+    /// match them out first and raise [`FuziError::Io`] /
+    /// [`FuziError::TlsCertificate`] / the client's own variant.
     #[must_use]
     pub const fn is_permanent(&self) -> bool {
         matches!(self, Self::Permanent(_) | Self::TooLarge { .. })
@@ -159,6 +166,41 @@ impl TarballSource for FixtureSource {
     }
 }
 
+/// A [`TarballSource`] whose inner source is built on its first fetch.
+///
+/// An install the cache satisfies never builds one, so a fully cached install
+/// runs on a machine whose HTTPS client can't be built (a CPU the TLS provider
+/// can't run on). The build runs once; its failure is returned to every fetch as
+/// [`FetchError::ClientInit`], which aborts the phase.
+#[derive(Debug)]
+pub struct LazySource<S, F> {
+    build: F,
+    built: std::sync::OnceLock<Result<S, ClientInitError>>,
+}
+
+impl<S, F: Fn() -> Result<S, ClientInitError>> LazySource<S, F> {
+    /// A source that calls `build` on its first fetch.
+    pub const fn new(build: F) -> Self {
+        Self {
+            build,
+            built: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+impl<S, F> TarballSource for LazySource<S, F>
+where
+    S: TarballSource,
+    F: Fn() -> Result<S, ClientInitError> + Send + Sync,
+{
+    async fn fetch_to_file(&self, url: &str, dest: &Path) -> Result<u64, FetchError> {
+        match self.built.get_or_init(&self.build) {
+            Ok(source) => source.fetch_to_file(url, dest).await,
+            Err(e) => Err(e.clone().into()),
+        }
+    }
+}
+
 /// Await a source's write into `dest`, removing whatever it left there when it
 /// fails — the single place the [`TarballSource`] cleanup contract is kept, so
 /// a new error arm in an impl inherits it rather than having to remember it.
@@ -186,13 +228,16 @@ async fn removing_dest_on_error(
 /// incremental). The aggregate error favors the most severe class
 /// (mismatch → offline-corrupt → permanent → offline miss → transient).
 ///
-/// Two failures abort instead of being collected: a local disk failure —
-/// writing a download temp, or the cache's own hashing, landing, or re-reading
-/// — as [`FuziError::Io`], and a registry certificate this machine does not
-/// trust as [`FuziError::TlsCertificate`]. Re-running fixes neither:
-/// every further write meets the same disk, and every further tarball from
-/// that host the same verdict (one from another host is cancelled with the
-/// rest — the trust must be fixed either way). The abort is immediate, but it
+/// These failures abort instead of being collected: a local disk failure —
+/// writing a download temp, or the cache's own hashing, landing, or
+/// re-reading — as [`FuziError::Io`], a registry certificate this machine
+/// does not trust as [`FuziError::TlsCertificate`], and a client the source
+/// can't build ([`FetchError::ClientInit`], from [`LazySource`]) as
+/// [`FuziError::UnsupportedCpu`] / [`FuziError::HttpClient`]. Re-running
+/// fixes none: every further write meets the same disk, every further fetch
+/// the same client, and every further tarball from that host the same
+/// verdict (one from another host is cancelled with the rest — the trust
+/// must be fixed either way). The abort is immediate, but it
 /// does not outrank a hash alarm already collected: a mismatch or an
 /// offline-corrupt entry in hand is returned in its place, so a late disk error
 /// never hides a supply-chain alarm. (An alarm still in flight is cancelled
@@ -210,7 +255,9 @@ async fn removing_dest_on_error(
 ///
 /// Returns [`FuziError::IntegrityMismatch`], [`FuziError::OfflineCacheCorrupt`],
 /// [`FuziError::FetchPermanent`], [`FuziError::OfflineCacheMiss`],
-/// [`FuziError::Fetch`], or [`FuziError::Io`] as described above.
+/// [`FuziError::Fetch`], [`FuziError::Io`], [`FuziError::TlsCertificate`],
+/// [`FuziError::UnsupportedCpu`], or [`FuziError::HttpClient`] as described
+/// above.
 pub async fn run_fetch_phase<S: TarballSource>(
     plan: &InstallPlan,
     cache: &NpmCache,
@@ -343,11 +390,12 @@ impl FetchFailures {
         self.transient.sort_by(|a, b| a.package.cmp(&b.package));
     }
 
-    /// The error an aborting failure (`Io`, `TlsCertificate`) ends the phase
-    /// with: a collected [`FuziError::IntegrityMismatch`], else a collected
-    /// [`FuziError::OfflineCacheCorrupt`], else `abort` itself. The hash
-    /// alarms outrank it for the reason they lead [`into_error`](Self::into_error):
-    /// "do not trust these bytes" must not be drowned by a quieter failure.
+    /// The error an aborting failure (`Io`, `TlsCertificate`, `ClientInit`)
+    /// ends the phase with: a collected [`FuziError::IntegrityMismatch`],
+    /// else a collected [`FuziError::OfflineCacheCorrupt`], else `abort`
+    /// itself. The hash alarms outrank it for the reason they lead
+    /// [`into_error`](Self::into_error): "do not trust these bytes" must not
+    /// be drowned by a quieter failure.
     fn outranking(mut self, abort: FuziError) -> FuziError {
         self.sort();
         if !self.mismatches.is_empty() {
@@ -412,8 +460,8 @@ impl FetchFailures {
 enum TarballResolution {
     /// Satisfied — fold into the report.
     Done(FetchOutcome),
-    /// A cached copy failed re-verification, was discarded, and the refetch
-    /// landed verified bytes — fold in as fetched, and surface it as a heal.
+    /// A cached copy failed re-verification and the refetch landed verified
+    /// bytes over it — fold in as fetched, and surface it as a heal.
     Healed { bytes: u64 },
     /// Fetched bytes did not match the lock hash — a supply-chain alarm.
     Mismatch { expected: String, actual: String },
@@ -447,17 +495,17 @@ async fn fetch_one<S: TarballSource>(
         .await?;
         return match verdict {
             Ok(()) => Ok(TarballResolution::Done(FetchOutcome::CacheHit)),
-            // Corrupt: heal online (discard + refetch — the CAS is
-            // content-addressed, the registry has the truth); offline can't
-            // heal, and says so as the tamper alarm it is, not as a miss. The
-            // entry is left in place offline, for inspection.
+            // Corrupt: heal online (refetch — the CAS is content-addressed,
+            // the registry has the truth); offline can't heal, and says so as
+            // the tamper alarm it is, not as a miss. The entry is never
+            // removed first: only verified bytes replace it (the commit's
+            // atomic rename), so a heal that fails or aborts — the source's
+            // client can't be built, a disk error — leaves it for the next
+            // run to detect again, and for inspection.
             Err(CacheError::Corrupt { .. }) => match source {
-                Some(src) => {
-                    let _ = std::fs::remove_file(cache.entry_path(integrity));
-                    Ok(as_heal(
-                        fetch_and_commit(cache, src, integrity, resolved).await?,
-                    ))
-                }
+                Some(src) => Ok(as_heal(
+                    fetch_and_commit(cache, src, integrity, resolved).await?,
+                )),
                 None => Ok(TarballResolution::OfflineCorrupt),
             },
             Err(other) => Err(io_from_cache(other)),
@@ -470,21 +518,22 @@ async fn fetch_one<S: TarballSource>(
     }
 }
 
-/// Mark the outcome of refetching a discarded, corrupt cache entry, so the
-/// tamper signal is never lost: a landed refetch is a [`TarballResolution::Healed`]
-/// (reported, not silent), and a failed one carries the discard in its reason.
-/// A refetch whose bytes mismatch is already the louder supply-chain alarm.
+/// Mark the outcome of refetching over a corrupt cache entry, so the tamper
+/// signal is never lost: a landed refetch is a [`TarballResolution::Healed`]
+/// (reported, not silent), and a failed one names the corruption in its
+/// reason. A refetch whose bytes mismatch is already the louder supply-chain
+/// alarm. An abort escapes before this, with the entry still in place.
 fn as_heal(resolution: TarballResolution) -> TarballResolution {
-    const DISCARDED: &str = "cached copy failed re-verification and was discarded; refetch: ";
+    const CORRUPT: &str = "cached copy failed re-verification; refetch: ";
     match resolution {
         TarballResolution::Done(FetchOutcome::Fetched { bytes }) => {
             TarballResolution::Healed { bytes }
         }
         TarballResolution::Transport { reason } => TarballResolution::Transport {
-            reason: format!("{DISCARDED}{reason}"),
+            reason: format!("{CORRUPT}{reason}"),
         },
         TarballResolution::PermanentFetch { reason } => TarballResolution::PermanentFetch {
-            reason: format!("{DISCARDED}{reason}"),
+            reason: format!("{CORRUPT}{reason}"),
         },
         other => other,
     }
@@ -570,6 +619,10 @@ impl Drop for TempGuard {
 ///   machine's trust. It escapes as [`FuziError::TlsCertificate`] (`EX_CONFIG`
 ///   78) and aborts the phase like `Io`: every further fetch to that host meets
 ///   the same verdict, and whoever owns the trust store or proxy has to act.
+/// - [`FetchError::ClientInit`] — the source's client could not be built
+///   ([`LazySource`]): this machine's CPU or TLS setup, the same for every
+///   tarball. It escapes as [`FuziError::UnsupportedCpu`] /
+///   [`FuziError::HttpClient`] (`EX_CONFIG` 78) and aborts the phase like `Io`.
 /// - Permanent — the registry's definitive answer; the *lockfile* must change.
 /// - Transient — accumulated, and a re-run really is the retry.
 ///
@@ -581,6 +634,7 @@ fn classify_fetch_failure(e: FetchError) -> Result<TarballResolution, FuziError>
         FetchError::TlsCertificate { host, reason } => {
             return Err(FuziError::TlsCertificate { host, reason });
         }
+        FetchError::ClientInit(e) => return Err(e.into()),
         _ => {}
     }
     let reason = e.to_string();
@@ -1134,9 +1188,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn heal_refetch_that_fails_keeps_the_discard_in_its_reason() {
-        // The corrupt entry is gone and the refetch failed: the failure must
-        // still say the cache was tampered with, not read as a plain outage.
+    async fn heal_refetch_that_fails_keeps_the_corruption_in_its_reason() {
+        // The refetch over a corrupt entry failed: the failure must still say
+        // the cache was tampered with, not read as a plain outage.
         let (_d, cache) = cache();
         let data = b"corrupted, then the registry is down";
         let integrity = integrity_of(data);
@@ -1159,13 +1213,16 @@ mod tests {
         match err {
             FuziError::Fetch { failures } => assert_eq!(
                 failures[0].reason,
-                "cached copy failed re-verification and was discarded; refetch: HTTP 503"
+                "cached copy failed re-verification; refetch: HTTP 503"
             ),
             other => panic!("expected Fetch, got {other:?}"),
         }
-        // Corrupt it again (the failed heal left the key absent), now with the
-        // registry answering definitively.
-        std::fs::write(cache.entry_path(&integrity), b"corrupt").unwrap();
+        // The failed heal left the corrupt entry in place, so the next run
+        // detects it again — now with the registry answering definitively.
+        assert_eq!(
+            std::fs::read(cache.entry_path(&integrity)).unwrap(),
+            b"corrupt"
+        );
         let gone = FailingSource(|_| FetchError::Permanent("HTTP 404".to_string()));
         let err = run_fetch_phase(&plan, &cache, Some(&gone), 4)
             .await
@@ -1174,12 +1231,49 @@ mod tests {
             FuziError::FetchPermanent { failures } => assert!(
                 failures[0]
                     .reason
-                    .starts_with("cached copy failed re-verification and was discarded; refetch: "),
+                    .starts_with("cached copy failed re-verification; refetch: "),
                 "{}",
                 failures[0].reason
             ),
             other => panic!("expected FetchPermanent, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn heal_that_aborts_keeps_the_corrupt_entry() {
+        // The source's client can't be built (a CPU the TLS provider can't run
+        // on): the heal aborts with that error, and the tamper evidence is
+        // still there for the next run to report.
+        let (_d, cache) = cache();
+        let data = b"corrupted, then no client";
+        let integrity = integrity_of(data);
+        let url = "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz";
+        let plan = plan_for("node_modules/foo", url, integrity.clone());
+        run_fetch_phase(
+            &plan,
+            &cache,
+            Some(&FixtureSource::new().with(url, data.to_vec())),
+            4,
+        )
+        .await
+        .unwrap();
+        std::fs::write(cache.entry_path(&integrity), b"corrupt").unwrap();
+
+        let unbuildable = LazySource::new(|| -> Result<FixtureSource, ClientInitError> {
+            Err(fuz_sys::tls::UnsupportedCpu.into())
+        });
+        let err = run_fetch_phase(&plan, &cache, Some(&unbuildable), 4)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FuziError::UnsupportedCpu(_)), "{err:?}");
+        assert_eq!(
+            std::fs::read(cache.entry_path(&integrity)).unwrap(),
+            b"corrupt"
+        );
+        let err = run_fetch_phase::<FixtureSource>(&plan, &cache, None, 4)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), "offline_cache_corrupt");
     }
 
     #[tokio::test]
@@ -1255,8 +1349,8 @@ mod tests {
     #[tokio::test]
     async fn heal_refetch_that_mismatches_is_an_integrity_mismatch() {
         // A corrupt entry heals online by refetching — and the refetch is held
-        // to the same gate: wrong bytes are the supply-chain alarm, and the
-        // discarded entry is not resurrected.
+        // to the same gate: wrong bytes are the supply-chain alarm, and never
+        // land — the corrupt entry stays, still detected as corrupt.
         let (_d, cache) = cache();
         let data = b"honest bytes";
         let integrity = integrity_of(data);
@@ -1278,7 +1372,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind(), "integrity_mismatch");
         assert_eq!(err.exit_code(), 65);
-        assert!(!cache.contains(&integrity), "the corrupt entry stays gone");
+        assert!(
+            matches!(
+                cache.verify_cached(&integrity),
+                Err(CacheError::Corrupt { .. })
+            ),
+            "the corrupt entry stays, and stays detected"
+        );
     }
 
     #[tokio::test]

@@ -43,16 +43,25 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The HTTPS client fetching tarballs could not be built — a deterministic
-/// failure of this machine's TLS setup (its certificate trust store, say).
+/// failure of this machine, the same on every run.
 ///
-/// Its own type rather than a [`FetchError`] arm: it happens once, before any
-/// tarball is contacted, so it never reaches the per-tarball classification —
-/// the caller maps it to [`FuziError::HttpClient`](crate::FuziError::HttpClient).
-#[derive(Debug, thiserror::Error)]
-#[error("{reason}")]
-pub struct ClientInitError {
-    /// The client builder's failure detail.
-    pub reason: String,
+/// [`LazySource`](crate::LazySource) builds the client at the first download
+/// and returns this to every fetch as [`FetchError::ClientInit`], which the
+/// fetch phase never collects: it aborts as
+/// [`FuziError::UnsupportedCpu`](crate::FuziError::UnsupportedCpu) or
+/// [`FuziError::HttpClient`](crate::FuziError::HttpClient).
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ClientInitError {
+    /// This CPU can't run the TLS provider (`fuz_sys::tls`).
+    #[error(transparent)]
+    UnsupportedCpu(#[from] fuz_sys::tls::UnsupportedCpu),
+    /// The client builder failed — this machine's TLS setup (its certificate
+    /// trust store, say) is unusable.
+    #[error("{reason}")]
+    Build {
+        /// The client builder's failure detail.
+        reason: String,
+    },
 }
 
 /// A `reqwest`-backed tarball downloader.
@@ -91,15 +100,15 @@ impl NpmTarballSource {
         // The workspace `reqwest` features are `["json", "rustls-no-provider",
         // "stream"]` (no decompression) by design — this comment guards that
         // against a future feature bump. TLS verification is on (rustls + the
-        // `ring` provider that `fuz_sys::tls` installs as the process default).
-        fuz_sys::tls::ensure_crypto_provider();
+        // graviola provider that `fuz_sys::tls` installs as the process default).
+        fuz_sys::tls::ensure_crypto_provider()?;
         let client = reqwest::Client::builder()
             .user_agent(concat!("fuzi/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .build()
-            .map_err(|e| ClientInitError {
+            .map_err(|e| ClientInitError::Build {
                 reason: e.to_string(),
             })?;
         Ok(Self {
@@ -600,7 +609,7 @@ mod tests {
 
     /// A source with a tiny cap (no TLS involved: the tests serve plain http).
     fn capped_source(max_bytes: u64) -> NpmTarballSource {
-        fuz_sys::tls::ensure_crypto_provider();
+        fuz_sys::tls::ensure_crypto_provider().unwrap();
         NpmTarballSource::with_cap(
             reqwest::Client::builder()
                 .redirect(redirect::Policy::none())
@@ -694,7 +703,7 @@ mod tests {
         let base = serve_once("HTTP/1.1 200 OK", body).await;
         let (_d, dest) = temp_dest();
         // Cap of 2 bytes — the Content-Length hint trips it.
-        fuz_sys::tls::ensure_crypto_provider();
+        fuz_sys::tls::ensure_crypto_provider().unwrap();
         let source = NpmTarballSource::with_cap(reqwest::Client::new(), 2);
 
         let err = source
@@ -742,7 +751,7 @@ mod tests {
     /// a registry whose chain this machine does not trust. Returns the port.
     fn serve_untrusted_tls_once() -> u16 {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-        fuz_sys::tls::ensure_crypto_provider();
+        fuz_sys::tls::ensure_crypto_provider().unwrap();
         let config = std::sync::Arc::new(
             rustls::ServerConfig::builder()
                 .with_no_client_auth()

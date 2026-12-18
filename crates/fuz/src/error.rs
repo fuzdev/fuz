@@ -260,6 +260,21 @@ mod tests {
             message: "bad uri".to_string(),
         });
         assert_eq!(CliError::ReleaseCommand(storage).exit_code(), 1);
+        // A CPU the TLS provider can't run on is 1 by either path to it: an
+        // HTTP `--storage`, or an `https://` release log origin — never the
+        // `2` of a release log configuration, since no setting fixes it.
+        let cpu = fuz_sys::tls::UnsupportedCpu;
+        assert_eq!(
+            CliError::ReleaseCommand(ReleaseCommandError::Storage(cpu.into())).exit_code(),
+            1
+        );
+        assert_eq!(
+            CliError::ReleaseCommand(ReleaseCommandError::Release(
+                fuz_release::ReleaseError::ReleaseLog(cpu.into())
+            ))
+            .exit_code(),
+            1
+        );
         // A local `--storage` that is not there is the same storage class.
         let missing = CliError::ReleaseCommand(ReleaseCommandError::StorageNotDir {
             location: "/no/such/store".to_string(),

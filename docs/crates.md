@@ -94,7 +94,9 @@ can depend on it without inheriting `~/.fuz` (`fuz_sys` ⊥ `{axum, fuz_http}`
 **(audited)**). The default build is sync-only and tokio-free; features add
 `logging`, `signal`, `periodic` (`spawn_periodic`, the loop every scheduled
 upkeep task runs on), `capture`, `argh` (`cli::parse_env_args`), and `tls`
-(outbound rustls clients only, keeping `aws-lc-sys` out).
+(outbound rustls clients only: graviola's pure-Rust provider, X25519MLKEM768
+first, and `ensure_crypto_provider`'s refusal of a CPU it can't run on;
+./platform_support.md § TLS CPU floor).
 
 The one home for values crates must agree on: the size ceilings in `limits`; the
 escaping of text the program didn't write (`text::escape_untrusted`, `quoted`,
@@ -1384,7 +1386,9 @@ fuzd, or signing deps; sole consumer `fuzi`.
   rename in place (`node_modules_not_renameable` — the move-aside's `EXDEV`,
   e.g. an overlayfs lower layer).
 - Fetch failures split transient / permanent / I/O, which `fuzi` maps to
-  sysexits.
+  sysexits; a rejected certificate and a client that can't be built abort the
+  phase. The HTTPS client is built at the first download (`LazySource`), so a
+  cache-satisfied install never builds one.
 - Prints nothing; payload strings stay raw in the structs and are escaped in
   every human rendering.
 

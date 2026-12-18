@@ -76,11 +76,20 @@ futures-util = { version = "0.3", features = ["sink"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 argon2 = { version = "0.5", features = ["rand"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
-# rustls with the `ring` provider only — reqwest uses `rustls-no-provider`, so
-# `fuz_sys::tls` installs ring as the process default. ring drops the
-# `aws-lc-sys` C library + cmake build, so the distribution binaries (fuzi, fuz
-# self-upgrade over `forge://`) cross-compile cleanly to static musl.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# rustls with no built-in provider — reqwest uses `rustls-no-provider`, and
+# `fuz_sys::tls` installs graviola's (`rustls-graviola`) as the process
+# default. graviola is pure Rust: no C compiler, cmake, or `cc` build step, so
+# the distribution binaries (fuzi, fuz self-upgrade over `forge://`)
+# cross-compile cleanly to static musl. Its assembly comes from s2n-bignum and
+# is formally verified, and it offers the X25519MLKEM768 post-quantum hybrid
+# first. rustls is deprecating its own `ring` provider, which offers no
+# post-quantum group.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-graviola = "0.4.6"
+# A direct dependency only for `graviola::util::is_cpu_supported()`, which
+# `rustls-graviola` doesn't re-export: graviola asserts its CPU floor on first
+# use, so `fuz_sys::tls` checks it before installing the provider.
+graviola = "0.4.6"
 parking_lot = "0.12"
 # Bounded LRU backing for the in-memory `RateLimiter` (caps tracked keys under
 # key-enumeration attack). Twin of fuz_app's `LruMap`-backed limiter.

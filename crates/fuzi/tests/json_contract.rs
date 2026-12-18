@@ -55,18 +55,8 @@ impl Project {
     }
 
     /// [`Project::run`] with `FUZ_HOME` set to `fuz_home`.
-    #[expect(
-        clippy::disallowed_types,
-        clippy::disallowed_methods,
-        reason = "the exec-free disallow guards fuzi's own source; this harness drives the built binary from outside"
-    )]
     fn run_with_home(&self, args: &[&str], fuz_home: &std::ffi::OsStr) -> (i32, Value) {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_fuzi"))
-            .args(args)
-            .current_dir(self.path())
-            .env("FUZ_HOME", fuz_home)
-            .output()
-            .expect("run fuzi");
+        let out = self.output(args, fuz_home, &[]);
         let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
         let value = serde_json::from_str(&stdout).unwrap_or_else(|e| {
             panic!(
@@ -75,6 +65,28 @@ impl Project {
             )
         });
         (out.status.code().expect("exited, not signaled"), value)
+    }
+
+    /// Run `fuzi <args>` here with `FUZ_HOME` set to `fuz_home` and `envs`
+    /// added; returns the raw output.
+    #[expect(
+        clippy::disallowed_types,
+        clippy::disallowed_methods,
+        reason = "the exec-free disallow guards fuzi's own source; this harness drives the built binary from outside"
+    )]
+    fn output(
+        &self,
+        args: &[&str],
+        fuz_home: &std::ffi::OsStr,
+        envs: &[(&str, &str)],
+    ) -> std::process::Output {
+        std::process::Command::new(env!("CARGO_BIN_EXE_fuzi"))
+            .args(args)
+            .current_dir(self.path())
+            .env("FUZ_HOME", fuz_home)
+            .envs(envs.iter().copied())
+            .output()
+            .expect("run fuzi")
     }
 }
 
@@ -325,4 +337,98 @@ fn dry_run_refuses_a_symlinked_node_modules() {
         assert_eq!(value["error"]["obstruction"], json!("symlink"));
     }
     assert!(!project.home().exists());
+}
+
+/// A CPU the TLS provider can't run on stops an install that must download
+/// (the cache here is cold) before any fetch, with exit 78 and its own kind —
+/// not the trust-store advice of `http_client`.
+///
+/// Leans on graviola's debug-build hook: with `debug_assertions` its CPU
+/// probe honors `GRAVIOLA_CPU_DISABLE_<feature>` (and prints a `DEBUG:` line
+/// to stdout, dropped here), and `aes` is required on both `x86_64` and
+/// `aarch64`. Without `debug_assertions` the test is compiled out.
+#[cfg(debug_assertions)]
+#[test]
+fn install_on_a_cpu_the_tls_provider_cannot_run_on_is_unsupported_cpu() {
+    const TEXT: &str = "TLS is unavailable: this CPU lacks instructions the TLS provider needs (x86_64: AES-NI, PCLMULQDQ, AVX2, BMI1, ADX; aarch64: AES, SHA2, PMULL, NEON)";
+    let project = one_package_project("1.0.0");
+    let run = |args: &[&str]| {
+        project.output(
+            args,
+            project.home().as_os_str(),
+            &[("GRAVIOLA_CPU_DISABLE_aes", "1")],
+        )
+    };
+
+    let out = run(&["install", "--json"]);
+    assert_eq!(out.status.code(), Some(78));
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let document: String = stdout
+        .lines()
+        .filter(|line| !line.starts_with("DEBUG: "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value: Value = serde_json::from_str(&document).expect("stdout is JSON");
+    assert_error(&value, 78, "unsupported_cpu");
+    assert_eq!(value["error"]["message"], json!(TEXT));
+
+    let out = run(&["install"]);
+    assert_eq!(out.status.code(), Some(78));
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+    assert!(stderr.contains(TEXT), "{stderr}");
+    assert!(!stderr.contains("CA certificate"), "{stderr}");
+    assert!(!project.path().join("node_modules").exists());
+}
+
+/// The HTTPS client is built at the first download, so an install whose cache
+/// satisfies every tarball runs on a CPU the TLS provider can't run on: it
+/// gets past the fetch phase — here to the extract, since the seeded entry
+/// matches the lockfile's hash but is no tarball — and never reports the CPU.
+///
+/// The same debug-build hook as above; compiled out without
+/// `debug_assertions`.
+#[cfg(debug_assertions)]
+#[test]
+fn a_cache_satisfied_install_never_builds_the_client() {
+    let project = one_package_project("1.0.0");
+    seed_cache_entry(&project, b"a");
+    let out = project.output(
+        &["install", "--json"],
+        project.home().as_os_str(),
+        &[("GRAVIOLA_CPU_DISABLE_aes", "1")],
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is JSON");
+    assert_error(&value, 65, "extract");
+    assert_eq!(out.status.code(), Some(65));
+}
+
+/// A heal that can't build its client aborts with the CPU refusal and leaves
+/// the tampered entry in place, so the next run still reports the corruption
+/// rather than losing the evidence.
+///
+/// The same debug-build hook as above; compiled out without
+/// `debug_assertions`.
+#[cfg(debug_assertions)]
+#[test]
+fn an_aborted_heal_keeps_the_tampered_entry() {
+    let project = one_package_project("1.0.0");
+    let entry = seed_cache_entry(&project, b"tampered");
+    let out = project.output(
+        &["install", "--json"],
+        project.home().as_os_str(),
+        &[("GRAVIOLA_CPU_DISABLE_aes", "1")],
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let document: String = stdout
+        .lines()
+        .filter(|line| !line.starts_with("DEBUG: "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value: Value = serde_json::from_str(&document).expect("stdout is JSON");
+    assert_error(&value, 78, "unsupported_cpu");
+    assert_eq!(std::fs::read(&entry).expect("read entry"), b"tampered");
+    let (code, value) = project.run(&["install", "--offline", "--json"]);
+    assert_eq!(code, 65, "{value}");
+    assert_error(&value, 65, "offline_cache_corrupt");
 }

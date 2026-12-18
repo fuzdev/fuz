@@ -11,7 +11,9 @@ fuz_archive.workspace = true
 fuz_artifact.workspace = true
 fuz_crypto.workspace = true
 fuz_home.workspace = true
-fuz_sys.workspace = true
+# `tls` names `fuz_sys::tls::UnsupportedCpu`, which an `https://` release log
+# origin can refuse with (`fuz_storage` enables the feature already).
+fuz_sys = { workspace = true, features = ["tls"] }
 fuz_storage.workspace = true
 tar.workspace = true
 flate2.workspace = true

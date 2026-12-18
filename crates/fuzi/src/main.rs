@@ -520,6 +520,7 @@ fn error_json(e: &FuziError) -> Value {
         // its whole payload, and the unit variants' kind is the whole fact.
         FuziError::Usage { .. }
         | FuziError::Lockfile { .. }
+        | FuziError::UnsupportedCpu(_)
         | FuziError::NodeModulesMountPoint
         | FuziError::NodeModulesNotRenameable
         | FuziError::Interrupted => {}
@@ -1103,6 +1104,10 @@ mod tests {
             (
                 FuziError::HttpClient { reason: "r".into() },
                 json!({"reason": "r"}),
+            ),
+            (
+                FuziError::UnsupportedCpu(fuz_sys::tls::UnsupportedCpu),
+                json!({}),
             ),
             (
                 FuziError::TlsCertificate {

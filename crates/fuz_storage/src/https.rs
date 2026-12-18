@@ -120,7 +120,7 @@ impl HttpsStorage {
     /// [`HttpsStorage::new`] with the time bounds as a parameter.
     fn with_timeouts(base_url: &str, timeouts: Timeouts) -> Result<Self, StorageError> {
         let base = validate_base_url(base_url)?;
-        let client = client_builder(&base, Redirects::Follow)
+        let client = client_builder(&base, Redirects::Follow)?
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(timeouts.read)
             .build()

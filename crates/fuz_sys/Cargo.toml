@@ -27,6 +27,8 @@ tracing-appender = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt", "macros", "signal"] }
 tokio-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+rustls-graviola = { workspace = true, optional = true }
+graviola = { workspace = true, optional = true }
 argh = { workspace = true, optional = true }
 
 [features]
@@ -49,12 +51,16 @@ signal = ["dep:tokio", "dep:tokio-util", "dep:tracing"]
 # Its unit tests run under `cargo test -p fuz_sys --features periodic` (a
 # workspace test enables it through `fuz_http`).
 periodic = ["dep:tokio", "tokio/time", "dep:tokio-util", "dep:tracing"]
-# Process-wide rustls `ring` crypto provider for reqwest-over-rustls consumers
-# (the `tls` module) — outbound HTTPS clients only, never inbound TLS. Off by
+# Process-wide rustls crypto provider for reqwest-over-rustls consumers (the
+# `tls` module) — outbound HTTPS clients only, never inbound TLS. Off by
 # default — `fuz_storage`, `fuzi_core`, and any binary making outbound HTTPS
-# calls opt in. Pulls `rustls` with the `ring` provider only (no
-# `aws-lc-sys` C dep), so consumers cross-compile cleanly to static musl.
-tls = ["dep:rustls"]
+# calls opt in. Pulls `rustls` with graviola's provider (pure Rust, no C
+# build), so consumers cross-compile cleanly to static musl. Key exchange
+# offers the X25519MLKEM768 post-quantum hybrid first; the hybrid is TLS 1.3
+# only, so a TLS 1.2 connection uses a classical group. Its unit tests (the
+# in-memory handshakes) run under `cargo test -p fuz_sys --features tls` (a
+# workspace test enables it through `fuz_storage`).
+tls = ["dep:rustls", "dep:rustls-graviola", "dep:graviola"]
 # Exit-code-correct argh parsing for CLI binaries (`cli::parse_env_args`). Off by
 # default — `fuz`, `fuzd`, `fuzi`, and `xtask` opt in, so the HTTP spine and
 # other library consumers don't compile argh.

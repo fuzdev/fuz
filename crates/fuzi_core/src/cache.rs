@@ -89,8 +89,8 @@ pub enum CacheError {
     },
 
     /// A *cached* tarball failed re-verification on read — local corruption or
-    /// tampering. Online installs self-heal (discard + refetch); `--offline`
-    /// fails loud.
+    /// tampering. Online installs self-heal (a verified refetch replaces the
+    /// entry); `--offline` fails loud.
     #[error("cached tarball is corrupt (hash mismatch) at {key}")]
     Corrupt {
         /// The algo-prefixed cache key directory name.

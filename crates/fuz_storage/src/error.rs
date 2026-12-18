@@ -178,6 +178,11 @@ pub enum StorageError {
     /// two it asked for.
     #[error("local storage path is not an existing directory")]
     LocalRootNotDir,
+
+    /// This CPU can't run the TLS provider, so an HTTP backend can't build
+    /// its client (`fuz_sys::tls`). Deterministic: the same on every run.
+    #[error(transparent)]
+    UnsupportedCpu(#[from] fuz_sys::tls::UnsupportedCpu),
 }
 
 impl StorageError {
@@ -220,7 +225,7 @@ impl StorageError {
             Self::LocalRootNotDir => Some(
                 "Check the path: a local store is a directory, and naming one never creates it",
             ),
-            Self::Io(_, _) | Self::InvalidConfig { .. } => None,
+            Self::Io(_, _) | Self::InvalidConfig { .. } | Self::UnsupportedCpu(_) => None,
         }
     }
 }

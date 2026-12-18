@@ -267,6 +267,15 @@ pub enum FuziError {
         reason: String,
     },
 
+    /// This CPU lacks instructions the TLS provider needs, so the HTTPS
+    /// client fetching tarballs can't be built.
+    ///
+    /// Its own variant rather than [`FuziError::HttpClient`], whose message
+    /// points at the CA certificate store. `EX_CONFIG` (78) with it: every run
+    /// on this machine fails the same way, and no tarball was contacted.
+    #[error(transparent)]
+    UnsupportedCpu(fuz_sys::tls::UnsupportedCpu),
+
     /// A registry's TLS certificate failed this machine's trust (expired,
     /// untrusted issuer, wrong name, revoked …) — often a TLS-intercepting proxy
     /// whose CA the host does not trust.
@@ -322,9 +331,9 @@ pub enum FuziError {
     /// A security event, so it is kept apart from the quiet
     /// [`FuziError::OfflineCacheMiss`]: exit 65 with the other hash violations
     /// (`IntegrityMismatch`, `CacheTampered`), not 69's "re-run without
-    /// `--offline`". Online, the same entry is discarded and refetched (the
-    /// registry has the truth); offline, the entries are left in place so they
-    /// can be inspected.
+    /// `--offline`". Online, a verified refetch replaces the entry (the
+    /// registry has the truth); offline, and online when the refetch fails, the
+    /// entries are left in place so they can be inspected.
     #[error(
         "{} cached tarball(s) failed re-verification under --offline (local corruption or tampering — do not trust these bytes; re-run without --offline to discard and refetch them):\n  {}",
         .entries.len(),
@@ -604,6 +613,18 @@ pub fn io_from_cache(e: crate::cache::CacheError) -> FuziError {
     }
 }
 
+/// Each init failure to its own variant: a CPU the TLS provider can't run on
+/// is not a trust-store problem, and its message must not say it is.
+impl From<crate::fetch::ClientInitError> for FuziError {
+    fn from(e: crate::fetch::ClientInitError) -> Self {
+        use crate::fetch::ClientInitError;
+        match e {
+            ClientInitError::UnsupportedCpu(cpu) => Self::UnsupportedCpu(cpu),
+            ClientInitError::Build { reason } => Self::HttpClient { reason },
+        }
+    }
+}
+
 impl FuziError {
     /// Stable process exit code for this error's class (sysexits-style).
     #[must_use]
@@ -645,10 +666,10 @@ impl FuziError {
             | Self::VerifyFailed { .. } => 65,
             Self::MissingInput { .. } => EX_NOINPUT,
             Self::OfflineCacheMiss { .. } => 69, // EX_UNAVAILABLE
-            // EX_CONFIG — the host's TLS configuration (its client setup, or the
-            // trust a registry's certificate fails) must change; a re-run fails
-            // the same way.
-            Self::HttpClient { .. } | Self::TlsCertificate { .. } => 78,
+            // EX_CONFIG — the host must change (its TLS client setup, a CPU the
+            // TLS provider can run on, or the trust a registry's certificate
+            // fails); a re-run fails the same way.
+            Self::HttpClient { .. } | Self::UnsupportedCpu(_) | Self::TlsCertificate { .. } => 78,
             // EX_TEMPFAIL — re-running is the retry: a failed fetch may succeed
             // next time, and an interrupted install changed nothing at all.
             // (`Interrupted` rarely reaches here — the signal listener's
@@ -695,6 +716,7 @@ impl FuziError {
             Self::Fetch { .. } => "fetch",
             Self::FetchPermanent { .. } => "fetch_permanent",
             Self::HttpClient { .. } => "http_client",
+            Self::UnsupportedCpu(_) => "unsupported_cpu",
             Self::TlsCertificate { .. } => "tls_certificate",
             Self::IntegrityMismatch { .. } => "integrity_mismatch",
             Self::OfflineCacheMiss { .. } => "offline_cache_miss",
@@ -1251,6 +1273,12 @@ mod tests {
                 FuziError::HttpClient { reason: "x".into() },
                 78,
                 "http_client",
+            ),
+            // Deliberately NOT 75: the CPU is the same on a re-run.
+            (
+                FuziError::UnsupportedCpu(fuz_sys::tls::UnsupportedCpu),
+                78,
+                "unsupported_cpu",
             ),
             // Deliberately NOT 75: a rejected certificate is rejected again on
             // a re-run — the trust (or the proxy) must change.
