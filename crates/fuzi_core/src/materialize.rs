@@ -37,6 +37,7 @@ use crate::cache::NpmCache;
 use crate::entry::{BinCommand, InstallPath};
 use crate::error::{FuziError, StagingEntry, io_err};
 use crate::extract::extract_package;
+use crate::install_state::InstallState;
 use crate::link::{bin_path_through_real_dirs, check_link_targets, linked_bin_is_linkable};
 use crate::plan::{InstallPlan, LinkPlacement, PackagePlacement};
 use crate::report::InstallReport;
@@ -69,8 +70,9 @@ const MAX_EXTRACT_CONCURRENCY: usize = 16;
 /// Pipeline: disk pre-flight → build a fresh staging tree → for each placement,
 /// re-verify the cached tarball on read (closing the fetch→extract TOCTOU) and
 /// extract it → place the sibling links → link the bins (registry, then linked)
-/// → re-check the link targets → check every placed package, link, and bin
-/// link is still there → atomically publish the tree. Any error before
+/// → write the install-state marker (`state`) → re-check the link targets →
+/// check every placed package, link, bin link, and the marker is still there →
+/// atomically publish the tree. Any error before
 /// publish drops the staging tree (the [`crate::staging::StagingTree`] cleanup
 /// guard removes it), leaving the existing `node_modules` untouched.
 ///
@@ -96,20 +98,35 @@ pub fn materialize(
     plan: &InstallPlan,
     cache: &NpmCache,
     project_dir: &Path,
+    state: &InstallState,
     report: &mut InstallReport,
 ) -> Result<(), FuziError> {
     check_links_are_disjoint(plan)?;
     preflight_space(plan, cache, project_dir)?;
+    // Serialized before the staging tree exists: a marker that won't encode
+    // fails the install with nothing created.
+    let marker = state.to_json().map_err(|e| FuziError::Io {
+        what: "encode the install-state marker",
+        source: std::io::Error::other(e),
+    })?;
 
     let mut tree = StagingTree::create(project_dir)?;
-    fill_tree(&mut tree, plan, cache, project_dir, report)?;
+    fill_tree(
+        &mut tree,
+        plan,
+        cache,
+        project_dir,
+        marker.as_bytes(),
+        report,
+    )?;
     tree.commit()?;
     Ok(())
 }
 
 /// Fill `tree` with `plan`: extract every placement, place the links, link the
-/// bins, and re-check the link targets — everything [`materialize`] does
-/// between creating the staging tree and publishing it.
+/// bins, write the install-state `marker`, and re-check the link targets —
+/// everything [`materialize`] does between creating the staging tree and
+/// publishing it.
 ///
 /// A failure is read against the tree: a `NotFound` because another process
 /// removed part of it is reported as [`FuziError::StagingIncomplete`] (or
@@ -121,6 +138,7 @@ fn fill_tree(
     plan: &InstallPlan,
     cache: &NpmCache,
     project_dir: &Path,
+    marker: &[u8],
     report: &mut InstallReport,
 ) -> Result<(), FuziError> {
     fn build_tree(
@@ -128,6 +146,7 @@ fn fill_tree(
         plan: &InstallPlan,
         cache: &NpmCache,
         project_dir: &Path,
+        marker: &[u8],
         report: &mut InstallReport,
     ) -> Result<(), FuziError> {
         // Pre-allocate every placement's package directory on this thread, so the
@@ -171,13 +190,18 @@ fn fill_tree(
             link_linked_bins(tree, link, project_dir, report)?;
         }
 
+        // The tree is whole: record what it was installed from, inside it, so
+        // the marker is published with this tree or not at all.
+        tree.place_state_marker(marker)?;
+
         // Last thing before the publish: every link target is still the package the
         // lockfile names. The warnings were reported by the first check.
         check_link_targets(plan, project_dir)?;
         Ok(())
     }
 
-    build_tree(tree, plan, cache, project_dir, report).map_err(|err| tree.explain_not_found(err))
+    build_tree(tree, plan, cache, project_dir, marker, report)
+        .map_err(|err| tree.explain_not_found(err))
 }
 
 /// Where a placement's own `package.json` lands in its staging directory.
@@ -629,10 +653,13 @@ mod tests {
     use crate::entry::{BinCommand, BinTarget, InstallPath, Integrity};
     use crate::plan::FetchInfo;
     use crate::test_support::{
-        gz, gz_raw_tar, gz_tar, integrity_of, raw_header, reg, tree_listing,
+        gz, gz_raw_tar, gz_tar, integrity_of, raw_header, reg, test_state, tree_listing,
     };
     use std::os::unix::fs::PermissionsExt as _;
     use tempfile::TempDir;
+
+    /// The marker bytes `fill_tree` writes in the tests that drive it directly.
+    const TEST_MARKER: &[u8] = b"{}\n";
 
     /// `len` incompressible bytes (xorshift), so a gzip member of them is
     /// about as large as the bytes themselves.
@@ -705,7 +732,7 @@ mod tests {
         );
 
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, project.path(), &mut report).unwrap();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
         let nm = project.path().join("node_modules");
         assert!(nm.join("foo/package.json").is_file());
@@ -777,7 +804,7 @@ mod tests {
         let build = |project: &Path| {
             let mut tree = StagingTree::create(project).unwrap();
             let mut report = InstallReport::default();
-            fill_tree(&mut tree, &plan, &cache, project, &mut report).unwrap();
+            fill_tree(&mut tree, &plan, &cache, project, TEST_MARKER, &mut report).unwrap();
             tree
         };
 
@@ -785,10 +812,16 @@ mod tests {
         let project = TempDir::new().unwrap();
         build(project.path()).commit().unwrap();
         assert!(project.path().join("node_modules/bare/index.js").is_file());
+        assert_eq!(
+            fs::read(project.path().join("node_modules/.fuzi-state.json")).unwrap(),
+            TEST_MARKER,
+            "the marker is published with the tree"
+        );
 
         for (removed, expected) in [
             ("foo/package.json", StagingEntry::PackageJson),
             (".bin/foo", StagingEntry::BinLink),
+            (".fuzi-state.json", StagingEntry::StateMarker),
             ("foo", StagingEntry::PackageDir),
             ("bare", StagingEntry::PackageDir),
         ] {
@@ -852,7 +885,15 @@ mod tests {
         let mut tree = StagingTree::create(project.path()).unwrap();
         fs::remove_dir_all(tree.root()).unwrap();
         let mut report = InstallReport::default();
-        let err = fill_tree(&mut tree, &plan, &cache, project.path(), &mut report).unwrap_err();
+        let err = fill_tree(
+            &mut tree,
+            &plan,
+            &cache,
+            project.path(),
+            TEST_MARKER,
+            &mut report,
+        )
+        .unwrap_err();
 
         assert!(
             matches!(&err, FuziError::StagingIncomplete { missing: StagingEntry::Root, path }
@@ -888,7 +929,7 @@ mod tests {
 
         let mut report = InstallReport::default();
         // Whole-file digest must match the committed key — no false CacheTampered.
-        materialize(&plan, &cache, project.path(), &mut report).unwrap();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
         let nm = project.path().join("node_modules");
         assert!(nm.join("foo/index.js").is_file());
@@ -912,7 +953,8 @@ mod tests {
         );
 
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, project.path(), &mut report).unwrap_err();
+        let err =
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -1023,7 +1065,7 @@ mod tests {
         }
 
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, project.path(), &mut report).unwrap();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
         let nm = project.path().join("node_modules");
         for i in 0..6u32 {
@@ -1070,7 +1112,8 @@ mod tests {
         }
 
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, project.path(), &mut report).unwrap_err();
+        let err =
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(&err, FuziError::CacheTampered { package } if package == "node_modules/p3"),
             "{err:?}"
@@ -1116,7 +1159,7 @@ mod tests {
             }
 
             let mut report = InstallReport::default();
-            materialize(&plan, &cache, project.path(), &mut report).unwrap();
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
             let link = project.path().join("node_modules/.bin/tool");
             assert_eq!(
@@ -1235,7 +1278,7 @@ mod tests {
         ];
 
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, project.path(), &mut report).unwrap();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
         // The child directory holds the CHILD's own verified bytes, never the
         // parent's vendored copy — deterministically.
@@ -1277,7 +1320,7 @@ mod tests {
         );
 
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, project.path(), &mut report).unwrap();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
         let inner_bin = project.path().join("node_modules/a/node_modules/.bin/b");
         assert_eq!(
@@ -1305,7 +1348,7 @@ mod tests {
         );
 
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, project.path(), &mut report).unwrap();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
 
         assert!(!project.path().join("node_modules/.bin").exists());
         assert_eq!(report.bins_linked, 0);
@@ -1330,7 +1373,8 @@ mod tests {
             vec![placement("node_modules/foo", integrity.clone(), &[])],
         );
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, project.path(), &mut report).unwrap_err();
+        let err =
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap_err();
         assert!(matches!(err, FuziError::CacheTampered { .. }));
         assert_eq!(err.exit_code(), 65);
         // The hash-while-extract caught it; nothing was published.
@@ -1360,7 +1404,8 @@ mod tests {
             vec![placement("node_modules/foo", integrity.clone(), &[])],
         );
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, project.path(), &mut report).unwrap_err();
+        let err =
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap_err();
         assert!(matches!(err, FuziError::CacheTampered { .. }), "{err:?}");
         assert_eq!(err.exit_code(), 65);
         assert!(!project.path().join("node_modules").exists());
@@ -1386,7 +1431,8 @@ mod tests {
             vec![placement("node_modules/foo", integrity.clone(), &[])],
         );
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, project.path(), &mut report).unwrap_err();
+        let err =
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(
                 err,
@@ -1515,7 +1561,7 @@ mod tests {
         let (_w, app, lib) = link_workspace();
         let (cache, plan) = plan_with_links(&hold, vec![lib_link(&[])]);
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut report).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
 
         let link = app.join("node_modules/@s/lib");
         assert!(
@@ -1549,9 +1595,9 @@ mod tests {
         let (_w, app, lib) = link_workspace();
         let (cache, plan) = plan_with_links(&hold, vec![lib_link(&[])]);
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut report).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
         let mut again = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut again).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut again).unwrap();
         assert_eq!(fs::read(lib.join("sentinel")).unwrap(), b"keep");
         assert!(lib.join("package.json").is_file());
         assert_eq!(again.linked, 1);
@@ -1570,7 +1616,7 @@ mod tests {
             ])],
         );
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut report).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
 
         let run = app.join("node_modules/.bin/run");
         assert_eq!(
@@ -1616,7 +1662,7 @@ mod tests {
             ])],
         );
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut report).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
 
         let bin = app.join("node_modules/.bin");
         assert!(fs::symlink_metadata(bin.join("escapes")).is_err());
@@ -1649,7 +1695,7 @@ mod tests {
             ])],
         );
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut report).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
 
         let bin = app.join("node_modules/.bin");
         for skipped in ["far", "near", "dir"] {
@@ -1691,7 +1737,7 @@ mod tests {
         );
         plan.links = vec![lib_link(&[("run", "bin/run.js")])];
         let mut report = InstallReport::default();
-        materialize(&plan, &cache, &app, &mut report).unwrap();
+        materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
 
         let nm = app.join("node_modules");
         assert_eq!(
@@ -1742,7 +1788,7 @@ mod tests {
         let project_before = tree_listing(&app);
         let (cache, plan) = plan_with_links(&hold, vec![lib_link(&[("run", "bin/run.js")])]);
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, &app, &mut report).unwrap_err();
+        let err = materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap_err();
         match &err {
             FuziError::LinkTarget { problems } => {
                 assert!(problems[0].detail.contains("impostor"), "{problems:?}");
@@ -1791,7 +1837,7 @@ mod tests {
         for _ in 0..2 {
             check_link_targets(&plan, &app).unwrap();
             let mut report = InstallReport::default();
-            materialize(&plan, &cache, &app, &mut report).unwrap();
+            materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap();
             assert_eq!((report.linked, report.bins_linked), (1, 1));
             assert!(
                 app.join("node_modules/@s/lib/node_modules/app/node_modules/@s/lib/sentinel")
@@ -1822,7 +1868,7 @@ mod tests {
             &[],
         ));
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, &app, &mut report).unwrap_err();
+        let err = materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(err, FuziError::UnsafeStagingPath { .. }),
             "{err:?}"
@@ -1841,7 +1887,7 @@ mod tests {
         nested.path = InstallPath::new("node_modules/@s/lib/x");
         let (cache, plan) = plan_with_links(&hold, vec![lib_link(&[]), nested]);
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, &app, &mut report).unwrap_err();
+        let err = materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(err, FuziError::UnsafeStagingPath { .. }),
             "{err:?}"
@@ -1882,7 +1928,7 @@ mod tests {
         plan.links = vec![dot_bin];
 
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, &app, &mut report).unwrap_err();
+        let err = materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(err, FuziError::UnsafeStagingPath { .. }),
             "{err:?}"
@@ -1913,7 +1959,7 @@ mod tests {
         plan.links = vec![lib_link(&[])];
 
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, &app, &mut report).unwrap_err();
+        let err = materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(err, FuziError::UnsafeStagingPath { .. }),
             "{err:?}"
@@ -1964,7 +2010,7 @@ mod tests {
         let (_w, app, lib) = link_workspace();
         let (cache, plan) = plan_with_links(&hold, vec![lib_link(&[]), lib_link(&[])]);
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, &app, &mut report).unwrap_err();
+        let err = materialize(&plan, &cache, &app, &test_state(), &mut report).unwrap_err();
         assert!(
             matches!(err, FuziError::UnsafeStagingPath { .. }),
             "{err:?}"
@@ -1992,7 +2038,8 @@ mod tests {
         );
 
         let mut report = InstallReport::default();
-        let err = materialize(&plan, &cache, project.path(), &mut report).unwrap_err();
+        let err =
+            materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap_err();
         assert!(matches!(err, FuziError::Io { .. }));
         // The prior tree is untouched; no staging dir was left behind.
         assert!(nm.join("keep.txt").exists());

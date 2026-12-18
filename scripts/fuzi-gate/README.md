@@ -46,7 +46,7 @@ Build `fuzi` there with a musl toolchain, copy this directory over, and run
    [`check-esbuild.mjs`](check-esbuild.mjs).
 5. A real `vite build` succeeds (native **rollup** *and* **rolldown** bundlers).
 6. `fuzi verify` passes (structural, cache-independent).
-7. **A real SIGINT**: an `--offline` reinstall is interrupted mid-staging
+7. **A real SIGINT**: an `--offline --force` reinstall is interrupted mid-staging
    ([`check-sigint.mjs`](check-sigint.mjs), which spawns fuzi from node — a
    shell's `&` job starts with SIGINT ignored, and fuzi honors an inherited
    ignore). The checker duty-cycles fuzi under SIGSTOP / SIGCONT and sends the
@@ -81,12 +81,13 @@ packages):
    shim re-pointed, `node_modules` itself replaced by a symlink to the real
    tree. Each edit leaves the tree working (the new link resolves to the same
    file), so only verify can tell; each is undone before the next, the
-   restored tree verifies again, and a reinstall over it succeeds.
+   restored tree verifies again, a plain re-run over it is the up-to-date
+   no-op (`"up_to_date": true`), and a `--force` reinstall over it succeeds.
 5. Every symlink — package links and `.bin` — and its text match `npm ci
    --ignore-scripts`, with and without `--omit=dev` (the dev link drops; its
    flags live on the target entry), and fuzi ⊇ npm on packages.
 6. The link targets' listing (path, mode, size, mtime, type) is unchanged
-   across install, the tamper checks, reinstall, `fuzi clean`, and the
+   across install, the tamper checks, the no-op, reinstall, `fuzi clean`, and the
    `--omit dev` install — fuzi never writes into a link target.
 
 The `.bin` parity in step 5 holds because the fixture's linked bin is an

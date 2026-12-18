@@ -6,4 +6,5 @@ pub mod raw;
 pub mod reader;
 
 pub use raw::{KNOWN_INERT_ENTRY_FIELDS, RawLockfile, RawPackageEntry, unknown_entry_fields};
+pub use reader::read_lockfile_with_digest;
 pub use reader::{parse_lockfile, read_lockfile};

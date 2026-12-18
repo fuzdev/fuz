@@ -24,8 +24,9 @@ fuz from outside are *separate binaries fuz installs*:
   map; a lock without one refuses); its own `fuzi.lock` is planned; the
   lockfile surface is closed at those two (no pnpm/bun/deno). fuzi sits on
   the seal's edge: it is a first-party tool (signed, installed with
-  `fuz tool install fuzi` once published), but the npm trees it installs are
-  trust-anchored only by npm's integrity metadata.
+  `fuz tool install fuzi` once published; `cargo xtask install` installs a
+  dev build), but the npm trees it installs are trust-anchored only by npm's
+  integrity metadata.
 - Planned, not built: `fuzp` (a pure-registry package manager, installs only
   inside the seal), `fuzb` (a Vite replacement), and the `fuz_registry` crate.
 - `zap`, `zzz`, `tsv` — installable via `fuz tool install` once published (the
@@ -166,7 +167,7 @@ these into separate crates.
 ## Quick start
 
 ```bash
-cargo xtask install   # build fuz + fuzd, install, restart the daemon — after any change
+cargo xtask install   # build fuz + fuzd + fuzi, install, restart the daemon — after any change
 fuz self status       # version, current artifact, daemon presence
 ```
 
@@ -221,7 +222,7 @@ fuzd status [--json | --quiet | -v]   # exit 0 = answers, 1 = stopped or not ans
 fuzd logs [--no-follow] [-n N]
 
 # fuzi — lockfile-driven npm installer (flags are per-verb: fuzi <verb> --help)
-fuzi install | verify | clean    # clean sweeps crash-leaked staging dirs, never node_modules or the CAS; never run it during an install
+fuzi install [--force] | verify | clean    # install is a no-op when node_modules matches the lockfile (--force re-installs); clean sweeps crash-leaked staging dirs, never node_modules or the CAS; never run it during an install
 scripts/fuzi-gate.sh [--glibc-only | --musl-only]   # acceptance gate (scripts/fuzi-gate/README.md)
 scripts/fuzi-bench.sh [--compare <other-fuzi>]      # perf claims about fuzi come from here, not reasoning; TMPDIR picks the filesystem it measures
 

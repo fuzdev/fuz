@@ -3,23 +3,30 @@
 `fuzi` installs exactly what a `package-lock.json` names into `node_modules`,
 with npm-ci semantics: no resolver, no install or lifecycle scripts, no
 compilation. fuzi is a first-party fuz tool (signed, installed with `fuz tool
-install fuzi` once published); the npm trees it installs are trust-anchored
-only by npm's `integrity` metadata. The engine is `fuzi_core`
-(./crates.md § `fuzi_core`), which prints nothing; `fuzi` is its CLI.
+install fuzi` once published; `cargo xtask install` installs a dev build); the
+npm trees it installs are trust-anchored only by npm's `integrity` metadata.
+The engine is `fuzi_core` (./crates.md § `fuzi_core`), which prints nothing;
+`fuzi` is its CLI.
 
 ## Commands
 
 Run in the project directory. Each verb takes `--help`.
 
 ```bash
-fuzi install [--omit dev|optional|peer]… [--ignore-manifest] [--dry-run] [--offline] [--json] [-q] [-v]
+fuzi install [--omit dev|optional|peer]… [--ignore-manifest] [--dry-run] [--offline] [--force] [--json] [-q] [-v]
 fuzi verify [--omit …] [--json]   # structural check: presence, versions, links and their bins, platform variants
 fuzi clean [--dry-run] [--json]   # sweep crash-leaked staging trees
 ```
 
 - `install --dry-run` writes neither `node_modules` nor the cache, and
-  re-hashes every cached tarball it would use.
-- `verify --omit` must match the install's.
+  re-hashes every cached tarball it would use — unless `node_modules` is up to
+  date (§ Up to date), which it reports without touching the cache.
+  `--dry-run --force` is the full dry run.
+- `install --force` re-installs even when `node_modules` is up to date; it
+  changes nothing else.
+- `verify --omit` must match the install's. A failed verify names
+  `fuzi install --force` as the repair: a plain install over the tree can be
+  a no-op.
 - `clean` never touches `node_modules` or the cache. Don't run it during an
   install in the same project: it would sweep that install's live staging tree.
 
@@ -44,12 +51,51 @@ fuzi clean [--dry-run] [--json]   # sweep crash-leaked staging trees
 - Only depth-1 sibling `link: true` entries are linked, as relative symlinks; a
   link target is local source fuzi never writes to. `.bin` links are created.
 
+## Up to date
+
+Every install writes `node_modules/.fuzi-state.json`, the install-state
+marker, into the tree before the swap:
+
+```json
+{
+  "lock_blake3": "<blake3 hex of the package-lock.json bytes>",
+  "lock_source": "package_lock",
+  "host": { "os": "linux", "cpu": "x64", "libc": "glibc" },
+  "omit": ["dev"],
+  "fuzi_version": "<version>"
+}
+```
+
+`libc` is `null` when the host has no libc filter; `omit` is sorted and
+deduplicated. An install is a no-op when all of these hold:
+
+- the marker equals the one this install would write: the same lockfile
+  bytes, host, `--omit` set, and fuzi version;
+- npm's `node_modules/.package-lock.json` is absent (npm writes it on every
+  install; fuzi never does);
+- every top-level package the lockfile places is there — `node_modules/<name>`
+  or `node_modules/@scope/<name>` as a directory, a link as a symlink.
+
+A marker that is missing, a symlink, not a regular file, over 64 KiB, or not
+the schema is a mismatch, never an error. The drift guard, the link-target
+check, and the `node_modules` check still run first. A no-op prints
+`fuzi: node_modules is up to date with package-lock.json · --force re-installs`
+(`"up_to_date": true` under `--json`), keeps the plan's warnings, and opens
+neither the cache nor an HTTPS client, so it succeeds `--offline` with a cold
+cache. It does not look below the top level or inside a package: `fuzi verify`
+checks the structure, and `--force` rebuilds the tree.
+
+fuzi does not fsync the files it extracts: after a host crash or power loss
+soon after an install, the marker can outlive file contents that never
+reached the disk, and `fuzi install --force` rebuilds the tree.
+
 ## Cache and swap
 
 - Tarballs are cached by integrity at
   `~/.fuz/cache/npm/sha512-<hex>/package.tgz` (./fuz_home.md); `--offline` uses
   only the cache.
-- An install its cache satisfies builds no HTTPS client, so it runs on a CPU
+- An install its cache satisfies builds no HTTPS client (a no-op opens no
+  cache at all), so it runs on a CPU
   the TLS provider can't run on (./platform_support.md § TLS CPU floor);
   `--dry-run` never builds one, so it doesn't predict that refusal.
 - The tree is built in a `.fuzi-installing-*` staging directory, then renamed

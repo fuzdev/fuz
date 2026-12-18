@@ -274,10 +274,18 @@ else
 	fail "$fx: fuzi verify FAILED on the restored tree"; "$FUZI" verify 2>&1 | tail -5
 fi
 targets_unchanged "the verify tamper checks"
-if "$FUZI" install >/dev/null 2>install.err; then
-	pass "$fx: reinstall over the linked tree OK"
+# The restored tree still matches the lockfile: a plain re-run is the no-op.
+if out="$("$FUZI" install --json 2>install.err)" \
+	&& printf '%s' "$out" | grep -q '"up_to_date": *true'; then
+	pass "$fx: re-run over the restored tree is up to date (no-op)"
 else
-	fail "$fx: reinstall failed"; cat install.err
+	fail "$fx: re-run over the restored tree was not a no-op"; cat install.err
+fi
+targets_unchanged "the no-op install"
+if "$FUZI" install --force >/dev/null 2>install.err; then
+	pass "$fx: forced reinstall over the linked tree OK"
+else
+	fail "$fx: forced reinstall failed"; cat install.err
 fi
 targets_unchanged "reinstall"
 "$FUZI" clean >/dev/null 2>&1 || fail "$fx: fuzi clean failed"

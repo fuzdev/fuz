@@ -47,7 +47,9 @@
 //! noisy check; the precise fix is the post-v0 resolver/manifest cross-reference.
 //!
 //! Cryptographic per-file verification is the post-v0 extracted-content manifest
-//! (which also unlocks the deferred `.package-lock.json` marker).
+//! (which also unlocks writing npm's deferred `.package-lock.json` marker).
+//! fuzi's own install-state marker (`crate::install_state`) records what the
+//! tree was installed from, not what is in it, and verify does not read it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -474,7 +476,7 @@ fn check_link_bins(
         let at = nm.join(".bin").join(command);
         let detail = match fs::symlink_metadata(&at) {
             Err(_) => format!(
-                ".bin/{command} is absent (expected a symlink to {text}; a linked bin that became executable after the install is linked by the next fuzi install)"
+                ".bin/{command} is absent (expected a symlink to {text}; a linked bin that became executable after the install is linked by `fuzi install --force`)"
             ),
             Ok(meta) if !meta.file_type().is_symlink() => {
                 format!(".bin/{command} is not a symlink (expected a symlink to {text})")
@@ -815,7 +817,7 @@ mod tests {
         assert_eq!(err.exit_code(), 65);
         assert_eq!(
             err.to_string(),
-            "node_modules does not match package-lock.json:\n  node_modules_absent (1):\n    node_modules · does not exist, but the lockfile places 20 package(s) and 1 link(s) — run fuzi install"
+            "node_modules does not match package-lock.json:\n  node_modules_absent (1):\n    node_modules · does not exist, but the lockfile places 20 package(s) and 1 link(s) — run fuzi install\n`fuzi install --force` repairs the tree"
         );
     }
 
@@ -870,7 +872,8 @@ mod tests {
         assert_eq!(lines[12], "    … (+2 more)", "{shown}");
         assert_eq!(lines[13], "  link_mismatch (1):", "{shown}");
         assert!(lines[14].starts_with("    node_modules/lib · "), "{shown}");
-        assert_eq!(lines.len(), 15, "{shown}");
+        assert_eq!(lines[15], "`fuzi install --force` repairs the tree");
+        assert_eq!(lines.len(), 16, "{shown}");
     }
 
     #[test]
@@ -1494,7 +1497,10 @@ mod tests {
         let (_w, app) = link_project_with_bins();
         let run = app.join("node_modules/.bin/run");
         fs::remove_file(&run).unwrap();
-        assert!(link_problem(&app).detail.contains(".bin/run is absent"));
+        assert_eq!(
+            link_problem(&app).detail,
+            ".bin/run is absent (expected a symlink to ../@s/lib/bin/run.js; a linked bin that became executable after the install is linked by `fuzi install --force`)"
+        );
         fs::write(&run, b"#!/bin/sh\n").unwrap();
         assert!(
             link_problem(&app)

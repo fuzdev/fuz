@@ -26,7 +26,7 @@ use argh::FromArgs;
 use fuz_sys::text::{escape_untrusted, needs_escape};
 use fuzi_core::{
     CleanReport, EX_USAGE, FuziError, InstallOptions, InstallReport, NodeModulesObstruction, Omit,
-    VerifyOptions, VerifyReport,
+    VERIFY_FAILED_NEXT_STEP, VerifyOptions, VerifyReport,
 };
 use serde_json::{Value, json};
 
@@ -72,6 +72,14 @@ struct InstallCmd {
     /// use only cached tarballs; fail on a cache miss
     #[argh(switch)]
     offline: bool,
+
+    // `description`, not a doc comment: argh prints a doc comment verbatim,
+    // and `doc_markdown` would have this one's `node_modules` backticked.
+    #[argh(
+        switch,
+        description = "re-install even when node_modules matches the lockfile"
+    )]
+    force: bool,
 
     /// emit machine-readable JSON
     #[argh(switch)]
@@ -203,6 +211,7 @@ fn install_options(cmd: &InstallCmd) -> Result<InstallOptions, FuziError> {
         ignore_manifest: cmd.ignore_manifest,
         dry_run: cmd.dry_run,
         offline: cmd.offline,
+        force: cmd.force,
     })
 }
 
@@ -274,14 +283,20 @@ fn install_lines(report: &InstallReport, quiet: bool, verbose: bool) -> InstallL
     } else {
         "fuzi"
     };
-    stdout.push(format!(
-        "{prefix}: {} cached · {} {verb_fetch} · {} {verb_place} · {} {verb_link}{}",
-        report.cached,
-        report.fetched,
-        report.placed,
-        report.bins_linked,
-        linked_suffix(report)
-    ));
+    if report.up_to_date {
+        stdout.push(format!(
+            "{prefix}: node_modules is up to date with package-lock.json · --force re-installs"
+        ));
+    } else {
+        stdout.push(format!(
+            "{prefix}: {} cached · {} {verb_fetch} · {} {verb_place} · {} {verb_link}{}",
+            report.cached,
+            report.fetched,
+            report.placed,
+            report.bins_linked,
+            linked_suffix(report)
+        ));
+    }
     if report.skipped_optional > 0 {
         stdout.push(format!(
             "  {} optional package(s) skipped (platform mismatch)",
@@ -577,7 +592,10 @@ fn error_json(e: &FuziError) -> Value {
             put("next_step", json!(missing.next_step()));
         }
         FuziError::LinkTarget { problems } => put("problems", to_value(problems)),
-        FuziError::VerifyFailed { problems } => put("problems", to_value(problems)),
+        FuziError::VerifyFailed { problems } => {
+            put("problems", to_value(problems));
+            put("next_step", json!(VERIFY_FAILED_NEXT_STEP));
+        }
     }
     json!({ "ok": false, "error": Value::Object(obj) })
 }
@@ -885,6 +903,10 @@ mod tests {
         assert_eq!(
             arr[0]["detail"],
             json!("directory absent from node_modules")
+        );
+        assert_eq!(
+            v["error"]["next_step"],
+            json!("`fuzi install --force` repairs the tree")
         );
     }
 
@@ -1214,7 +1236,10 @@ mod tests {
                         detail: "d".into(),
                     }],
                 },
-                json!({"problems": [{"package": "node_modules/v", "kind": "missing", "detail": "d"}]}),
+                json!({
+                    "problems": [{"package": "node_modules/v", "kind": "missing", "detail": "d"}],
+                    "next_step": "`fuzi install --force` repairs the tree"
+                }),
             ),
         ];
         for (err, payload) in &cases {
@@ -1320,6 +1345,42 @@ mod tests {
                 "fuzi: 0 cached · 2 fetched · 2 placed · 0 bins linked",
                 "  1 package(s) with install scripts fuzi did NOT run: esbuild"
             ]
+        );
+    }
+
+    /// A no-op install prints one up-to-date line in place of the summary,
+    /// prefixed as any dry run is, and keeps the plan's warnings and
+    /// skipped-script line.
+    #[test]
+    fn an_up_to_date_install_prints_one_line_and_keeps_the_warnings() {
+        let report = InstallReport {
+            up_to_date: true,
+            link_warnings: vec!["lib: version drift".to_string()],
+            skipped_scripts: vec!["esbuild".to_string()],
+            ..InstallReport::default()
+        };
+        let lines = install_lines(&report, false, false);
+        assert_eq!(lines.stderr, ["warning: lib: version drift"]);
+        assert_eq!(
+            lines.stdout,
+            [
+                "fuzi: node_modules is up to date with package-lock.json · --force re-installs",
+                "  1 package(s) with install scripts fuzi did NOT run: esbuild"
+            ]
+        );
+        let dry = InstallReport {
+            dry_run: true,
+            ..report.clone()
+        };
+        assert_eq!(
+            install_lines(&dry, false, false).stdout[0],
+            "fuzi (dry run): node_modules is up to date with package-lock.json · --force re-installs"
+        );
+        assert!(install_lines(&report, true, false).stdout.is_empty());
+        assert_eq!(to_value(&report)["up_to_date"], json!(true));
+        assert_eq!(
+            to_value(&InstallReport::default())["up_to_date"],
+            json!(false)
         );
     }
 

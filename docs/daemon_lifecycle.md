@@ -40,8 +40,8 @@ missing) at `0700`. Who owns what under `~/.fuz/`: ./fuz_home.md § Ownership.
 - bare `fuzd` — the daemon: owns `run/socket` and `run/socket.lock`, never
   touches `daemon.json`, and takes no configuration beyond `FUZ_HOME` (and
   `RUST_LOG`).
-- `cargo xtask install` — installs the fuz artifact and the fuzd tool, then
-  runs `fuzd restart`.
+- `cargo xtask install` — installs the fuz artifact and the fuzd and fuzi
+  tools, then runs `fuzd restart`.
 - `fuz` — no lifecycle; probes the socket (`fuz self status`) and consumes
   workloads (`fuz workload observe`). Without fuzd installed, `fuz self status`
   reports `fuzd: not installed` with a `fuz tool install fuzd` hint.

@@ -34,12 +34,10 @@ It needs Linux, git, rustup, and a pglet checkout beside fuz (the test harness p
 ```bash
 git clone https://github.com/fuzdev/pglet
 git clone https://github.com/fuzdev/fuz && cd fuz
-cargo xtask install              # build fuz + fuzd, install them into ~/.fuz, (re)start the daemon
-cargo build --release -p fuzi    # optional, builds target/release/fuzi
+cargo xtask install              # build fuz, fuzd, and fuzi, install them into ~/.fuz, (re)start the daemon
 ```
 
 Then put `~/.fuz/bin` on your `PATH` ([docs/fuz_home.md](docs/fuz_home.md#path)).
-`fuzi` isn't installed into `~/.fuz`: run `target/release/fuzi`, or copy it onto your `PATH`.
 
 ```bash
 fuz self status                            # version, current artifact, daemon

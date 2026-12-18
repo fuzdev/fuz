@@ -14,9 +14,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use fuz_crypto::ContentHash;
 use serde::Deserialize;
 
-use crate::error::{FuziError, ProjectFile, read_project_file};
+use crate::error::{
+    FuziError, ProjectFile, project_file_text, read_project_bytes, read_project_file,
+};
 use crate::lockfile::raw::{RawLockfile, RawPackageEntry};
 
 /// The document as read, before the gates — [`RawLockfile`] with `packages`
@@ -71,6 +74,21 @@ impl LockfileVersion {
 pub fn read_lockfile(dir: &Path) -> Result<RawLockfile, FuziError> {
     let text = read_project_file(dir, ProjectFile::Lockfile)?;
     parse_lockfile(&text)
+}
+
+/// [`read_lockfile`], also returning the BLAKE3 digest of the bytes it parsed
+/// — one read, so the digest the install-state marker records is of exactly
+/// the lockfile this install planned from, never of a later version of the
+/// file.
+///
+/// # Errors
+///
+/// As [`read_lockfile`].
+pub fn read_lockfile_with_digest(dir: &Path) -> Result<(RawLockfile, ContentHash), FuziError> {
+    let bytes = read_project_bytes(dir, ProjectFile::Lockfile)?;
+    let digest = ContentHash::blake3(&bytes);
+    let text = project_file_text(ProjectFile::Lockfile, bytes)?;
+    Ok((parse_lockfile(&text)?, digest))
 }
 
 /// Parse + version-gate already-read lockfile text (the pure half of

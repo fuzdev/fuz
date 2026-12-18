@@ -504,6 +504,31 @@ impl StagingTree {
         Ok(())
     }
 
+    /// Write the install-state marker at the staging root
+    /// (`.fuzi-state.json`, mode `0o644`) and record it for the completeness
+    /// check, so the marker is published with the tree it describes or not
+    /// at all. `create_new`: nothing in the tree is ever replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`FuziError::Io`] if the file cannot be created or written — `NotFound`
+    /// once the staging root has been removed.
+    pub(crate) fn place_state_marker(&mut self, contents: &[u8]) -> Result<(), FuziError> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let dest = self.root.join(crate::install_state::INSTALL_STATE_FILE);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(&dest)
+            .map_err(io_err("create the install-state marker"))?;
+        file.write_all(contents)
+            .map_err(io_err("write the install-state marker"))?;
+        self.placed.insert(dest, StagingEntry::StateMarker);
+        Ok(())
+    }
+
     /// Record that `path` holds a file this install wrote (`PackageJson`) or a
     /// symlink it made (`BinLink`), for the pre-publish completeness check.
     /// Package directories and links record themselves.
@@ -524,7 +549,7 @@ impl StagingTree {
                 let kind = meta.file_type();
                 match entry {
                     StagingEntry::Root | StagingEntry::PackageDir => kind.is_dir(),
-                    StagingEntry::PackageJson => kind.is_file(),
+                    StagingEntry::PackageJson | StagingEntry::StateMarker => kind.is_file(),
                     StagingEntry::Link | StagingEntry::BinLink => kind.is_symlink(),
                 }
             })
@@ -586,9 +611,10 @@ impl StagingTree {
     /// Publish the staging tree as `node_modules` with an atomic rename,
     /// displacing any existing tree, and return the published path.
     ///
-    /// fuzi owns the whole tree (it does not write npm's `.package-lock.json`
-    /// marker, so a re-run is the upgrade path); the existing `node_modules` is
-    /// moved aside and removed rather than merged. There is a brief window where
+    /// fuzi owns the whole tree: an install that runs at all (one the
+    /// install-state marker did not make a no-op, or `--force`) replaces it,
+    /// and the existing `node_modules` is moved aside and removed rather than
+    /// merged. There is a brief window where
     /// `node_modules` is absent between the move-aside and the publish — v0 does
     /// not support concurrent installs into one project, so this is acceptable.
     ///
@@ -603,9 +629,10 @@ impl StagingTree {
     ///
     /// [`FuziError::StagingIncomplete`] if anything the tree recorded — the
     /// root, a package directory, a shipped `package.json`, a link, a `.bin`
-    /// link — is missing: another process removed part of the tree, and
-    /// publishing it would hand the user a partial `node_modules` as a
-    /// success. The swap does not run, and the guard removes what is left.
+    /// link, the install-state marker — is missing: another process removed
+    /// part of the tree, and publishing it would hand the user a partial
+    /// `node_modules` as a success. The swap does not run, and the guard
+    /// removes what is left.
     /// Files within a package are not checked (see the module docs).
     // The brief absent-`node_modules` window is acceptable for v0 (no concurrent
     // installs into one project). Closing it would take an atomic Linux

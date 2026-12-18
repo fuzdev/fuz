@@ -55,6 +55,24 @@ impl Os {
         }
     }
 
+    /// The npm `os` token — the inverse of [`from_npm`](Self::from_npm).
+    #[must_use]
+    pub fn as_npm(&self) -> &str {
+        match self {
+            Self::Linux => "linux",
+            Self::Darwin => "darwin",
+            Self::Win32 => "win32",
+            Self::Freebsd => "freebsd",
+            Self::Openbsd => "openbsd",
+            Self::Netbsd => "netbsd",
+            Self::Dragonfly => "dragonfly",
+            Self::Sunos => "sunos",
+            Self::Android => "android",
+            Self::Aix => "aix",
+            Self::Other(token) => token,
+        }
+    }
+
     /// Translate a Rust `std::env::consts::OS` value into the npm-token enum.
     #[must_use]
     pub fn from_rust(rust_os: &str) -> Self {
@@ -120,6 +138,24 @@ impl Cpu {
         }
     }
 
+    /// The npm `cpu` token — the inverse of [`from_npm`](Self::from_npm).
+    #[must_use]
+    pub fn as_npm(&self) -> &str {
+        match self {
+            Self::X64 => "x64",
+            Self::Arm64 => "arm64",
+            Self::Ia32 => "ia32",
+            Self::Arm => "arm",
+            Self::Ppc64 => "ppc64",
+            Self::S390x => "s390x",
+            Self::Riscv64 => "riscv64",
+            Self::Mips => "mips",
+            Self::Mips64 => "mips64",
+            Self::Loong64 => "loong64",
+            Self::Other(token) => token,
+        }
+    }
+
     /// Translate a Rust `std::env::consts::ARCH` value into the npm-token enum.
     #[must_use]
     pub fn from_rust(rust_arch: &str) -> Self {
@@ -166,6 +202,17 @@ impl Libc {
             "glibc" => Some(Self::Glibc),
             "musl" => Some(Self::Musl),
             _ => None,
+        }
+    }
+
+    /// The npm `libc` token — the inverse of [`from_npm`](Self::from_npm), so
+    /// `None` for `Unrecognized`, which stands for no one token.
+    #[must_use]
+    pub const fn as_npm(self) -> Option<&'static str> {
+        match self {
+            Self::Glibc => Some("glibc"),
+            Self::Musl => Some("musl"),
+            Self::Unrecognized => None,
         }
     }
 }
@@ -1041,5 +1088,36 @@ mod tests {
             "ld-musl-",
             ".so.1"
         ));
+    }
+
+    /// Each enum renders back the npm token it parses from: the install-state
+    /// marker records the host in npm's own tokens.
+    #[test]
+    fn npm_tokens_round_trip() {
+        for token in [
+            "linux",
+            "darwin",
+            "win32",
+            "freebsd",
+            "openbsd",
+            "netbsd",
+            "dragonfly",
+            "sunos",
+            "android",
+            "aix",
+            "plan9",
+        ] {
+            assert_eq!(Os::from_npm(token).as_npm(), token);
+        }
+        for token in [
+            "x64", "arm64", "ia32", "arm", "ppc64", "s390x", "riscv64", "mips", "mips64",
+            "loong64", "sparc",
+        ] {
+            assert_eq!(Cpu::from_npm(token).as_npm(), token);
+        }
+        for token in ["glibc", "musl"] {
+            assert_eq!(Libc::from_npm(token).and_then(Libc::as_npm), Some(token));
+        }
+        assert_eq!(Libc::Unrecognized.as_npm(), None);
     }
 }

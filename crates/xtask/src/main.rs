@@ -3,7 +3,7 @@
 //! # Usage
 //!
 //! ```sh
-//! cargo xtask install              # Build, install, restart daemon
+//! cargo xtask install              # Build fuz, fuzd, fuzi; install; restart daemon
 //! cargo xtask install --no-restart # Build and install only
 //! cargo xtask install --build-only # Build only (no install)
 //! cargo xtask clean                # Stop daemon, remove ~/.fuz/
@@ -76,7 +76,7 @@ enum Task {
     ReleaseLog(release_log::ReleaseLog),
 }
 
-/// Build, create artifact, and restart daemon.
+/// Build fuz, fuzd, and fuzi, install them, and restart the daemon.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "install")]
 struct Install {
@@ -199,6 +199,8 @@ fn install(opts: &Install) -> Result<()> {
     // `-p fuz -p fuzd` run unifies features across both, linking a `fuz` with
     // fuzd's features of their shared deps — not the binary a `-p fuz` build
     // (`fuz artifact build`, its `--verify`) makes under the same input hash.
+    // fuzi builds alone for the same reason: it is the binary a `-p fuzi`
+    // build makes.
     println!("Building release binaries...");
     let build = |name| {
         cargo_build_release(
@@ -211,8 +213,12 @@ fn install(opts: &Install) -> Result<()> {
             name,
         )
     };
-    let fuz_binary = build("fuz")?;
-    let fuzd_binary = build("fuzd")?;
+    // One list, so the host check below covers every binary built.
+    let built = [
+        ("fuz", build("fuz")?),
+        ("fuzd", build("fuzd")?),
+        ("fuzi", build("fuzi")?),
+    ];
     println!("  > Built release binaries");
 
     if opts.build_only {
@@ -224,16 +230,17 @@ fn install(opts: &Install) -> Result<()> {
     let inputs = ArtifactInputs::collect(&current_dir).map_err(XtaskError::Artifact)?;
     let version = get_cargo_version(&current_dir).map_err(XtaskError::Artifact)?;
 
-    // Both binaries are installed on this host, so both must be for it: a
+    // Every binary is installed on this host, so each must be for it: a
     // cargo configured for another target (`CARGO_BUILD_TARGET`, a
     // `build.target`) is refused here, before `~/.fuz` is touched. The host
     // is the toolchain's, not xtask's own compiled target — `cargo xtask`
     // obeys the same build target setting, so it would agree with the cross
     // build it should refuse.
     let host: ReleaseTarget = inputs.target.parse().map_err(ArtifactError::from)?;
-    for (name, path) in [("fuz", &fuz_binary), ("fuzd", &fuzd_binary)] {
+    for (name, path) in &built {
         check_built_for(name, path, host)?;
     }
+    let [(_, fuz_binary), (_, fuzd_binary), (_, fuzi_binary)] = built;
 
     // A missing bin/ means nothing has ever been installed here, so the PATH
     // instructions at the end are worth printing. Read it before
@@ -248,7 +255,7 @@ fn install(opts: &Install) -> Result<()> {
     // but before creating the artifact and switching, so we never race another
     // process on `~/.fuz/artifacts/`, `current`, `bin/fuz`, or `history.json`.
     // Released once the switch lands; see the `drop` below for why it doesn't
-    // extend over the fuzd tool install.
+    // extend over the tool installs.
     let lock = acquire_artifact_lock().map_err(XtaskError::Artifact)?;
 
     // Try cache lookup by input hash
@@ -298,13 +305,13 @@ fn install(opts: &Install) -> Result<()> {
     // one shared locked-switch helper. Quiet, so xtask keeps its own
     // bullet-style progress instead of the helper's "Switching.../Done.".
     //
-    // This is the abort point: everything below (the fuzd tool install, the
-    // daemon restart) runs against a `current` and a `bin/fuz` that have
-    // already moved. The switch verifies first, so a refusal there changes
-    // nothing; a failure *after* the `current` swap — an unreadable
+    // This is the abort point: everything below (the fuzd and fuzi tool
+    // installs, the daemon restart) runs against a `current` and a `bin/fuz`
+    // that have already moved. The switch verifies first, so a refusal there
+    // changes nothing; a failure *after* the `current` swap — an unreadable
     // `history.json`, a full disk — leaves a new `fuz` beside a stale
-    // `bin/fuzd`. It aborts loudly and re-running `cargo xtask install` is
-    // idempotent, which repairs it.
+    // `bin/fuzd` and `bin/fuzi`. It aborts loudly and re-running
+    // `cargo xtask install` is idempotent, which repairs it.
     switch_to_artifact(
         SwitchOptions {
             hash: &meta.hash,
@@ -322,12 +329,13 @@ fn install(opts: &Install) -> Result<()> {
 
     // Everything the artifact lock covers — `~/.fuz/artifacts/`, `current`,
     // `bin/fuz`, `history.json` — is settled, so release it here. It covers
-    // nothing below: the tool install writes `~/.fuz/tools/` and `bin/fuzd`,
-    // and no artifact-lock holder writes either (`setup_bin_symlinks(&["fuz"])`
-    // is the only `bin/` write under the lock, and `fuz tool install fuzd`
-    // takes no artifact lock at all). Holding on would buy no mutual exclusion
-    // and would extend contention across a `fuzd restart` whose worst case is
-    // ~15s — and since `acquire_artifact_lock` is non-blocking, a concurrent
+    // nothing below: the tool installs write `~/.fuz/tools/`, `bin/fuzd`, and
+    // `bin/fuzi`, and no artifact-lock holder writes any of them
+    // (`setup_bin_symlinks(&["fuz"])` is the only `bin/` write under the lock,
+    // and `fuz tool install` takes no artifact lock at all). Holding on would
+    // buy no mutual exclusion and would extend contention across a
+    // `fuzd restart` whose worst case is ~15s — and since
+    // `acquire_artifact_lock` is non-blocking, a concurrent
     // `fuz artifact build` / `use` / `self upgrade` / `self bootstrap` doesn't
     // wait it out, it fails with `InProgress`.
     drop(lock);
@@ -341,6 +349,14 @@ fn install(opts: &Install) -> Result<()> {
         "  > Installed fuzd tool {} ({})",
         version,
         fuzd_meta.short_hash()
+    );
+    // fuzi the same way, at ~/.fuz/tools/fuzi/v1-<hash>/ with bin/fuzi.
+    let fuzi_meta = install_local_tool("fuzi", &version, &[("fuzi", &fuzi_binary)])
+        .map_err(XtaskError::Artifact)?;
+    println!(
+        "  > Installed fuzi tool {} ({})",
+        version,
+        fuzi_meta.short_hash()
     );
 
     // Restart daemon unless --no-restart. `restart` (not `start`) is what

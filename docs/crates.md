@@ -42,7 +42,9 @@ the off-by-default `sidecar` feature.
 ### `xtask`
 
 Dev + publisher automation, absent from the `fuz`/`fuzd` graph and
-`dev_only`-exempt from `check-release`: `install`, `clean`, `check-release`
+`dev_only`-exempt from `check-release`: `install` (builds `fuz`, `fuzd`, and
+`fuzi`, one cargo run each; installs the `fuz` self artifact and the `fuzd`
+and `fuzi` tools), `clean`, `check-release`
 (adding this workspace's forbids: `fuz_sign` in production binaries,
 `fuz`/`fuzd` reaching `fuzi`/`fuzi_core`), `key …`, `publish {self,tool}` (the
 bootstrap signer; `--log-repo` records the release),
@@ -55,11 +57,15 @@ The lockfile-driven npm installer: a verb-first CLI over `fuzi_core`; its
 surface, inputs, and exit codes are ./fuzi.md. It renders the core's
 `InstallReport` and errors, and owns the **interrupt drain** (`src/signal.rs`),
 which exits `128 + signum` rather than dying by the signal, since re-raising
-under the default disposition would need `unsafe`. `install` never sweeps at
-startup, which would race a concurrent install; `clean` reaps what an exit that
-can't unwind leaves. Unless `node_modules` is a real directory, `clean` keeps
-every `.fuzi-old-*` tree (it may be the user's only copy) and reports a restore
-command. `fuz`/`fuzd` must not depend on it **(audited)**.
+under the default disposition would need `unsafe`. `install --force` skips the
+core's up-to-date check, and the install `--json` report always carries
+`up_to_date`; a no-op prints one up-to-date line in place of the summary. A
+failed `verify` ends on the `fuzi install --force` repair hint (`next_step`
+under `--json`). `install` never sweeps at startup, which would race a
+concurrent install; `clean` reaps what an exit that can't unwind leaves.
+Unless `node_modules` is a real directory, `clean` keeps every `.fuzi-old-*`
+tree (it may be the user's only copy) and reports a restore command.
+`fuz`/`fuzd` must not depend on it **(audited)**.
 
 ### `testing_spine_stub`
 
@@ -1349,10 +1355,11 @@ modules are private and its API is the crate root, one path per item
 
 ### `fuzi_core`
 
-The engine behind `fuzi`: lockfile read → classify → plan → fetch into the CAS
-under `~/.fuz/cache/npm/` → extract via `fuz_archive` into a staging tree →
-place sibling links, link `.bin` → completeness check → atomic swap. No spine,
-fuzd, or signing deps; sole consumer `fuzi`.
+The engine behind `fuzi`: lockfile read (digested) → classify → plan → the
+up-to-date check → fetch into the CAS under `~/.fuz/cache/npm/` → extract via
+`fuz_archive` into a staging tree → place sibling links, link `.bin` → write
+the install-state marker → completeness check → atomic swap. No spine, fuzd,
+or signing deps; sole consumer `fuzi`.
 
 - **No code path runs package code** (no lifecycle scripts, no compilation); a
   seccomp no-exec filter is deferred (./deferred_security.md).
@@ -1360,6 +1367,12 @@ fuzd, or signing deps; sole consumer `fuzi`.
   are linked, and a link target is never written to; other link shapes are
   refused. Every placed key passes `validate_nm_key`.
 - `verify` is structural (presence, version, links, bins).
+- **The install-state marker** (`install_state`):
+  `node_modules/.fuzi-state.json`, written into the staging tree so it is
+  published with the tree it describes. A match makes the install a no-op
+  (`up_to_date`), decided after the drift guard and the link-target and
+  `node_modules` checks, before any cache, client, or staging; `force` skips
+  the check. Contents and rules: ./fuzi.md § Up to date.
 - `install --dry-run` writes nothing but gives the real run's verdict on the
   cache: it re-hashes every cached tarball, serially, so a warm dry run can
   take longer than the install. Online a corrupt entry is would-fetch and
@@ -1373,9 +1386,10 @@ fuzd, or signing deps; sole consumer `fuzi`.
   bad package (exit 65 — the bytes matched the lockfile), the rest I/O (74).
 - A staging tree another process cut into (a concurrent `fuzi clean` sweeps
   live `.fuzi-installing-*` trees too) is refused at publish when it is missing
-  a placed package directory, shipped `package.json`, link, or `.bin` link, and
-  a write that fails `NotFound` because its directory went is read the same way
-  — `staging_incomplete`, exit 75, `node_modules` unchanged. It is a cheap
+  a placed package directory, shipped `package.json`, link, `.bin` link, or
+  the install-state marker, and a write that fails `NotFound` because its
+  directory went is read the same way — `staging_incomplete`, exit 75,
+  `node_modules` unchanged. It is a cheap
   check, not an exclusion: a sweep landing between it and the publish rename
   still gets through, and files within a package are not checked, so a sweep
   that stops part-way can publish a package missing files; the planned

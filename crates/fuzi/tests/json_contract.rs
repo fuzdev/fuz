@@ -153,6 +153,56 @@ fn verify_on_a_tree_never_installed_is_one_absent_problem() {
     assert_eq!(problems.len(), 1, "{value}");
     assert_eq!(problems[0]["kind"], json!("node_modules_absent"));
     assert_eq!(problems[0]["package"], json!("node_modules"));
+    assert_eq!(
+        value["error"]["next_step"],
+        json!("`fuzi install --force` repairs the tree")
+    );
+}
+
+/// A repeat install over the tree fuzi wrote is a no-op that reports
+/// `up_to_date` and opens no cache (the `FUZ_HOME` is gone and stays gone);
+/// a dry run says the same; `--force` installs again.
+#[test]
+fn a_repeat_install_is_up_to_date_and_force_reinstalls() {
+    let project = Project::new();
+    project.write("package.json", &json!({"name": "app"}));
+    project.write(
+        "package-lock.json",
+        &json!({"lockfileVersion": 3, "packages": {"": {"name": "app"}}}),
+    );
+    let (code, value) = project.run(&["install", "--json"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["up_to_date"], json!(false), "{value}");
+    assert!(
+        project
+            .path()
+            .join("node_modules/.fuzi-state.json")
+            .is_file()
+    );
+
+    std::fs::remove_dir_all(project.home()).expect("remove the cache");
+    let (code, value) = project.run(&["install", "--json"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["up_to_date"], json!(true), "{value}");
+    assert_eq!(value["dry_run"], json!(false));
+    let (code, value) = project.run(&["install", "--dry-run", "--json"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["up_to_date"], json!(true), "{value}");
+    assert_eq!(value["dry_run"], json!(true));
+    assert!(!project.home().exists(), "a no-op opens no cache");
+
+    let out = project.output(&["install"], project.home().as_os_str(), &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "fuzi: node_modules is up to date with package-lock.json · --force re-installs\n"
+    );
+
+    let (code, value) = project.run(&["install", "--force", "--json"]);
+    assert_eq!(code, 0, "{value}");
+    assert_eq!(value["up_to_date"], json!(false), "{value}");
+    assert!(project.home().exists(), "a forced install opens the cache");
 }
 
 /// `--ignore-manifest` skips the drift guard: the project that refuses as drift

@@ -11,13 +11,15 @@
 ├── artifacts/              # Self-artifact store (0700)
 │   └── v1-<hash>/          # One artifact (0755): fuz + meta.json
 ├── current -> artifacts/v1-<hash>
-├── tools/                  # Per-tool installs (0700) — fuzd, zap, …
-│   └── fuzd/
-│       ├── v1-<hash>/      # fuzd + meta.json (0700)
-│       └── current -> v1-<hash>
+├── tools/                  # Per-tool installs (0700) — fuzd, fuzi, zap, …
+│   ├── fuzd/
+│   │   ├── v1-<hash>/      # fuzd + meta.json (0700)
+│   │   └── current -> v1-<hash>
+│   └── fuzi/               # the same shape
 ├── bin/                    # Stable PATH entries (0700)
 │   ├── fuz -> ../current/fuz
-│   └── fuzd -> ../tools/fuzd/current/fuzd   # only if fuzd is installed
+│   ├── fuzd -> ../tools/fuzd/current/fuzd   # only if fuzd is installed
+│   └── fuzi -> ../tools/fuzi/current/fuzi   # only if fuzi is installed
 ├── config/                 # (0700)
 │   └── signing.key         # Publisher signing key (0600)
 ├── run/                    # Runtime, ephemeral (0700)
@@ -56,8 +58,8 @@ Matrix). The `.lock` files are never removed (`socket.lock`:
 
 - `artifacts/`, `current` — `fuz artifact build` / `use`, `fuz self bootstrap` /
   `upgrade`, `cargo xtask install`.
-- `tools/` — `fuz tool install` / `upgrade`, and `cargo xtask install` (fuzd,
-  via `install_local_tool`).
+- `tools/` — `fuz tool install` / `upgrade`, and `cargo xtask install` (fuzd
+  and fuzi, via `install_local_tool`).
 - `bin/` — the same writers as `current`, plus tool installs (`bin/<tool>`).
 - `config/` — `cargo xtask key generate`.
 - `run/` — the CLI, except fuzd's `socket` and `socket.lock`.

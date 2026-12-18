@@ -98,18 +98,43 @@ time_ms() {
 	echo $(( (_e - _s) / 1000000 ))
 }
 
-# Interleaved min-of-RUNS for one scenario: `bench <label> -- <argv...>`, where
-# the argv's first word is the literal `FUZI` placeholder each binary substitutes.
+# `--force` when the binary has it, else nothing: a fuzi with the install-state
+# marker skips an install over a matching tree unless forced, and an older one
+# always installs (and would refuse the unknown flag).
+force_flag() {
+	if "$1" install --help 2>/dev/null | grep -qE -- '(^|[[:space:][])--force([][:space:]]|$)'; then echo --force; fi
+}
+FORCE_A=$(force_flag "$FUZI")
+FORCE_B=""
+[ -n "$COMPARE" ] && FORCE_B=$(force_flag "$COMPARE")
+
+# Run `<bin> <argv...>` with each literal `FORCE` word in the argv replaced by
+# `flag` (dropped when `flag` is empty): `with_force <flag> <bin> <argv...>`.
+with_force() {
+	_flag="$1"; _bin="$2"; shift 2
+	for _arg do
+		shift
+		if [ "$_arg" = FORCE ]; then
+			[ -n "$_flag" ] && set -- "$@" "$_flag"
+		else
+			set -- "$@" "$_arg"
+		fi
+	done
+	"$_bin" "$@"
+}
+
+# Interleaved min-of-RUNS for one scenario: `bench <label> -- <argv...>`, the
+# argv run by each binary in turn, a `FORCE` word standing for its `--force`.
 bench() {
 	_label="$1"; shift; shift  # drop the `--`
 	_best_a=99999999
 	_best_b=99999999
 	_round=1
 	while [ "$_round" -le "$RUNS" ]; do
-		_ms=$(time_ms "$FUZI" "$@") || { echo "scenario failed: $_label" >&2; exit 1; }
+		_ms=$(time_ms with_force "$FORCE_A" "$FUZI" "$@") || { echo "scenario failed: $_label" >&2; exit 1; }
 		[ "$_ms" -lt "$_best_a" ] && _best_a=$_ms
 		if [ -n "$COMPARE" ]; then
-			_ms=$(time_ms "$COMPARE" "$@") || { echo "scenario failed (compare): $_label" >&2; exit 1; }
+			_ms=$(time_ms with_force "$FORCE_B" "$COMPARE" "$@") || { echo "scenario failed (compare): $_label" >&2; exit 1; }
 			[ "$_ms" -lt "$_best_b" ] && _best_b=$_ms
 		fi
 		_round=$((_round + 1))
@@ -151,14 +176,22 @@ printf '  fetch set: %s tarballs, %s MiB compressed → %s MiB extracted\n' \
 
 # --- scenarios ---------------------------------------------------------------
 # Each line adds phases to the plan; dry-run and verify each add a different
-# one, so neither is reliably the cheaper of the two:
-#   dry-run          = read + classify + plan + a serial re-hash of every cached tarball
+# one, so neither is reliably the cheaper of the two. The tree matches the
+# lockfile throughout, so the dry run and the warm install are forced past the
+# install-state marker, and the no-op install is the plain re-run:
+#   no-op install    = read + classify + plan + the marker and top-level checks
+#   dry-run          = plan + a serial re-hash of every cached tarball
 #   verify           = plan + a structural walk of node_modules
 #   warm install     = plan + fetch-phase re-verify + full materialize
+# A compare binary without `--force` runs the forced lines as they are, and
+# its no-op line is a full install. Under --compare with an older fuzi, A's
+# no-op line is a real no-op only in round 1: B's full install removes A's
+# marker.
 printf '\nscenarios (min of %s):\n' "$RUNS"
-bench "dry-run (plan + cache re-hash)" -- install --dry-run --quiet
+bench "no-op install (tree up to date)" -- install --offline --quiet
+bench "dry-run (plan + cache re-hash)" -- install --dry-run FORCE --quiet
 bench "verify (structural walk)"       -- verify
-bench "warm install (offline, full)"   -- install --offline --quiet
+bench "warm install (offline, full)"   -- install --offline FORCE --quiet
 bench "clean (staging sweep)"          -- clean
 
 if [ "$WITH_NPM" -eq 1 ] && command -v npm >/dev/null 2>&1; then

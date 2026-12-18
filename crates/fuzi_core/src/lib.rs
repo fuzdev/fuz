@@ -13,7 +13,8 @@
 //! # Pipeline and extension points
 //!
 //! `read_lockfile` reads the lockfile (a bounded read, then `parse_lockfile`:
-//! lenient serde + the `lockfileVersion` gate); the engine is then three pure
+//! lenient serde + the `lockfileVersion` gate; an install also digests the
+//! bytes it parsed, for the install-state marker); the engine is then three pure
 //! stages: `parse_lockfile` → `classify` (per-entry disposition, accumulating
 //! refusals rather than failing fast) → `build_plan` (assemble the
 //! dedup-by-`Integrity` `fetch_set`, the depth-sorted `placements`, and the
@@ -21,11 +22,15 @@
 //! `link: true` target name-checked through a bounded no-follow `package.json`
 //! read) and `check_node_modules_target` (no symlinked, non-directory, or
 //! mounted `node_modules`), both before any network and under `--dry-run` too
-//! → the fetch phase → `materialize` (extract every placement, *then* place
-//! the links as relative symlinks, link the bins, check the link targets once
-//! more, check the tree is complete, swap). A link target is local source fuzi
-//! never writes to — no extraction through it, no chmod of its bins. The
-//! `link` module's docs carry the link threat notes.
+//! → the up-to-date check (`install_state`: a matching
+//! `node_modules/.fuzi-state.json` marker, no npm `.package-lock.json`, every
+//! top-level placement present — then the install is a no-op, unless
+//! `force`) → the fetch phase → `materialize` (extract every placement, *then*
+//! place the links as relative symlinks, link the bins, write the marker,
+//! check the link targets once more, check the tree is complete, swap). A
+//! link target is local source fuzi never writes to — no extraction through
+//! it, no chmod of its bins. The `link` module's docs carry the link threat
+//! notes.
 //!
 //! Lockfile and sibling text is untrusted in two ways the `text` module owns:
 //! a name fuzi would create is refused when it holds the wrong characters (a
@@ -50,6 +55,7 @@ mod entry;
 mod error;
 mod extract;
 mod fetch;
+mod install_state;
 mod interrupt;
 mod link;
 mod lockfile;
@@ -78,7 +84,7 @@ pub use entry::{
 };
 pub use error::{
     CorruptCacheItem, EX_NOINPUT, EX_USAGE, FetchFailure, FuziError, IntegrityMismatchItem,
-    LinkTargetProblem, NodeModulesObstruction, ProjectFile, StagingEntry,
+    LinkTargetProblem, NodeModulesObstruction, ProjectFile, StagingEntry, VERIFY_FAILED_NEXT_STEP,
 };
 pub use extract::{
     MAX_NPM_EXTRACTED_FILE, MAX_NPM_EXTRACTED_TOTAL, MAX_NPM_HEADER_SIZE, MAX_NPM_PATH_LENGTH,
@@ -91,6 +97,10 @@ pub use fetch::{
 // Re-export the archive types fuzi's public surface returns/carries, so `fuzi`
 // doesn't depend on `fuz_archive` directly.
 pub use fuz_archive::{ArchiveError, ExtractReport, ExtractedFile};
+pub use install_state::{
+    HostRecord, INSTALL_STATE_FILE, InstallState, LockSource, MAX_INSTALL_STATE_SIZE,
+    node_modules_up_to_date, read_install_state,
+};
 pub use interrupt::{DrainReport, drain_fired, drain_staging_roots};
 pub use link::{MAX_LINK_PACKAGE_JSON, check_link_targets};
 pub use lockfile::{
@@ -111,11 +121,17 @@ pub use verify::{VerifyProblem, VerifyProblemKind, VerifyReport, verify, verify_
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use cache::CacheProbe;
 use fetch::PackageLabels;
 
 /// Dependency classes a `fuzi install` can omit, mirroring npm's `--omit`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Ordered and serialized (as `dev` / `optional` / `peer`) for the
+/// install-state marker, which records the set sorted and deduplicated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Omit {
     /// `devDependencies`.
     Dev,
@@ -142,9 +158,13 @@ impl std::str::FromStr for Omit {
 
 /// Inputs for [`install`] — install exactly from the lockfile in `dir`.
 // The flags mirror the CLI's install-mode switches (`--dry-run`, `--offline`,
-// `--ignore-manifest`); presentation switches (`--json`, `--quiet`,
+// `--ignore-manifest`, `--force`); presentation switches (`--json`, `--quiet`,
 // `--verbose`) stay in the binary — the core prints nothing.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flags mirror the CLI's install-mode switches"
+)]
 pub struct InstallOptions {
     /// Project root holding `package.json` + `package-lock.json`.
     pub dir: PathBuf,
@@ -156,6 +176,10 @@ pub struct InstallOptions {
     pub dry_run: bool,
     /// Use only cached tarballs; fail on a cache miss.
     pub offline: bool,
+    /// Install even when `node_modules` is already up to date with the
+    /// lockfile (`node_modules_up_to_date`): skips that check and nothing
+    /// else, and the install-state marker is rewritten.
+    pub force: bool,
 }
 
 /// Inputs for [`verify()`] — re-check a materialized `node_modules` against the lockfile.
@@ -205,6 +229,13 @@ pub struct VerifyOptions {
 /// re-hashes the whole cache serially, so it can take longer than the real
 /// run's concurrent re-verify.
 ///
+/// Before either, unless `options.force`, the install asks whether
+/// `node_modules` is already up to date ([`node_modules_up_to_date`]); when it
+/// is, the install — dry run or real — is a no-op that opens no cache, builds
+/// no client, and stages nothing, and the report says
+/// [`InstallReport::up_to_date`]. The lockfile, drift, link-target, and
+/// `node_modules` checks run first either way.
+///
 /// Presentation lives in the `fuzi` binary; this function prints nothing.
 ///
 /// # Errors
@@ -219,9 +250,13 @@ pub fn install(options: &InstallOptions) -> Result<InstallReport, FuziError> {
     let (host, libc_warning) = Platform::detect();
     let Prepared {
         plan,
+        state,
+        up_to_date,
         link_warnings,
     } = prepare(options, &host)?;
-    let mut report = if options.dry_run {
+    let mut report = if up_to_date {
+        up_to_date_report(&plan, options.dry_run)
+    } else if options.dry_run {
         let probe = CacheProbe::open_default().map_err(error::io_from_cache)?;
         dry_run_report_with(&plan, &probe, options.offline)?
     } else {
@@ -229,7 +264,7 @@ pub fn install(options: &InstallOptions) -> Result<InstallReport, FuziError> {
         // Built on the first download, so a cache-satisfied install needs no
         // HTTPS client (and runs where one can't be built).
         let source = (!options.offline).then(|| LazySource::new(NpmTarballSource::new));
-        fetch_and_materialize(&plan, &options.dir, &cache, source.as_ref())?
+        fetch_and_materialize(&plan, &options.dir, &cache, &state, source.as_ref())?
     };
     report.libc_warning = libc_warning;
     report.link_warnings = link_warnings;
@@ -258,31 +293,43 @@ pub fn install_with<S: TarballSource>(
     // `fetch_and_materialize`, never here.
     let Prepared {
         plan,
+        state,
+        up_to_date,
         link_warnings,
     } = prepare(options, host)?;
-    let mut report = if options.dry_run {
+    let mut report = if up_to_date {
+        up_to_date_report(&plan, options.dry_run)
+    } else if options.dry_run {
         dry_run_report_with(&plan, &cache.probe(), options.offline)?
     } else {
         let source = if options.offline { None } else { source };
-        fetch_and_materialize(&plan, &options.dir, cache, source)?
+        fetch_and_materialize(&plan, &options.dir, cache, &state, source)?
     };
     report.link_warnings = link_warnings;
     Ok(report)
 }
 
-/// What the pre-network half of an install hands the rest: the plan, and the
-/// link-target check's non-fatal warnings.
+/// What the pre-network half of an install hands the rest: the plan, the
+/// install-state marker an install would write, whether `node_modules` already
+/// matches it, and the link-target check's non-fatal warnings.
 struct Prepared {
     plan: InstallPlan,
+    state: InstallState,
+    /// `node_modules` is up to date and the install is a no-op (never under
+    /// `--force`).
+    up_to_date: bool,
     link_warnings: Vec<String>,
 }
 
 /// The pre-network half of an install, shared by the real run and the dry
-/// run: read the lockfile, build the plan (drift guard included), check the
-/// link targets, and check the `node_modules` target. Touches no cache and no
-/// network, and writes nothing.
+/// run: read the lockfile (digesting the bytes it parses), build the plan
+/// (drift guard included), check the link targets, check the `node_modules`
+/// target, and — unless `--force` — ask whether `node_modules` is already up
+/// to date. Every check before the last runs on a no-op too. Touches no cache
+/// and no network, and writes nothing.
 fn prepare(options: &InstallOptions, host: &Platform) -> Result<Prepared, FuziError> {
-    let raw = read_lockfile(&options.dir)?;
+    let (raw, lock_blake3) = lockfile::read_lockfile_with_digest(&options.dir)?;
+    let state = InstallState::new(lock_blake3, LockSource::PackageLock, host, &options.omit);
     let plan = build_plan_with_drift(&raw, host, options)?;
     // Before any network work, and under --dry-run too: a wrong or missing
     // sibling refuses before anything is fetched.
@@ -291,10 +338,25 @@ fn prepare(options: &InstallOptions, host: &Platform) -> Result<Prepared, FuziEr
     // point, before doing any network work, and under --dry-run too.
     // `StagingTree::commit` re-checks at publish time (race close).
     check_node_modules_target(&options.dir)?;
+    let up_to_date = !options.force && node_modules_up_to_date(&options.dir, &state, &plan);
     Ok(Prepared {
         plan,
+        state,
+        up_to_date,
         link_warnings,
     })
+}
+
+/// The report of a no-op install: nothing fetched, placed, or linked, and the
+/// plan's informational fields, as any install reports them.
+fn up_to_date_report(plan: &InstallPlan, dry_run: bool) -> InstallReport {
+    let mut report = InstallReport {
+        dry_run,
+        up_to_date: true,
+        ..InstallReport::default()
+    };
+    fold_plan_counts(&mut report, plan);
+    report
 }
 
 /// The real run past [`prepare`]: populate the verified CAS, then
@@ -303,10 +365,11 @@ fn fetch_and_materialize<S: TarballSource>(
     plan: &InstallPlan,
     dir: &std::path::Path,
     cache: &NpmCache,
+    state: &InstallState,
     source: Option<&S>,
 ) -> Result<InstallReport, FuziError> {
     let mut report = fetch_blocking(plan, cache, source)?;
-    materialize(plan, cache, dir, &mut report)?;
+    materialize(plan, cache, dir, state, &mut report)?;
     fold_plan_counts(&mut report, plan);
     Ok(report)
 }
@@ -515,6 +578,7 @@ mod tests {
             ignore_manifest: false,
             dry_run,
             offline: false,
+            force: false,
         }
     }
 
@@ -869,9 +933,9 @@ mod tests {
     /// fetch from a fixture source into a fresh cache, materialize, and the
     /// tree verifies against its own lockfile. The lockfile carries a nested
     /// placement shadowing a hoisted one, a `.bin`, a platform-variant optional
-    /// set with one host match and one skip, and a sibling link. Then an
-    /// offline reinstall is served wholly from the cache, and an offline dry
-    /// run agrees.
+    /// set with one host match and one skip, and a sibling link. Then a forced
+    /// offline reinstall is served wholly from the cache, and a forced offline
+    /// dry run agrees.
     #[test]
     fn install_with_fixture_source_round_trips_through_verify() {
         let w = tempfile::tempdir().unwrap();
@@ -989,12 +1053,21 @@ mod tests {
         assert_eq!(verified.links_checked, 1);
         assert_eq!(verified.platform_parents_checked, 1);
 
-        // Offline (no source at all, and a source overridden by `offline`):
-        // every tarball is a re-verified cache hit, and the tree still verifies.
+        // A plain re-run is the no-op: the tree already matches.
+        let again =
+            install_with(&options(app.clone(), false), &host, &cache, Some(&source)).unwrap();
+        assert!(again.up_to_date, "{again:?}");
+        assert_eq!((again.cached, again.fetched, again.placed), (0, 0, 0));
+
+        // Forced and offline (no source at all, and a source overridden by
+        // `offline`): every tarball is a re-verified cache hit, and the tree
+        // still verifies.
         let mut offline = options(app.clone(), false);
         offline.offline = true;
+        offline.force = true;
         for source in [None, Some(&FixtureSource::new())] {
             let report = install_with(&offline, &host, &cache, source).unwrap();
+            assert!(!report.up_to_date);
             assert_eq!((report.cached, report.fetched), (5, 0), "{report:?}");
             verify_against(&raw, &host, &[], &app).unwrap();
         }
@@ -1012,7 +1085,8 @@ mod tests {
                 Err(fuz_sys::tls::UnsupportedCpu.into())
             })
         };
-        let online = options(app.clone(), false);
+        let mut online = options(app.clone(), false);
+        online.force = true;
         let report = install_with(&online, &host, &cache, Some(&unbuildable())).unwrap();
         assert_eq!((report.cached, report.fetched), (5, 0), "{report:?}");
         verify_against(&raw, &host, &[], &app).unwrap();
@@ -1021,6 +1095,412 @@ mod tests {
         let err = install_with(&online, &host, &cold, Some(&unbuildable())).unwrap_err();
         assert!(matches!(err, FuziError::UnsupportedCpu(_)), "{err:?}");
         assert_eq!(err.exit_code(), 78);
+        // Unforced, the up-to-date tree needs neither the cache nor a client.
+        online.force = false;
+        let report = install_with(&online, &host, &cold, Some(&unbuildable())).unwrap();
+        assert!(report.up_to_date, "{report:?}");
+    }
+
+    /// A project for the no-op tests: `<w>/app` with registry packages `a`
+    /// (bin `a`, an install script) and `@s/b`, a nested `a/node_modules/c`, and a sibling link
+    /// `lib` → `<w>/lib`; the fixture source serving every tarball. Returns
+    /// (workspace, app, source).
+    fn noop_project() -> (tempfile::TempDir, PathBuf, FixtureSource) {
+        let w = tempfile::tempdir().unwrap();
+        let app = w.path().join("app");
+        let lib = w.path().join("lib");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::create_dir(&lib).unwrap();
+        std::fs::write(
+            lib.join("package.json"),
+            serde_json::json!({"name": "lib", "version": "1.0.0"}).to_string(),
+        )
+        .unwrap();
+        let deps = serde_json::json!({"a": "1.0.0", "@s/b": "1.0.0", "lib": "file:../lib"});
+        let mut packages = serde_json::json!({
+            "": {"name": "app", "dependencies": deps},
+            "node_modules/lib": {"resolved": "../lib", "link": true},
+            "../lib": {"name": "lib", "version": "1.0.0"}
+        });
+        let mut source = FixtureSource::new();
+        for (key, name, bin) in [
+            ("node_modules/a", "a", true),
+            ("node_modules/@s/b", "@s/b", false),
+            ("node_modules/a/node_modules/c", "c", false),
+        ] {
+            let tarball = package_tarball(name, "1.0.0", bin);
+            let url = format!("https://registry.npmjs.org/{name}/-/1.0.0.tgz");
+            let mut entry = serde_json::json!({
+                "version": "1.0.0",
+                "resolved": url,
+                "integrity": test_support::sha512_sri(&tarball)
+            });
+            if bin {
+                entry["bin"] = serde_json::json!({"a": "cli.js"});
+                entry["hasInstallScript"] = serde_json::json!(true);
+            }
+            packages[key] = entry;
+            source = source.with(url, tarball);
+        }
+        std::fs::write(
+            app.join("package.json"),
+            serde_json::json!({"name": "app", "dependencies": deps}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("package-lock.json"),
+            serde_json::json!({"lockfileVersion": 3, "packages": packages}).to_string(),
+        )
+        .unwrap();
+        (w, app, source)
+    }
+
+    fn new_cache() -> (tempfile::TempDir, NpmCache) {
+        let root = tempfile::tempdir().unwrap();
+        let cache = NpmCache::open(root.path().join("npm")).unwrap();
+        (root, cache)
+    }
+
+    /// The inode of `<app>/node_modules`: a swap publishes a new directory.
+    fn nm_inode(app: &std::path::Path) -> u64 {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(app.join("node_modules"))
+            .unwrap()
+            .ino()
+    }
+
+    /// The project's entries other than the lockfile, manifest, and tree —
+    /// what a staging leak would show.
+    fn strays(app: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(app)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                !matches!(
+                    n.as_str(),
+                    "package.json" | "package-lock.json" | "node_modules"
+                )
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The marker records the BLAKE3 of the lockfile bytes, the lock source,
+    /// the host in npm's tokens, the omit set sorted and deduplicated, and
+    /// this build's version.
+    #[test]
+    fn install_writes_the_install_state_marker() {
+        let (_w, app, source) = noop_project();
+        let (_root, cache) = new_cache();
+        let mut opts = options(app.clone(), false);
+        opts.omit = vec![Omit::Peer, Omit::Optional, Omit::Peer];
+        install_with(
+            &opts,
+            &test_support::host_linux_x64_glibc(),
+            &cache,
+            Some(&source),
+        )
+        .unwrap();
+        let text =
+            std::fs::read_to_string(app.join("node_modules").join(INSTALL_STATE_FILE)).unwrap();
+        assert!(text.ends_with("}\n"), "{text:?}");
+        let lock = std::fs::read(app.join("package-lock.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "lock_blake3": fuz_crypto::ContentHash::blake3(&lock).to_hex(),
+                "lock_source": "package_lock",
+                "host": {"os": "linux", "cpu": "x64", "libc": "glibc"},
+                "omit": ["optional", "peer"],
+                "fuzi_version": env!("CARGO_PKG_VERSION"),
+            })
+        );
+    }
+
+    /// A second install from the same inputs is a no-op: `up_to_date`, the
+    /// published tree untouched (same inode), no staging directory left — and
+    /// it needs neither a warm cache nor a tarball source.
+    #[test]
+    fn a_matching_tree_is_a_no_op() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        let first =
+            install_with(&options(app.clone(), false), &host, &cache, Some(&source)).unwrap();
+        assert!(!first.up_to_date);
+        let inode = nm_inode(&app);
+
+        let (_cold_root, cold) = new_cache();
+        let report =
+            install_with::<FixtureSource>(&options(app.clone(), false), &host, &cold, None)
+                .unwrap();
+        assert!(report.up_to_date, "{report:?}");
+        assert!(!report.dry_run);
+        assert_eq!(
+            (report.cached, report.fetched, report.placed, report.linked),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(nm_inode(&app), inode, "the tree was replaced");
+        assert!(strays(&app).is_empty(), "{:?}", strays(&app));
+
+        // `--offline` against the cold cache: the same no-op.
+        let mut offline = options(app.clone(), false);
+        offline.offline = true;
+        let report = install_with::<FixtureSource>(&offline, &host, &cold, None).unwrap();
+        assert!(report.up_to_date, "{report:?}");
+        assert_eq!(nm_inode(&app), inode);
+    }
+
+    /// The plan's informational fields ride a no-op report too.
+    #[test]
+    fn a_no_op_keeps_the_plans_report_fields() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        // A link-version warning: the sibling's version differs from the lock's.
+        std::fs::write(
+            app.parent().unwrap().join("lib/package.json"),
+            serde_json::json!({"name": "lib", "version": "2.0.0"}).to_string(),
+        )
+        .unwrap();
+        let first =
+            install_with(&options(app.clone(), false), &host, &cache, Some(&source)).unwrap();
+        let report = install_with(&options(app, false), &host, &cache, Some(&source)).unwrap();
+        assert!(report.up_to_date);
+        assert!(!report.link_warnings.is_empty(), "{report:?}");
+        assert_eq!(report.link_warnings, first.link_warnings);
+        assert_eq!(report.skipped_scripts, ["a"]);
+        assert_eq!(report.skipped_scripts, first.skipped_scripts);
+        assert_eq!(report.skipped_optional, first.skipped_optional);
+    }
+
+    /// Each input or tree change that must defeat the no-op does: the next
+    /// install runs (a new tree, `up_to_date` false) and rewrites the marker
+    /// so the run after it is a no-op again.
+    #[test]
+    fn a_mismatch_reinstalls() {
+        type Change = fn(&std::path::Path, &mut InstallOptions, &mut Platform);
+        let cases: Vec<(&str, Change)> = vec![
+            ("a lockfile edit", |app, _, _| {
+                // The same lock, reformatted: the digest is of the bytes.
+                let path = app.join("package-lock.json");
+                let value: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+            }),
+            ("an omit change", |_, opts, _| opts.omit = vec![Omit::Peer]),
+            ("another host", |_, _, host| host.libc = Some(Libc::Musl)),
+            ("another fuzi version", |app, _, _| {
+                let path = app.join("node_modules").join(INSTALL_STATE_FILE);
+                let mut json: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                json["fuzi_version"] = serde_json::json!("0.0.0-other");
+                std::fs::write(&path, json.to_string()).unwrap();
+            }),
+            ("a garbled marker", |app, _, _| {
+                std::fs::write(app.join("node_modules").join(INSTALL_STATE_FILE), b"{").unwrap();
+            }),
+            ("an oversized marker", |app, _, _| {
+                let path = app.join("node_modules").join(INSTALL_STATE_FILE);
+                let mut text = std::fs::read_to_string(&path).unwrap();
+                text.push_str(&" ".repeat(usize::try_from(MAX_INSTALL_STATE_SIZE).unwrap()));
+                std::fs::write(&path, text).unwrap();
+            }),
+            ("a symlinked marker", |app, _, _| {
+                let path = app.join("node_modules").join(INSTALL_STATE_FILE);
+                let real = app.join("node_modules/real-state.json");
+                std::fs::rename(&path, &real).unwrap();
+                std::os::unix::fs::symlink(&real, &path).unwrap();
+            }),
+            ("a FIFO marker", |app, _, _| {
+                let path = app.join("node_modules").join(INSTALL_STATE_FILE);
+                std::fs::remove_file(&path).unwrap();
+                nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+            }),
+            ("a missing marker", |app, _, _| {
+                std::fs::remove_file(app.join("node_modules").join(INSTALL_STATE_FILE)).unwrap();
+            }),
+            ("npm's hidden lockfile", |app, _, _| {
+                std::fs::write(app.join("node_modules/.package-lock.json"), b"{}").unwrap();
+            }),
+            ("a missing top-level package", |app, _, _| {
+                std::fs::remove_dir_all(app.join("node_modules/a")).unwrap();
+            }),
+            ("a missing scoped package", |app, _, _| {
+                std::fs::remove_dir_all(app.join("node_modules/@s/b")).unwrap();
+            }),
+            ("a package that is a file", |app, _, _| {
+                std::fs::remove_dir_all(app.join("node_modules/@s/b")).unwrap();
+                std::fs::write(app.join("node_modules/@s/b"), b"").unwrap();
+            }),
+            (
+                "npm's hidden lockfile as a dangling symlink",
+                |app, _, _| {
+                    std::os::unix::fs::symlink(
+                        "/nonexistent",
+                        app.join("node_modules/.package-lock.json"),
+                    )
+                    .unwrap();
+                },
+            ),
+            ("a link that is a directory", |app, _, _| {
+                std::fs::remove_file(app.join("node_modules/lib")).unwrap();
+                std::fs::create_dir(app.join("node_modules/lib")).unwrap();
+            }),
+            ("a missing link", |app, _, _| {
+                std::fs::remove_file(app.join("node_modules/lib")).unwrap();
+            }),
+        ];
+        // Every case runs, and the failures are reported together.
+        let mut wrong = Vec::new();
+        for (label, change) in cases {
+            let (_w, app, source) = noop_project();
+            let mut host = test_support::host_linux_x64_glibc();
+            let (_root, cache) = new_cache();
+            let mut opts = options(app.clone(), false);
+            install_with(&opts, &host, &cache, Some(&source)).unwrap();
+            let inode = nm_inode(&app);
+            change(&app, &mut opts, &mut host);
+            let report = install_with(&opts, &host, &cache, Some(&source)).unwrap();
+            let reinstalled = !report.up_to_date
+                && report.placed > 0
+                && nm_inode(&app) != inode
+                && !app.join("node_modules/.package-lock.json").exists();
+            let again = install_with(&opts, &host, &cache, Some(&source)).unwrap();
+            if !reinstalled || !again.up_to_date {
+                wrong.push(label);
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "no reinstall, or no no-op after it: {wrong:?}"
+        );
+    }
+
+    /// The presence check is top-level only: a removed nested package is not
+    /// seen (`fuzi verify` sees it; `--force` repairs it).
+    #[test]
+    fn a_removed_nested_package_is_not_seen() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        let opts = options(app.clone(), false);
+        install_with(&opts, &host, &cache, Some(&source)).unwrap();
+        std::fs::remove_dir_all(app.join("node_modules/a/node_modules/c")).unwrap();
+        assert!(
+            install_with(&opts, &host, &cache, Some(&source))
+                .unwrap()
+                .up_to_date
+        );
+        let mut forced = opts;
+        forced.force = true;
+        let report = install_with(&forced, &host, &cache, Some(&source)).unwrap();
+        assert!(!report.up_to_date);
+        assert!(
+            app.join("node_modules/a/node_modules/c/package.json")
+                .is_file()
+        );
+    }
+
+    /// `--force` re-installs a matching tree and rewrites the marker.
+    #[test]
+    fn force_reinstalls_a_matching_tree() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        let mut opts = options(app.clone(), false);
+        install_with(&opts, &host, &cache, Some(&source)).unwrap();
+        let inode = nm_inode(&app);
+        opts.force = true;
+        let report = install_with(&opts, &host, &cache, Some(&source)).unwrap();
+        assert!(!report.up_to_date);
+        assert_eq!((report.cached, report.placed, report.linked), (3, 3, 1));
+        assert_ne!(nm_inode(&app), inode);
+        assert!(app.join("node_modules").join(INSTALL_STATE_FILE).is_file());
+        assert!(strays(&app).is_empty(), "{:?}", strays(&app));
+    }
+
+    /// The checks before the no-op still run: a drifted manifest refuses over
+    /// a matching tree, `--ignore-manifest` lets the no-op through, and a
+    /// symlinked `node_modules` refuses even with a matching marker behind it.
+    #[test]
+    fn the_drift_guard_runs_before_the_no_op() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        let mut opts = options(app.clone(), false);
+        install_with(&opts, &host, &cache, Some(&source)).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            serde_json::json!({"name": "app", "dependencies": {"a": "2.0.0"}}).to_string(),
+        )
+        .unwrap();
+        let err = install_with(&opts, &host, &cache, Some(&source)).unwrap_err();
+        assert!(matches!(err, FuziError::Drift { .. }), "{err:?}");
+        opts.ignore_manifest = true;
+        assert!(
+            install_with(&opts, &host, &cache, Some(&source))
+                .unwrap()
+                .up_to_date
+        );
+        let real = app.join("nm.real");
+        std::fs::rename(app.join("node_modules"), &real).unwrap();
+        std::os::unix::fs::symlink(&real, app.join("node_modules")).unwrap();
+        let err = install_with(&opts, &host, &cache, Some(&source)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FuziError::NodeModulesNotDirectory {
+                    kind: NodeModulesObstruction::Symlink
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A dry run over a matching tree reports `up_to_date` without probing
+    /// the cache (an offline dry run against a cold cache would otherwise be
+    /// a miss); `--dry-run --force` is the full dry run.
+    #[test]
+    fn a_dry_run_over_a_matching_tree_reports_up_to_date() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        install_with(&options(app.clone(), false), &host, &cache, Some(&source)).unwrap();
+        let inode = nm_inode(&app);
+        let (_cold_root, cold) = new_cache();
+        let mut dry = options(app.clone(), true);
+        dry.offline = true;
+        let report = install_with::<FixtureSource>(&dry, &host, &cold, None).unwrap();
+        assert!(report.up_to_date && report.dry_run, "{report:?}");
+        assert_eq!((report.cached, report.fetched, report.placed), (0, 0, 0));
+        dry.force = true;
+        let err = install_with::<FixtureSource>(&dry, &host, &cold, None).unwrap_err();
+        assert!(matches!(err, FuziError::OfflineCacheMiss { .. }), "{err:?}");
+        dry.offline = false;
+        let report = install_with::<FixtureSource>(&dry, &host, &cache, None).unwrap();
+        assert!(!report.up_to_date && report.dry_run);
+        assert_eq!((report.cached, report.placed), (3, 3));
+        assert_eq!(nm_inode(&app), inode);
+    }
+
+    /// `--omit` is compared as a set: order and repeats don't defeat the no-op.
+    #[test]
+    fn omit_is_normalized_for_the_compare() {
+        let (_w, app, source) = noop_project();
+        let host = test_support::host_linux_x64_glibc();
+        let (_root, cache) = new_cache();
+        let mut opts = options(app, false);
+        opts.omit = vec![Omit::Peer, Omit::Optional];
+        install_with(&opts, &host, &cache, Some(&source)).unwrap();
+        opts.omit = vec![Omit::Optional, Omit::Peer, Omit::Optional];
+        assert!(
+            install_with(&opts, &host, &cache, Some(&source))
+                .unwrap()
+                .up_to_date
+        );
     }
 
     #[test]

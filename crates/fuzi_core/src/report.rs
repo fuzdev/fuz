@@ -34,6 +34,14 @@ pub struct InstallReport {
     /// Whether this is a `--dry-run` (no download, no `node_modules` written): the
     /// `fetched` / `placed` counts then read as "would fetch" / "would place".
     pub dry_run: bool,
+    /// Whether the install was a no-op: the install-state marker matched, npm
+    /// had not installed over the tree, and every top-level package was in
+    /// place (`crate::install_state`). Nothing was fetched, re-hashed,
+    /// or written — under `--dry-run` too, which then reports the same — and
+    /// the counts are zero; the plan's informational fields (skipped
+    /// optionals and install scripts, unknown entry fields, link and libc
+    /// warnings) are still reported.
+    pub up_to_date: bool,
     /// Unique tarballs already cached (re-verified, not re-downloaded).
     pub cached: usize,
     /// Unique tarballs downloaded + verified this run (would-fetch under dry-run).
@@ -138,6 +146,7 @@ mod tests {
             "placed",
             "skipped_optional",
             "skipped_scripts",
+            "up_to_date",
         ];
         assert_eq!(keys(&InstallReport::default()), always);
 

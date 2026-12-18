@@ -130,3 +130,15 @@ pub fn tree_listing(dir: &std::path::Path) -> Vec<String> {
     out.sort();
     out
 }
+
+/// An install-state marker for tests that materialize without going through
+/// `install`: the digest of `b"lock"`, a linux-x64-glibc host, nothing
+/// omitted.
+pub fn test_state() -> crate::install_state::InstallState {
+    crate::install_state::InstallState::new(
+        ContentHash::blake3(b"lock"),
+        crate::install_state::LockSource::PackageLock,
+        &host_linux_x64_glibc(),
+        &[],
+    )
+}

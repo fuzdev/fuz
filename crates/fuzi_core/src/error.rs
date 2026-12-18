@@ -78,22 +78,61 @@ impl std::fmt::Display for ProjectFile {
 /// Returns `MissingInput` when the file does not exist, `Io` otherwise — a
 /// non-regular file and one over the cap included.
 pub fn read_project_file(dir: &std::path::Path, file: ProjectFile) -> Result<String, FuziError> {
-    read_project_file_capped(dir, file, fuz_sys::limits::MAX_BUFFERED_SIZE)
+    project_file_text(file, read_project_bytes(dir, file)?)
+}
+
+/// [`read_project_file`] without the UTF-8 decode: the raw bytes, for a
+/// caller that also hashes exactly what it parses (the lockfile digest the
+/// install-state marker pins). Same open, cap, and errors.
+///
+/// # Errors
+///
+/// As [`read_project_file`], less the UTF-8 check.
+pub fn read_project_bytes(dir: &std::path::Path, file: ProjectFile) -> Result<Vec<u8>, FuziError> {
+    read_project_bytes_capped(dir, file, fuz_sys::limits::MAX_BUFFERED_SIZE)
+}
+
+/// Decode a project file's bytes as UTF-8, a failure being the read's
+/// [`FuziError::Io`].
+///
+/// # Errors
+///
+/// [`FuziError::Io`] (`InvalidData`) when the bytes are not UTF-8.
+pub fn project_file_text(file: ProjectFile, bytes: Vec<u8>) -> Result<String, FuziError> {
+    String::from_utf8(bytes).map_err(|e| FuziError::Io {
+        what: project_file_read_what(file),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+    })
+}
+
+/// The `what` of a failed project-file read.
+const fn project_file_read_what(file: ProjectFile) -> &'static str {
+    match file {
+        ProjectFile::Lockfile => "read package-lock.json",
+        ProjectFile::Manifest => "read package.json",
+    }
 }
 
 /// [`read_project_file`] with the read cap a parameter, so a test can cross it
 /// without writing the real cap's worth of bytes.
+#[cfg(test)]
 fn read_project_file_capped(
     dir: &std::path::Path,
     file: ProjectFile,
     cap: u64,
 ) -> Result<String, FuziError> {
+    project_file_text(file, read_project_bytes_capped(dir, file, cap)?)
+}
+
+/// [`read_project_bytes`] with the read cap a parameter.
+fn read_project_bytes_capped(
+    dir: &std::path::Path,
+    file: ProjectFile,
+    cap: u64,
+) -> Result<Vec<u8>, FuziError> {
     use std::io::Read as _;
     let io = |source| FuziError::Io {
-        what: match file {
-            ProjectFile::Lockfile => "read package-lock.json",
-            ProjectFile::Manifest => "read package.json",
-        },
+        what: project_file_read_what(file),
         source,
     };
     // The size found: the file's own, or a lower bound when the read itself
@@ -134,8 +173,7 @@ fn read_project_file_capped(
     if bytes.len() as u64 > cap {
         return Err(too_large(format!("at least {}", bytes.len())));
     }
-    String::from_utf8(bytes)
-        .map_err(|e| io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+    Ok(bytes)
 }
 
 /// One tarball that failed to download. Transient — re-running retries.
@@ -459,10 +497,10 @@ pub enum FuziError {
     /// Part of the staging tree vanished while the install was building it —
     /// another process removed it (a concurrent `fuzi clean` sweeps every
     /// `.fuzi-installing-*` it finds, live or not). Reported either before the
-    /// publish, by the check that every placed package, link, and `.bin` link
-    /// is still there, or when a write into the tree failed with `NotFound`
-    /// because the directory it wrote into was gone. Either way nothing is
-    /// published: `node_modules` is exactly as it was.
+    /// publish, by the check that every placed package, link, `.bin` link, and
+    /// the install-state marker is still there, or when a write into the tree
+    /// failed with `NotFound` because the directory it wrote into was gone.
+    /// Either way nothing is published: `node_modules` is exactly as it was.
     ///
     /// `EX_TEMPFAIL` with [`FuziError::Fetch`]: nothing about the project is
     /// wrong, and re-running without the interference is the fix.
@@ -506,12 +544,23 @@ pub enum FuziError {
     /// linked bin's `.bin` entry) that is not what install writes, or a parent
     /// directory that is not a real directory. Carries every problem in one
     /// pass; the human rendering groups them by kind and shows a few of each.
-    #[error("node_modules does not match package-lock.json:\n  {}", render_verify_problems(.problems))]
+    ///
+    /// The human rendering ends on [`VERIFY_FAILED_NEXT_STEP`], which the
+    /// `--json` error carries as `next_step`.
+    #[error(
+        "node_modules does not match package-lock.json:\n  {}\n{VERIFY_FAILED_NEXT_STEP}",
+        render_verify_problems(.problems)
+    )]
     VerifyFailed {
         /// Every structural divergence found.
         problems: Vec<crate::verify::VerifyProblem>,
     },
 }
+
+/// What to do about a [`FuziError::VerifyFailed`]: a forced install rebuilds
+/// the whole tree, where a plain one may find the install-state marker
+/// matching and change nothing.
+pub const VERIFY_FAILED_NEXT_STEP: &str = "`fuzi install --force` repairs the tree";
 
 /// What occupies the `node_modules` path when it is not a usable directory — a
 /// closed set, so the error carries a typed value rather than a free-form string.
@@ -549,6 +598,8 @@ pub enum StagingEntry {
     Link,
     /// A `node_modules/.bin/<command>` symlink.
     BinLink,
+    /// The install-state marker, `node_modules/.fuzi-state.json`.
+    StateMarker,
 }
 
 impl StagingEntry {
@@ -561,6 +612,7 @@ impl StagingEntry {
             Self::PackageJson => "package_json",
             Self::Link => "link",
             Self::BinLink => "bin_link",
+            Self::StateMarker => "state_marker",
         }
     }
 
@@ -574,7 +626,7 @@ impl StagingEntry {
     /// What to do about it.
     #[must_use]
     pub const fn next_step(self) -> &'static str {
-        "re-run `fuzi install`, and don't run `fuzi clean` while an install is in progress"
+        "re-run the same `fuzi install`, and don't run `fuzi clean` while an install is in progress"
     }
 }
 
@@ -586,6 +638,7 @@ impl std::fmt::Display for StagingEntry {
             Self::PackageJson => "a package's package.json",
             Self::Link => "a linked package",
             Self::BinLink => "a .bin link",
+            Self::StateMarker => "the install-state marker",
         })
     }
 }
@@ -1134,7 +1187,7 @@ mod tests {
                         detail: evil(),
                     }],
                 },
-                3,
+                4,
             ),
         ];
         for (err, lines) in &cases {
@@ -1147,6 +1200,16 @@ mod tests {
             assert_eq!(shown.lines().count(), *lines, "{kind}: {shown:?}");
             assert!(shown.contains("\\u{1b}[2J\\n"), "{kind}: {shown:?}");
         }
+    }
+
+    /// The step names the same command: a plain re-run after an interrupted
+    /// `--force` can be a no-op over the old tree.
+    #[test]
+    fn staging_incomplete_says_to_re_run_the_same_install() {
+        assert_eq!(
+            StagingEntry::StateMarker.next_step(),
+            "re-run the same `fuzi install`, and don't run `fuzi clean` while an install is in progress"
+        );
     }
 
     #[test]

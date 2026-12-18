@@ -3,10 +3,12 @@
 //
 // Run in a project that is already installed, with a warm cache: the install
 // here is `--offline`, so the only slow phase is materialization, which is
-// exactly where the staging tree lives. The child is spawned from node, not
-// backgrounded by the shell — a non-interactive shell starts `&` jobs with
-// SIGINT ignored, and fuzi honors an inherited ignore, so a shell-sent SIGINT
-// would test nothing. libuv resets every signal to its default in the child.
+// exactly where the staging tree lives — and `--force`, since the tree already
+// matches the lockfile and a plain re-run would be a no-op that stages nothing.
+// The child is spawned from node, not backgrounded by the shell — a
+// non-interactive shell starts `&` jobs with SIGINT ignored, and fuzi honors
+// an inherited ignore, so a shell-sent SIGINT would test nothing. libuv
+// resets every signal to its default in the child.
 //
 // The child is duty-cycled so detection latency can't lose the race: SIGCONT,
 // a short quantum, SIGSTOP, then wait until every thread of it is stopped (`T`
@@ -149,7 +151,7 @@ if (staging().length > 0) {
 
 /** One interrupted install: `{caught, code, signal, left, stdout, stderr}`. */
 const interrupt_once = async (json) => {
-	const args = ['install', '--offline', '--quiet'];
+	const args = ['install', '--offline', '--force', '--quiet'];
 	if (json) args.push('--json');
 	const child = spawn(fuzi, args, {stdio: ['ignore', 'pipe', 'pipe']});
 	let stdout = '';
