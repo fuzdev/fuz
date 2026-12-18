@@ -143,7 +143,8 @@
 //! - **Working directory**: the trust root.
 //! - **User**: as settled (§ Who it runs as); under root, the dropped uid and
 //!   gid with no supplementary groups.
-//! - **Environment**: cleared, then `TZ=UTC` alone, which gro requires. gro
+//! - **Environment**: cleared, then `TZ=UTC` alone, which gro doesn't need,
+//!   since it fixes its own zone at UTC whatever `TZ` says. gro
 //!   reads no variable for its own settings, and evaluated code can't read the
 //!   environment, so nothing of the caller's is passed.
 //! - **Descriptors**: stdin, stdout, and stderr, each a pipe. Everything else
