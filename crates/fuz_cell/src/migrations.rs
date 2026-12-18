@@ -11,9 +11,10 @@
 //! ordinal; the `schema_version.sequence` column carries order. The
 //! namespace matches the TS shape byte-for-byte (`fuz_app` `db/cell_ddl.ts`)
 //! so the two spines record identical tracker rows and a DB bootstrapped by
-//! one boots clean on the other. Migration
-//! shapes are pre-stable; consumers re-bootstrap dev/test DBs on schema
-//! changes per the workspace policy.
+//! one boots clean on the other. The one
+//! body is pre-stable and rewritten in place when its shape changes; a
+//! database that must keep its data is brought to the new body by hand, and
+//! others re-bootstrap.
 
 use fuz_db::{Migration, MigrationNamespace};
 
@@ -30,8 +31,8 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 /// parity.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
 
-/// Flat ordered migration list. Append-only post-publish; pre-stable
-/// today (drop + re-bootstrap dev DBs on schema changes).
+/// Flat ordered migration list. Pre-stable: `full_cell_schema` is rewritten
+/// in place (see the module doc).
 const MIGRATIONS: &[Migration] = &[Migration {
     name: "full_cell_schema",
     sql: FULL_CELL_SCHEMA,

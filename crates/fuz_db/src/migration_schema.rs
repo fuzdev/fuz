@@ -28,10 +28,10 @@ pub const RESERVED_NAMESPACES: &[&str] = &["fuz_auth", "fuz_cell", "fuz_facts"];
 /// the `schema_version` PK, so it must match the TS twin byte-for-byte (the
 /// swap-freely invariant).
 ///
-/// Array index = position in the chain. **Pre-stable**: bodies, names,
-/// and positions can change between versions; consumers re-bootstrap
-/// dev/test databases on schema-changing upgrades. See
-/// `fuz_app/src/lib/db/migrate.ts` module doc.
+/// Array index = position in the chain. Whether a chain's entries may
+/// change after they ship is its namespace's rule: `fuz_auth` and
+/// `fuz_facts` append only, and `fuz_cell`'s one entry is rewritten in place
+/// while pre-stable. See `fuz_app/docs/migrations.md` § Schema stability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Migration {
     /// Stable identity recorded in the `schema_version` tracker.

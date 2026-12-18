@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Cell-gated fact serving for the fuz spine — the sole authz'd reader-facade over fuz_fact. axum routers (cell-scoped per-reference + admin-only bare-hash) twinning fuz_app's serve_fact_route.ts; composes fuz_cell::can_view_cell + the cell→fact edge check."
+description = "Cell-gated fact serving for the fuz spine — the sole authz'd reader-facade over fuz_fact. axum routers (cell-scoped per-reference + admin-only bare-hash) twinning fuz_app's serve_fact_route.ts; composes fuz_cell's view rule + the cell→fact edge check."
 
 [dependencies]
 fuz_fact.workspace = true
