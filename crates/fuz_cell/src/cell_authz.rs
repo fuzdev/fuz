@@ -53,6 +53,7 @@
 
 use fuz_auth::{ROLE_ADMIN, RequestActorContext, RoleRegistry};
 
+use crate::cell_access_sql::RootReviewer;
 use crate::cell_grant_schema::{CellGrantLevel, CellGrantRow};
 use crate::cell_review::{
     cell_review_admits_audience, cell_review_admits_editor, cell_review_is_stewardable,
@@ -169,17 +170,6 @@ pub fn can_edit_cell(
     is_owner(auth, cell)
         || (cell_review_admits_editor(cell.review_state.as_deref())
             && grant_admits(auth, grants, CellGrantLevel::Editor))
-}
-
-/// How a caller reviews the contributions under a root — what
-/// [`root_reviewer`] answers. Mirrors TS `RootReviewer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RootReviewer {
-    /// Manages the root ([`can_manage_cell`]): a global admin or its owner.
-    /// TS `'manager'`.
-    Manager,
-    /// Holds review authority alone, never the manage tier. TS `'moderator'`.
-    Moderator,
 }
 
 /// Whether, and how, `auth` reviews the contributions under `root`.

@@ -16,10 +16,10 @@ use deadpool_postgres::GenericClient;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
-use crate::cell_field_schema::CellFieldRow;
-use crate::cell_view_sql::{
+use crate::cell_access_sql::{
     CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
 };
+use crate::cell_field_schema::CellFieldRow;
 use crate::error::CellError;
 
 /// The `cell_field` table's columns, in projection order.

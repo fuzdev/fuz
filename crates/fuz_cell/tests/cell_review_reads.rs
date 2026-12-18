@@ -28,18 +28,22 @@ use fuz_auth::{
     AccountRow, ActorRow, GrantPath, RequestActorContext, RoleGrantRow, RoleRegistry, RoleSpec,
     ScopeAuthority, ScopeKindRegistry, ScopeKindSpec,
 };
+use fuz_cell::cell_access_sql::{
+    CellViewer, CellViewerSqlParams, caller_role_grants_cte, cell_steward_sql,
+};
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_proposal_queries::{
     CellProposalListParams, CellProposalOpen, query_cell_proposal_list, query_cell_proposal_open,
 };
 use fuz_cell::cell_queries::{
-    CellListParams, query_cell_create, query_cell_delete, query_cell_get, query_cell_list,
+    CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer_with_review,
+    query_cell_get, query_cell_list,
 };
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{
     CellProposalState, CellScopeExists, CellVisibility, can_steward_cell, can_view_cell,
     cell_review_admits_audience, cell_review_admits_editor, cell_review_is_stewardable,
+    root_reviewer,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -559,6 +563,191 @@ async fn list_steward_arm_admits_a_moderator_as_can_steward_cell_does() {
     )
     .await;
     assert!(none.is_empty(), "no moderator roles");
+}
+
+/// The registry the review-read tests read moderator roles from: `ROLE`
+/// with no scope authority, `MODERATOR_ROLE` a moderator, both on `space`.
+fn moderator_registry() -> RoleRegistry {
+    RoleRegistry::with_scope_kinds(
+        vec![
+            RoleSpec::new(ROLE, vec![GrantPath::Admin]).applicable_scope_kinds(["space"]),
+            RoleSpec::new(MODERATOR_ROLE, vec![GrantPath::Admin])
+                .applicable_scope_kinds(["space"])
+                .scope_authority(ScopeAuthority::Moderator),
+        ],
+        ScopeKindRegistry::new(vec![ScopeKindSpec::new(
+            "space",
+            CellScopeExists::new("forum"),
+        )])
+        .expect("valid kinds"),
+    )
+    .expect("valid registry")
+}
+
+/// The one read's review answers agree with the in-memory predicates, cell
+/// for cell: `reviewer` with `root_reviewer` (any cell read as a root) and
+/// `steward` with `can_steward_cell` under the cell's governing root, over
+/// roots owned and ownerless and every review marker on their contributions,
+/// for an owner, an author, moderators scoped and global, an admin, a
+/// stranger and anonymous. Holds the SQL forms to the predicates until the
+/// predicates go.
+#[tokio::test]
+async fn the_one_read_reviews_as_the_predicates_do() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let roles = moderator_registry();
+    let root_owner = seed_actor(&pool, "ror_root_owner").await;
+    let author = seed_actor(&pool, "ror_author").await;
+    let moderator = seed_actor(&pool, "ror_moderator").await;
+    let admin = seed_actor(&pool, "ror_admin").await;
+    let stranger = seed_actor(&pool, "ror_stranger").await;
+
+    let root_a = create_in_tree(&client, root_owner, "forum", None, None).await;
+    let root_b = create_in_tree(&client, root_owner, "forum", None, None).await;
+    let root_system = query_cell_create(
+        &client,
+        &json!({}),
+        Some("forum"),
+        Some(CellVisibility::Private),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create")
+    .id;
+    let mut cells = vec![root_a, root_b, root_system];
+    for root in [root_a, root_b, root_system] {
+        for review_state in MODERATIONS {
+            cells.push(
+                create_in_tree(&client, author, "post", Some((root, root)), review_state).await,
+            );
+        }
+    }
+
+    let contexts = [
+        ("root owner", Some(ctx_with(root_owner, &[]))),
+        ("author", Some(ctx_with(author, &[]))),
+        (
+            "moderator of A",
+            Some(ctx_with(moderator, &[(MODERATOR_ROLE, Some(root_a))])),
+        ),
+        (
+            "moderator of the ownerless root",
+            Some(ctx_with(moderator, &[(MODERATOR_ROLE, Some(root_system))])),
+        ),
+        (
+            "a global moderator grant row",
+            Some(ctx_with(moderator, &[(MODERATOR_ROLE, None)])),
+        ),
+        (
+            "a role with no scope authority",
+            Some(ctx_with(moderator, &[(ROLE, Some(root_a))])),
+        ),
+        (
+            "admin",
+            Some(ctx_with(admin, &[(fuz_auth::ROLE_ADMIN, None)])),
+        ),
+        ("stranger", Some(ctx_with(stranger, &[]))),
+        ("anonymous", None),
+    ];
+    let mut stewards = 0;
+    for (label, ctx) in &contexts {
+        let auth = ctx.as_ref();
+        for id in &cells {
+            let row = query_cell_get(&client, *id)
+                .await
+                .expect("get")
+                .expect("live");
+            let read =
+                query_cell_for_viewer_with_review(&client, auth, *id, roles.moderator_roles())
+                    .await
+                    .expect("one read")
+                    .expect("a live cell has a row");
+            assert_eq!(
+                read.reviewer,
+                root_reviewer(auth, &row, &roles),
+                "{label}: the reviewer of {:?} {:?}",
+                row.kind,
+                row.review_state
+            );
+            let steward = match row.root_id {
+                Some(root_id) => {
+                    let root = query_cell_get(&client, root_id)
+                        .await
+                        .expect("get root")
+                        .expect("live root");
+                    can_steward_cell(auth, &row, &root, &roles)
+                }
+                None => false,
+            };
+            assert_eq!(
+                read.steward, steward,
+                "{label}: the steward arm on {:?} {:?}",
+                row.kind, row.review_state
+            );
+            if steward {
+                stewards += 1;
+            }
+        }
+    }
+    assert!(stewards > 0, "the domain has stewards");
+}
+
+/// The steward column is NULL, not false, for a contribution with no review
+/// marker under a root the caller reviews (`NULL IN (…)` is NULL), and the
+/// one read decodes it as not a steward rather than failing.
+#[tokio::test]
+async fn an_unreviewed_contribution_reads_as_no_steward() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let roles = moderator_registry();
+    let root_owner = seed_actor(&pool, "usn_root_owner").await;
+    let author = seed_actor(&pool, "usn_author").await;
+    let root = create_in_tree(&client, root_owner, "forum", None, None).await;
+    let post = create_in_tree(&client, author, "post", Some((root, root)), None).await;
+    let owner_ctx = ctx_with(root_owner, &[]);
+
+    let viewer = CellViewer::new(Some(&owner_ctx));
+    let [is_admin, actor_id, viewer_roles, scope_ids] = viewer.sql_params();
+    let sql = format!(
+        "WITH {cte} SELECT {steward} FROM cell c WHERE c.id = $1",
+        cte = caller_role_grants_cte("$4", "$5"),
+        steward = cell_steward_sql(
+            "c",
+            CellViewerSqlParams {
+                is_admin: "$2",
+                actor_id: "$3",
+            },
+            "$6",
+        ),
+    );
+    let moderator_roles = roles.moderator_roles();
+    let raw: Option<bool> = client
+        .query_one(
+            &sql,
+            &[
+                &post,
+                is_admin,
+                actor_id,
+                viewer_roles,
+                scope_ids,
+                &moderator_roles,
+            ],
+        )
+        .await
+        .expect("steward column")
+        .get(0);
+    assert_eq!(raw, None, "the arm is NULL here, not false");
+
+    let read = query_cell_for_viewer_with_review(&client, Some(&owner_ctx), post, moderator_roles)
+        .await
+        .expect("one read")
+        .expect("a live cell has a row");
+    assert!(!read.steward, "NULL reads as no steward");
 }
 
 /// The `cell_review_state_known` CHECK: a marker outside the three (the

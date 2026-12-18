@@ -173,11 +173,13 @@ recipe can both be green with a cell handler broken.
 `tests/fixtures/x_accel_corpus.json`, and `fuz_cell`'s
 `src/cell_role_scope_cases.json` are byte-identical copies of fuz_app's tables,
 run here by each module's unit test (the role-scope cases also by `fuz_cell`'s
-`tests/cell_view_sql.rs`, against the SQL forms). `fuz_testing`'s
-`db_invariants.sql` is a byte-identical copy too, generated in fuz_app and never
-edited here. fuz_app's `conformance_table_copies` cross test, in the Rust stub
-project, fails when a copy differs, so a table row is edited in both repos; the
-nightly `cross-contract` workflow runs it.
+`tests/cell_access_sql.rs`, against the SQL forms). `fuz_testing`'s
+`db_invariants.sql` and `fuz_cell`'s `src/cell_access_fragments.sql` (the cell
+rule's SQL fragments, rendered and normalized, which `cell_access_sql`'s unit
+test compares with its own renders) are byte-identical copies too, generated in
+fuz_app and never edited here. fuz_app's `conformance_table_copies` cross test,
+in the Rust stub project, fails when a copy differs, so a table row is edited in
+both repos; the nightly `cross-contract` workflow runs it.
 
 ## Known flakes
 

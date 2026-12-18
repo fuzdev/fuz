@@ -42,7 +42,8 @@ use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, IdAccessGrain, ROLE_ADMIN, RateLimitClass,
     RequestActorContext, RoleRegistry,
 };
-use fuz_cell::cell_authz::{RootReviewer, can_edit_cell, can_manage_cell};
+use fuz_cell::cell_access_sql::{CellViewer, RootReviewer};
+use fuz_cell::cell_authz::{can_edit_cell, can_manage_cell};
 use fuz_cell::cell_field_queries::{query_cell_field_delete, query_cell_field_set};
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_item_queries::{
@@ -70,7 +71,6 @@ use fuz_cell::cell_review_schema::{
 };
 use fuz_cell::cell_schema::CellData;
 use fuz_cell::cell_schema::{CellReviewState, CellRow};
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::error::CellError;
 use fuz_db::{PgErrorKind, classify_pg_error};
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};

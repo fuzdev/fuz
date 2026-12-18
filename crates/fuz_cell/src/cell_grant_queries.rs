@@ -12,8 +12,8 @@ use deadpool_postgres::GenericClient;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
+use crate::cell_access_sql::{CellViewer, caller_role_grants_cte, cell_grant_admits_caller_sql};
 use crate::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput, CellGrantRow};
-use crate::cell_view_sql::CellViewer;
 use crate::error::CellError;
 
 /// The `cell_grant` table's columns, in projection order.
@@ -208,7 +208,8 @@ pub async fn query_cell_grant_list_for_cells<C: GenericClient + ?Sized>(
 ///
 /// Returns only the grants in `cell_ids` that name `viewer` — the
 /// actor-shaped grant on its actor, or a role-shaped grant matching one of
-/// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any) —
+/// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any),
+/// the predicate [`cell_grant_admits_caller_sql`] —
 /// whatever their level or the cell's review state, so a `viewer` grant on a
 /// pending cell is returned though it admits nothing; its admin flag is not
 /// consulted. Feeds `cell_list`'s `cell_grants` map on the `shared_with: 'me'`
@@ -228,18 +229,13 @@ pub async fn query_cell_grants_for_caller_in_cells<C: GenericClient + ?Sized>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "SELECT {cols} FROM cell_grant g
+        "WITH {caller_role_grants}
+         SELECT {cols} FROM cell_grant g
          WHERE g.cell_id = ANY($1::uuid[])
-           AND (
-             g.actor_id = $2
-             OR EXISTS (
-               SELECT 1
-               FROM unnest($3::text[], $4::uuid[]) AS p(role, scope_id)
-               WHERE g.role = p.role
-                 AND (g.scope_id IS NULL OR g.scope_id IS NOT DISTINCT FROM p.scope_id)
-             )
-           )
+           AND {grant_admits}
          ORDER BY g.cell_id, g.created_at ASC, g.id ASC",
+        caller_role_grants = caller_role_grants_cte("$3", "$4"),
+        grant_admits = cell_grant_admits_caller_sql("g", "$2"),
         cols = grant_columns("g"),
     );
     let [_, actor_id, role_grant_roles, role_grant_scope_ids] = viewer.sql_params();

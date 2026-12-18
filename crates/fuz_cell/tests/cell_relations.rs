@@ -16,6 +16,7 @@
 mod common;
 
 use common::{fresh_db, seed_actor};
+use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
 use fuz_cell::cell_field_queries::{
     query_cell_field_delete, query_cell_field_list_for_source, query_cell_field_list_for_target,
@@ -35,7 +36,6 @@ use fuz_cell::cell_queries::{
     query_cell_create, query_cell_data_bytes, query_cell_delete, query_cell_get,
     query_cell_load_many, query_cell_load_many_within,
 };
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_db::{Pool, is_pg_unique_violation};
 use serde_json::json;
 use uuid::Uuid;

@@ -61,6 +61,7 @@ use crate::cell_action_specs::{
     validate_list_limit,
 };
 use crate::cell_proposal_action_specs::{proposal_to_value, stage_proposal_op, with_proposal_id};
+use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_item_queries::{
     query_cell_item_delete, query_cell_item_insert, query_cell_item_list_for_child,
     query_cell_item_list_for_parent, query_cell_item_move,
@@ -72,7 +73,6 @@ use fuz_cell::cell_item_schema::{
 use fuz_cell::cell_proposal_schema::{
     CellProposalItemDeleteOp, CellProposalItemInsertOp, CellProposalItemMoveOp, CellProposalOp,
 };
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::error::CellError;
 
 // -- Error reasons (mirror TS `cell_item_action_specs.ts`) ------------------

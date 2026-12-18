@@ -1,7 +1,9 @@
-//! PG-backed equivalence of `can_view_cell_sql` with `can_view_cell`.
+//! PG-backed equivalence of `can_view_cell_sql` with `can_view_cell`, and of
+//! the one read's level (`query_cell_for_viewer`) with the in-memory
+//! predicates.
 //!
 //! The relation lists and `cell_list` filter in SQL, before their limit, with
-//! the predicate `cell_view_sql` builds; the verb gates and the `cell_get`
+//! the predicate `cell_access_sql` builds; the verb gates and the `cell_get`
 //! bundle run `can_view_cell` in memory. The two must admit exactly the same
 //! cells, so this seeds a matrix — every review marker (unset, admitted,
 //! pending, rejected) × visibility × grant (none, actor-shaped, role-shaped,
@@ -19,8 +21,8 @@
 //! run), each answer written out, run against the SQL forms (each
 //! `query_cell_list` shape, `load_many_within`, a relation list standing for
 //! the rest, `grants_for_caller`).
-//! Mirrors the TS `src/test/db/cell_view_sql.db.test.ts`,
-//! `cell_queries.shared_with.db.test.ts` and `cell_view_sql.role_scope.db.test.ts`.
+//! Mirrors the TS `src/test/db/cell_access_sql.db.test.ts`,
+//! `cell_queries.shared_with.db.test.ts` and `cell_access_sql.role_scope.db.test.ts`.
 
 mod common;
 
@@ -29,7 +31,7 @@ use std::collections::{BTreeSet, HashMap};
 use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::CellError;
-use fuz_cell::can_view_cell;
+use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_field_queries::{
     query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
 };
@@ -41,11 +43,11 @@ use fuz_cell::cell_item_queries::{
     query_cell_item_insert, query_cell_item_list_for_child, query_cell_item_list_for_parent,
 };
 use fuz_cell::cell_queries::{
-    CellListParams, query_cell_create, query_cell_delete, query_cell_list, query_cell_load_many,
-    query_cell_load_many_within,
+    CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer, query_cell_list,
+    query_cell_load_many, query_cell_load_many_within, query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::CellVisibility;
-use fuz_cell::cell_view_sql::CellViewer;
+use fuz_cell::{CellAccess, can_edit_cell, can_manage_cell, can_view_cell};
 use fuz_db::Pool;
 use fuz_testing::seed_account_actor;
 use serde::Deserialize;
@@ -86,6 +88,82 @@ enum Grant {
     Role,
 }
 
+/// The view matrix: every review marker × visibility × grant (none,
+/// actor-shaped to `grantee`, role-shaped to `MEMBER_ROLE`, each at `viewer`
+/// and `editor`) × owner (`owner`, system), then a public cell `owner` owns,
+/// returned apart as well, for the caller to tombstone.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper outside a `#[test]` fn panics on a failed setup"
+)]
+async fn seed_view_matrix(
+    client: &deadpool_postgres::Object,
+    owner: &RequestActorContext,
+    grantee: &RequestActorContext,
+) -> (Vec<Uuid>, Uuid) {
+    let create = async |visibility, review_state: Option<&str>, created_by| {
+        query_cell_create(
+            client,
+            &json!({}),
+            Some("note"),
+            Some(visibility),
+            None,
+            None,
+            None,
+            review_state,
+            None,
+            created_by,
+        )
+        .await
+        .expect("create cell")
+        .id
+    };
+    let mut matrix: Vec<Uuid> = Vec::new();
+    // (an unknown marker is unrepresentable: the `cell_review_state_known` CHECK)
+    for review_state in [None, Some("admitted"), Some("pending"), Some("rejected")] {
+        for visibility in [CellVisibility::Public, CellVisibility::Private] {
+            for (grant, level) in [
+                (Grant::None, CellGrantLevel::Viewer),
+                (Grant::Actor, CellGrantLevel::Viewer),
+                (Grant::Role, CellGrantLevel::Viewer),
+                (Grant::Actor, CellGrantLevel::Editor),
+                (Grant::Role, CellGrantLevel::Editor),
+            ] {
+                for created_by in [Some(owner.actor.id), None] {
+                    let cell = create(visibility, review_state, created_by).await;
+                    let principal = match grant {
+                        Grant::None => None,
+                        Grant::Actor => Some(CellGrantPrincipalInput::Actor {
+                            actor_id: grantee.actor.id,
+                        }),
+                        Grant::Role => Some(CellGrantPrincipalInput::Role {
+                            role: MEMBER_ROLE.to_owned(),
+                            scope_id: None,
+                        }),
+                    };
+                    if let Some(principal) = principal {
+                        query_cell_grant_create(
+                            client,
+                            cell,
+                            level,
+                            &principal,
+                            Some(owner.actor.id),
+                        )
+                        .await
+                        .expect("grant");
+                    }
+                    matrix.push(cell);
+                }
+            }
+        }
+    }
+    // A tombstoned public cell: live for nobody.
+    let tombstoned = create(CellVisibility::Public, None, Some(owner.actor.id)).await;
+    matrix.push(tombstoned);
+
+    (matrix, tombstoned)
+}
+
 #[tokio::test]
 async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
     let pool = fresh_db().await;
@@ -121,48 +199,7 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
     let parent = create(CellVisibility::Public, None, None).await;
     let child = create(CellVisibility::Public, None, None).await;
 
-    let mut matrix: Vec<Uuid> = Vec::new();
-    // (an unknown marker is unrepresentable: the `cell_review_state_known` CHECK)
-    for review_state in [None, Some("admitted"), Some("pending"), Some("rejected")] {
-        for visibility in [CellVisibility::Public, CellVisibility::Private] {
-            for (grant, level) in [
-                (Grant::None, CellGrantLevel::Viewer),
-                (Grant::Actor, CellGrantLevel::Viewer),
-                (Grant::Role, CellGrantLevel::Viewer),
-                (Grant::Actor, CellGrantLevel::Editor),
-                (Grant::Role, CellGrantLevel::Editor),
-            ] {
-                for created_by in [Some(owner.actor.id), None] {
-                    let cell = create(visibility, review_state, created_by).await;
-                    let principal = match grant {
-                        Grant::None => None,
-                        Grant::Actor => Some(CellGrantPrincipalInput::Actor {
-                            actor_id: grantee.actor.id,
-                        }),
-                        Grant::Role => Some(CellGrantPrincipalInput::Role {
-                            role: MEMBER_ROLE.to_owned(),
-                            scope_id: None,
-                        }),
-                    };
-                    if let Some(principal) = principal {
-                        query_cell_grant_create(
-                            &client,
-                            cell,
-                            level,
-                            &principal,
-                            Some(owner.actor.id),
-                        )
-                        .await
-                        .expect("grant");
-                    }
-                    matrix.push(cell);
-                }
-            }
-        }
-    }
-    // A tombstoned public cell: live for nobody.
-    let tombstoned = create(CellVisibility::Public, None, Some(owner.actor.id)).await;
-    matrix.push(tombstoned);
+    let (matrix, tombstoned) = seed_view_matrix(&client, &owner, &grantee).await;
 
     for (i, cell) in matrix.iter().enumerate() {
         let name = format!("f{i:03}");
@@ -276,6 +313,88 @@ async fn the_sql_view_filter_admits_exactly_what_can_view_cell_admits() {
         .map(|c| c.id)
         .collect();
         assert_eq!(listed, expected, "{label}: cell_list");
+    }
+}
+
+/// The one read (`query_cell_for_viewer`) and the visible-ids read answer
+/// what the in-memory predicates answer over the view matrix, for every
+/// caller: `Manage` where `can_manage_cell` admits, `Edit` where
+/// `can_edit_cell` admits and manage doesn't, `View` where only
+/// `can_view_cell` admits, else `None`, and no row for a tombstone. Holds the
+/// SQL forms to the predicates until the predicates go.
+#[tokio::test]
+async fn the_one_read_answers_what_the_predicates_answer() {
+    let pool = fresh_db().await;
+    let owner = seed_caller(&pool, "owner", &[]).await;
+    let grantee = seed_caller(&pool, "grantee", &[]).await;
+    let member = seed_caller(&pool, "member", &[MEMBER_ROLE]).await;
+    let stranger = seed_caller(&pool, "stranger", &[]).await;
+    let admin = seed_caller(&pool, "admin", &[ROLE_ADMIN]).await;
+    let client = pool.get().await.unwrap();
+    let (matrix, tombstoned) = seed_view_matrix(&client, &owner, &grantee).await;
+    let rows = query_cell_load_many(&client, &matrix).await.unwrap();
+    assert!(
+        query_cell_delete(&client, tombstoned, Some(owner.actor.id))
+            .await
+            .unwrap()
+    );
+    let grants = query_cell_grant_list_for_cells(&client, &matrix)
+        .await
+        .unwrap();
+    let mut grants_by_cell: HashMap<Uuid, Vec<CellGrantRow>> = HashMap::new();
+    for g in grants {
+        grants_by_cell.entry(g.cell_id).or_default().push(g);
+    }
+
+    let callers: [(&str, Option<&RequestActorContext>); 6] = [
+        ("anonymous", None),
+        ("owner", Some(&owner)),
+        ("actor grant holder", Some(&grantee)),
+        ("role grant holder", Some(&member)),
+        ("stranger", Some(&stranger)),
+        ("admin", Some(&admin)),
+    ];
+    for (label, auth) in callers {
+        let mut levels_seen = BTreeSet::new();
+        let mut expected_visible = BTreeSet::new();
+        for row in &rows {
+            let read = query_cell_for_viewer(&client, auth, row.id).await.unwrap();
+            if row.id == tombstoned {
+                assert!(read.is_none(), "{label}: a tombstone has no row");
+                continue;
+            }
+            let read = read.expect("a live cell has a row");
+            assert_eq!(read.cell.id, row.id);
+            let grants = grants_by_cell.get(&row.id).map_or(&[][..], Vec::as_slice);
+            let expected = if can_manage_cell(auth, row) {
+                CellAccess::Manage
+            } else if can_edit_cell(auth, row, Some(grants)) {
+                CellAccess::Edit
+            } else if can_view_cell(auth, row, Some(grants)) {
+                CellAccess::View
+            } else {
+                CellAccess::None
+            };
+            assert_eq!(
+                read.access, expected,
+                "{label}: the level on {:?} {:?} owned by {:?}",
+                row.visibility, row.review_state, row.created_by
+            );
+            if expected != CellAccess::None {
+                expected_visible.insert(row.id);
+            }
+            levels_seen.insert(expected.as_str());
+        }
+        let visible: BTreeSet<Uuid> = query_cell_visible_ids(&client, auth, &matrix)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert_eq!(visible, expected_visible, "{label}: the visible ids");
+        assert!(
+            levels_seen.len() > 1 || label == "admin",
+            "{label}: the matrix tells levels apart"
+        );
     }
 }
 
@@ -896,7 +1015,7 @@ struct ScopeCase {
 /// the grant exactly when it names the caller, whatever its level or the
 /// cell's review marker. The cases are `src/cell_role_scope_cases.json`, a
 /// byte-identical copy of the table the TS
-/// `cell_view_sql.role_scope.db.test.ts` runs.
+/// `cell_access_sql.role_scope.db.test.ts` runs.
 #[tokio::test]
 async fn role_scope_matching_as_stated_in_every_sql_form() {
     let table: ScopeCaseTable =

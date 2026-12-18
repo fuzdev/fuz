@@ -40,12 +40,14 @@
 //! (admin ‖ owner), the review lifecycle over a content `revision` (a
 //! decision names the revision it read; a reviewed edit of an admitted
 //! contribution is staged as a `cell_proposal`, and every decision is a
-//! `cell_review_decision` row), the view predicate's SQL form
-//! ([`cell_view_sql`], which the relation lists, `cell_list`, and
-//! `cell_clone` apply before their limit), and [`filter_visible_targets`] (the
+//! `cell_review_decision` row), the rule's SQL forms ([`cell_access_sql`]:
+//! the view predicate the relation lists, `cell_list`, and `cell_clone` apply
+//! before their limit, the caller's [`CellAccess`] level, who reviews a root,
+//! and the steward arm), and [`filter_visible_targets`] (the
 //! strict relation-read filter the `cell_get` bundle composes). The RPC verbs
 //! that build on these live in `fuz_cell_actions`.
 
+pub mod cell_access_sql;
 pub mod cell_audit_queries;
 pub mod cell_audit_schema;
 pub mod cell_authz;
@@ -65,15 +67,15 @@ pub mod cell_review_schema;
 pub mod cell_schema;
 pub mod cell_scope;
 pub mod cell_steward;
-pub mod cell_view_sql;
 pub mod error;
 pub mod migrations;
 
+pub use cell_access_sql::{CellAccess, CellViewer, RootReviewer};
 pub use cell_audit_schema::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditEventRow,
 };
 pub use cell_authz::{
-    RootReviewer, can_edit_cell, can_manage_cell, can_steward_cell, can_view_cell, root_reviewer,
+    can_edit_cell, can_manage_cell, can_steward_cell, can_view_cell, root_reviewer,
 };
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
@@ -94,7 +96,6 @@ pub use cell_schema::{
 };
 pub use cell_scope::CellScopeExists;
 pub use cell_steward::cell_steward_admits;
-pub use cell_view_sql::CellViewer;
 pub use error::CellError;
 pub use migrations::{
     CELL_COLUMN_PROJECTIONS, CELL_DROP_TABLES, CELL_MIGRATIONS, CELL_MIGRATIONS_NAMESPACE,

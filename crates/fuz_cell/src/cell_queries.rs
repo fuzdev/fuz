@@ -15,19 +15,18 @@
 use std::collections::HashSet;
 
 use deadpool_postgres::GenericClient;
+use fuz_auth::RequestActorContext;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::cell_review::{
-    cell_review_admits_audience_sql, cell_review_admits_editor_sql, cell_review_is_stewardable_sql,
+use crate::cell_access_sql::{
+    CellAccess, CellViewer, CellViewerSqlParams, RootReviewer, caller_role_grants_cte,
+    can_view_cell_sql, cell_access_sql, cell_shared_with_caller_sql, cell_steward_sql,
+    root_reviewer_sql,
 };
 use crate::cell_schema::{
     CellListOrderBy, CellListOrderDir, CellReviewOutcome, CellRow, CellViewRow, CellVisibility,
-};
-use crate::cell_view_sql::{
-    CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
-    cell_grant_admits_caller_sql,
 };
 use crate::error::CellError;
 
@@ -250,6 +249,216 @@ pub async fn query_cell_get<C: GenericClient + ?Sized>(
     );
     let row = client.query_opt(&sql, &[&id]).await?;
     row.as_ref().map(decode_row).transpose()
+}
+
+/// What [`query_cell_for_viewer`] answers: a live cell and the caller's
+/// level on it. Twin of TS `{cell, access}`.
+#[derive(Debug, Clone)]
+pub struct CellForViewer {
+    /// The cell.
+    pub cell: CellRow,
+    /// The caller's level on it ([`cell_access_sql`]).
+    pub access: CellAccess,
+}
+
+/// What [`query_cell_for_viewer_with_review`] answers: [`CellForViewer`]
+/// with the caller's review standing on the cell.
+#[derive(Debug, Clone)]
+pub struct CellForViewerWithReview {
+    /// The cell.
+    pub cell: CellRow,
+    /// The caller's level on it ([`cell_access_sql`]).
+    pub access: CellAccess,
+    /// How the caller reviews the contributions under the cell, computed as
+    /// if any cell were a root ([`root_reviewer_sql`]), `None` when it
+    /// doesn't: meaningful only for a root, since a contribution's owner reads
+    /// [`RootReviewer::Manager`] on it.
+    pub reviewer: Option<RootReviewer>,
+    /// Whether the steward arm admits the caller ([`cell_steward_sql`]): a
+    /// reviewer of the cell's live governing root reading a pending or
+    /// rejected contribution. Never part of `access`, since a steward may
+    /// lack view; only the surfaces [`crate::cell_steward`] names consult it.
+    pub steward: bool,
+}
+
+/// Where the one read binds the caller, after the cell id at `$1`.
+const FOR_VIEWER_PARAMS: CellViewerSqlParams<'static> = CellViewerSqlParams {
+    is_admin: "$2",
+    actor_id: "$3",
+};
+
+/// The one read's statement: the role-grants CTE, the row, and the caller's
+/// level (`access`), then with `review` the reviewer and steward answers (the
+/// moderator roles at `$6`). Both statements share every other text, so the
+/// level can't differ between them.
+fn cell_for_viewer_sql(review: bool) -> String {
+    let review_columns = if review {
+        format!(
+            ",
+               {reviewer} AS reviewer,
+               {steward} AS steward",
+            reviewer = root_reviewer_sql("c", FOR_VIEWER_PARAMS, "$6"),
+            steward = cell_steward_sql("c", FOR_VIEWER_PARAMS, "$6"),
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "WITH {cte}
+         SELECT {cols},
+           {access} AS access{review_columns}
+         FROM cell c
+         WHERE c.id = $1 AND c.deleted_at IS NULL",
+        cte = caller_role_grants_cte("$4", "$5"),
+        cols = cell_columns("c"),
+        access = cell_access_sql("c", FOR_VIEWER_PARAMS),
+    )
+}
+
+/// The `access` column, after [`cell_columns`]' appended `grant_count`.
+const FOR_VIEWER_ACCESS: usize = CELL_COLUMNS.len() + 1;
+/// The `reviewer` column of the review statement.
+const FOR_VIEWER_REVIEWER: usize = CELL_COLUMNS.len() + 2;
+/// The `steward` column of the review statement.
+const FOR_VIEWER_STEWARD: usize = CELL_COLUMNS.len() + 3;
+
+/// Decode the one read's `access` column, refusing a text no level names.
+fn decode_access(row: &tokio_postgres::Row) -> Result<CellAccess, CellError> {
+    let text: String = row.get(FOR_VIEWER_ACCESS);
+    CellAccess::from_db(&text).ok_or_else(|| CellError::Decode(format!("access: {text:?}")))
+}
+
+/// Fetch a live cell by id with the caller's [`CellAccess`] on it
+/// ([`cell_access_sql`]), in one statement — the one read a cell gate decides
+/// on. [`query_cell_for_viewer_with_review`] adds the review answers.
+///
+/// `None` for a missing or soft-deleted id; a cell the caller can't view
+/// answers its row at [`CellAccess::None`], and the caller masks it as the
+/// miss, so each costs this one query. The caller is a request context,
+/// never a bare [`CellViewer`], so a gate can't read as
+/// [`CellViewer::Unrestricted`], which would be the manager of everything. A
+/// caller other than the requester (a proposal's author, a context read
+/// afresh) passes its own context.
+///
+/// Under a row lock, read the level with this as a second statement after the
+/// lock, never as a column of the locking `SELECT`: at READ COMMITTED a lock
+/// that waited re-reads only the row it locked, while a subquery on
+/// `cell_grant` keeps the statement's first snapshot, so a grant revoked
+/// during the wait would still admit.
+///
+/// Twin of TS `query_cell_for_viewer`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure, an unknown `access` text
+/// included.
+pub async fn query_cell_for_viewer<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: Option<&RequestActorContext>,
+    id: Uuid,
+) -> Result<Option<CellForViewer>, CellError> {
+    let viewer = CellViewer::new(auth);
+    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let row = client
+        .query_opt(
+            &cell_for_viewer_sql(false),
+            &[&id, is_admin, actor_id, roles, scope_ids],
+        )
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(CellForViewer {
+        cell: decode_row(&row)?,
+        access: decode_access(&row)?,
+    }))
+}
+
+/// [`query_cell_for_viewer`] with the caller's review standing on the cell
+/// ([`CellForViewerWithReview`]), in the same one statement.
+///
+/// `moderator_roles` is the registry's
+/// [`RoleRegistry::moderator_roles`](fuz_auth::RoleRegistry::moderator_roles).
+/// The steward column is NULL where a review marker it compares is NULL (an
+/// unreviewed cell), so it decodes as `Option<bool>` and only `Some(true)`
+/// admits. Twin of TS `query_cell_for_viewer_with_review`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure, an unknown `access` or
+/// `reviewer` text included.
+pub async fn query_cell_for_viewer_with_review<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: Option<&RequestActorContext>,
+    id: Uuid,
+    moderator_roles: &[String],
+) -> Result<Option<CellForViewerWithReview>, CellError> {
+    let viewer = CellViewer::new(auth);
+    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let row = client
+        .query_opt(
+            &cell_for_viewer_sql(true),
+            &[&id, is_admin, actor_id, roles, scope_ids, &moderator_roles],
+        )
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let reviewer_text: Option<String> = row.get(FOR_VIEWER_REVIEWER);
+    let reviewer = reviewer_text
+        .map(|text| {
+            RootReviewer::from_db(&text)
+                .ok_or_else(|| CellError::Decode(format!("reviewer: {text:?}")))
+        })
+        .transpose()?;
+    Ok(Some(CellForViewerWithReview {
+        cell: decode_row(&row)?,
+        access: decode_access(&row)?,
+        reviewer,
+        steward: row.get::<_, Option<bool>>(FOR_VIEWER_STEWARD) == Some(true),
+    }))
+}
+
+/// The subset of `ids` the caller may view, in one query.
+///
+/// Through the view rule's one SQL form ([`can_view_cell_sql`]), reading no
+/// payload: what a relation read filters its far ends by, so an editor of a public parent
+/// can't enumerate private children by id, nor a public cell leak the
+/// existence of private linked cells.
+///
+/// Soft-deleted cells and ids with no cell are absent (not viewable).
+/// Duplicates in `ids` are harmless. The steward arm doesn't apply: a
+/// bundle's far end is no review queue ([`crate::cell_steward`]). Twin of TS
+/// `query_cell_visible_ids`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver failure.
+pub async fn query_cell_visible_ids<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: Option<&RequestActorContext>,
+    ids: &[Uuid],
+) -> Result<HashSet<Uuid>, CellError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut distinct = ids.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let sql = format!(
+        "WITH {cte}
+         SELECT c.id FROM cell c
+         WHERE c.id = ANY($1::uuid[]) AND c.deleted_at IS NULL
+           AND {can_view}",
+        cte = caller_role_grants_cte("$4", "$5"),
+        can_view = can_view_cell_sql("c", FOR_VIEWER_PARAMS),
+    );
+    let viewer = CellViewer::new(auth);
+    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let rows = client
+        .query(&sql, &[&distinct, is_admin, actor_id, roles, scope_ids])
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// Whether a live (not soft-deleted) cell of `kind` has this id — what a
@@ -797,9 +1006,11 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
 /// live governing root of a pending or rejected contribution (the steward arm
 /// — a moderator holds one of `moderator_roles` among the viewer's role
 /// grants, scoped to the root, a global grant never matching; the global
-/// admin is already admitted). `shared_with_caller_only` switches to a
-/// grant-driven semi-join returning only cells the caller has a grant on,
-/// under the same review admission and without the steward arm.
+/// admin is already admitted). `shared_with_caller_only` swaps the
+/// visibility predicate for the caller's grant footprint
+/// ([`cell_shared_with_caller_sql`]): cells another actor owns that a grant
+/// admits the caller to, under the same review admission and without the
+/// steward arm.
 #[derive(Debug, Default)]
 pub struct CellListParams<'a> {
     pub ids: Option<&'a [Uuid]>,
@@ -827,9 +1038,10 @@ pub struct CellListParams<'a> {
     /// viewer's role grants. Empty (the default) admits no moderator, so a
     /// direct caller passes `roles.moderator_roles()` to match `root_reviewer`.
     pub moderator_roles: &'a [String],
-    /// Restrict the result to cells the caller has a grant on
-    /// (`shared_with: 'me'`). Switches to the grant-driven semi-join; the
-    /// admin bypass is intentionally not consulted.
+    /// Restrict the result to cells another actor owns that a grant admits
+    /// the caller to (`shared_with: 'me'`,
+    /// [`cell_shared_with_caller_sql`]); the admin bypass is intentionally
+    /// not consulted.
     pub shared_with_caller_only: bool,
     pub order_by: CellListOrderBy,
     pub order_dir: CellListOrderDir,
@@ -853,33 +1065,24 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
     let cols = cell_columns("c");
     // The caller's `(role, scope_id)` pairs, materialized once per query.
     let caller_role_grants = caller_role_grants_cte("$11", "$12");
-    let grant_admits = cell_grant_admits_caller_sql("g", "$8");
-    let can_view = can_view_cell_sql(
-        "c",
-        CellViewerSqlParams {
-            is_admin: "$7",
-            actor_id: "$8",
-        },
-    );
-    let audience_admitted = cell_review_admits_audience_sql("c");
-    let editor_admitted = cell_review_admits_editor_sql("c");
-    let stewardable = cell_review_is_stewardable_sql("c");
+    let viewer_params = CellViewerSqlParams {
+        is_admin: "$7",
+        actor_id: "$8",
+    };
     // The caller's `(role, scope_id)` pairs materialize once via a CTE so
     // the role-grant predicate doesn't re-scan `unnest()` per outer row.
     // `starts_with(path, $5)` (not `LIKE`) so caller wildcards match
     // literally. Column refs + validated order tokens are interpolated;
     // user values flow only through the param array.
     let sql = if params.shared_with_caller_only {
-        // Grant-driven semi-join: walk `cell_grant` via the partial indexes,
-        // probe `cell` by id. `$7` (admin bypass) is intentionally not
-        // consulted — "what's shared with me" is the caller's grant
-        // footprint, not every cell — but is referenced as `IS NOT NULL` to
-        // keep the shared param layout valid, as is `$15` (the moderator
-        // roles: the steward arm doesn't apply to a grant footprint).
-        // `created_by IS DISTINCT FROM $8` excludes the caller's own cells
-        // (owner ≠ sharee). A grant
-        // admits only while the cell's review admits an audience — or, an
-        // `editor` grant, an editor (`pending` too) — as in `can_view_cell`.
+        // The caller's grant footprint (`cell_shared_with_caller_sql`, the
+        // caller at `$8`) in place of the visibility predicate. `$7` (admin
+        // bypass) is intentionally not consulted — "what's shared with me" is
+        // the caller's grant footprint, not every cell — but is referenced as
+        // `IS NOT NULL` to keep the shared param layout valid, as is `$15`
+        // (the moderator roles: the steward arm doesn't apply to a grant
+        // footprint).
+        let shared_with = cell_shared_with_caller_sql("c", "$8");
         format!(
             "WITH {caller_role_grants}
              SELECT {cols} FROM cell c
@@ -892,24 +1095,19 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                AND ($6::uuid[] IS NULL OR c.id = ANY($6))
                AND ($13::uuid IS NULL OR c.root_id = $13)
                AND ($14::text IS NULL OR c.review_state = $14::text)
-               AND $8::uuid IS NOT NULL
-               AND c.created_by IS DISTINCT FROM $8
-               AND c.id IN (
-                 SELECT g.cell_id FROM cell_grant g
-                 WHERE {grant_admits}
-                   AND ({audience_admitted} OR (g.level = 'editor' AND {editor_admitted}))
-               )
+               AND {shared_with}
                AND $7::bool IS NOT NULL
                AND $15::text[] IS NOT NULL
              ORDER BY c.{order_column} {order_direction} NULLS LAST, c.id {order_direction}
              LIMIT $9 OFFSET $10"
         )
     } else {
-        // The `can_view_cell` arms, then the steward arm (`can_steward_cell`):
-        // the caller owns or moderates the live governing root of a pending or
-        // rejected contribution — a moderator holding one of the `$15` roles at
-        // the root's id in `caller_role_grants`. A global admin is already in
-        // through `$7`.
+        // The view rule (`can_view_cell_sql`), then the steward arm
+        // (`cell_steward_sql`, with the `$15` moderator roles): the caller
+        // reviews the live governing root of a pending or rejected
+        // contribution. A global admin is already in through `$7`.
+        let can_view = can_view_cell_sql("c", viewer_params);
+        let steward = cell_steward_sql("c", viewer_params, "$15");
         format!(
             "WITH {caller_role_grants}
              SELECT {cols} FROM cell c
@@ -924,15 +1122,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
                AND ($14::text IS NULL OR c.review_state = $14::text)
                AND (
                  {can_view}
-                 OR ($8::uuid IS NOT NULL AND c.root_id IS NOT NULL AND {stewardable}
-                     AND EXISTS (
-                       SELECT 1 FROM cell r
-                       WHERE r.id = c.root_id AND r.deleted_at IS NULL
-                         AND (r.created_by = $8 OR EXISTS (
-                           SELECT 1 FROM caller_role_grants m
-                           WHERE m.role = ANY($15::text[]) AND m.scope_id = r.id
-                         ))
-                     ))
+                 OR {steward}
                )
              ORDER BY c.{order_column} {order_direction} NULLS LAST, c.id {order_direction}
              LIMIT $9 OFFSET $10"

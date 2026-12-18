@@ -14,8 +14,10 @@ use uuid::Uuid;
 
 use serde_json::Value;
 
+use crate::cell_access_sql::{
+    CellViewer, CellViewerSqlParams, caller_role_grants_cte, root_reviewer_sql,
+};
 use crate::cell_proposal_schema::{CellProposalRow, CellProposalState};
-use crate::cell_view_sql::{CellViewer, caller_role_grants_cte};
 use crate::error::CellError;
 
 /// The `cell_proposal` table's columns, in projection order. Twin of
@@ -244,7 +246,7 @@ pub struct CellProposalListParams<'a> {
 /// A page of the proposals the caller may see, oldest first.
 ///
 /// Visible: the caller's own (`created_by`), every proposal under a live
-/// root the caller reviews (`root_reviewer`: it owns the root's
+/// root the caller reviews ([`root_reviewer_sql`]: it owns the root's
 /// `created_by`, or holds one of `moderator_roles` scoped to the root — a
 /// global grant never matches), and every proposal for a global admin. A
 /// proposal whose cell is soft-deleted never lists.
@@ -260,22 +262,25 @@ pub async fn query_cell_proposal_list<C: GenericClient + ?Sized>(
         "WITH {caller_role_grants}
          SELECT {cols} FROM cell_proposal p
          JOIN cell c ON c.id = p.cell_id AND c.deleted_at IS NULL
-         WHERE p.state = $2
-           AND ($3::uuid IS NULL OR p.cell_id = $3)
-           AND ($4::uuid IS NULL OR p.root_id = $4)
-           AND ($5::bool
-             OR p.created_by = $1::uuid
-             OR EXISTS (
-               SELECT 1 FROM cell r
-               WHERE r.id = p.root_id AND r.deleted_at IS NULL
-                 AND (r.created_by = $1::uuid OR EXISTS (
-                   SELECT 1 FROM caller_role_grants m
-                   WHERE m.role = ANY($10::text[]) AND m.scope_id = r.id
-                 ))
-             ))
+         WHERE p.state = $1
+           AND ($2::uuid IS NULL OR p.cell_id = $2::uuid)
+           AND ($3::uuid IS NULL OR p.root_id = $3::uuid)
+           AND ($5::bool OR p.created_by = $4::uuid OR EXISTS (
+             SELECT 1 FROM cell r
+             WHERE r.id = p.root_id AND r.deleted_at IS NULL
+               AND {reviewer} IS NOT NULL
+           ))
          ORDER BY p.created_at ASC, p.id ASC
          LIMIT $6 OFFSET $7",
         caller_role_grants = caller_role_grants_cte("$8", "$9"),
+        reviewer = root_reviewer_sql(
+            "r",
+            CellViewerSqlParams {
+                is_admin: "$5",
+                actor_id: "$4",
+            },
+            "$10",
+        ),
         cols = proposal_columns("p"),
     );
     let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.viewer.sql_params();
@@ -283,10 +288,10 @@ pub async fn query_cell_proposal_list<C: GenericClient + ?Sized>(
         .query(
             &sql,
             &[
-                actor_id,
                 &params.state.as_str(),
                 &params.cell_id,
                 &params.root_id,
+                actor_id,
                 is_admin,
                 &params.limit,
                 &params.offset,

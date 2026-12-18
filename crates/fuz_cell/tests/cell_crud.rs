@@ -11,12 +11,12 @@
 mod common;
 
 use common::{fresh_db, fresh_postgres_db, seed_actor};
+use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_MAX, CellListParams, query_cell_create, query_cell_delete, query_cell_get,
     query_cell_get_by_path, query_cell_list, query_cell_list_by_kind, query_cell_set_policy,
     query_cell_set_review_state, query_cell_update,
 };
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{CellReviewOutcome, CellVisibility};
 use fuz_db::is_pg_unique_violation;
 use fuz_testing::{backend_pid, until_blocked_by_or};

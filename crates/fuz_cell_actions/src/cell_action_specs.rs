@@ -48,9 +48,8 @@ use crate::cell_ref_admission::require_new_refs_held;
 use fuz_auth::account_queries::query_account_lock_live_parties;
 use fuz_auth::actor_queries::query_actor_on_account;
 use fuz_auth::role_grant_offer_queries::query_actor_authority_context;
-use fuz_cell::cell_authz::{
-    RootReviewer, can_edit_cell, can_manage_cell, can_view_cell, root_reviewer,
-};
+use fuz_cell::cell_access_sql::{CellViewer, RootReviewer};
+use fuz_cell::cell_authz::{can_edit_cell, can_manage_cell, can_view_cell, root_reviewer};
 use fuz_cell::cell_field_queries::{query_cell_field_list_for_source, query_cell_field_set};
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
@@ -82,7 +81,6 @@ use fuz_cell::cell_schema::{
     CellReviewState, CellRow, CellUpdateInput,
 };
 use fuz_cell::cell_steward::cell_steward_admits;
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::error::CellError;
 
 /// Consumer-injectable per-kind validator for cell `data` payloads.

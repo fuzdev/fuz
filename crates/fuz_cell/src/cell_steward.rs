@@ -28,7 +28,7 @@
 //! review), the parent check on `cell_create` (a steward contributing
 //! under a pending post), the relation endpoint gates,
 //! [`crate::filter_visible_targets`] (the `cell_get` bundle), the field / item
-//! lists' SQL view filter ([`crate::cell_view_sql`]) and `cell_item_move`'s
+//! lists' SQL view filter ([`crate::cell_access_sql`]) and `cell_item_move`'s
 //! slot filter, `cell_list`'s `shared_with` semi-join (a grant footprint, not
 //! a review queue), and `cell_grant_revoke`'s `still_admitted` recompute.
 //! Widening one of these is a decision, not a sweep. Twin of `fuz_app`'s `auth/cell_steward.ts`.

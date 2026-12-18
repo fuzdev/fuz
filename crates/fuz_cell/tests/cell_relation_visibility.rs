@@ -5,7 +5,7 @@
 //! through this filter so an editor of a public parent can't enumerate private
 //! children by id, and a public cell can't leak the existence of private
 //! linked cells (the relation lists apply the same predicate in SQL — see
-//! `cell_view_sql.rs`). The `cell_authz` *predicates* are
+//! `cell_access_sql.rs`). The `cell_authz` *predicates* are
 //! unit-tested in `cell_authz.rs`; this pins the *batched DB wiring* around them
 //! — the bulk cell + grant loads, the auth-gated grant skip, and the
 //! soft-deleted / absent → not-viewable collapse.

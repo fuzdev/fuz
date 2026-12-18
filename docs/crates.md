@@ -1039,25 +1039,28 @@ keep:
 
 ### `fuz_cell` / `fuz_cell_actions`
 
-The cell layer, split like the fact layer. `fuz_cell` is storage and authz:
-DDL byte-identical with the TS twin, the query modules, and `cell_authz`.
-`can_view_cell` / `can_edit_cell` = global admin ‖ owner ‖ scope-matched
-grant, plus public reads (the public and `viewer` grant arms only while
-`review_state` is unset or `admitted`, an `editor` grant while it is anything but
-`rejected`); `can_manage_cell` = global admin ‖ owner (a scoped
-`admin` row bypasses nothing); `cell_view_sql` is the one SQL form of
-`can_view_cell`, and relation lists keep only edges whose far end the viewer
-can see, before `LIMIT`. Slot verbs act by slot: `cell_item_move` reaches
-only the slots forward `cell_item_list` shows (a hidden or soft-deleted
+The cell layer, split like the fact layer. `fuz_cell` is storage and authz: DDL
+byte-identical with the TS twin, the query modules, and `cell_authz`.
+`can_view_cell` / `can_edit_cell` = global admin ‖ owner ‖ scope-matched grant,
+plus public reads (the public and `viewer` grant arms only while `review_state`
+is unset or `admitted`, an `editor` grant while it is anything but `rejected`);
+`can_manage_cell` = global admin ‖ owner (a scoped `admin` row bypasses
+nothing); `cell_access_sql` holds the rule's SQL fragments (the view predicate,
+the caller's `CellAccess` level, who reviews a root, the steward arm, the
+`shared_with` rule), byte-held to fuz_app's renders by
+`src/cell_access_fragments.sql`; `query_cell_for_viewer` reads a cell with the
+caller's level in one statement; and relation lists keep only edges whose far
+end the viewer can see, before `LIMIT`. Slot verbs act by slot: `cell_item_move`
+reaches only the slots forward `cell_item_list` shows (a hidden or soft-deleted
 child's slot answers as an empty one), while item and field deletes and
-`cell_item_position_taken` reveal occupancy, never the child.
-`root_reviewer` answers how a caller reviews under a root: `Manager`
-(`can_manage_cell`) or `Moderator` (a live root and an active grant of one of
-`RoleRegistry::moderator_roles` scoped to its id; a global grant row counts
-for nothing). `can_steward_cell` is a separate reviewer read arm over it,
-composed only at the surfaces `cell_steward`'s rustdoc names, and the review
-queues' SQL steward arms (`query_cell_list`, `query_cell_proposal_list`) are
-its twin over the viewer's grants and the moderator roles. `fuz_cell` ⊥ `fuz_actions`
+`cell_item_position_taken` reveal occupancy, never the child. `root_reviewer`
+answers how a caller reviews under a root: `Manager` (`can_manage_cell`) or
+`Moderator` (a live root and an active grant of one of
+`RoleRegistry::moderator_roles` scoped to its id; a global grant row counts for
+nothing). `can_steward_cell` is a separate reviewer read arm over it, composed
+only at the surfaces `cell_steward`'s rustdoc names, and the review queues' SQL
+steward arms (`query_cell_list`, `query_cell_proposal_list`) are its twin over
+the viewer's grants and the moderator roles. `fuz_cell` ⊥ `fuz_actions`
 **(audited)**, so a serving-only consumer composes `can_view_cell` without the
 verbs.
 
