@@ -36,7 +36,7 @@
 //! So this test makes the set of resolution sites an assertion. It is a source
 //! scan, which is crude, and deliberately so: the property it pins ("no
 //! *unreviewed* call site exists") is about code that has not been written yet,
-//! which no type can express. The technique is the one `fuzi_core` already uses
+//! which no type can express. The technique is the one `fuzi` already uses
 //! for its exec-free guard.
 //!
 //! **This is the proportionate control, not the strongest one.** The strongest

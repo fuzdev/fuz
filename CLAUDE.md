@@ -157,10 +157,11 @@ path itself — is a **dev-dependency-only `test_*` feature**:
 `fuz_home/test_home_override` (a `FUZ_HOME` redirect, since
 `unsafe_code = "forbid"` rules out `set_var`),
 `fuz_http/test_router_access` (`GatedRouter::send_for_testing` and
-`into_router_for_testing`, for in-process router tests), and
+`into_router_for_testing`, for in-process router tests),
 `fuz_artifact/test_binary_stubs` (minimal executables per target for the
-publish and install suites, kept beside the header parser they invert).
-`cargo xtask check-release`
+publish and install suites, kept beside the header parser they invert), and
+`fuz_package/test_fixtures` (the engine's `test_support` fixtures, for
+`fuz_npm`'s tests — fixtures, not a seam). `cargo xtask check-release`
 refuses any `test_*` feature enabled on a normal or build edge. Don't "fix"
 these into separate crates.
 
@@ -279,14 +280,16 @@ not here.
   `fuz_sign` is forbidden in every production binary (`xtask` is
   `dev_only`-exempt); signing is a crate, not a feature, so feature
   unification can't route it in.
-- ★ `fuz`/`fuzd` never depend on `fuzi`/`fuzi_core`.
+- ★ `fuz`/`fuzd` never depend on `fuzi`/`fuz_package`/`fuz_npm`; the planned
+  `fuzp` never on `fuz_npm` (inert, and reported so, until `fuzp` exists).
 - ★ `fuz_testing` and `fuz_audit` never reach a production binary: no local
   package outside `testing_*`/`dev_only` declares a normal or build dep on
   them.
 - ★ A local `test_*` feature is enabled only from `[dev-dependencies]`.
 - ★ Layering (`BUILTIN_CRATE_LAYERING`): `fuz_fact` ⊥ `{axum, fuz_http,
   fuz_cell, fuz_auth, fuz_actions}`; `fuz_cell` ⊥ `fuz_actions`; `fuz_sys` ⊥
-  `{axum, fuz_http}`; `fuz_home` ⊥ `{axum, fuz_db, fuz_http}`.
+  `{axum, fuz_http}`; `fuz_home` ⊥ `{axum, fuz_db, fuz_http}`; `fuz_package` ⊥
+  `{reqwest, url}`.
 - ★ A member that re-declares its own `[lints.<tool>]` tables keeps the
   workspace's, `unsafe_code` at `deny` or `forbid` (./docs/crates.md §
   `fuz_audit`).
@@ -302,8 +305,9 @@ not here.
 
 **Binaries** — `fuz` (the CLI client) · `fuzd` (the daemon; lifecycle in
 `fuz_daemon`) · `xtask` (dev + publisher automation, the bootstrap signer) ·
-`fuzi` (the npm installer over `fuzi_core`) · `testing_spine_stub` (test-only
-spine server for fuz_app's cross-backend suites; never shipped) ·
+`fuzi` (the npm installer over `fuz_npm` and `fuz_package`) ·
+`testing_spine_stub` (test-only spine server for fuz_app's cross-backend
+suites; never shipped) ·
 `testing_fake_gro` (`fuz_eval`'s stand-in for `gro eval` in its suites; never
 shipped).
 
@@ -355,8 +359,10 @@ shipped).
   the shared request-reads, rate, pool, and id-access censuses beside the
   id seeding runner.
 
-**npm bridge** — `fuzi_core`, the engine behind `fuzi`: prints nothing, never
-runs package code.
+**Package engine and npm bridge** — `fuz_package` (the engine: plan types,
+cache, staging, materialize) and `fuz_npm` (the `package-lock.json` reader and
+the registry source) behind `fuzi`: both print nothing and never run package
+code; `fuz_npm` depends on `fuz_package`, never the reverse.
 
 ## Sidecar workload
 
@@ -453,11 +459,11 @@ carries the one production `#[expect]`, and `fuz_http::read_query_pairs`. The
 request-reads census (`fuz_testing`'s `assert_*` census checks, shared with the
 consumer workspaces) pins those entries in every `clippy.toml` and lists every
 in-source suppression; `fuz_testing/tests/request_reads_census.rs` runs it here
-and holds the positive controls. `fuzi`, `fuzi_core` and `fuz_archive` carry
-their own `clippy.toml` (the exec-free disallows), which replaces the root one
-rather than merging; `fuzi_core/tests/exec_free.rs` checks they carry its
-settings and stay byte-identical. `fuz_pty` re-declares the workspace lint
-tables (Cargo replaces a crate's `[lints]` whole), differing only in
+and holds the positive controls. `fuz_package`, `fuz_npm`, `fuzi` and
+`fuz_archive` carry their own `clippy.toml` (the exec-free disallows), which
+replaces the root one rather than merging; `fuzi/tests/exec_free.rs` checks they
+carry its settings and stay byte-identical. `fuz_pty` re-declares the workspace
+lint tables (Cargo replaces a crate's `[lints]` whole), differing only in
 `unsafe_code = "deny"` and an added
 `clippy::undocumented_unsafe_blocks = "warn"`; `check-release` holds the copy to
 the workspace's. Release profile: `lto`, `codegen-units = 1`, `panic = "abort"`

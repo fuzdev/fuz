@@ -88,7 +88,7 @@ mod tests {
 
     /// A throwaway self-signed `localhost` certificate (P-256, valid until
     /// 2126) and its PKCS#8 key, DER as hex — test-only, trusted by nothing.
-    /// The same fixture as `fuzi_core`'s untrusted-registry test.
+    /// The same fixture as `fuz_npm`'s untrusted-registry test.
     ///
     /// Regenerate: `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256
     /// -nodes -days 36500 -subj /CN=localhost -addext subjectAltName=DNS:localhost

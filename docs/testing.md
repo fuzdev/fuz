@@ -202,8 +202,8 @@ Not flakes, though they look timing-shaped:
 - `fuz_archive`'s `a_pax_header_of_many_distinct_records_extracts` is a
   quadratic-regression canary: a pass is quick, and a run that takes minutes
   there has regressed, not flaked.
-- `fuzi_core`'s FIFO tests (the `*_without_blocking` ones) pass in
-  microseconds; their deadlines only bound how fast a regression (a
+- `fuz_package`'s and `fuz_npm`'s FIFO tests (the `*_without_blocking` ones)
+  pass in microseconds; their deadlines only bound how fast a regression (a
   blocking open) fails instead of hanging.
 
 ## The `umask 000` leg

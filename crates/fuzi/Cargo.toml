@@ -7,10 +7,11 @@ publish.workspace = true
 description = "fuzi — the lockfile-driven npm installer (the fuz-stack npm bridge)"
 
 [dependencies]
-fuzi_core.workspace = true
+fuz_package.workspace = true
+fuz_npm.workspace = true
 argh.workspace = true
 # `cli::parse_env_args` — argh parsing under fuzi's own usage exit code
-# (`EX_USAGE`). Already in fuzi's graph through `fuzi_core`.
+# (`EX_USAGE`). Already in fuzi's graph through `fuz_package`.
 fuz_sys = { workspace = true, features = ["argh"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -53,7 +53,7 @@ signal = ["dep:tokio", "dep:tokio-util", "dep:tracing"]
 periodic = ["dep:tokio", "tokio/time", "dep:tokio-util", "dep:tracing"]
 # Process-wide rustls crypto provider for reqwest-over-rustls consumers (the
 # `tls` module) — outbound HTTPS clients only, never inbound TLS. Off by
-# default — `fuz_storage`, `fuzi_core`, and any binary making outbound HTTPS
+# default — `fuz_storage`, `fuz_npm`, and any binary making outbound HTTPS
 # calls opt in. Pulls `rustls` with graviola's provider (pure Rust, no C
 # build), so consumers cross-compile cleanly to static musl. Key exchange
 # offers the X25519MLKEM768 post-quantum hybrid first; the hybrid is TLS 1.3

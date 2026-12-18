@@ -1074,6 +1074,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuz_npm"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "fuz_crypto",
+ "fuz_package",
+ "fuz_sys",
+ "nix",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "fuz_package"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures",
+ "fuz_archive",
+ "fuz_crypto",
+ "fuz_home",
+ "fuz_sys",
+ "nix",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "fuz_pty"
 version = "0.1.0"
 dependencies = [
@@ -1293,34 +1331,13 @@ name = "fuzi"
 version = "0.1.0"
 dependencies = [
  "argh",
+ "fuz_npm",
+ "fuz_package",
  "fuz_sys",
- "fuzi_core",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "fuzi_core"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "futures",
- "fuz_archive",
- "fuz_crypto",
- "fuz_home",
- "fuz_sys",
- "nix",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tar",
- "tempfile",
- "thiserror",
- "tokio",
- "url",
 ]
 
 [[package]]

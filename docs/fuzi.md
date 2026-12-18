@@ -5,8 +5,9 @@ with npm-ci semantics: no resolver, no install or lifecycle scripts, no
 compilation. fuzi is a first-party fuz tool (signed, installed with `fuz tool
 install fuzi` once published; `cargo xtask install` installs a dev build); the
 npm trees it installs are trust-anchored only by npm's `integrity` metadata.
-The engine is `fuzi_core` (./crates.md § `fuzi_core`), which prints nothing;
-`fuzi` is its CLI.
+The libraries are the package engine `fuz_package` and the npm bridge
+`fuz_npm` (./crates.md § `fuz_package`, § `fuz_npm`), which print nothing;
+`fuzi` is their CLI.
 
 ## Commands
 

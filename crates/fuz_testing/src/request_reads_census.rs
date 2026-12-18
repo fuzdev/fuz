@@ -429,8 +429,8 @@ fn count_suppression_sites(text: &str) -> usize {
 
 /// The entries of each `key = [` list in a `clippy.toml`, each paired with its
 /// list's key. Full-line `#` comments are skipped, so a commented-out entry is
-/// missing. The same reading as `fuzi_core/tests/exec_free.rs`'s — duplicated
-/// there, since `fuzi_core` doesn't link this crate and the workspace has no
+/// missing. The same reading as `fuzi/tests/exec_free.rs`'s — duplicated
+/// there, since `fuzi` doesn't link this crate and the workspace has no
 /// `toml` crate.
 fn list_entries(text: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();

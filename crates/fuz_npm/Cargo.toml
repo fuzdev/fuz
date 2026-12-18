@@ -1,0 +1,28 @@
+[package]
+name = "fuz_npm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "fuz npm bridge: package-lock.json reader, entry classification and resolved-URL policy, and the npm tarball source"
+
+[dependencies]
+fuz_package.workspace = true
+thiserror.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+fuz_crypto.workspace = true
+fuz_sys = { workspace = true, features = ["tls"] }
+url.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+
+[dev-dependencies]
+fuz_package = { workspace = true, features = ["test_fixtures"] }
+tempfile.workspace = true
+flate2.workspace = true
+nix.workspace = true
+
+[lints]
+workspace = true

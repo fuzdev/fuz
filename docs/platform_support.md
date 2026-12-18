@@ -51,13 +51,13 @@ and Linux `/proc` reads. Regenerate the file list with
   and tool dirs `0700`, finished artifact `0755`), `fuz_archive` (extraction
   modes, setuid/setgid refusal), `fuz_daemon` (logs `0600`), `fuzd_server`
   (socket `0600`, dir `0700`), `fuz_release` fetch, `fuz` bootstrap, `fuz_sign`
-  scratch dirs, `fuz_storage` file backend, `fuzi_core` (cache, staging,
+  scratch dirs, `fuz_storage` file backend, `fuz_package` (cache, staging,
   extraction), `fuz_eval`, `fuz_testing`.
 - **No-follow opens** (`O_NOFOLLOW`, `fchmod` on the fd) —
   `fuz_sys::secure_file` and `fuz_sys::fs`, through which the artifact and tool
   stores read `meta.json` and binaries; `fuz_auth`'s bootstrap token store.
 - **Symlinks** — `fuz_sys::fs::replace_symlink_atomic` (`current`, `bin/`);
-  `fuzi_core` (`node_modules` links, `.bin`).
+  `fuz_package` (`node_modules` links, `.bin`).
 - **Locks and free space** — `fuz_sys::file_lock` (`flock(2)`), `fuz_sys::fs`
   (`statvfs` before creating an artifact).
 - **Signals** — `fuz_sys::signal` (SIGINT/SIGTERM → shutdown token; degrades to
@@ -87,9 +87,9 @@ and Linux `/proc` reads. Regenerate the file list with
   (`{x86_64,aarch64}-unknown-linux-{gnu,musl}`,
   `{x86_64,aarch64}-apple-darwin`). A built artifact, every published binary,
   and every installed one are checked (./release_format.md § Binary platform).
-- **libc detection** — `fuzi_core::platform` (`/usr/bin/ldd` contents, else
-  the loader files; for npm's libc-specific packages; Linux only — elsewhere
-  no libc is reported).
+- **libc detection** — `fuz_package`'s `platform` module (`/usr/bin/ldd`
+  contents, else the loader files; for npm's libc-specific packages; Linux
+  only — elsewhere no libc is reported).
 - **PTY** — `fuz_pty`: `posix_openpt`, `TIOCGPTPEER`, `fork` / `execvpe`,
   `setsid`, `dup2`, signal masks, `waitpid`, … — **Linux-only** (kernel ≥ 4.13;
   `execvpe` is GNU); macOS would need `ptsname` + an `execve` PATH walk, Windows

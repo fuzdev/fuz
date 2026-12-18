@@ -96,8 +96,9 @@ struct Clean {}
 
 /// Audit the workspace dep graph: no production binary (not `testing_`-prefixed,
 /// not in a `dev_only` package) may reach `fuz_testing`, `fuz_audit`, or
-/// `fuz_sign`; `fuz` / `fuzd` may not reach `fuzi` / `fuzi_core`; plus the
-/// built-in per-crate layering rules. Walks `cargo metadata` and reports any dep
+/// `fuz_sign`; `fuz` / `fuzd` may not reach `fuzi` / `fuz_package` /
+/// `fuz_npm`, nor the planned `fuzp` reach `fuz_npm`; plus the built-in
+/// per-crate layering rules. Walks `cargo metadata` and reports any dep
 /// chain reaching a forbidden crate, and holds any crate that re-declares its
 /// lint tables to the workspace's.
 #[derive(FromArgs, Debug)]

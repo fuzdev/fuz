@@ -1,12 +1,13 @@
 //! fuzi — the lockfile-driven npm installer (the fuz-stack npm bridge).
 //!
-//! A thin CLI over `fuzi_core`. Verb-first grammar (`fuzi install` /
-//! `fuzi verify`) for npm/pnpm muscle memory — the sealed `fuz` CLI is
-//! noun-first, but the whole point of the bridge is to be a drop-in.
+//! A thin CLI over `fuz_npm` and `fuz_package`. Verb-first grammar
+//! (`fuzi install` / `fuzi verify`) for npm/pnpm muscle memory — the sealed
+//! `fuz` CLI is noun-first, but the whole point of the bridge is to be a
+//! drop-in.
 //!
-//! This binary is the **presentation layer**: `fuzi_core` returns structured
-//! values ([`fuzi_core::InstallReport`], [`fuzi_core::VerifyReport`]) and typed
-//! errors ([`fuzi_core::FuziError`]); the rendering — human summary, `--json`,
+//! This binary is the **presentation layer**: the libraries return structured
+//! values ([`fuz_package::InstallReport`], [`fuz_npm::VerifyReport`]) and typed
+//! errors ([`fuz_npm::FuziError`]); the rendering — human summary, `--json`,
 //! `--quiet`, `--verbose` — lives here, so the library never prints.
 //!
 //! Much of what it prints is text someone else chose: lockfile keys and field
@@ -23,11 +24,11 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use argh::FromArgs;
-use fuz_sys::text::{escape_untrusted, needs_escape};
-use fuzi_core::{
-    CleanReport, EX_USAGE, FuziError, InstallOptions, InstallReport, NodeModulesObstruction, Omit,
-    VERIFY_FAILED_NEXT_STEP, VerifyOptions, VerifyReport,
+use fuz_npm::{
+    EX_USAGE, FuziError, InstallOptions, VERIFY_FAILED_NEXT_STEP, VerifyOptions, VerifyReport,
 };
+use fuz_package::{CleanReport, InstallReport, NodeModulesObstruction, Omit, PackageError};
+use fuz_sys::text::{escape_untrusted, needs_escape};
 use serde_json::{Value, json};
 
 /// Skipped-install-script names shown inline before `--verbose` uncaps the list.
@@ -112,7 +113,8 @@ struct VerifyCmd {
 /// `node_modules` or the cache). Do not run it while `fuzi install` is running
 /// in this project: it would sweep that install's live staging tree too.
 // What leaks them (kill -9, power loss, a release-build panic, a partial
-// interrupt drain) and why install never sweeps at startup: `fuzi_core::clean`.
+// interrupt drain) and why install never sweeps at startup:
+// `fuz_package::clean`.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "clean")]
 struct CleanCmd {
@@ -177,7 +179,7 @@ fn run_install(cmd: &InstallCmd) -> ExitCode {
         signal::drain_staging_on_signal();
     }
     run(cmd.json, || {
-        let report = fuzi_core::install(&install_options(cmd)?)?;
+        let report = fuz_npm::install(&install_options(cmd)?)?;
         signal::yield_to_drain();
         render_install_success(&report, cmd.json, cmd.quiet, cmd.verbose);
         Ok(())
@@ -186,7 +188,7 @@ fn run_install(cmd: &InstallCmd) -> ExitCode {
 
 fn run_verify(cmd: &VerifyCmd) -> ExitCode {
     run(cmd.json, || {
-        let report = fuzi_core::verify(&verify_options(cmd)?)?;
+        let report = fuz_npm::verify(&verify_options(cmd)?)?;
         render_verify_success(&report, cmd.json);
         Ok(())
     })
@@ -194,7 +196,7 @@ fn run_verify(cmd: &VerifyCmd) -> ExitCode {
 
 fn run_clean(cmd: &CleanCmd) -> ExitCode {
     run(cmd.json, || {
-        let report = fuzi_core::clean(&current_dir()?, cmd.dry_run)?;
+        let report = fuz_package::clean(&current_dir()?, cmd.dry_run)?;
         render_clean_success(&report, cmd.json);
         Ok(())
     })
@@ -231,9 +233,12 @@ fn parse_omit(values: &[String]) -> Result<Vec<Omit>, FuziError> {
 }
 
 fn current_dir() -> Result<std::path::PathBuf, FuziError> {
-    std::env::current_dir().map_err(|source| FuziError::Io {
-        what: "resolve current directory",
-        source,
+    std::env::current_dir().map_err(|source| {
+        PackageError::Io {
+            what: "resolve current directory",
+            source,
+        }
+        .into()
     })
 }
 
@@ -533,16 +538,7 @@ fn error_json(e: &FuziError) -> Value {
     match e {
         // Nothing beneath the envelope: a usage or lockfile error's message is
         // its whole payload, and the unit variants' kind is the whole fact.
-        FuziError::Usage { .. }
-        | FuziError::Lockfile { .. }
-        | FuziError::UnsupportedCpu(_)
-        | FuziError::NodeModulesMountPoint
-        | FuziError::NodeModulesNotRenameable
-        | FuziError::Interrupted => {}
-        FuziError::Io { what, source } => {
-            put("what", json!(what));
-            put("reason", json!(source.to_string()));
-        }
+        FuziError::Usage { .. } | FuziError::Lockfile { .. } | FuziError::UnsupportedCpu(_) => {}
         FuziError::MissingInput { file, dir } => {
             put("file", json!(file.file_name()));
             put("dir", json!(dir.to_string_lossy()));
@@ -563,39 +559,50 @@ fn error_json(e: &FuziError) -> Value {
                 .collect();
             put("refusals", Value::Array(items));
         }
-        FuziError::Fetch { failures } | FuziError::FetchPermanent { failures } => {
-            put("failures", to_value(failures));
-        }
         FuziError::HttpClient { reason } => put("reason", json!(reason)),
-        FuziError::TlsCertificate { host, reason } => {
-            put("host", json!(host));
-            put("reason", json!(reason));
-        }
-        FuziError::IntegrityMismatch { mismatches } => put("mismatches", to_value(mismatches)),
-        FuziError::OfflineCacheMiss { packages } => put("packages", json!(packages)),
-        FuziError::OfflineCacheCorrupt { entries } => put("entries", to_value(entries)),
-        FuziError::Extract { package, source } => {
-            put("package", json!(package));
-            put("reason", json!(source.to_string()));
-        }
-        FuziError::InsufficientSpace { needed, available } => {
-            put("needed", json!(needed));
-            put("available", json!(available));
-        }
-        FuziError::CacheTampered { package } => put("package", json!(package)),
-        FuziError::NodeModulesNotDirectory { kind } => put("obstruction", to_value(kind)),
-        FuziError::UnsafeStagingPath { key } => put("key", json!(key)),
-        FuziError::StagingIncomplete { missing, path } => {
-            put("path", json!(path.to_string_lossy()));
-            put("code", json!(missing.code()));
-            put("why", json!(missing.why()));
-            put("next_step", json!(missing.next_step()));
-        }
-        FuziError::LinkTarget { problems } => put("problems", to_value(problems)),
         FuziError::VerifyFailed { problems } => {
             put("problems", to_value(problems));
             put("next_step", json!(VERIFY_FAILED_NEXT_STEP));
         }
+        FuziError::Package(p) => match p {
+            PackageError::NodeModulesMountPoint
+            | PackageError::NodeModulesNotRenameable
+            | PackageError::Interrupted => {}
+            PackageError::Io { what, source } => {
+                put("what", json!(what));
+                put("reason", json!(source.to_string()));
+            }
+            PackageError::Fetch { failures } | PackageError::FetchPermanent { failures } => {
+                put("failures", to_value(failures));
+            }
+            PackageError::TlsCertificate { host, reason } => {
+                put("host", json!(host));
+                put("reason", json!(reason));
+            }
+            PackageError::IntegrityMismatch { mismatches } => {
+                put("mismatches", to_value(mismatches));
+            }
+            PackageError::OfflineCacheMiss { packages } => put("packages", json!(packages)),
+            PackageError::OfflineCacheCorrupt { entries } => put("entries", to_value(entries)),
+            PackageError::Extract { package, source } => {
+                put("package", json!(package));
+                put("reason", json!(source.to_string()));
+            }
+            PackageError::InsufficientSpace { needed, available } => {
+                put("needed", json!(needed));
+                put("available", json!(available));
+            }
+            PackageError::CacheTampered { package } => put("package", json!(package)),
+            PackageError::NodeModulesNotDirectory { kind } => put("obstruction", to_value(kind)),
+            PackageError::UnsafeStagingPath { key } => put("key", json!(key)),
+            PackageError::StagingIncomplete { missing, path } => {
+                put("path", json!(path.to_string_lossy()));
+                put("code", json!(missing.code()));
+                put("why", json!(missing.why()));
+                put("next_step", json!(missing.next_step()));
+            }
+            PackageError::LinkTarget { problems } => put("problems", to_value(problems)),
+        },
     }
     json!({ "ok": false, "error": Value::Object(obj) })
 }
@@ -641,9 +648,10 @@ fn terminal_safe_json(json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fuzi_core::{
+    use fuz_npm::{Refusal, RefuseReason, VerifyProblem, VerifyProblemKind};
+    use fuz_package::{
         CorruptCacheItem, FetchFailure, InstallPath, IntegrityMismatchItem, LinkTargetProblem,
-        Refusal, RefuseReason, SkippedArtifact, StagingEntry, VerifyProblem, VerifyProblemKind,
+        SkippedArtifact, StagingEntry,
     };
 
     // --- error_json: the agent-facing `--json` error contract ----------------
@@ -714,7 +722,7 @@ mod tests {
     #[test]
     fn error_json_missing_input_carries_file_dir_and_next_step() {
         let err = FuziError::MissingInput {
-            file: fuzi_core::ProjectFile::Lockfile,
+            file: fuz_npm::ProjectFile::Lockfile,
             dir: "/home/u/proj".into(),
         };
         let v = error_json(&err);
@@ -725,7 +733,7 @@ mod tests {
         assert_eq!(v["error"]["dir"], json!("/home/u/proj"));
         assert_eq!(
             v["error"]["next_step"],
-            json!(fuzi_core::ProjectFile::Lockfile.next_step())
+            json!(fuz_npm::ProjectFile::Lockfile.next_step())
         );
     }
 
@@ -751,9 +759,9 @@ mod tests {
         };
 
         // Transient fetch — EX_TEMPFAIL (75), "re-run to retry".
-        let fetch = FuziError::Fetch {
+        let fetch = FuziError::Package(PackageError::Fetch {
             failures: vec![failure.clone()],
-        };
+        });
         let v = error_json(&fetch);
         assert_envelope(&v, &fetch);
         assert_eq!(v["error"]["kind"], json!("fetch"));
@@ -765,9 +773,9 @@ mod tests {
 
         // Permanent fetch — same payload shape, but deliberately NOT 75 (a 4xx is
         // not "re-run to retry"); it joins the EX_DATAERR (65) class.
-        let permanent = FuziError::FetchPermanent {
+        let permanent = FuziError::Package(PackageError::FetchPermanent {
             failures: vec![failure],
-        };
+        });
         let v2 = error_json(&permanent);
         assert_envelope(&v2, &permanent);
         assert_eq!(v2["error"]["kind"], json!("fetch_permanent"));
@@ -800,10 +808,10 @@ mod tests {
     fn error_json_tls_certificate_is_config_not_retry() {
         // A rejected certificate is rejected again on every run, so it must not
         // carry exit 75's "re-run to retry"; host and reason ride the payload.
-        let err = FuziError::TlsCertificate {
+        let err = FuziError::Package(PackageError::TlsCertificate {
             host: "registry.npmjs.org".to_string(),
             reason: "invalid peer certificate: UnknownIssuer".to_string(),
-        };
+        });
         let v = error_json(&err);
         assert_envelope(&v, &err);
         assert_eq!(v["error"]["kind"], json!("tls_certificate"));
@@ -820,13 +828,13 @@ mod tests {
 
     #[test]
     fn error_json_integrity_mismatch_carries_mismatches_array() {
-        let err = FuziError::IntegrityMismatch {
+        let err = FuziError::Package(PackageError::IntegrityMismatch {
             mismatches: vec![IntegrityMismatchItem {
                 package: "lodash@4.17.21".to_string(),
                 expected: "sha512-expected".to_string(),
                 actual: "sha512-actual".to_string(),
             }],
-        };
+        });
         let v = error_json(&err);
         assert_envelope(&v, &err);
         assert_eq!(v["error"]["kind"], json!("integrity_mismatch"));
@@ -842,9 +850,9 @@ mod tests {
 
     #[test]
     fn error_json_offline_cache_miss_carries_packages_array() {
-        let err = FuziError::OfflineCacheMiss {
+        let err = FuziError::Package(PackageError::OfflineCacheMiss {
             packages: vec!["a@1.0.0".to_string(), "b@2.0.0".to_string()],
-        };
+        });
         let v = error_json(&err);
         assert_envelope(&v, &err);
         assert_eq!(v["error"]["kind"], json!("offline_cache_miss"));
@@ -857,12 +865,12 @@ mod tests {
 
     #[test]
     fn error_json_offline_cache_corrupt_is_a_tamper_alarm_not_a_miss() {
-        let err = FuziError::OfflineCacheCorrupt {
+        let err = FuziError::Package(PackageError::OfflineCacheCorrupt {
             entries: vec![CorruptCacheItem {
                 package: "node_modules/a".to_string(),
                 path: "/home/u/.fuz/cache/npm/sha512-ab/package.tgz".to_string(),
             }],
-        };
+        });
         let v = error_json(&err);
         assert_envelope(&v, &err);
         assert_eq!(v["error"]["kind"], json!("offline_cache_corrupt"));
@@ -912,12 +920,12 @@ mod tests {
 
     #[test]
     fn error_json_link_target_carries_problems_array() {
-        let err = FuziError::LinkTarget {
+        let err = FuziError::Package(PackageError::LinkTarget {
             problems: vec![LinkTargetProblem {
                 package: "node_modules/@fuzdev/zap".to_string(),
                 detail: "link target ../zap does not exist".to_string(),
             }],
-        };
+        });
         let v = error_json(&err);
         assert_envelope(&v, &err);
         assert_eq!(v["error"]["kind"], json!("link_target"));
@@ -1012,25 +1020,25 @@ mod tests {
 
     #[test]
     fn error_json_extract_names_the_package_and_splits_its_class() {
-        let malformed = FuziError::Extract {
+        let malformed = FuziError::Package(PackageError::Extract {
             package: "node_modules/p".to_string(),
-            source: fuzi_core::ArchiveError::Malformed {
+            source: fuz_package::ArchiveError::Malformed {
                 context: "reading entry",
                 source: std::io::Error::new(std::io::ErrorKind::InvalidData, "bad header"),
             },
-        };
+        });
         let v = error_json(&malformed);
         assert_envelope(&v, &malformed);
         assert_eq!(v["error"]["kind"], json!("extract"));
         assert_eq!(v["error"]["exit_code"], json!(65));
         assert_eq!(v["error"]["package"], json!("node_modules/p"));
-        let read = FuziError::Extract {
+        let read = FuziError::Package(PackageError::Extract {
             package: "node_modules/p".to_string(),
-            source: fuzi_core::ArchiveError::Read {
+            source: fuz_package::ArchiveError::Read {
                 context: "reading entry",
                 source: std::io::Error::from_raw_os_error(5),
             },
-        };
+        });
         assert_eq!(error_json(&read)["error"]["exit_code"], json!(74));
     }
 
@@ -1055,7 +1063,8 @@ mod tests {
     /// match is what forces it to say what it carries; add the row with it.
     #[test]
     fn error_json_emits_every_variants_structured_fields() {
-        use fuzi_core::{NodeModulesObstruction, ProjectFile};
+        use fuz_npm::ProjectFile;
+        use fuz_package::NodeModulesObstruction;
         let failure = || FetchFailure {
             package: "node_modules/f".to_string(),
             reason: "503".to_string(),
@@ -1068,10 +1077,10 @@ mod tests {
                 json!({}),
             ),
             (
-                FuziError::Io {
+                FuziError::Package(PackageError::Io {
                     what: "read package-lock.json",
                     source: std::io::Error::other("disk"),
-                },
+                }),
                 json!({"what": "read package-lock.json", "reason": "disk"}),
             ),
             (
@@ -1112,15 +1121,15 @@ mod tests {
                 }]}),
             ),
             (
-                FuziError::Fetch {
+                FuziError::Package(PackageError::Fetch {
                     failures: vec![failure()],
-                },
+                }),
                 json!({"failures": [{"package": "node_modules/f", "reason": "503"}]}),
             ),
             (
-                FuziError::FetchPermanent {
+                FuziError::Package(PackageError::FetchPermanent {
                     failures: vec![failure()],
-                },
+                }),
                 json!({"failures": [{"package": "node_modules/f", "reason": "503"}]}),
             ),
             (
@@ -1132,86 +1141,92 @@ mod tests {
                 json!({}),
             ),
             (
-                FuziError::TlsCertificate {
+                FuziError::Package(PackageError::TlsCertificate {
                     host: "h".into(),
                     reason: "r".into(),
-                },
+                }),
                 json!({"host": "h", "reason": "r"}),
             ),
             (
-                FuziError::IntegrityMismatch {
+                FuziError::Package(PackageError::IntegrityMismatch {
                     mismatches: vec![IntegrityMismatchItem {
                         package: "p".into(),
                         expected: "e".into(),
                         actual: "a".into(),
                     }],
-                },
+                }),
                 json!({"mismatches": [{"package": "p", "expected": "e", "actual": "a"}]}),
             ),
             (
-                FuziError::OfflineCacheMiss {
+                FuziError::Package(PackageError::OfflineCacheMiss {
                     packages: vec!["p".into()],
-                },
+                }),
                 json!({"packages": ["p"]}),
             ),
             (
-                FuziError::OfflineCacheCorrupt {
+                FuziError::Package(PackageError::OfflineCacheCorrupt {
                     entries: vec![CorruptCacheItem {
                         package: "p".into(),
                         path: "/c".into(),
                     }],
-                },
+                }),
                 json!({"entries": [{"package": "p", "path": "/c"}]}),
             ),
             (
-                FuziError::Extract {
+                FuziError::Package(PackageError::Extract {
                     package: "node_modules/x".into(),
-                    source: fuzi_core::ArchiveError::CompressionBomb(200),
-                },
+                    source: fuz_package::ArchiveError::CompressionBomb(200),
+                }),
                 json!({
                     "package": "node_modules/x",
-                    "reason": fuzi_core::ArchiveError::CompressionBomb(200).to_string()
+                    "reason": fuz_package::ArchiveError::CompressionBomb(200).to_string()
                 }),
             ),
             (
-                FuziError::InsufficientSpace {
+                FuziError::Package(PackageError::InsufficientSpace {
                     needed: 10,
                     available: 3,
-                },
+                }),
                 json!({"needed": 10, "available": 3}),
             ),
             (
-                FuziError::CacheTampered {
+                FuziError::Package(PackageError::CacheTampered {
                     package: "node_modules/t".into(),
-                },
+                }),
                 json!({"package": "node_modules/t"}),
             ),
             (
-                FuziError::NodeModulesNotDirectory {
+                FuziError::Package(PackageError::NodeModulesNotDirectory {
                     kind: NodeModulesObstruction::Symlink,
-                },
+                }),
                 json!({"obstruction": "symlink"}),
             ),
             (
-                FuziError::NodeModulesNotDirectory {
+                FuziError::Package(PackageError::NodeModulesNotDirectory {
                     kind: NodeModulesObstruction::File,
-                },
+                }),
                 json!({"obstruction": "file"}),
             ),
-            (FuziError::NodeModulesMountPoint, json!({})),
-            (FuziError::NodeModulesNotRenameable, json!({})),
             (
-                FuziError::UnsafeStagingPath {
+                FuziError::Package(PackageError::NodeModulesMountPoint),
+                json!({}),
+            ),
+            (
+                FuziError::Package(PackageError::NodeModulesNotRenameable),
+                json!({}),
+            ),
+            (
+                FuziError::Package(PackageError::UnsafeStagingPath {
                     key: "node_modules/../x".into(),
-                },
+                }),
                 json!({"key": "node_modules/../x"}),
             ),
-            (FuziError::Interrupted, json!({})),
+            (FuziError::Package(PackageError::Interrupted), json!({})),
             (
-                FuziError::StagingIncomplete {
+                FuziError::Package(PackageError::StagingIncomplete {
                     missing: StagingEntry::PackageJson,
                     path: "/p/.fuzi-installing-0/a/package.json".into(),
-                },
+                }),
                 json!({
                     "path": "/p/.fuzi-installing-0/a/package.json",
                     "code": "package_json",
@@ -1220,12 +1235,12 @@ mod tests {
                 }),
             ),
             (
-                FuziError::LinkTarget {
+                FuziError::Package(PackageError::LinkTarget {
                     problems: vec![LinkTargetProblem {
                         package: "node_modules/l".into(),
                         detail: "d".into(),
                     }],
-                },
+                }),
                 json!({"problems": [{"package": "node_modules/l", "detail": "d"}]}),
             ),
             (
@@ -1454,14 +1469,14 @@ mod tests {
     #[test]
     fn error_message_is_escaped_for_the_terminal() {
         // What `render_error` prints after `error: ` is the `Display` body.
-        let err = FuziError::LinkTarget {
+        let err = FuziError::Package(PackageError::LinkTarget {
             problems: vec![LinkTargetProblem {
                 package: "node_modules/lib".to_string(),
                 detail: format!(
                     "link target ../lib is package `{EVIL}`, but the lockfile names `lib`"
                 ),
             }],
-        };
+        });
         let shown = err.to_string();
         assert_eq!(shown.lines().count(), 2, "{shown:?}");
         assert!(

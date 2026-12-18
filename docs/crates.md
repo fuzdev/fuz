@@ -46,16 +46,18 @@ Dev + publisher automation, absent from the `fuz`/`fuzd` graph and
 `fuzi`, one cargo run each; installs the `fuz` self artifact and the `fuzd`
 and `fuzi` tools), `clean`, `check-release`
 (adding this workspace's forbids: `fuz_sign` in production binaries,
-`fuz`/`fuzd` reaching `fuzi`/`fuzi_core`), `key …`, `publish {self,tool}` (the
-bootstrap signer; `--log-repo` records the release),
+`fuz`/`fuzd` reaching `fuzi`/`fuz_package`/`fuz_npm`, `fuzp` reaching
+`fuz_npm`), `key …`, `publish {self,tool}` (the bootstrap signer;
+`--log-repo` records the release),
 `release-log {backfill,revoke}`, and `prune` — the last two dry-run unless
 `--wetrun`.
 
 ### `fuzi`
 
-The lockfile-driven npm installer: a verb-first CLI over `fuzi_core`; its
-surface, inputs, and exit codes are ./fuzi.md. It renders the core's
-`InstallReport` and errors, and owns the **interrupt drain** (`src/signal.rs`),
+The lockfile-driven npm installer: a verb-first CLI over `fuz_npm` and
+`fuz_package`; its surface, inputs, and exit codes are ./fuzi.md. It renders
+the libraries' `InstallReport` and errors, and owns the **interrupt drain**
+(`src/signal.rs`),
 which exits `128 + signum` rather than dying by the signal, since re-raising
 under the default disposition would need `unsafe`. `install --force` skips the
 core's up-to-date check, and the install `--json` report always carries
@@ -262,10 +264,10 @@ path length, size and compression-ratio caps over the whole stream, a
 header-window cap, setuid and symlink refusal; every gzip member decoded and
 the tar end-of-archive marker required), parameterized by `Placement`,
 `ExtractLimits`, and `SymlinkPolicy`. A manifest-free leaf with no forbidden
-crates, so `fuz_release` and `fuzi_core` both use it.
+crates, so `fuz_release` and `fuz_package` both use it.
 
 - **The root is never created.** Each file's parents are made strictly below
-  the extraction root (`create_dir_all_below`, also exported for `fuzi_core`'s
+  the extraction root (`create_dir_all_below`, also exported for `fuz_package`'s
   staging mkdirs); a root removed mid-extraction fails it with `NotFound`
   rather than being put back.
 - **One reading of the stream** — an archive node-tar would split differently
@@ -1351,37 +1353,36 @@ modules are private and its API is the crate root, one path per item
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).
 
-## npm bridge
+## Package engine and npm bridge
 
-### `fuzi_core`
+### `fuz_package`
 
-The engine behind `fuzi`: lockfile read (digested) → classify → plan → the
-up-to-date check → fetch into the CAS under `~/.fuz/cache/npm/` → extract via
-`fuz_archive` into a staging tree → place sibling links, link `.bin` → write
-the install-state marker → completeness check → atomic swap. No spine, fuzd,
-or signing deps; sole consumer `fuzi`.
+The package engine behind `fuzi`: it consumes an `InstallPlan` — the
+format-agnostic seam a lockfile reader produces — and does everything
+downstream: the up-to-date check → fetch into the CAS under
+`~/.fuz/cache/npm/` → extract via `fuz_archive` into a staging tree → place
+sibling links, link `.bin` → write the install-state marker → completeness
+check → atomic swap. No spine, fuzd, or signing deps, and no HTTP client: it
+fetches through its `TarballSource` trait. Linked by `fuzi` (and, later,
+`fuzp`). `fuz`/`fuzd` must not depend on it **(audited)**, nor it on `reqwest`
+or `url` **(audited)**.
 
 - **No code path runs package code** (no lifecycle scripts, no compilation); a
   seccomp no-exec filter is deferred (./deferred_security.md).
-- Only sibling `link: true` entries (depth 1, `resolved` exactly `../<dir>`)
-  are linked, and a link target is never written to; other link shapes are
-  refused. Every placed key passes `validate_nm_key`.
-- `verify` is structural (presence, version, links, bins).
+- The `node_modules` key gate (`validate_nm_key`) is the engine's: a reader
+  runs it on every entry it places, and the staging entry points again on every
+  plan key; a refusal is a `KeyRefusal` the reader maps into its own type.
+  A link target is never written to.
 - **The install-state marker** (`install_state`):
   `node_modules/.fuzi-state.json`, written into the staging tree so it is
   published with the tree it describes. A match makes the install a no-op
-  (`up_to_date`), decided after the drift guard and the link-target and
-  `node_modules` checks, before any cache, client, or staging; `force` skips
-  the check. Contents and rules: ./fuzi.md § Up to date.
-- `install --dry-run` writes nothing but gives the real run's verdict on the
-  cache: it re-hashes every cached tarball, serially, so a warm dry run can
-  take longer than the install. Online a corrupt entry is would-fetch and
-  listed in `healed`; under `--offline` it is `offline_cache_corrupt` (65).
-- `package-lock.json` and `package.json` are opened non-blocking and must be
-  regular files (a symlink is followed, as npm does); each read is capped at
-  `fuz_sys::limits::MAX_BUFFERED_SIZE` and a file over it is refused (`io`,
-  74), never truncated. `verify`'s per-package `package.json` read is the same
-  but no-follow.
+  (`up_to_date`); the caller names the foreign installers' markers whose
+  presence voids the match. Contents and rules: ./fuzi.md § Up to date.
+- The dry run (`dry_run_report_with`) writes nothing but gives the real run's
+  verdict on the cache: it re-hashes every cached tarball, serially, so a warm
+  dry run can take longer than the install. Online a corrupt entry is
+  would-fetch and listed in `healed`; offline it is `offline_cache_corrupt`
+  (65).
 - An extraction error names its package: a security-class `ArchiveError` is a
   bad package (exit 65 — the bytes matched the lockfile), the rest I/O (74).
 - A staging tree another process cut into (a concurrent `fuzi clean` sweeps
@@ -1400,11 +1401,44 @@ or signing deps; sole consumer `fuzi`.
   rename in place (`node_modules_not_renameable` — the move-aside's `EXDEV`,
   e.g. an overlayfs lower layer).
 - Fetch failures split transient / permanent / I/O, which `fuzi` maps to
-  sysexits; a rejected certificate and a client that can't be built abort the
-  phase. The HTTPS client is built at the first download (`LazySource`), so a
+  sysexits; a rejected certificate and a source that can't be built abort the
+  phase. A source's build failure is its own type (`TarballSource::InitError`),
+  carried through untouched as `InstallError::SourceInit` for the reader to
+  classify. `LazySource` builds the source at the first download, so a
   cache-satisfied install never builds one.
-- Prints nothing; payload strings stay raw in the structs and are escaped in
-  every human rendering.
+- The `test_fixtures` feature exposes `test_support` (the engine's test
+  fixtures); only `fuz_npm`'s `[dev-dependencies]` enable it.
+- Errors are `PackageError`; the reader's error wraps it and delegates its exit
+  code and `kind`. Prints nothing; payload strings stay raw in the structs and
+  are escaped in every human rendering.
+
+### `fuz_npm`
+
+The npm bridge behind `fuzi`: `package-lock.json` read (digested) → classify
+(with the resolved-URL policy) → plan (`build_plan`, with the drift guard),
+then `install` wires the engine's checks, the up-to-date check, the fetch phase
+over `NpmTarballSource` (HTTPS, redirects refused), and materialization.
+`prune` and `verify` live here while they read the lockfile's raw entries.
+Depends on `fuz_package`, never the reverse; sole consumer `fuzi`. `fuz`/`fuzd`
+must not depend on it **(audited)**, nor the planned `fuzp` **(audited, inert
+until `fuzp` exists)**.
+
+- Only sibling `link: true` entries (depth 1, `resolved` exactly `../<dir>`)
+  are linked; other link shapes are refused. Every placed key passes the
+  engine's `validate_nm_key`.
+- `verify` is structural (presence, version, links, bins).
+- The up-to-date check runs after the drift guard and the link-target and
+  `node_modules` checks, before any cache, client, or staging; `force` skips
+  it. npm's `node_modules/.package-lock.json` voids a match.
+- `package-lock.json` and `package.json` are opened non-blocking and must be
+  regular files (a symlink is followed, as npm does); each read is capped at
+  `fuz_sys::limits::MAX_BUFFERED_SIZE` and a file over it is refused (`io`,
+  74), never truncated. `verify`'s per-package `package.json` read is the same
+  but no-follow.
+- `FuziError` holds the reader's own failures (usage, missing input, lockfile,
+  drift, refusals, the HTTPS client's build failures, verify) and wraps
+  `PackageError` transparently, so the exit codes and `kind`s are one table.
+  Prints nothing.
 
 ## Spine cross-crate rules
 
@@ -1536,7 +1570,7 @@ How errors reach the user:
   (`&'static str` where every variant has one) and `Option<Cow<'static, str>>`
   once one interpolates; the first aggregator lifts a leaf's with
   `.map(Cow::Borrowed)`, and the print site passes `e.hint().as_deref()`.
-  `fuzi_core`'s `FetchError::is_permanent` drives retry classification.
+  `fuz_package`'s `FetchError::is_permanent` drives retry classification.
 - **Classification** — `is_security_violation` (`ArchiveError` →
   `TarballError` → `ReleaseError`, plus the release log and co-signature
   errors) stays complete at every wrapper level, even an uncalled one, so a

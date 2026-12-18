@@ -329,6 +329,11 @@ struct AuditReport {
     /// Forbidden crate names not present in this workspace at all.
     /// Surfaced informationally; passes the audit trivially.
     absent_forbidden: Vec<String>,
+    /// Binaries a [`PerBinaryForbid`] names that are not production binaries
+    /// of this workspace, so the rule walks nothing. Surfaced informationally
+    /// like [`Self::absent_forbidden`]: a rule for a binary not built yet, or
+    /// a renamed one, passes trivially.
+    absent_rule_binaries: Vec<String>,
     /// All dep-chain violations found, in scan order.
     violations: Vec<AuditViolation>,
     /// Declared edges from local packages to globally forbidden crates (see
@@ -391,8 +396,11 @@ impl AuditReport {
 ///
 /// Expresses "binary X must not depend on crate Y, while sibling binary Z in the
 /// same workspace may" — which a global forbid can't. The motivating case:
-/// `fuz`/`fuzd` must not depend on any `fuzi_*` crate, yet the `fuzi` binary
-/// legitimately depends on `fuzi_core`.
+/// `fuz`/`fuzd` must not depend on the npm installer's crates, yet the `fuzi`
+/// binary legitimately depends on `fuz_package` and `fuz_npm`.
+///
+/// A rule naming a binary the workspace does not build walks nothing; the run
+/// says so rather than passing silently.
 #[derive(Debug, Clone, Copy)]
 pub struct PerBinaryForbid<'a> {
     /// Production binary target name (e.g. `fuz`, `fuzd`).
@@ -406,8 +414,9 @@ pub struct PerBinaryForbid<'a> {
 ///
 /// Generalizes the binary-only forbids to the library graph — one rule per real
 /// invariant, grown only on need (no speculative rule table). The rules: the
-/// storage↔serving splits of the substrate (`fuz_fact`, `fuz_cell`) and the
-/// foundation leaves staying HTTP/DB-free (`fuz_sys`, `fuz_home`):
+/// storage↔serving splits of the substrate (`fuz_fact`, `fuz_cell`), the
+/// foundation leaves staying HTTP/DB-free (`fuz_sys`, `fuz_home`), and the
+/// package engine staying off the network stack (`fuz_package`):
 ///
 /// - `fuz_fact` is a pure content-addressed byte store and must never reach the
 ///   HTTP / cell / authz / action layers, so fact bytes can only ever reach a
@@ -425,6 +434,11 @@ pub struct PerBinaryForbid<'a> {
 ///   and `fuz_home` (the `~/.fuz` layer) must not reach `axum` / `fuz_db` /
 ///   `fuz_http` — neither may grow a back-edge into the HTTP stack, and
 ///   `fuz_home` stays DB-free too.
+/// - `fuz_package` (the package engine) must not reach `reqwest` / `url`: it
+///   fetches through its `TarballSource` trait, and the HTTPS client belongs to
+///   the reader that supplies the source (`fuz_npm`). `rustls` can't be named:
+///   the walk is over the feature-unified graph, where the engine's `fuz_sys`
+///   carries the `tls` feature the reader turns on.
 ///
 /// A refactor that reintroduced a forbidden edge — an un-authz'd byte-store
 /// bypass, or a re-merge of the cell split — fails `cargo xtask check-release`.
@@ -463,6 +477,14 @@ pub const BUILTIN_CRATE_LAYERING: &[CrateLayering] = &[
     CrateLayering {
         crate_name: "fuz_home",
         forbidden_deps: &["axum", "fuz_db", "fuz_http"],
+    },
+    // The package engine stays off the network stack: fetching rides its
+    // `TarballSource` trait, and the HTTPS client is a reader's (`fuz_npm`'s).
+    // Not `rustls`: the walk is over the feature-unified graph, where the
+    // engine's `fuz_sys` carries the `tls` feature `fuz_npm` enables.
+    CrateLayering {
+        crate_name: "fuz_package",
+        forbidden_deps: &["reqwest", "url"],
     },
 ];
 
@@ -593,6 +615,19 @@ pub fn run_check_release_cli_with_rules(rules: &AuditRules) -> ExitCode {
              intended — a typo or renamed crate silently disables the guard.",
             report.absent_forbidden.len(),
             report.absent_forbidden.join(", "),
+        );
+    }
+
+    // Likewise a per-binary rule whose binary this workspace doesn't build: it
+    // walks nothing, so a renamed binary — or one not built yet — would leave
+    // the rule passing with no signal.
+    if !report.absent_rule_binaries.is_empty() {
+        eprintln!(
+            "note: {} per-binary rule(s) name a binary this workspace does not build, so they \
+             check nothing: {}. Verify this is intended — a typo or renamed binary silently \
+             disables the rule.",
+            report.absent_rule_binaries.len(),
+            report.absent_rule_binaries.join(", "),
         );
     }
 
@@ -835,6 +870,16 @@ fn audit_metadata_with_rules(
 
     let members = workspace_member_ids(metadata)?;
     let production_bins = collect_production_binaries(packages, &members);
+
+    // A rule's binary that no production binary carries: the rule walks
+    // nothing, surfaced like an absent forbidden name.
+    let mut absent_rule_binaries: Vec<String> = per_binary
+        .iter()
+        .filter(|rule| !production_bins.iter().any(|(bin, _)| bin == rule.binary))
+        .map(|rule| rule.binary.to_string())
+        .collect();
+    absent_rule_binaries.sort_unstable();
+    absent_rule_binaries.dedup();
     let nodes = build_node_map(metadata, EdgeKinds::Normal)?;
     let id_to_name = build_id_to_name(packages);
 
@@ -957,6 +1002,7 @@ fn audit_metadata_with_rules(
             })
             .collect(),
         absent_forbidden,
+        absent_rule_binaries,
         violations,
         declared_violations,
         declared_checked,
@@ -1798,7 +1844,7 @@ mod tests {
             .unwrap()
             .remove("workspace_members");
         assert!(matches!(
-            audit_metadata(&metadata, &["fuzi_core"]),
+            audit_metadata(&metadata, &["fuz_package"]),
             Err(AuditError::MetadataShape(_))
         ));
     }
@@ -1884,24 +1930,24 @@ mod tests {
         assert!(report.is_clean());
     }
 
-    /// Graph where `fuz` and `fuzi` both depend on `fuzi_core`. A per-binary
-    /// rule forbidding `fuzi_core` for `fuz` must flag `fuz` but NOT `fuzi`,
-    /// which legitimately depends on it (the core ⊥ fuzi_* invariant).
+    /// Graph where `fuz` and `fuzi` both depend on `fuz_package`. A per-binary
+    /// rule forbidding `fuz_package` for `fuz` must flag `fuz` but NOT `fuzi`,
+    /// which legitimately depends on it (the core ⊥ fuzi crates invariant).
     fn fuz_and_fuzi_sharing_core() -> Value {
         serde_json::json!({
-            "workspace_members": ["fuz#0.1.0", "fuzi#0.1.0", "fuzi_core#0.1.0"],
+            "workspace_members": ["fuz#0.1.0", "fuzi#0.1.0", "fuz_package#0.1.0"],
             "packages": [
                 {"name": "fuz", "id": "fuz#0.1.0", "source": null,
                  "targets": [{"name": "fuz", "kind": ["bin"]}]},
                 {"name": "fuzi", "id": "fuzi#0.1.0", "source": null,
                  "targets": [{"name": "fuzi", "kind": ["bin"]}]},
-                {"name": "fuzi_core", "id": "fuzi_core#0.1.0", "source": null,
-                 "targets": [{"name": "fuzi_core", "kind": ["lib"]}]},
+                {"name": "fuz_package", "id": "fuz_package#0.1.0", "source": null,
+                 "targets": [{"name": "fuz_package", "kind": ["lib"]}]},
             ],
             "resolve": {"nodes": [
-                {"id": "fuz#0.1.0", "deps": [{"pkg": "fuzi_core#0.1.0", "dep_kinds": [{"kind": null}]}]},
-                {"id": "fuzi#0.1.0", "deps": [{"pkg": "fuzi_core#0.1.0", "dep_kinds": [{"kind": null}]}]},
-                {"id": "fuzi_core#0.1.0", "deps": []},
+                {"id": "fuz#0.1.0", "deps": [{"pkg": "fuz_package#0.1.0", "dep_kinds": [{"kind": null}]}]},
+                {"id": "fuzi#0.1.0", "deps": [{"pkg": "fuz_package#0.1.0", "dep_kinds": [{"kind": null}]}]},
+                {"id": "fuz_package#0.1.0", "deps": []},
             ]},
         })
     }
@@ -1911,27 +1957,49 @@ mod tests {
         let metadata = fuz_and_fuzi_sharing_core();
         let rules = &[PerBinaryForbid {
             binary: "fuz",
-            crates: &["fuzi_core"],
+            crates: &["fuz_package"],
         }];
         let report = audit_metadata_with_rules(&metadata, &[], rules, &[]).unwrap();
         assert!(!report.is_clean());
         assert_eq!(report.violations.len(), 1);
         assert_eq!(report.violations[0].binary, "fuz");
-        assert_eq!(report.violations[0].forbidden, "fuzi_core");
+        assert_eq!(report.violations[0].forbidden, "fuz_package");
     }
 
     #[test]
     fn per_binary_forbid_does_not_leak_to_sibling_binaries() {
-        // The rule targets `fuz`; `fuzi` depends on `fuzi_core` but is not named,
+        // The rule targets `fuz`; `fuzi` depends on `fuz_package` but is not named,
         // so it stays clean even though it reaches the same crate.
         let metadata = fuz_and_fuzi_sharing_core();
         let rules = &[PerBinaryForbid {
             binary: "fuz",
-            crates: &["fuzi_core"],
+            crates: &["fuz_package"],
         }];
         let report = audit_metadata_with_rules(&metadata, &[], rules, &[]).unwrap();
         let fuzi_flagged = report.violations.iter().any(|v| v.binary == "fuzi");
         assert!(!fuzi_flagged);
+    }
+
+    /// A rule naming a binary the workspace does not build walks nothing; the
+    /// report names it so the inert rule is visible, and the audit still passes.
+    #[test]
+    fn per_binary_rule_for_an_absent_binary_is_reported() {
+        let metadata = fuz_and_fuzi_sharing_core();
+        let rules = &[
+            PerBinaryForbid {
+                binary: "fuzp",
+                crates: &["fuz_npm"],
+            },
+            PerBinaryForbid {
+                binary: "fuz",
+                crates: &["fuz_package"],
+            },
+        ];
+        let report = audit_metadata_with_rules(&metadata, &[], rules, &[]).unwrap();
+        assert_eq!(report.absent_rule_binaries, vec!["fuzp".to_string()]);
+        // `fuz` is built, so its rule is not absent (and it reaches `fuz_package`).
+        assert_eq!(report.violations.len(), 1);
+        assert_eq!(report.violations[0].binary, "fuz");
     }
 
     /// Graph where the library `fuz_fact` depends on `fuz_http` (forbidden by
@@ -2913,6 +2981,7 @@ mod tests {
         let clean = AuditReport {
             scanned: vec![("fuz".into(), "fuz".into())],
             absent_forbidden: vec![],
+            absent_rule_binaries: vec![],
             violations: vec![],
             declared_violations: vec![],
             declared_checked: 1,
@@ -2927,6 +2996,7 @@ mod tests {
         let violated = AuditReport {
             scanned: vec![("fuz".into(), "fuz".into())],
             absent_forbidden: vec![],
+            absent_rule_binaries: vec![],
             violations: vec![AuditViolation {
                 binary: "fuz".into(),
                 package: "fuz".into(),
@@ -2948,6 +3018,7 @@ mod tests {
         let layered = AuditReport {
             scanned: vec![],
             absent_forbidden: vec![],
+            absent_rule_binaries: vec![],
             violations: vec![],
             declared_violations: vec![],
             declared_checked: 0,
@@ -2968,6 +3039,7 @@ mod tests {
         let declared = AuditReport {
             scanned: vec![],
             absent_forbidden: vec![],
+            absent_rule_binaries: vec![],
             violations: vec![],
             declared_violations: vec![DeclaredForbiddenViolation {
                 package: "fuz_auth".into(),

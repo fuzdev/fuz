@@ -1,0 +1,37 @@
+[package]
+name = "fuz_package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "fuz package engine: install plan types, content-addressed tarball cache, staging swap, node_modules materialization, and the install-state marker"
+
+[features]
+# Test-only: the shared test fixtures (`test_support` — SRI builders, a fixed
+# test host, gzipped-tar builders, a link workspace, plan/state fixtures) for a
+# dependent crate's own tests. Enabled only from a `[dev-dependencies]` edge;
+# `cargo xtask check-release` refuses a `test_*` feature on a production edge.
+test_fixtures = ["dep:tar", "dep:flate2", "dep:tempfile"]
+
+[dependencies]
+thiserror.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+fuz_archive.workspace = true
+fuz_home.workspace = true
+fuz_sys.workspace = true
+fuz_crypto.workspace = true
+tokio.workspace = true
+futures.workspace = true
+tar = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tar.workspace = true
+flate2.workspace = true
+nix.workspace = true
+
+[lints]
+workspace = true

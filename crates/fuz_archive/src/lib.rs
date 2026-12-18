@@ -1,19 +1,19 @@
 //! Manifest-free, security-hardened streaming `.tar.gz` extraction.
 //!
-//! A leaf shared by `fuz_release` (signed bundles) and `fuzi_core` (npm
-//! tarballs), so the npm bridge links the hardening without manifests, signing,
-//! or storage; neither consumer depends on the other.
+//! A leaf shared by `fuz_release` (signed bundles) and `fuz_package` (npm
+//! tarballs), so the package engine links the hardening without manifests,
+//! signing, or storage; neither consumer depends on the other.
 //!
 //! The crate knows nothing about manifests, signing, or npm. Three seams let
 //! each caller supply policy:
 //!
 //! - [`Placement`] — maps a validated tar entry to its destination relative to
 //!   the extraction root, or `None` to skip. `fuz_release` flattens to a
-//!   basename (then validates against its manifest allowlist); `fuzi_core`
+//!   basename (then validates against its manifest allowlist); `fuz_package`
 //!   strips the leading tarball component and preserves the nested tree.
 //! - [`ExtractLimits`] — per-file / total / ratio / header / path-length
 //!   ceilings. The signed-bundle path uses the 10 GiB workspace ceiling;
-//!   `fuzi_core` layers a tighter per-tarball cap.
+//!   `fuz_package` layers a tighter per-tarball cap.
 //! - [`SymlinkPolicy`] — symlink/hardlink handling (reject only).
 //!
 //! The guards that are *not* policy — zip-slip (only `Normal` path components),

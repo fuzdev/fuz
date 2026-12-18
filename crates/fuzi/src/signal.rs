@@ -3,10 +3,10 @@
 //! Without a handler, Ctrl-C during an install ends the process with the
 //! `.fuzi-installing-<rand>` tree still on disk: signals do not unwind, so no
 //! `Drop` guard runs. [`drain_staging_on_signal`] installs a listener that
-//! removes whatever `fuzi_core` still has registered
-//! ([`fuzi_core::drain_staging_roots`]) and then exits `128 + signum` — 130 for
-//! SIGINT, 143 for SIGTERM, 129 for SIGHUP (a closed terminal or a dropped ssh
-//! session, the third ordinary way an interactive install ends).
+//! removes whatever `fuz_package` still has registered
+//! ([`fuz_package::drain_staging_roots`]) and then exits `128 + signum` — 130
+//! for SIGINT, 143 for SIGTERM, 129 for SIGHUP (a closed terminal or a dropped
+//! ssh session, the third ordinary way an interactive install ends).
 //!
 //! **A deliberate arm: an exit, not a death by signal.** `128 + signum` is the
 //! number a shell reports for a signal-killed child, so `$?` and an agent
@@ -42,7 +42,7 @@
 //! shape needed: the real handler only writes to a self-pipe, and the removal
 //! runs on an ordinary thread that a normal `.await` woke up.
 //!
-//! **Why a dedicated thread rather than an async `main`.** `fuzi_core::install`
+//! **Why a dedicated thread rather than an async `main`.** `fuz_npm::install`
 //! is synchronous and owns a `tokio` runtime for the fetch phase alone
 //! (`block_on`), so an async `main` would make that a runtime-inside-a-runtime
 //! panic. A current-thread runtime parked on its own thread also outlives the
@@ -59,7 +59,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fuzi_core::DrainReport;
+use fuz_package::DrainReport;
 use tokio::runtime::{Builder, Runtime};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
@@ -105,14 +105,14 @@ const SIGNAL_EXIT_BASE: i32 = 128;
 /// the thread is spawned *first* and the registration handed to it.
 ///
 /// After the first signal fires, further ones are swallowed while the drain
-/// runs, and then the process is gone. `fuzi_core`'s **per-root** drain deadline
-/// (one live tree per install, so one deadline) bounds most of that window, but
-/// not all of it: the deadline covers the removals, and the drain takes the
-/// staging registry's lock first — which an in-flight `commit` holds across its
-/// renames, and an in-flight staging-root creation across its `mkdir`. So a
-/// second Ctrl-C waits out that syscall and only then starts the bounded part,
-/// which on a slow filesystem (NFS, fuse) is as long as a `rename(2)` or
-/// `mkdir(2)` there takes.
+/// runs, and then the process is gone. `fuz_package`'s **per-root** drain
+/// deadline (one live tree per install, so one deadline) bounds most of that
+/// window, but not all of it: the deadline covers the removals, and the drain
+/// takes the staging registry's lock first — which an in-flight `commit` holds
+/// across its renames, and an in-flight staging-root creation across its
+/// `mkdir`. So a second Ctrl-C waits out that syscall and only then starts the
+/// bounded part, which on a slow filesystem (NFS, fuse) is as long as a
+/// `rename(2)` or `mkdir(2)` there takes.
 pub fn drain_staging_on_signal() {
     // Building the runtime installs nothing; it is safe to give up on.
     let Ok(runtime) = Builder::new_current_thread().enable_all().build() else {
@@ -142,7 +142,7 @@ pub fn drain_staging_on_signal() {
                     () = first_signal(&mut streams.hangup) => SignalKind::hangup(),
                 };
 
-                report_drain(&fuzi_core::drain_staging_roots());
+                report_drain(&fuz_package::drain_staging_roots());
                 process::exit(SIGNAL_EXIT_BASE + kind.as_raw_value());
             });
         })
@@ -207,14 +207,14 @@ const YIELD_TO_DRAIN_BOUND: Duration = Duration::from_secs(5);
 /// close that window without making the drain wait on the install thread's
 /// output, and a reader that stopped reading would then make Ctrl-C hang.
 ///
-/// [`fuzi_core::drain_fired`] waits out an in-progress drain, so the park only
-/// covers the report and the exit. It is bounded all the same: past
+/// [`fuz_package::drain_fired`] waits out an in-progress drain, so the park
+/// only covers the report and the exit. It is bounded all the same: past
 /// [`YIELD_TO_DRAIN_BOUND`] the install thread goes on as if no signal had
 /// arrived, so a wedged signal task never hangs fuzi.
 /// Each call parks at most this long; a run whose error-path park already
 /// timed out parks once more before `main` returns.
 pub fn yield_to_drain() {
-    if !fuzi_core::drain_fired() {
+    if !fuz_package::drain_fired() {
         return;
     }
     let deadline = Instant::now() + YIELD_TO_DRAIN_BOUND;

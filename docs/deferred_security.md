@@ -108,7 +108,7 @@ authenticity.
 fuzi runs no package code by construction (no lifecycle scripts, no compilation;
 the static guards are clippy `disallowed_types` / `disallowed_methods` in the
 fuzi crates' `clippy.toml` and the text scan in
-`crates/fuzi_core/tests/exec_free.rs`). A seccomp filter would make that hold
+`crates/fuzi/tests/exec_free.rs`). A seccomp filter would make that hold
 even through a bug: a regression adding a spawn, a compromised dependency, or a
 crafted tarball exploiting the parse path — sha512 proves bytes match the lock,
 not that they're safe to parse. Design: `KillProcess` on

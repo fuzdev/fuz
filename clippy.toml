@@ -1,6 +1,7 @@
-# `fuzi`, `fuzi_core`, and `fuz_archive` carry their own `clippy.toml` (the
-# exec-free disallows), which REPLACES this one: a setting added here must be
-# copied into each (`fuzi_core`'s `tests/exec_free.rs` fails until it is).
+# `fuz_package`, `fuz_npm`, `fuzi`, and `fuz_archive` carry their own
+# `clippy.toml` (the exec-free disallows), which REPLACES this one: a setting
+# added here must be copied into each (`fuzi`'s `tests/exec_free.rs` fails until
+# it is).
 #
 # Restriction lints (`unwrap_used` / `expect_used` / `panic`) are warn-level
 # workspace-wide (see Cargo.toml `[workspace.lints.clippy]`) so production
