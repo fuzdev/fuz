@@ -73,9 +73,9 @@
 //!   — at a root's `cell_create` or through `cell_policy_set` — is
 //!   `cell_policy_unsupported` with no authorizer mounted or one keeping the
 //!   default `validate_policy`, and the mounted one's refusal otherwise;
-//!   clearing needs no authorizer. `cell_policy_set` 404-masks a non-viewer,
-//!   answers `403 cell_policy_manage_only` to an editor-grant holder, and
-//!   `cell_policy_root_only` on a contribution (as `cell_create` does for a
+//!   clearing needs no authorizer. `cell_policy_set` 404-masks a caller who
+//!   doesn't manage the root, an editor-grant holder as a stranger, and
+//!   answers `cell_policy_root_only` on a contribution (as `cell_create` does for a
 //!   policy beside a `parent_id`); the authorizer reads the column, so an
 //!   editor rewriting the root's `data.policy` changes nothing, and each set is
 //!   audited with the new and the previous policy. A clone is born without one.
@@ -2650,10 +2650,7 @@ async fn the_root_policy_is_the_managers_alone() {
         &editor,
     )
     .await;
-    assert_eq!(
-        refusal(&refused),
-        (403, "cell_policy_manage_only".to_owned())
-    );
+    assert_eq!(refusal(&refused), (404, "cell_not_found".to_owned()));
     let edited = assert_rpc_ok(
         run(
             &options,

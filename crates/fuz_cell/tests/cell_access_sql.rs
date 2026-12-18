@@ -23,7 +23,8 @@
 //! and the stated role-scope cases (`src/cell_role_scope_cases.json`, the
 //! table both spines run), each answer written out, run against the SQL forms
 //! (each `query_cell_list` shape, `load_many_within`, a relation list standing
-//! for the rest, `grants_for_caller`) and the one read's level.
+//! for the rest, `grants_for_caller`) and the one read's level; and
+//! `root_reviewer_sql` read directly on a live and a deleted root.
 //! Mirrors the TS `src/test/db/cell_access_sql.db.test.ts`,
 //! `cell_queries.shared_with.db.test.ts` and `cell_access_sql.role_scope.db.test.ts`.
 
@@ -35,7 +36,9 @@ use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::CellAccess;
 use fuz_cell::CellError;
-use fuz_cell::cell_access_sql::CellViewer;
+use fuz_cell::cell_access_sql::{
+    CellViewer, CellViewerSqlParams, caller_role_grants_cte, root_reviewer_sql,
+};
 use fuz_cell::cell_field_queries::{
     query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
 };
@@ -1111,5 +1114,120 @@ fn scoped_caller_ctx(actor_id: Uuid, grants: &[(&str, Option<Uuid>)]) -> Request
                 scope_id: *scope_id,
             })
             .collect(),
+    }
+}
+
+/// `root_reviewer_sql` read directly, each answer written out from the
+/// statement: a live root's reviewers are its manager (a global admin or its
+/// owner) and the holders of a moderator role scoped to it, and a deleted root
+/// has none. Mirrors the TS `src/test/db/cell_access_sql.reviewer.db.test.ts`.
+#[tokio::test]
+async fn root_reviewer_sql_answers_as_stated_on_a_live_and_a_deleted_root() {
+    const MODERATOR: &str = "moderator";
+    let pool = fresh_db().await;
+    let (_, owner) = seed_account_actor(&pool, "reviewer_root_owner").await;
+    let (_, admin) = seed_account_actor(&pool, "reviewer_admin").await;
+    let (_, moderator) = seed_account_actor(&pool, "reviewer_moderator").await;
+    let (_, global_moderator) = seed_account_actor(&pool, "reviewer_global_moderator").await;
+    let (_, stranger) = seed_account_actor(&pool, "reviewer_stranger").await;
+    let client = pool.get().await.unwrap();
+
+    let create_root = async || {
+        query_cell_create(
+            &client,
+            &json!({}),
+            Some("space"),
+            Some(CellVisibility::Public),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(owner),
+        )
+        .await
+        .unwrap()
+        .id
+    };
+    let live = create_root().await;
+    let deleted = create_root().await;
+    assert!(
+        query_cell_delete(&client, deleted, Some(owner))
+            .await
+            .unwrap()
+    );
+
+    let sql = format!(
+        "WITH {cte} SELECT {reviewer} AS reviewer FROM cell r WHERE r.id = $6",
+        cte = caller_role_grants_cte("$3", "$4"),
+        reviewer = root_reviewer_sql(
+            "r",
+            CellViewerSqlParams {
+                is_admin: "$1",
+                actor_id: "$2",
+            },
+            "$5",
+        ),
+    );
+    let moderator_roles = vec![MODERATOR];
+    let reviewer_of = async |viewer: &CellViewer<'_>, root: Uuid| -> Option<String> {
+        let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+        let rows = client
+            .query(
+                &sql,
+                &[
+                    is_admin,
+                    actor_id,
+                    roles,
+                    scope_ids,
+                    &moderator_roles,
+                    &root,
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the reviewer read missed the root");
+        rows[0].get("reviewer")
+    };
+
+    for (root, is_live) in [(live, true), (deleted, false)] {
+        let callers: [(&str, CellViewer<'_>, Option<&str>); 7] = [
+            (
+                "a global admin",
+                CellViewer::for_actor(admin, [(ROLE_ADMIN, None)]),
+                Some("manager"),
+            ),
+            (
+                "the owner",
+                CellViewer::for_actor(owner, []),
+                Some("manager"),
+            ),
+            (
+                "a moderator scoped to the root",
+                CellViewer::for_actor(moderator, [(MODERATOR, Some(root))]),
+                Some("moderator"),
+            ),
+            (
+                "a moderator held globally",
+                CellViewer::for_actor(global_moderator, [(MODERATOR, None)]),
+                None,
+            ),
+            ("a stranger", CellViewer::for_actor(stranger, []), None),
+            ("anonymous", CellViewer::Anonymous, None),
+            (
+                "the unrestricted viewer",
+                CellViewer::Unrestricted,
+                Some("manager"),
+            ),
+        ];
+        for (label, viewer, live_expected) in callers {
+            let expected = if is_live { live_expected } else { None };
+            assert_eq!(
+                reviewer_of(&viewer, root).await.as_deref(),
+                expected,
+                "{} root: {label}",
+                if is_live { "a live" } else { "a deleted" },
+            );
+        }
     }
 }

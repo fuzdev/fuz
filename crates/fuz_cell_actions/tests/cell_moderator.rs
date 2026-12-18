@@ -22,21 +22,21 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_auth::{
-    AUTH_MIGRATIONS, AccountRow, CredentialType, GrantPath, RequestActorContext, RoleRegistry,
-    RoleSpec, ScopeAuthority, ScopeKindRegistry, ScopeKindSpec,
+    AUTH_MIGRATIONS, AccountRow, CredentialType, GrantPath, ROLE_ADMIN, RequestActorContext,
+    RoleRegistry, RoleSpec, ScopeAuthority, ScopeKindRegistry, ScopeKindSpec,
 };
 use fuz_cell::cell_queries::query_cell_create;
 use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
 use fuz_cell_actions::{
     CellContributionAuthorize, CellContributionAuthorizeInput, CellContributionVerdict,
-    CellSpecSetOptions, ERROR_CELL_NOT_FOUND, ERROR_CELL_POLICY_MANAGE_ONLY,
-    ERROR_CELL_REVIEW_FORBIDDEN, ERROR_CELL_REVIEW_OWN_CONTRIBUTION, build_cell_spec_set,
+    CellSpecSetOptions, ERROR_CELL_NOT_FOUND, ERROR_CELL_REVIEW_FORBIDDEN,
+    ERROR_CELL_REVIEW_OWN_CONTRIBUTION, build_cell_spec_set,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::JsonrpcError;
 use fuz_testing::{
-    TestDb, TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, grant_scoped_role,
-    perform_as, rpc_refusal, seed_account_actor, seed_extra_actor,
+    TestDb, TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, grant_role,
+    grant_scoped_role, perform_as, rpc_refusal, seed_account_actor, seed_extra_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -414,8 +414,16 @@ async fn a_moderator_lists_both_review_queues() {
     let mut both = vec![id_of(&proposal["id"]), id_of(&other_proposal["id"])];
     both.sort();
     assert_eq!(w.proposals(&w.root_owner).await, both);
+    let admin = seed(&w.pool, "admin").await;
+    grant_role(&w.pool, admin.actor, ROLE_ADMIN).await;
+    assert_eq!(
+        w.proposals(&admin).await,
+        both,
+        "an admin lists every live root's"
+    );
 
-    // a tombstoned root moderates nothing
+    // a tombstoned root has no reviewer: it moderates nothing, and neither its
+    // owner nor an admin lists a proposal under it
     w.pool
         .get()
         .await
@@ -433,6 +441,22 @@ async fn a_moderator_lists_both_review_queues() {
     assert!(
         w.proposals(&w.moderator).await.is_empty(),
         "a deleted root: no proposals"
+    );
+    let other_only = vec![id_of(&other_proposal["id"])];
+    assert_eq!(
+        w.proposals(&w.root_owner).await,
+        other_only,
+        "a deleted root: its owner lists none of its proposals"
+    );
+    assert_eq!(
+        w.proposals(&admin).await,
+        other_only,
+        "a deleted root: an admin lists none of its proposals"
+    );
+    assert_eq!(
+        w.proposals(&w.author).await,
+        both,
+        "a deleted root: the author still lists its own"
     );
 }
 
@@ -630,7 +654,7 @@ async fn no_grant_but_a_live_scoped_one_confers_review() {
     )
     .await;
     let global = seed(&w.pool, "global").await;
-    fuz_testing::grant_role(&w.pool, global.actor, MODERATOR_ROLE).await;
+    grant_role(&w.pool, global.actor, MODERATOR_ROLE).await;
     let revoked = seed(&w.pool, "revoked").await;
     let revoked_grant =
         grant_scoped_role(&w.pool, revoked.actor, MODERATOR_ROLE, SCOPE_KIND, w.root).await;
@@ -699,8 +723,8 @@ async fn a_moderator_holds_no_manage_power() {
             )
             .await
         ),
-        (403, Some(ERROR_CELL_POLICY_MANAGE_ONLY)),
-        "policy set"
+        (404, Some(ERROR_CELL_NOT_FOUND)),
+        "policy set: the manage mask"
     );
     assert_eq!(
         refusal(

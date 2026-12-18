@@ -245,11 +245,11 @@ pub struct CellProposalListParams<'a> {
 
 /// A page of the proposals the caller may see, oldest first.
 ///
-/// Visible: the caller's own (`created_by`), every proposal under a live
-/// root the caller reviews ([`root_reviewer_sql`]: it owns the root's
-/// `created_by`, or holds one of `moderator_roles` scoped to the root — a
-/// global grant never matches), and every proposal for a global admin. A
-/// proposal whose cell is soft-deleted never lists.
+/// Visible: the caller's own (`created_by`), and every proposal under a root
+/// the caller reviews ([`root_reviewer_sql`]: a global admin, the root's
+/// owner, or a holder of one of `moderator_roles` scoped to the root — a
+/// global grant never matches; a deleted root has no reviewers). A proposal
+/// whose cell is soft-deleted never lists.
 ///
 /// # Errors
 ///
@@ -265,9 +265,9 @@ pub async fn query_cell_proposal_list<C: GenericClient + ?Sized>(
          WHERE p.state = $1
            AND ($2::uuid IS NULL OR p.cell_id = $2::uuid)
            AND ($3::uuid IS NULL OR p.root_id = $3::uuid)
-           AND ($5::bool OR p.created_by = $4::uuid OR EXISTS (
+           AND (p.created_by = $4::uuid OR EXISTS (
              SELECT 1 FROM cell r
-             WHERE r.id = p.root_id AND r.deleted_at IS NULL
+             WHERE r.id = p.root_id
                AND {reviewer} IS NOT NULL
            ))
          ORDER BY p.created_at ASC, p.id ASC

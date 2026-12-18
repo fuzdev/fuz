@@ -449,12 +449,6 @@ pub const ERROR_CELL_POLICY_ROOT_ONLY: &str = "cell_policy_root_only";
 /// rather than stored inert. A **400** `invalid_params`.
 pub const ERROR_CELL_POLICY_UNSUPPORTED: &str = "cell_policy_unsupported";
 
-/// `cell_policy_set` caller can view the root but can't manage it.
-///
-/// Not admin and not the owner — an editor grant included. A **403**
-/// `forbidden`; a caller who can't view the root gets the 404 mask first.
-pub const ERROR_CELL_POLICY_MANAGE_ONLY: &str = "cell_policy_manage_only";
-
 /// The conventional reason a [`CellContributionAuthorize::validate_policy`] refuses a
 /// policy it can't interpret with. The spine never answers it itself.
 pub const ERROR_CELL_POLICY_INVALID: &str = "cell_policy_invalid";
@@ -714,9 +708,9 @@ pub(crate) fn cell_read_admits(read: &CellForViewerWithReview) -> bool {
 /// ([`CellAccess::Manage`]: a global admin or the owner), 404-masking a miss
 /// and a denial alike, in one query. Returns the loaded row and the level.
 ///
-/// The manage tier — `cell_delete`, `cell_audit_list`, and the
-/// `cell_grant_create` / `cell_grant_list` ACL surfaces. Manage is not a grant
-/// level. A viewer or an editor gets the same [`cell_not_found`] mask a
+/// The manage tier — `cell_delete`, `cell_audit_list`, `cell_policy_set`,
+/// and the `cell_grant_create` / `cell_grant_list` ACL surfaces. Manage is
+/// not a grant level. A viewer or an editor gets the same [`cell_not_found`] mask a
 /// stranger does, though either may read the cell: the 404 keeps one refusal
 /// shape across the tier, so a manage verb's answer never differs by what
 /// grant the caller holds, as on the TS twin.
@@ -2255,9 +2249,9 @@ pub(crate) fn decision_to_value(row: &CellReviewDecisionRow) -> Result<Value, Js
 /// `cell_policy_set` — replace (or clear) a root's contribution policy,
 /// manage-tier on the root.
 ///
-/// Order: the 404 mask (a caller who can't view the cell), then the manage
-/// check (**403** `cell_policy_manage_only` — an editor grant edits `data` but
-/// never the policy that decides who may contribute), then root-only (**400**
+/// Order: the manage mask (**404** to a caller who doesn't manage the cell, as
+/// the other manage verbs answer — an editor grant edits `data` but never the
+/// policy that decides who may contribute), then root-only (**400**
 /// `cell_policy_root_only`), then a non-null policy's validation through the
 /// mounted authorizer (`cell_policy_unsupported` with none). Audited as
 /// `cell_policy_set` with the policy written and the one it replaced.
@@ -2268,17 +2262,10 @@ async fn handle_policy_set<C: deadpool_postgres::GenericClient + ?Sized>(
     input: CellPolicySetInput,
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
-    let CellForViewer {
-        cell: existing,
-        access,
-    } = require_viewable_cell(client, auth, input.cell_id).await?;
-    if access != CellAccess::Manage {
-        return Err(fuz_http::forbidden(
-            "cell.policy is manage-tier only",
-            Some(ERROR_CELL_POLICY_MANAGE_ONLY),
-        ));
-    }
-    if existing.parent_id.is_some() {
+    let root = require_manageable_cell(client, auth, input.cell_id)
+        .await?
+        .cell;
+    if root.parent_id.is_some() {
         return Err(cell_policy_root_only());
     }
     if let Some(policy) = &input.policy {
@@ -2306,7 +2293,7 @@ async fn handle_policy_set<C: deadpool_postgres::GenericClient + ?Sized>(
         "policy".to_owned(),
         updated.policy.clone().unwrap_or(Value::Null),
     );
-    // read under the UPDATE's row lock, not from `existing`, which a set
+    // read under the UPDATE's row lock, not from `root`, which a set
     // racing past the gates may already have overwritten
     meta.insert(
         "previous_policy".to_owned(),

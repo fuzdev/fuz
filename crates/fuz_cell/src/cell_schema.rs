@@ -541,8 +541,8 @@ pub struct CellReviewInput {
 /// `cell_policy_set` input — replace a root's contribution policy (`None`
 /// clears it).
 ///
-/// Manage-tier on the root: a viewer without manage authority (an editor
-/// grant included) is refused `cell_policy_manage_only`.
+/// Manage-tier on the root: a caller without manage authority (an editor
+/// grant included) gets the 404 mask, as on the other manage verbs.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellPolicySetInput {

@@ -375,15 +375,14 @@ pub fn cell_access_sql(c: &str, params: CellViewerSqlParams<'_>) -> String {
 /// Who reviews the contributions under the root alias `r`, as a SQL text
 /// expression.
 ///
-/// `'manager'` for the global admin flag or the root's owner,
-/// `'moderator'` while the root is live and the caller holds a role of the
-/// moderator roles at placeholder `moderator_roles` scoped to the root's id
-/// (read from `caller_role_grants`; a global grant of the role reviews no
-/// root), else NULL.
+/// NULL on a deleted root, which has no reviewers; on a live one `'manager'`
+/// for the global admin flag or the root's owner, `'moderator'` while the
+/// caller holds a role of the moderator roles at placeholder
+/// `moderator_roles` scoped to the root's id (read from `caller_role_grants`;
+/// a global grant of the role reviews no root), else NULL.
 ///
-/// A deleted root's owner and admins are still its `'manager'`; every reader
-/// asks for a live root itself. [`CellViewer::Unrestricted`] reads as
-/// `'manager'`. Needs the [`caller_role_grants_cte`] in scope.
+/// [`CellViewer::Unrestricted`] reads as `'manager'` on a live root. Needs
+/// the [`caller_role_grants_cte`] in scope.
 #[must_use]
 pub fn root_reviewer_sql(
     r: &str,
@@ -393,8 +392,9 @@ pub fn root_reviewer_sql(
     let CellViewerSqlParams { is_admin, actor_id } = params;
     format!(
         "(CASE
+                 WHEN {r}.deleted_at IS NOT NULL THEN NULL
                  WHEN {is_admin}::bool OR ({actor_id}::uuid IS NOT NULL AND {r}.created_by = {actor_id}) THEN 'manager'
-                 WHEN {r}.deleted_at IS NULL AND EXISTS (
+                 WHEN EXISTS (
                    SELECT 1 FROM caller_role_grants m
                    WHERE m.role = ANY({moderator_roles}::text[]) AND m.scope_id = {r}.id
                  ) THEN 'moderator'
@@ -402,7 +402,7 @@ pub fn root_reviewer_sql(
     )
 }
 
-/// The steward arm over the cell alias `c`: the caller reviews the live
+/// The steward arm over the cell alias `c`: the caller reviews the
 /// governing root ([`root_reviewer_sql`], with the moderator roles at
 /// `moderator_roles`) of a pending or rejected contribution.
 ///
@@ -449,7 +449,7 @@ pub fn cell_steward_sql(c: &str, params: CellViewerSqlParams<'_>, moderator_role
         "({actor_id}::uuid IS NOT NULL AND {c}.root_id IS NOT NULL AND {stewardable}
                AND EXISTS (
                  SELECT 1 FROM cell r
-                 WHERE r.id = {c}.root_id AND r.deleted_at IS NULL
+                 WHERE r.id = {c}.root_id
                    AND {reviewer} IS NOT NULL
                ))"
     )
