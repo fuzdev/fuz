@@ -28,6 +28,8 @@ fuz_home.workspace = true
 flate2.workspace = true
 blake3.workspace = true
 semver.workspace = true
+base64.workspace = true
+graviola.workspace = true
 
 [dev-dependencies]
 fuz_package = { workspace = true, features = ["test_fixtures"] }

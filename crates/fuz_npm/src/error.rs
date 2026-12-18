@@ -365,6 +365,73 @@ pub enum FuziError {
         reason: String,
     },
 
+    /// A registry signature by a key fuzi knows does not verify over
+    /// `<name>@<version>:<integrity>`: the metadata changed after the
+    /// registry signed it.
+    #[error(
+        "{}@{}: registry signature by {} does not verify — the metadata was altered after npm signed it; do not install it",
+        escape_untrusted(.name),
+        escape_untrusted(.version),
+        escape_untrusted(.keyid)
+    )]
+    RegistrySignatureInvalid {
+        /// The package name.
+        name: String,
+        /// The version.
+        version: String,
+        /// The signing key's id.
+        keyid: String,
+    },
+
+    /// A version's metadata carries no registry signature at all.
+    #[error(
+        "{}@{} carries no registry signature",
+        escape_untrusted(.name),
+        escape_untrusted(.version)
+    )]
+    RegistrySignatureMissing {
+        /// The package name.
+        name: String,
+        /// The version.
+        version: String,
+    },
+
+    /// A version is signed only by keys this fuzi doesn't ship.
+    #[error(
+        "{}@{} is signed by {}, a key this fuzi does not know — if npm rotated its keys, upgrade fuzi",
+        escape_untrusted(.name),
+        escape_untrusted(.version),
+        escape_untrusted(.keyid)
+    )]
+    RegistryKeyUnknown {
+        /// The package name.
+        name: String,
+        /// The version.
+        version: String,
+        /// The first unknown key's id.
+        keyid: String,
+    },
+
+    /// A version published at or after the end of its signing key's validity
+    /// — a key npm retired signed it anyway.
+    #[error(
+        "{}@{}: registry signature by {}, a key npm retired on {}, is on a version published after that — do not install it",
+        escape_untrusted(.name),
+        escape_untrusted(.version),
+        escape_untrusted(.keyid),
+        escape_untrusted(.expired)
+    )]
+    RegistryKeyExpired {
+        /// The package name.
+        name: String,
+        /// The version.
+        version: String,
+        /// The retired key's id.
+        keyid: String,
+        /// When the key's validity ended (RFC 3339).
+        expired: String,
+    },
+
     /// A package-engine error — the fetch phase, the cache, the staging tree,
     /// or `node_modules` materialization. Its exit code and kind are the
     /// engine's own.
@@ -447,7 +514,12 @@ impl FuziError {
             | Self::PackageNotFound { .. }
             | Self::VersionNotFound { .. }
             | Self::PackumentMalformed { .. }
-            | Self::MetadataFetchPermanent { .. } => 65,
+            | Self::MetadataFetchPermanent { .. }
+            // And the registry's signatures: bytes not to trust.
+            | Self::RegistrySignatureInvalid { .. }
+            | Self::RegistrySignatureMissing { .. }
+            | Self::RegistryKeyUnknown { .. }
+            | Self::RegistryKeyExpired { .. } => 65,
             // EX_UNAVAILABLE — what `--offline` can't reach, as the engine's
             // `offline_cache_miss`.
             Self::OfflineMetadataMiss { .. } => 69,
@@ -486,6 +558,10 @@ impl FuziError {
             // failure, which is the same for a tarball and a packument.
             Self::MetadataFetch { .. } => "fetch",
             Self::MetadataFetchPermanent { .. } => "fetch_permanent",
+            Self::RegistrySignatureInvalid { .. } => "registry_signature_invalid",
+            Self::RegistrySignatureMissing { .. } => "registry_signature_missing",
+            Self::RegistryKeyUnknown { .. } => "registry_key_unknown",
+            Self::RegistryKeyExpired { .. } => "registry_key_expired",
             Self::Package(e) => e.kind(),
         }
     }
@@ -1084,6 +1160,42 @@ mod tests {
                 },
                 65,
                 "fetch_permanent",
+            ),
+            (
+                FuziError::RegistrySignatureInvalid {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    keyid: "k".into(),
+                },
+                65,
+                "registry_signature_invalid",
+            ),
+            (
+                FuziError::RegistrySignatureMissing {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                },
+                65,
+                "registry_signature_missing",
+            ),
+            (
+                FuziError::RegistryKeyUnknown {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    keyid: "k".into(),
+                },
+                65,
+                "registry_key_unknown",
+            ),
+            (
+                FuziError::RegistryKeyExpired {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    keyid: "k".into(),
+                    expired: "2025-01-29T00:00:00.000Z".into(),
+                },
+                65,
+                "registry_key_expired",
             ),
         ];
         for (err, code, kind) in cases {

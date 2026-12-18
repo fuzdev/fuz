@@ -58,6 +58,11 @@ fuz_testing::request_reads_census!(control_sites: 4, suppressions: [
         reason: "`RouteParams` wraps axum's `Path` after checking every escape",
     },
     Suppression {
+        file: "fuz_npm/tests/signature_cpu_gate.rs",
+        sites: 2,
+        reason: "the harness re-runs its own test binary with graviola's CPU hook, from outside the exec-free source",
+    },
+    Suppression {
         file: "fuz_storage/tests/request_reads_controls.rs",
         sites: 2,
         reason: "the positive controls of the `url` method disallows",

@@ -565,7 +565,8 @@ fn error_json(e: &FuziError) -> Value {
             put("next_step", json!(VERIFY_FAILED_NEXT_STEP));
         }
         FuziError::PackageNotFound { name } => put("package", json!(name)),
-        FuziError::VersionNotFound { name, version } => {
+        FuziError::VersionNotFound { name, version }
+        | FuziError::RegistrySignatureMissing { name, version } => {
             put("package", json!(name));
             put("version", json!(version));
         }
@@ -582,6 +583,31 @@ fn error_json(e: &FuziError) -> Value {
         FuziError::MetadataFetch { name, reason }
         | FuziError::MetadataFetchPermanent { name, reason } => {
             put("failures", json!([{ "package": name, "reason": reason }]));
+        }
+        FuziError::RegistrySignatureInvalid {
+            name,
+            version,
+            keyid,
+        }
+        | FuziError::RegistryKeyUnknown {
+            name,
+            version,
+            keyid,
+        } => {
+            put("package", json!(name));
+            put("version", json!(version));
+            put("keyid", json!(keyid));
+        }
+        FuziError::RegistryKeyExpired {
+            name,
+            version,
+            keyid,
+            expired,
+        } => {
+            put("package", json!(name));
+            put("version", json!(version));
+            put("keyid", json!(keyid));
+            put("expired", json!(expired));
         }
         FuziError::Package(p) => match p {
             PackageError::NodeModulesMountPoint
@@ -1315,6 +1341,43 @@ mod tests {
                     reason: "403".into(),
                 },
                 json!({"failures": [{"package": "a", "reason": "403"}]}),
+            ),
+            (
+                FuziError::RegistrySignatureInvalid {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    keyid: "SHA256:k".into(),
+                },
+                json!({"package": "a", "version": "1.0.0", "keyid": "SHA256:k"}),
+            ),
+            (
+                FuziError::RegistrySignatureMissing {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                },
+                json!({"package": "a", "version": "1.0.0"}),
+            ),
+            (
+                FuziError::RegistryKeyUnknown {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    keyid: "SHA256:u".into(),
+                },
+                json!({"package": "a", "version": "1.0.0", "keyid": "SHA256:u"}),
+            ),
+            (
+                FuziError::RegistryKeyExpired {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    keyid: "SHA256:o".into(),
+                    expired: "2025-01-29T00:00:00.000Z".into(),
+                },
+                json!({
+                    "package": "a",
+                    "version": "1.0.0",
+                    "keyid": "SHA256:o",
+                    "expired": "2025-01-29T00:00:00.000Z"
+                }),
             ),
         ];
         for (err, payload) in &cases {

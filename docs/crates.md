@@ -1449,6 +1449,14 @@ until `fuzp` exists)**.
   same policy as a lockfile's `resolved` when it is built, and a
   packument's `dist.tarball` is readable only through
   `VersionMeta::checked_tarball`, which applies that policy.
+- **Registry signatures** (`verify_registry_signatures`): ECDSA P-256 over
+  `<name>@<version>:<integrity>`, checked with graviola against npm's keys,
+  which **ship in fuzi** (`NPM_REGISTRY_KEYS`; a test recomputes each keyid).
+  A version passes when a known key's signature verifies and no known key's
+  fails (unknown keys' are ignored); a retired key refuses a version
+  published at or after its end (checked only when the full document's
+  unsigned `time` is at hand). Every graviola call is gated on its CPU check
+  (`unsupported_cpu`, 78), since graviola aborts otherwise.
 - The `test_fixtures` feature exposes `FixtureMetadata` (the in-memory
   packument source) to a dependent's tests; only a `[dev-dependencies]` edge
   may enable it, and none does yet.

@@ -9,6 +9,8 @@
 //!   and the release cooldown's data rule ([`publish_times`]).
 //! - `cache` — [`MetadataCache`] under `~/.fuz/cache/npm-meta/`.
 //! - `online` — [`OnlineMetadata`], the registry over HTTPS through the cache.
+//! - `signatures` — [`verify_registry_signatures`] against the keys fuzi
+//!   ships ([`NPM_REGISTRY_KEYS`]).
 //! - `source` — [`PackumentSource`], [`OfflineMetadata`], `FixtureMetadata`
 //!   (tests only: the `test_fixtures` feature), and [`MetadataSession`] (the
 //!   memo and the refetch-once rule).
@@ -21,6 +23,7 @@ mod endpoint;
 mod name;
 mod online;
 mod packument;
+mod signatures;
 mod source;
 
 pub use cache::{CacheLookup, CachedPackument, MAX_HEADER_LEN, MetadataCache};
@@ -32,6 +35,7 @@ pub use packument::{
     Packument, PeerDependencyMeta, PublishTimes, RegistrySignature, VersionMeta, parse_timestamp,
     publish_times,
 };
+pub use signatures::{NPM_REGISTRY_KEYS, RegistryKey, verify_registry_signatures};
 #[cfg(any(test, feature = "test_fixtures"))]
 pub use source::FixtureMetadata;
 pub use source::{MetadataSession, OfflineMetadata, PackumentSource};

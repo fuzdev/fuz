@@ -59,9 +59,10 @@ pub use registry::FixtureMetadata;
 pub use registry::{
     ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, CacheLookup, CachedPackument, DEFAULT_REGISTRY, Dist,
     Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM, MAX_FULL_SIZE,
-    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MetadataCache, MetadataSession, OfflineMetadata,
-    OnlineMetadata, PackageName, Packument, PackumentSource, PeerDependencyMeta, PublishTimes,
-    Registry, RegistrySignature, VersionMeta, parse_timestamp, publish_times,
+    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MetadataCache, MetadataSession, NPM_REGISTRY_KEYS,
+    OfflineMetadata, OnlineMetadata, PackageName, Packument, PackumentSource, PeerDependencyMeta,
+    PublishTimes, Registry, RegistryKey, RegistrySignature, VersionMeta, parse_timestamp,
+    publish_times, verify_registry_signatures,
 };
 pub use registry_http::ClientInitError;
 pub use verify::{VerifyProblem, VerifyProblemKind, VerifyReport, verify, verify_against};
