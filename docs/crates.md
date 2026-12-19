@@ -1406,21 +1406,36 @@ or `url` **(audited)**.
   carried through untouched as `InstallError::SourceInit` for the reader to
   classify. `LazySource` builds the source at the first download, so a
   cache-satisfied install never builds one.
-- **The resolver's traits and model** (`resolve`, not yet wired to a
-  verb): `VersionScheme` (versions, ranges, lines, and policy slots; a
-  line's order is its versions' order), `MetadataSource` (a name's versions
-  with the promoted one and per-version deprecated and unusable marks, one
-  version's parsed manifest, a per-candidate release age against the
-  cooldown's cutoff, and the trust check on a new selection; RPITIT, not
-  object-safe, with its own `Error` like `TarballSource`), the policy model
-  (`Policy::new` returns every allowance with fewer than two slots,
-  overlapping slots, or an unreadable slot as data), and the input, output
-  graph, refusal, and note types. Ecosystem-neutral: the npm bridge
-  implements both traits and reads the policy from the project's files.
-  Refusals and notes are data with no `Display`; the bridge renders them.
+- **The resolver** (`resolve`, not yet wired to a verb): the core
+  (`resolve`, whose rustdoc carries the rules) over two traits a bridge
+  implements: `VersionScheme` (versions, ranges, lines, and policy slots; a
+  line's order is its versions' order) and `MetadataSource` (a name's
+  versions with the promoted one and per-version deprecated and unusable
+  marks, one version's parsed manifest, a per-candidate release age against
+  the cooldown's cutoff, and the trust check on a new selection; RPITIT, not
+  object-safe, with its own `Error` like `TarballSource`). One version per
+  package unless the policy allows slots (`Policy::new` returns every
+  allowance with fewer than two slots, overlapping slots, or an unreadable
+  slot as data). Settles by rounds over the changed names, each reading the
+  state as of the round's start; refusals and source errors count only for
+  what the settled graph reaches; metadata reads run concurrently and apply
+  in name order, so the output is independent of their timing. A name whose
+  locked version still satisfies is never listed. Refusals and notes are data
+  with no `Display`, the bridge's to render; one refused run carries the
+  whole paste-ready allowance block. `check_invariants` holds a settled graph
+  to its input without the source: one edge per declared dependency (by
+  class and name) carrying the declared spec, and none undeclared; each
+  target in the graph and satisfying the declared range; non-optional edges
+  present; each absence's reason consistent with the graph (never required
+  only with no instance, unsatisfied only naming every instance and none
+  satisfying, dropped only on an optional dependency and for a reason its
+  spec gives); two or more instances only under an allowance, each in its
+  own slot; everything reachable. It doesn't check that the selection is
+  the one the candidate order picks.
+  Ecosystem-neutral, and pure but for the source: `now` is an input.
 - The `test_fixtures` feature exposes `test_support` (the engine's test
-  fixtures, the resolver's toy version scheme among them); only `fuz_npm`'s
-  `[dev-dependencies]` enable it.
+  fixtures, the resolver's toy version scheme and `FixtureRegistry` among
+  them); only `fuz_npm`'s `[dev-dependencies]` enable it.
 - Errors are `PackageError`; the reader's error wraps it and delegates its exit
   code and `kind`. Prints nothing; payload strings stay raw in the structs and
   are escaped in every human rendering.

@@ -20,8 +20,8 @@ pub enum DepClass {
     /// A dependency the requirer needs installed.
     Prod,
     /// A dependency the requirer can run without: one that can't be
-    /// resolved is dropped with a note, not refused (the rules: the
-    /// resolver's module doc).
+    /// resolved is dropped with a note, not refused (the rules:
+    /// [`resolve`](super::resolve)).
     Optional,
     /// A dependency the requirer expects beside it, sharing the one
     /// instance its other requirers get.

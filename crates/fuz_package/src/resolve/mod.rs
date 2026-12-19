@@ -1,7 +1,8 @@
-//! The resolver's traits and model: a package ecosystem's versions and
-//! ranges ([`VersionScheme`]), its registry metadata ([`MetadataSource`]),
-//! the policy, and the input, output, refusal, and note data a resolve
-//! works in.
+//! The resolver: a package ecosystem's versions and ranges
+//! ([`VersionScheme`]), its registry metadata ([`MetadataSource`]), the
+//! policy, the input, output, refusal, and note data, the core
+//! ([`resolve`], whose doc carries the rules), and the invariant check a
+//! settled graph passes ([`check_invariants`]).
 //!
 //! Ecosystem-neutral: `fuz_npm`'s `NpmSemver` implements the scheme for
 //! npm; the npm metadata source, and reading a project's policy from its
@@ -14,13 +15,25 @@
 //! two or more per name, disjoint. A requirement that no allowed slot
 //! answers is refused with the allowance that would accept it, as data the
 //! bridge prints ready to paste.
+//!
+//! # Pure but for the source
+//!
+//! The core reads nothing but the source and its input (the clock too:
+//! `now` is an input), prints nothing, and builds no URL or path: a name
+//! reaches it already validated by the bridge's grammar.
 
+mod core;
+mod invariant;
 mod model;
 mod outcome;
 mod policy;
 mod scheme;
 mod source;
+#[cfg(test)]
+mod tests;
 
+pub use core::{DEFAULT_RESOLVE_CONCURRENCY, MAX_RESOLVE_ROUNDS, resolve};
+pub use invariant::{InvariantViolation, check_invariants};
 pub use model::{
     Absence, DepClass, Dependency, DropReason, EdgeMap, EdgeTarget, Instance, InstanceId,
     LockedVersion, Manifest, Origin, PlatformAxes, Preference, Requirement, Requirer, Resolution,

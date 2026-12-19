@@ -1,9 +1,18 @@
-//! A toy version scheme for the resolver's tests: three-number versions,
-//! a small range grammar, and leftmost-nonzero lines.
+//! The resolver's test fixtures: a toy version scheme (three-number
+//! versions, a small range grammar, leftmost-nonzero lines) and an
+//! in-memory registry over it.
 
 use std::fmt;
 
-use crate::resolve::{DepClass, Dependency, NamePattern, Slot, Spec, Strictness, VersionScheme};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+use crate::resolve::{
+    DepClass, Dependency, Manifest, MetadataSource, NamePattern, PlatformAxes, PublishedVersion,
+    ReleaseAge, Slot, Spec, Strictness, VersionList, VersionScheme,
+};
 
 /// The toy scheme.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -251,5 +260,317 @@ pub fn toy_bad_name(class: DepClass, raw: &str) -> Dependency<ToyScheme, String>
         raw: raw.to_string(),
         class,
         reason: "it is not a toy name".to_string(),
+    }
+}
+
+/// One published toy version: its dependencies and what the candidate
+/// order and the cooldown read about it.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct ToyRelease {
+    deps: Vec<Dependency<ToyScheme, String>>,
+    deprecated: bool,
+    unusable: Option<String>,
+    published: Option<SystemTime>,
+}
+
+impl Default for ToyRelease {
+    /// No dependencies, published at the epoch: older than any cooldown.
+    fn default() -> Self {
+        Self {
+            deps: Vec::new(),
+            deprecated: false,
+            unusable: None,
+            published: Some(SystemTime::UNIX_EPOCH),
+        }
+    }
+}
+
+impl ToyRelease {
+    /// A release with no dependencies, published at the epoch.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add an edge with a range spec.
+    pub fn dep(mut self, class: DepClass, name: &str, range: &str) -> Self {
+        self.deps.push(toy_dep(class, name, range));
+        self
+    }
+
+    /// Add an edge with any spec.
+    pub fn dep_spec(mut self, class: DepClass, name: &str, spec: Spec<ToyScheme>) -> Self {
+        self.deps.push(toy_dep_spec(class, name, spec));
+        self
+    }
+
+    /// Add an edge whose name the grammar refuses.
+    pub fn bad_name(mut self, class: DepClass, raw: &str) -> Self {
+        self.deps.push(toy_bad_name(class, raw));
+        self
+    }
+
+    /// Mark it deprecated.
+    pub const fn deprecated(mut self) -> Self {
+        self.deprecated = true;
+        self
+    }
+
+    /// Mark it unusable.
+    pub fn unusable(mut self, reason: &str) -> Self {
+        self.unusable = Some(reason.to_string());
+        self
+    }
+
+    /// Set its publish time (`None`: unknown).
+    pub const fn published(mut self, at: Option<SystemTime>) -> Self {
+        self.published = at;
+        self
+    }
+
+    /// Its manifest.
+    pub fn manifest(&self) -> Manifest<ToyScheme, String, ()> {
+        Manifest {
+            deps: self.deps.clone(),
+            platform: PlatformAxes::default(),
+            bins: BTreeMap::new(),
+            extra: (),
+        }
+    }
+}
+
+/// How many times each [`FixtureRegistry`] method answered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceCalls {
+    /// `versions`.
+    pub versions: usize,
+    /// `manifest`.
+    pub manifest: usize,
+    /// `release_age`.
+    pub release_age: usize,
+    /// `verify`.
+    pub verify: usize,
+}
+
+impl SourceCalls {
+    /// Every call.
+    pub const fn total(&self) -> usize {
+        self.versions + self.manifest + self.release_age + self.verify
+    }
+}
+
+/// A [`FixtureRegistry`] failure.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("fixture registry: {what} for {name}")]
+pub struct FixtureError {
+    /// The package.
+    pub name: String,
+    /// What failed.
+    pub what: &'static str,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ToyPackage {
+    releases: BTreeMap<ToyVersion, ToyRelease>,
+    promoted: Option<ToyVersion>,
+}
+
+/// An in-memory toy registry: published versions with their flags and
+/// publish times, a promoted version per name, injectable failures, per-name
+/// call counters, and a seeded jitter that delays every answer by a
+/// pseudo-random amount.
+#[derive(Debug, Default)]
+#[must_use]
+pub struct FixtureRegistry {
+    packages: BTreeMap<String, ToyPackage>,
+    failing: BTreeSet<String>,
+    failing_verify: BTreeSet<(String, ToyVersion)>,
+    jitter: Option<u64>,
+    ticks: AtomicU64,
+    calls: Mutex<BTreeMap<String, SourceCalls>>,
+}
+
+impl FixtureRegistry {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Publish `name@version`.
+    pub fn publish(mut self, name: &str, version: &str, release: ToyRelease) -> Self {
+        self.packages
+            .entry(name.to_string())
+            .or_default()
+            .releases
+            .insert(tv(version), release);
+        self
+    }
+
+    /// Promote `name@version` (npm's `latest`).
+    pub fn promote(mut self, name: &str, version: &str) -> Self {
+        self.packages.entry(name.to_string()).or_default().promoted = Some(tv(version));
+        self
+    }
+
+    /// Make every call about `name` fail.
+    pub fn fail(mut self, name: &str) -> Self {
+        self.failing.insert(name.to_string());
+        self
+    }
+
+    /// Make the verification of `name@version` fail.
+    pub fn fail_verify(mut self, name: &str, version: &str) -> Self {
+        self.failing_verify.insert((name.to_string(), tv(version)));
+        self
+    }
+
+    /// Delay every answer by a pseudo-random amount drawn from `seed`.
+    pub const fn jitter(mut self, seed: u64) -> Self {
+        self.jitter = Some(seed);
+        self
+    }
+
+    /// The calls answered about `name`.
+    pub fn calls(&self, name: &str) -> SourceCalls {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .get(name)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The calls answered about every name.
+    pub fn total_calls(&self) -> SourceCalls {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .values()
+            .fold(SourceCalls::default(), |a, c| SourceCalls {
+                versions: a.versions + c.versions,
+                manifest: a.manifest + c.manifest,
+                release_age: a.release_age + c.release_age,
+                verify: a.verify + c.verify,
+            })
+    }
+
+    /// A release's manifest, for a preference that carries it.
+    pub fn manifest_of(&self, name: &str, version: &str) -> Manifest<ToyScheme, String, ()> {
+        self.release(name, &tv(version))
+            .expect("published release")
+            .manifest()
+    }
+
+    fn release(&self, name: &str, version: &ToyVersion) -> Option<&ToyRelease> {
+        self.packages.get(name)?.releases.get(version)
+    }
+
+    /// Count a call, wait out the jitter, and refuse a failing name.
+    async fn answer(
+        &self,
+        name: &str,
+        count: impl FnOnce(&mut SourceCalls),
+    ) -> Result<(), FixtureError> {
+        count(
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .entry(name.to_string())
+                .or_default(),
+        );
+        if let Some(seed) = self.jitter {
+            let tick = self.ticks.fetch_add(1, Ordering::SeqCst);
+            let x = splitmix64(seed ^ tick.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            for _ in 0..x % 5 {
+                tokio::task::yield_now().await;
+            }
+            if x.is_multiple_of(3) {
+                tokio::time::sleep(Duration::from_micros(x % 400)).await;
+            }
+        }
+        if self.failing.contains(name) {
+            return Err(FixtureError {
+                name: name.to_string(),
+                what: "injected failure",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// splitmix64's finalizer: a seed and a counter into a well-spread number.
+const fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+impl MetadataSource for FixtureRegistry {
+    type Scheme = ToyScheme;
+    type Name = String;
+    type Extra = ();
+    type Pattern = ToyPattern;
+    type Error = FixtureError;
+
+    async fn versions(&self, name: &String) -> Result<VersionList<ToyScheme>, FixtureError> {
+        self.answer(name, |c| c.versions += 1).await?;
+        let package = self.packages.get(name).ok_or_else(|| FixtureError {
+            name: name.clone(),
+            what: "not published",
+        })?;
+        Ok(VersionList {
+            versions: package
+                .releases
+                .iter()
+                .map(|(version, release)| PublishedVersion {
+                    version: *version,
+                    deprecated: release.deprecated,
+                    unusable: release.unusable.clone(),
+                })
+                .collect(),
+            promoted: package.promoted,
+        })
+    }
+
+    async fn manifest(
+        &self,
+        name: &String,
+        version: &ToyVersion,
+    ) -> Result<Manifest<ToyScheme, String, ()>, FixtureError> {
+        self.answer(name, |c| c.manifest += 1).await?;
+        self.release(name, version)
+            .map(ToyRelease::manifest)
+            .ok_or_else(|| FixtureError {
+                name: name.clone(),
+                what: "no such version",
+            })
+    }
+
+    async fn release_age(
+        &self,
+        name: &String,
+        version: &ToyVersion,
+        cutoff: SystemTime,
+    ) -> Result<ReleaseAge, FixtureError> {
+        self.answer(name, |c| c.release_age += 1).await?;
+        Ok(
+            match self.release(name, version).and_then(|r| r.published) {
+                None => ReleaseAge::Unknown,
+                Some(published) if published < cutoff => ReleaseAge::Older,
+                Some(published) => ReleaseAge::Younger { published },
+            },
+        )
+    }
+
+    async fn verify(&self, name: &String, version: &ToyVersion) -> Result<(), FixtureError> {
+        self.answer(name, |c| c.verify += 1).await?;
+        if self.failing_verify.contains(&(name.clone(), *version)) {
+            return Err(FixtureError {
+                name: name.clone(),
+                what: "verification failed",
+            });
+        }
+        Ok(())
     }
 }

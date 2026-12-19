@@ -1,4 +1,5 @@
-//! fuz package engine — the mechanical half of a package manager.
+//! fuz package engine — the installer and the resolver core of a package
+//! manager.
 //!
 //! Consumes an [`InstallPlan`] — the stable, format-agnostic seam a lockfile
 //! reader produces (`fuz_npm` reads `package-lock.json` into one) — and does
@@ -6,9 +7,11 @@
 //! a local cache under `~/.fuz/cache/npm/`, then materializes `node_modules`.
 //! No install/lifecycle scripts, no compilation.
 //!
-//! The resolver's traits and model live here too (`resolve`): a version
-//! scheme and a metadata source a bridge implements, the policy, and the
-//! data a resolve reads and reports.
+//! The resolver lives here too ([`resolve()`]): generic over a version
+//! scheme and a metadata source a bridge implements, it settles one version
+//! per package (or per allowed slot) from the root's dependencies, the
+//! project's policy, and the previous lock's versions, and reports what it
+//! refuses as data. No verb drives it yet.
 //!
 //! # Pipeline
 //!
@@ -99,14 +102,15 @@ pub use platform::{
 };
 pub use report::{FetchOutcome, InstallReport};
 pub use resolve::{
-    Absence, AllowanceBlock, Changing, Cooldown, DEFAULT_COOLDOWN_DAYS, DepClass, Dependency,
-    DependencyOf, DropReason, Dropped, EdgeMap, EdgeTarget, Evidence, HeldBack, Instance,
-    InstanceId, LineOf, LockedVersion, Manifest, ManifestOf, MetadataSource, NamePattern, Origin,
+    Absence, AllowanceBlock, Changing, Cooldown, DEFAULT_COOLDOWN_DAYS,
+    DEFAULT_RESOLVE_CONCURRENCY, DepClass, Dependency, DependencyOf, DropReason, Dropped, EdgeMap,
+    EdgeTarget, Evidence, HeldBack, Instance, InstanceId, InvariantViolation, LineOf,
+    LockedVersion, MAX_RESOLVE_ROUNDS, Manifest, ManifestOf, MetadataSource, NamePattern, Origin,
     PlatformAxes, Policy, PolicyInvalid, PolicyOf, PolicyProblem, Preference, PreferenceOf,
     PublishedVersion, RangeNeed, RangeOf, Refused, ReleaseAge, Requirement, Requirer, Resolution,
     ResolutionOf, ResolveError, ResolveErrorOf, ResolveInput, ResolveInputOf, ResolveNote,
     ResolveRefusal, ResolvedEdge, Slot, Spec, Strictness, UnusableVersion, VersionList, VersionOf,
-    VersionScheme,
+    VersionScheme, check_invariants, resolve,
 };
 pub use staging::{StagingDir, StagingTree, check_node_modules_target};
 pub use text::is_package_name_char;

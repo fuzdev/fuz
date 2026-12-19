@@ -1,6 +1,6 @@
 //! Shared test helpers — SRI builders, a fixed test host, gzipped-tar
 //! builders, a link workspace, plan/state fixtures, and the resolver's toy
-//! version scheme.
+//! version scheme and registry.
 //!
 //! Consolidated here so each module's `mod tests` reaches for the same
 //! primitives instead of re-deriving them; compiled for this crate's own tests
@@ -25,8 +25,8 @@ use crate::entry::{Integrity, IntegrityParse};
 use crate::platform::{Cpu, Libc, Os, Platform};
 
 pub use resolve::{
-    ToyLine, ToyPattern, ToyRange, ToyScheme, ToyVersion, toy_bad_name, toy_dep, toy_dep_spec,
-    toy_invalid, tr, tv,
+    FixtureError, FixtureRegistry, SourceCalls, ToyLine, ToyPattern, ToyRange, ToyRelease,
+    ToyScheme, ToyVersion, toy_bad_name, toy_dep, toy_dep_spec, toy_invalid, tr, tv,
 };
 
 /// The `sha512-<base64>` SRI string of `data` — the form an npm `integrity`
