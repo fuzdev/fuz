@@ -51,9 +51,8 @@ use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForViewer, CellListParams,
     query_cell_access_for_viewer, query_cell_bump_revision, query_cell_create,
     query_cell_data_bytes, query_cell_delete, query_cell_for_viewer, query_cell_get,
-    query_cell_get_by_path, query_cell_list, query_cell_load_many_within,
-    query_cell_lock_for_grant, query_cell_lock_for_write, query_cell_update,
-    query_cell_visible_ids,
+    query_cell_id_by_path, query_cell_list, query_cell_load_many_within, query_cell_lock_for_grant,
+    query_cell_lock_for_write, query_cell_update, query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::{
     CellCloneInput, CellCreateInput, CellData, CellDeleteInput, CellGetInput, CellListInput,
@@ -786,10 +785,9 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     let id = if let Some(id) = input.id {
         Some(id)
     } else if let Some(path) = &input.path {
-        query_cell_get_by_path(client, path)
+        query_cell_id_by_path(client, path)
             .await
             .map_err(|e| map_cell_error(e, false))?
-            .map(|row| row.id)
     } else {
         return Err(fuz_http::invalid_params(
             "cell_get requires id or path",

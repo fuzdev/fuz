@@ -13,7 +13,8 @@ use fuz_cell::CellVisibility;
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_MAX, CellListParams, query_cell_create, query_cell_delete, query_cell_get,
-    query_cell_get_by_path, query_cell_list, query_cell_list_by_kind, query_cell_update,
+    query_cell_get_by_path, query_cell_id_by_path, query_cell_list, query_cell_list_by_kind,
+    query_cell_update,
 };
 use fuz_db::is_pg_unique_violation;
 use serde_json::json;
@@ -68,6 +69,12 @@ async fn create_then_get_round_trips_wire_shape() {
         .expect("get by path")
         .expect("present");
     assert_eq!(by_path.id, created.id);
+    assert_eq!(
+        query_cell_id_by_path(&client, "docs/intro")
+            .await
+            .expect("id by path"),
+        Some(created.id)
+    );
 }
 
 #[tokio::test]
@@ -159,6 +166,13 @@ async fn update_partial_keeps_then_clears_path() {
             .expect("get by path")
             .is_none(),
         "path freed after clear"
+    );
+    assert_eq!(
+        query_cell_id_by_path(&client, "notes/a")
+            .await
+            .expect("id by path"),
+        None,
+        "no id for a freed path"
     );
 }
 

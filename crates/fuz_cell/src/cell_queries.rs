@@ -431,6 +431,29 @@ pub async fn query_cell_live_of_kind<C: GenericClient + ?Sized>(
     Ok(row.is_some())
 }
 
+/// The id of the live cell at `path`, reading nothing else.
+///
+/// What `cell_get` resolves a path to before its gated read, so a path lookup
+/// doesn't load the row twice. Excludes tombstones, as
+/// [`query_cell_get_by_path`] does; the global partial unique index
+/// guarantees at most one active row. Twin of the TS `query_cell_id_by_path`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure.
+pub async fn query_cell_id_by_path<C: GenericClient + ?Sized>(
+    client: &C,
+    path: &str,
+) -> Result<Option<Uuid>, CellError> {
+    let row = client
+        .query_opt(
+            "SELECT id FROM cell WHERE path = $1 AND deleted_at IS NULL",
+            &[&path],
+        )
+        .await?;
+    Ok(row.map(|row| row.get(0)))
+}
+
 /// Fetch a cell by `path`, excluding tombstones. The global partial
 /// unique index guarantees at most one active row.
 ///
