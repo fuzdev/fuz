@@ -52,7 +52,8 @@ use fuz_cell::cell_queries::{
     query_cell_access_for_viewer, query_cell_bump_revision, query_cell_create,
     query_cell_data_bytes, query_cell_delete, query_cell_for_viewer, query_cell_get,
     query_cell_get_by_path, query_cell_list, query_cell_load_many_within,
-    query_cell_lock_for_write, query_cell_update, query_cell_visible_ids,
+    query_cell_lock_for_grant, query_cell_lock_for_write, query_cell_update,
+    query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::{
     CellCloneInput, CellCreateInput, CellData, CellDeleteInput, CellGetInput, CellListInput,
@@ -438,6 +439,9 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
 /// READ COMMITTED a lock that waited re-reads only the row it locked, while a
 /// subquery on `cell_grant` keeps the statement's first snapshot, so a grant
 /// revoked during the wait would still admit.
+///
+/// A grant change locks the row too ([`lock_cell_for_grant_change`]), so one
+/// that starts after the level read waits for the write's commit.
 pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -454,6 +458,53 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
         Some(access) if access.edits() => Ok(CellForViewer { cell, access }),
         _ => Err(cell_not_found()),
     }
+}
+
+/// What [`lock_cell_for_grant_change`] answers: the locked row's `id` and
+/// `created_by`, and the caller's level read under the lock. Twin of the TS
+/// `{id, created_by, access}`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CellLockedForGrant {
+    pub(crate) id: Uuid,
+    pub(crate) created_by: Option<Uuid>,
+    pub(crate) access: CellAccess,
+}
+
+/// Lock a grant change's cell and read the caller's level on it: the row
+/// share-locked ([`query_cell_lock_for_grant`]), which conflicts with a
+/// content write's lock ([`lock_editable_cell`]), so a write that read its
+/// level before the change commits before the change does, and one that
+/// locks after reads the changed level — a revoke or a downgrade that
+/// answered is never followed by a write it should have refused. The level
+/// is a second statement after the lock ([`query_cell_access_for_viewer`]),
+/// for the reason on [`lock_editable_cell`]. `None` when no live cell has the
+/// id.
+///
+/// Call it after the verb decided on an unlocked read, so a refused caller
+/// takes no lock: a share locker doesn't queue behind a waiting write, so
+/// refused callers holding the row could starve the cell's writes.
+///
+/// Lock order: the grantee's account row first (`cell_grant_create`), then
+/// this, then the grant row.
+pub(crate) async fn lock_cell_for_grant_change<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    cell_id: Uuid,
+) -> Result<Option<CellLockedForGrant>, JsonrpcError> {
+    let Some(cell) = query_cell_lock_for_grant(client, cell_id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?
+    else {
+        return Ok(None);
+    };
+    let access = query_cell_access_for_viewer(client, Some(auth), cell.id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    Ok(access.map(|access| CellLockedForGrant {
+        id: cell.id,
+        created_by: cell.created_by,
+        access,
+    }))
 }
 
 /// Move a cell's `revision` on by one after a direct content write made
@@ -923,6 +974,14 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     query_scope_lock_exclusive(client, input.cell_id)
         .await
         .map_err(|e| map_cell_error(e.into(), false))?;
+    // Then the cell's row, before the teardown's grant rows: a content write
+    // holds the row and then share-locks its role grants before its commit,
+    // so a teardown that took those grants first would wait on the row and
+    // deadlock with it. A miss raced another deleter.
+    query_cell_lock_for_write(client, input.cell_id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?
+        .ok_or_else(cell_not_found)?;
     // A cell of a registered scope kind's cell kind is a scope: its delete is
     // the scope's teardown, every active grant at it revoked and every pending
     // offer superseded, in this transaction (the lock above is re-entrant). A
@@ -944,6 +1003,8 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
         .await
         .map_err(|e| map_cell_error(e, false))?;
     if !deleted {
+        // The row is locked above, so no other delete lands first; the 404
+        // mask if one ever does.
         return Err(cell_not_found());
     }
     if let Some(teardown) = &teardown {

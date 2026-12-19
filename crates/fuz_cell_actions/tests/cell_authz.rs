@@ -1033,11 +1033,11 @@ async fn a_revoke_landing_during_a_patchs_lock_wait_refuses_the_patch() {
         assert_rpc_ok(run(&options, "cell_update", params.clone(), &editor).await);
         let before = cell_revision(&pool, cell).await;
 
-        // the revoke, holding the cell's row as a write would
+        // the revoke, holding the cell's row as `cell_grant_revoke` does
         let mut holder_client = pool.get().await.unwrap();
         let holder = holder_client.transaction().await.unwrap();
         holder
-            .execute("SELECT 1 FROM cell WHERE id = $1 FOR UPDATE", &[&cell])
+            .execute("SELECT 1 FROM cell WHERE id = $1 FOR SHARE", &[&cell])
             .await
             .unwrap();
         let revoked = holder
@@ -1080,6 +1080,110 @@ async fn a_revoke_landing_during_a_patchs_lock_wait_refuses_the_patch() {
             "nothing was written ({patch})"
         );
     }
+}
+
+/// A revoke that meets a content write holding the cell's row waits for the
+/// write's commit: the write read its level through the grant before the
+/// revoke, so it lands first and the revoke answers after it, never ahead of
+/// a write it should have ended.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoke_waits_on_a_content_write_holding_the_cells_row() {
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (_editor, editor_actor) = seed(&pool, "editor").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let granted = assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            json!({"cell_id": cell, "level": "editor",
+                   "principal": {"kind": "actor", "actor_id": editor_actor}}),
+            &owner,
+        )
+        .await,
+    );
+    let grant_id = granted["grant"]["id"].clone();
+    let grants = || async {
+        pool.get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT count(*) FROM cell_grant WHERE cell_id = $1",
+                &[&cell],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+
+    // the editor's content write, holding the cell's row past its level read
+    let mut holder_client = pool.get().await.unwrap();
+    let holder = holder_client.transaction().await.unwrap();
+    holder
+        .execute(
+            "SELECT 1 FROM cell WHERE id = $1 FOR NO KEY UPDATE",
+            &[&cell],
+        )
+        .await
+        .unwrap();
+    let holder_pid = fuz_testing::backend_pid(&holder).await;
+    let revoke = tokio::spawn({
+        let options = options.clone();
+        let owner = owner.clone();
+        async move {
+            run(
+                &options,
+                "cell_grant_revoke",
+                json!({"grant_id": grant_id}),
+                &owner,
+            )
+            .await
+        }
+    });
+    let waited = fuz_testing::until_blocked_by_or(
+        &pool,
+        holder_pid,
+        || revoke.is_finished(),
+        "the revoke waits on the cell row the write holds",
+    )
+    .await;
+    assert!(
+        waited,
+        "the revoke didn't wait on the write: {:?}",
+        revoke.await
+    );
+    assert_eq!(
+        grants().await,
+        1,
+        "the grant stands while the write is open"
+    );
+    holder
+        .execute(
+            "UPDATE cell SET data = '{\"label\": \"v1\"}', revision = revision + 1 WHERE id = $1",
+            &[&cell],
+        )
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+
+    let revoked = assert_rpc_ok(revoke.await.unwrap());
+    assert_eq!(
+        revoked["still_admitted"],
+        json!(true),
+        "the owner still manages"
+    );
+    assert_eq!(grants().await, 0, "the revoke landed after the write");
+    let label: String = pool
+        .get()
+        .await
+        .unwrap()
+        .query_one("SELECT data->>'label' FROM cell WHERE id = $1", &[&cell])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(label, "v1", "the write landed first");
 }
 
 async fn cell_revision(pool: &Pool, cell: Uuid) -> i64 {

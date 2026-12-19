@@ -568,14 +568,16 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
         .map(Some)
 }
 
-/// Lock a live cell's row for a content write and read it under the lock.
+/// Lock a live cell's row for a content write or a `cell_delete`, and read it under the lock.
 ///
 /// Returns `None` when no live row matched.
 ///
 /// `FOR NO KEY UPDATE`, the strength of the write's own `UPDATE`: two content
 /// writes to one cell take turns on it, while the `FOR KEY SHARE` a
 /// `cell_field` / `cell_item` insert takes on the cells it references is left
-/// unblocked. The first lock a content write takes on the cell row. Twin of `fuz_app`'s `query_cell_lock_for_write`.
+/// unblocked. The first lock a content write takes on the cell row;
+/// `cell_delete` takes it after its scope lock and before a scope's teardown.
+/// Twin of `fuz_app`'s `query_cell_lock_for_write`.
 ///
 /// # Errors
 ///
@@ -592,6 +594,52 @@ pub async fn query_cell_lock_for_write<C: GenericClient + ?Sized>(
     );
     let row = client.query_opt(&sql, &[&id]).await?;
     row.as_ref().map(decode_row).transpose()
+}
+
+/// [`query_cell_lock_for_grant`]'s projection, a subset of [`CELL_COLUMNS`].
+const CELL_GRANT_LOCK_COLUMNS: [&str; 2] = ["id", "created_by"];
+
+/// The two columns a grant change decides on, read under
+/// [`query_cell_lock_for_grant`]'s lock.
+#[derive(Debug, Clone, Copy)]
+pub struct CellGrantLock {
+    /// The cell.
+    pub id: Uuid,
+    /// Its owner, `None` for a system cell.
+    pub created_by: Option<Uuid>,
+}
+
+/// Lock a live cell's row for a grant change (`cell_grant_create`,
+/// `cell_grant_revoke`) and read its `id` and `created_by` under the lock.
+///
+/// Returns `None` when no live row matched.
+///
+/// `FOR SHARE`, the weakest lock that conflicts with a content write's
+/// `FOR NO KEY UPDATE` ([`query_cell_lock_for_write`]), so a grant change and
+/// a content write to one cell take turns: a write that read its level before
+/// the change commits first, and one that locks after it reads the changed
+/// level. Two grant changes share it. Read the caller's level as a second
+/// statement after it ([`query_cell_access_for_viewer`]). Twin of
+/// `fuz_app`'s `query_cell_lock_for_grant`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver failure.
+pub async fn query_cell_lock_for_grant<C: GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+) -> Result<Option<CellGrantLock>, CellError> {
+    let sql = format!(
+        "SELECT {cols} FROM cell
+         WHERE id = $1 AND deleted_at IS NULL
+         FOR SHARE",
+        cols = CELL_GRANT_LOCK_COLUMNS.join(", "),
+    );
+    let row = client.query_opt(&sql, &[&id]).await?;
+    Ok(row.map(|row| CellGrantLock {
+        id: row.get(col!(CELL_GRANT_LOCK_COLUMNS, "id")),
+        created_by: row.get(col!(CELL_GRANT_LOCK_COLUMNS, "created_by")),
+    }))
 }
 
 /// Partial update via per-field `CASE WHEN provided`. `refs` is re-derived
@@ -692,11 +740,13 @@ pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
 ///
 /// Takes no scope lock and tears no scope down. A caller deleting a cell that
 /// may be a role-grant scope ([`CellScopeExists`](crate::cell_scope::CellScopeExists))
-/// takes `fuz_auth::query_scope_lock_exclusive` first, holding no row, and
-/// ends the scope's grants and offers
+/// takes `fuz_auth::query_scope_lock_exclusive` first, holding no row, then
+/// locks the cell's row ([`query_cell_lock_for_write`]), and only then ends
+/// the scope's grants and offers
 /// (`fuz_auth::query_role_grant_revoke_for_scope`), as the `cell_delete`
-/// action does for a cell of a registered scope kind. Not recursive: a
-/// descendant stays live.
+/// action does for a cell of a registered scope kind: a content write holds
+/// the row and takes its role grants last, so grants first and the row after
+/// would deadlock with it. Not recursive: a descendant stays live.
 ///
 /// # Errors
 ///

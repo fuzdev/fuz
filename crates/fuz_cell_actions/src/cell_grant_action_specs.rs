@@ -29,6 +29,12 @@
 //! are ordered: the grant is refused, or the removal waits for it and finds
 //! it as any grant made before it.
 //!
+//! Create and revoke decide who may change the cell's grants on an unlocked
+//! read, so a caller without that authority takes no lock, then share-lock the cell's row before the grant row and read manage
+//! again under it (`lock_cell_for_grant_change`), so a content write that a
+//! revoke or a downgrade ends either commits before the change answers or
+//! reads the changed level.
+//!
 //! A consumer may narrow who a manager grants to with a
 //! [`CellGrantCreateAuthorize`], asked after the spine's own gates and before
 //! the write; a denial is `403` [`ERROR_CELL_GRANT_NOT_AUTHORIZED`].
@@ -56,7 +62,10 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cell_action_specs::{emit_cell_audit, map_cell_error, require_manageable_cell};
+use crate::cell_action_specs::{
+    cell_not_found, emit_cell_audit, lock_cell_for_grant_change, map_cell_error,
+    require_manageable_cell,
+};
 use fuz_cell::cell_access_sql::CellAccess;
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_delete, query_cell_grant_get,
@@ -110,6 +119,9 @@ pub struct CellGrantCreateAuthorizeInput {
 /// audit row; `Err` is a hard error. A consumer narrows sharing with it (say,
 /// role-shaped grants only to roles of the cell's own space); it can't widen
 /// it, as every caller it sees already manages the cell.
+///
+/// It runs holding the cell's row `FOR SHARE`, so a content write on the cell
+/// waits for it, and any lock it takes comes after that row.
 ///
 /// **Object-safe** — dispatched as `Arc<dyn CellGrantCreateAuthorize>` on the
 /// cold grant path; async via [`BoxFuture`] per the spine's dyn-trait
@@ -245,9 +257,7 @@ async fn handle_grant_create<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     // Manage-tier only (admin / owner). Non-managers get the IDOR-mask 404,
     // same as a non-viewer on the read path.
-    let cell = require_manageable_cell(client, auth, input.cell_id)
-        .await?
-        .cell;
+    require_manageable_cell(client, auth, input.cell_id).await?;
     // Fail loud on a role-shaped principal naming an unregistered role — a
     // grant for a role no one can hold would be silently inert. Checked after
     // the manage-tier 404 (a non-manager gets the mask, not a role-registry
@@ -280,6 +290,14 @@ async fn handle_grant_create<C: GenericClient + ?Sized>(
             return Err(fuz_http::not_found("actor", None));
         }
     }
+    // The cell's row share-locked, after the grantee's account row and before
+    // the grant row: a content write that read its level before this change
+    // commits first, and one that locks after reads the new level. Manage is
+    // read again under the lock, as the gate above answers.
+    let cell = lock_cell_for_grant_change(client, auth, input.cell_id)
+        .await?
+        .filter(|cell| cell.access == CellAccess::Manage)
+        .ok_or_else(cell_not_found)?;
     // The consumer's gate, asked only of a manager past the spine's gates;
     // a refusal writes nothing.
     if let Some(authorize) = authorizer {
@@ -368,24 +386,42 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     let Some(grant) = grant else {
         return Err(grant_not_found());
     };
+    // The decision first, on an unlocked read, so a refused caller takes no
+    // lock: share lockers don't queue behind a waiting write, so a stream of
+    // refused revokes holding the cell's row would starve its writes.
     let read = query_cell_for_viewer(client, Some(auth), grant.cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let Some(CellForViewer { cell, access }) = read else {
+    let Some(CellForViewer {
+        cell: read_cell,
+        access,
+    }) = read
+    else {
         // Grant exists but its cell is gone (soft-deleted). Treat as a
         // grant miss for the IDOR mask.
         return Err(grant_not_found());
     };
-    let is_manager = access == CellAccess::Manage;
+    let was_manager = access == CellAccess::Manage;
     // Self-revoke (leave shared cell) is open regardless of authority path,
     // but only for the caller's own actor-shaped grant. Owner-with-self-
     // grant can't happen (rejected at create time).
     let is_self_actor_grant = grant.actor_id == Some(auth.actor.id);
     // The steward of a scoped role grant's scope, asked only of a caller with
     // neither of the above — so a manager or self-closer never consults it.
-    let is_steward = !is_manager
+    let is_steward = !was_manager
         && !is_self_actor_grant
-        && steward_admits_revoke(auth, &grant, cell.created_by, authorizer, &ctx.db).await?;
+        && steward_admits_revoke(auth, &grant, read_cell.created_by, authorizer, &ctx.db).await?;
+    if !was_manager && !is_self_actor_grant && !is_steward {
+        return Err(grant_not_found());
+    }
+    // Then the cell's row share-locked before the grant row, so a content
+    // write that read its level through this grant commits before the revoke
+    // does, and one that locks after reads the grant gone; manage is read
+    // again under the lock.
+    let Some(cell) = lock_cell_for_grant_change(client, auth, grant.cell_id).await? else {
+        return Err(grant_not_found());
+    };
+    let is_manager = cell.access == CellAccess::Manage;
     if !is_manager && !is_self_actor_grant && !is_steward {
         return Err(grant_not_found());
     }
