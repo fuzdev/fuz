@@ -563,6 +563,7 @@ fn error_json(e: &FuziError) -> Value {
                 .collect();
             put("refusals", Value::Array(items));
         }
+        FuziError::BundleUnmodeled { problems } => put("problems", to_value(problems)),
         FuziError::HttpClient { reason } => put("reason", json!(reason)),
         FuziError::VerifyFailed { problems } => {
             put("problems", to_value(problems));

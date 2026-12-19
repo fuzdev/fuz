@@ -1,0 +1,64 @@
+{
+  "name": "pa",
+  "version": "0.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "pa",
+      "version": "0.0.0",
+      "dependencies": {
+        "fa": "^1.0.0"
+      }
+    },
+    "node_modules/fa": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/fa/-/fa-1.0.0.tgz",
+      "integrity": "sha512-BDUiWpeVBk+Z3XsDavczOzSfdlqaspIKxLXyj4lzf1crh5+JGoYGqpDr1/QM/OSVfD+75q3v5UYL8txZaCFf2w==",
+      "bundleDependencies": [
+        "zeta",
+        "alpha"
+      ],
+      "dependencies": {
+        "alpha": "^2.0.0",
+        "reg": "^1.0.0",
+        "zeta": "^1.0.0"
+      }
+    },
+    "node_modules/fa/node_modules/alpha": {
+      "version": "2.0.0",
+      "funding": [
+        {
+          "url": "https://a.example"
+        },
+        "https://b.example"
+      ],
+      "inBundle": true,
+      "license": "ISC"
+    },
+    "node_modules/fa/node_modules/zeta": {
+      "version": "1.0.0",
+      "hasInstallScript": true,
+      "inBundle": true,
+      "license": "MIT",
+      "dependencies": {
+        "alpha": "^2.0.0"
+      },
+      "bin": {
+        "zt": "bin/z.js"
+      },
+      "engines": {
+        "node": ">=18"
+      },
+      "funding": {
+        "url": "https://fund.example/zeta"
+      }
+    },
+    "node_modules/reg": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/reg/-/reg-1.0.0.tgz",
+      "integrity": "sha512-arP7Hc8Lhmk8Mx+grSuNnYJLilRSHAjStoLwsATyC7zLAYt667j9w8R1hO9Pq0eBPsiQhnjHU+fvCSR+T267Bw==",
+      "license": "MIT"
+    }
+  }
+}

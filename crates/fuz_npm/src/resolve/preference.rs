@@ -170,7 +170,7 @@ fn locked_entry(
                 os: entry.os.clone(),
                 cpu: entry.cpu.clone(),
                 libc: entry.libc.clone(),
-                bundled_children: BTreeMap::new(),
+                bundled_children: None,
             },
         })),
     ))

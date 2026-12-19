@@ -15,6 +15,8 @@
 //! - `fuzi_lock` — `fuzi.lock`: npm's arm of the engine's lock
 //!   ([`NpmLock`]), the graph → lock writer, and the lock as the
 //!   preference.
+//! - `bundle` — a bundling package's `inBundle` children, read from its
+//!   tarball as its lock is written ([`read_bundles`]), and their flags.
 //! - `package_lock` — `package-lock.json` projected from a settled graph
 //!   ([`project_package_lock`]), and its digest in `fuzi.lock`.
 //! - `render` — [`Unresolvable`]: the approved texts, the `--json` shape,
@@ -24,6 +26,7 @@
 //! source over the registry or the cache alone, resolve. It prints
 //! nothing; the notes stay data.
 
+mod bundle;
 mod fuzi_lock;
 mod manifest;
 mod metadata;
@@ -35,6 +38,8 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub use bundle::render_bundle_problems;
+pub use bundle::{BundleProblem, BundleProblemKind, bundle_unread, bundled_flags, read_bundles};
 pub use fuzi_lock::{
     BundledChild, FuziLock, NpmLock, NpmLockEntry, NpmLockRoot, PACKAGE_LOCK_PROJECTION,
     fuzi_lock_root, prefer_fuzi_lock, write_fuzi_lock,

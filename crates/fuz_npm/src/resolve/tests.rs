@@ -29,6 +29,7 @@ use crate::{
     Registry, parse_lockfile, parse_timestamp,
 };
 
+mod bundle;
 mod lock;
 mod package_lock;
 
@@ -837,9 +838,8 @@ async fn bundled_names_are_no_registry_edges() {
     .unwrap();
     let wasm = instance(&resolution, "@tailwindcss/oxide-wasm32-wasi@4.3.5");
     assert!(wasm.manifest.deps.is_empty(), "{:?}", wasm.manifest.deps);
-    let mut sorted = names.map(String::from).to_vec();
-    sorted.sort();
-    assert_eq!(wasm.manifest.extra.bundled, sorted);
+    // npm's normalized array, in declared order.
+    assert_eq!(wasm.manifest.extra.bundled, names);
     for name in names {
         assert_eq!(metadata.session().source().calls(name), (0, 0), "{name}");
     }

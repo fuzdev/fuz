@@ -1025,6 +1025,7 @@ fn archive_errors_keep_their_classification_as_tarball_errors() {
         A::PathTooLong(p()),
         A::FileTooLarge(p(), 1),
         A::TotalTooLarge(1),
+        A::ReadTooLarge(1),
         A::CompressionBomb(2),
         A::HeaderTooLarge(1),
         A::SetuidBit(p()),
@@ -1058,6 +1059,7 @@ fn archive_errors_keep_their_classification_as_tarball_errors() {
             | A::PathTooLong(_)
             | A::FileTooLarge(_, _)
             | A::TotalTooLarge(_)
+            | A::ReadTooLarge(_)
             | A::CompressionBomb(_)
             | A::HeaderTooLarge(_)
             | A::SetuidBit(_)

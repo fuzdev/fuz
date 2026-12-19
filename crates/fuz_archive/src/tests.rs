@@ -2107,3 +2107,121 @@ fn charge_ratio_uses_integer_division() {
     let err = charge(&mut total, 10, 10, &limits).unwrap_err();
     assert!(matches!(err, ArchiveError::CompressionBomb(3)));
 }
+
+/// Keep only the `.json` entries.
+struct JsonOnly;
+impl Placement for JsonOnly {
+    fn place(&self, entry: &Path) -> Option<PathBuf> {
+        (entry.extension()? == "json").then(|| entry.to_path_buf())
+    }
+}
+
+fn read_json(gz: &[u8], max_read: u64) -> Result<BTreeMap<PathBuf, Vec<u8>>, ArchiveError> {
+    safe_read(
+        gz,
+        gz.len() as u64,
+        &loose_limits(),
+        &JsonOnly,
+        SymlinkPolicy::Reject,
+        max_read,
+    )
+}
+
+/// `safe_read` keeps the placed files' bytes and nothing else, and the last
+/// body of a path placed twice.
+#[test]
+fn safe_read_keeps_the_placed_files() {
+    let gz = gz_tar(&[
+        reg("p/a.json", 0o644, b"{\"a\":1}"),
+        reg("p/big.bin", 0o644, &[7u8; 5000]),
+        reg("p/n/b.json", 0o644, b"[]"),
+        reg("p/a.json", 0o644, b"{}"),
+    ]);
+    // At most both entries' paths and overheads, the first `a.json` body
+    // (7), and `n/b.json`'s (2) are held at once; the replaced body is let go.
+    let peak = 8 + 10 + 2 * READ_ENTRY_OVERHEAD + 7 + 2;
+    assert!(matches!(
+        read_json(&gz, peak - 1),
+        Err(ArchiveError::ReadTooLarge(_))
+    ));
+    let files = read_json(&gz, peak).unwrap();
+    assert_eq!(
+        files.into_iter().collect::<Vec<_>>(),
+        [
+            (PathBuf::from("p/a.json"), b"{}".to_vec()),
+            (PathBuf::from("p/n/b.json"), b"[]".to_vec()),
+        ]
+    );
+}
+
+/// The kept files are capped together, each its body, path, and overhead:
+/// at the cap is fine, one past it is refused, and a skipped file never
+/// counts.
+#[test]
+fn safe_read_caps_what_it_keeps() {
+    let gz = gz_tar(&[
+        reg("a.json", 0o644, b"12345"),
+        reg("skip.bin", 0o644, &[1u8; 100]),
+        reg("b.json", 0o644, b"678"),
+    ]);
+    let cap = 6 + 5 + 6 + 3 + 2 * READ_ENTRY_OVERHEAD;
+    assert_eq!(read_json(&gz, cap).unwrap().len(), 2);
+    assert!(matches!(
+        read_json(&gz, cap - 1),
+        Err(ArchiveError::ReadTooLarge(c)) if c == cap - 1
+    ));
+    assert!(ArchiveError::ReadTooLarge(7).is_security_violation());
+}
+
+/// Empty files are not free: many of them reach the cap on their paths and
+/// overhead alone.
+#[test]
+fn safe_read_counts_empty_files() {
+    let names: Vec<String> = (0..1000).map(|i| format!("e{i}.json")).collect();
+    let entries: Vec<_> = names.iter().map(|n| reg(n, 0o644, b"")).collect();
+    let gz = gz_tar(&entries);
+    assert!(matches!(
+        read_json(&gz, 16 * 1024),
+        Err(ArchiveError::ReadTooLarge(_))
+    ));
+    assert_eq!(read_json(&gz, 1 << 20).unwrap().len(), 1000);
+}
+
+/// `safe_read` is the same walk: a symlink, an escaping path, and a missing
+/// end-of-archive marker refuse as they do for `safe_extract`, and the reader
+/// is consumed to EOF.
+#[test]
+fn safe_read_applies_the_extract_guards() {
+    let link = gz_tar(&[
+        reg("a.json", 0o644, b"{}"),
+        ("l.json", 0o777, tar::EntryType::Symlink, b""),
+    ]);
+    assert!(matches!(
+        read_json(&link, 1 << 20),
+        Err(ArchiveError::UnsupportedEntryType(_))
+    ));
+    assert!(matches!(
+        read_json(&gz_raw_tar(b"../x.json", b"{}"), 1 << 20),
+        Err(ArchiveError::InvalidPath(_))
+    ));
+    let truncated = gz(&tar_without_marker(&[("a.json", b"{}")]));
+    assert!(
+        end_of_archive_detail(read_json(&truncated, 1 << 20).map(|_| ExtractReport::default()))
+            .contains("truncated")
+    );
+
+    let mut gz = gz_tar(&[reg("a.json", 0o644, b"{}")]);
+    gz.extend_from_slice(&self::gz(b""));
+    let len = gz.len();
+    let mut reader = std::io::Cursor::new(gz);
+    safe_read(
+        &mut reader,
+        len as u64,
+        &loose_limits(),
+        &JsonOnly,
+        SymlinkPolicy::Reject,
+        1 << 20,
+    )
+    .unwrap();
+    assert_eq!(reader.position(), len as u64);
+}

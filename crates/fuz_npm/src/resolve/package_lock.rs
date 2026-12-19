@@ -35,9 +35,18 @@
 //!   whole, never `devDependencies`). No `license` or `funding` (inert, and
 //!   `license` a per-version fetch). `name` only where the folder differs
 //!   from the package, which a registry pick never does.
-//! - **A package that bundles dependencies** refuses, as the install plan
-//!   does ([`RefuseReason::BundledUnsupported`], every copy listed): its
-//!   `inBundle` children come from its tarball, not yet read.
+//! - **A package that bundles dependencies** writes `bundleDependencies` (in
+//!   declared order) and an entry per child its tarball carries
+//!   (`read_bundles`), at the child's path under the copy, as npm writes a
+//!   package loaded from a tarball (`metaFromNode`): `name` where the
+//!   folder differs, `version`, `inBundle`, the flags of npm's walk inside
+//!   the bundle (`bundled_flags`), `license` (an object's `type`), `funding`
+//!   (a string becomes `{url}`), the platform axes, `engines`, `deprecated`,
+//!   `hasInstallScript`, the maps, and `bin`; never `resolved` or
+//!   `integrity`. One whose children were never read refuses
+//!   ([`RefuseReason::BundledUnsupported`], every copy listed), and a copy
+//!   placed inside a bundle's `node_modules/` is
+//!   [`FuziError::BundleUnmodeled`].
 //! - **The bytes**: `json-stringify-nice` order with npm's preferred keys
 //!   (`js_json`), indented and line-ended as `package.json` is
 //!   (`json-parse-even-better-errors`' detection: the whitespace after the
@@ -61,7 +70,8 @@ use crate::error::Unmodeled;
 use crate::js_json::{JsObject, JsValue, stringify_nice};
 use crate::registry::Deprecation;
 
-use super::fuzi_lock::{FuziLock, PACKAGE_LOCK_PROJECTION};
+use super::bundle::{BundleProblem, BundleProblemKind, bundle_unread, bundled_flags};
+use super::fuzi_lock::{BundledChild, FuziLock, PACKAGE_LOCK_PROJECTION};
 use super::metadata::NpmExtra;
 use super::{NpmPlacedTree, NpmResolution};
 
@@ -118,7 +128,9 @@ const INSTALL_SCRIPTS: &[&str] = &["install", "preinstall", "postinstall"];
 /// - [`FuziError::UnmodeledField`] when the root bundles dependencies or
 ///   takes its `bin` from `directories.bin`;
 /// - [`FuziError::Refused`] listing every copy of a package that bundles
-///   dependencies.
+///   dependencies whose children were never read (`read_bundles`);
+/// - [`FuziError::BundleUnmodeled`] for every copy placed inside a bundling
+///   copy's `node_modules/`.
 pub fn project_package_lock(
     resolution: &NpmResolution,
     tree: &NpmPlacedTree,
@@ -143,7 +155,7 @@ pub fn project_package_lock(
             resolution
                 .instances
                 .get(&copy.instance)
-                .is_some_and(|instance| !instance.manifest.extra.bundled.is_empty())
+                .is_some_and(|instance| bundle_unread(&instance.manifest.extra))
         })
         .map(|copy| Refusal {
             path: copy.path.clone(),
@@ -152,6 +164,10 @@ pub fn project_package_lock(
         .collect();
     if !bundling.is_empty() {
         return Err(FuziError::Refused { refusals: bundling });
+    }
+    let inside = placed_inside_bundles(resolution, tree);
+    if !inside.is_empty() {
+        return Err(FuziError::BundleUnmodeled { problems: inside });
     }
 
     let root = root_entry(&manifest)?;
@@ -185,6 +201,21 @@ pub fn project_package_lock(
             entry.set("bin", JsValue::Object(bin));
         }
         packages.set(copy.path.as_str(), JsValue::Object(entry));
+        let extra = &manifest.extra;
+        if let Some(children) = extra.bundled_children.as_ref().filter(|c| !c.is_empty()) {
+            let bundler = flags.get(&copy.path).copied().unwrap_or(NO_FLAGS);
+            let child_flags = bundled_flags(extra, bundler);
+            for (key, child) in children {
+                let mut entry = child_entry(child);
+                if let Some(flags) = child_flags.get(key) {
+                    flag_fields(&mut entry, *flags);
+                }
+                packages.set(
+                    format!("{}/{key}", copy.path.as_str()),
+                    JsValue::Object(entry),
+                );
+            }
+        }
     }
 
     let mut top = JsObject::default();
@@ -361,7 +392,7 @@ fn root_entry(manifest: &JsObject<JsValue>) -> Result<JsObject<JsValue>, FuziErr
 
 /// `metaFieldFromPkg`: a JS-truthy value, an object or array only when not
 /// empty, a `license` object read down to a truthy `type`.
-fn meta_field(key: &str, value: &JsValue) -> Option<JsValue> {
+pub(super) fn meta_field(key: &str, value: &JsValue) -> Option<JsValue> {
     if !value.truthy() {
         return None;
     }
@@ -383,7 +414,7 @@ fn meta_field(key: &str, value: &JsValue) -> Option<JsValue> {
 /// A value back to a [`Json`], members in the order `JSON.parse` left
 /// them, for the `bin` normalizer: which of two keys normalizing to one
 /// command wins depends on it.
-fn to_json(value: &JsValue) -> Json {
+pub(super) fn to_json(value: &JsValue) -> Json {
     match value {
         JsValue::Null => Json::Null,
         JsValue::Bool(b) => Json::Bool(*b),
@@ -435,7 +466,27 @@ fn package_fields(entry: &mut JsObject<JsValue>, extra: &NpmExtra) {
     if extra.has_install_script {
         entry.set("hasInstallScript", JsValue::Bool(true));
     }
-    let maps = &extra.declared;
+    if !extra.bundled.is_empty() {
+        entry.set(
+            "bundleDependencies",
+            JsValue::Array(extra.bundled.iter().map(JsValue::string).collect()),
+        );
+    }
+    write_maps(
+        entry,
+        &extra.declared,
+        extra.peer_dependencies_meta.as_ref(),
+    );
+}
+
+/// The declared maps (an optional dependency only in
+/// `optionalDependencies`, never `devDependencies`) and
+/// `peerDependenciesMeta` whole.
+fn write_maps(
+    entry: &mut JsObject<JsValue>,
+    maps: &fuz_package::DependencyMaps,
+    peer_meta: Option<&serde_json::Value>,
+) {
     for (key, map) in [
         ("dependencies", &maps.dependencies),
         ("optionalDependencies", &maps.optional_dependencies),
@@ -449,9 +500,122 @@ fn package_fields(entry: &mut JsObject<JsValue>, extra: &NpmExtra) {
             entry.set(key, JsValue::Object(object));
         }
     }
-    if let Some(meta) = &extra.peer_dependencies_meta {
+    if let Some(meta) = peer_meta {
         entry.set("peerDependenciesMeta", JsValue::from_value(meta));
     }
+}
+
+/// No dependency-reason flag: a copy `copy_flags` has none for.
+const NO_FLAGS: CopyFlags = CopyFlags {
+    dev: false,
+    optional: false,
+    dev_optional: false,
+    peer: false,
+    extraneous: false,
+};
+
+/// A bundled child's entry as npm's `metaFromNode` writes a node loaded
+/// from a tarball: its `package.json` fields (`license` an object's `type`,
+/// a string `funding` as `{url}`), `name` where it differs from its folder,
+/// and `inBundle`; never `resolved` or `integrity`.
+fn child_entry(child: &BundledChild) -> JsObject<JsValue> {
+    let mut entry = JsObject::default();
+    if let Some(name) = &child.name {
+        entry.set("name", JsValue::string(name));
+    }
+    entry.set("version", JsValue::string(&child.version));
+    entry.set("inBundle", JsValue::Bool(true));
+    if let Some(license) = child
+        .license
+        .as_ref()
+        .and_then(|license| meta_field("license", &JsValue::from_value(license)))
+    {
+        entry.set("license", license);
+    }
+    if let Some(funding) = &child.funding {
+        let funding = match funding {
+            serde_json::Value::String(url) => {
+                let mut object = JsObject::default();
+                object.set("url", JsValue::string(url));
+                JsValue::Object(object)
+            }
+            other => JsValue::from_value(other),
+        };
+        entry.set("funding", funding);
+    }
+    for (key, tokens) in [("os", &child.os), ("cpu", &child.cpu)] {
+        if !tokens.is_empty() {
+            entry.set(
+                key,
+                JsValue::Array(tokens.iter().map(JsValue::string).collect()),
+            );
+        }
+    }
+    if !child.libc.is_empty() {
+        entry.set(
+            "libc",
+            JsValue::Array(
+                child
+                    .libc
+                    .iter()
+                    .map(|t| t.as_ref().map_or(JsValue::Null, JsValue::string))
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(engines) = &child.engines {
+        entry.set("engines", JsValue::from_value(engines));
+    }
+    match &child.deprecated {
+        None => {}
+        Some(Deprecation::Flag) => entry.set("deprecated", JsValue::Bool(true)),
+        Some(Deprecation::Message(message)) => entry.set("deprecated", JsValue::string(message)),
+    }
+    if child.has_install_script {
+        entry.set("hasInstallScript", JsValue::Bool(true));
+    }
+    write_maps(
+        &mut entry,
+        &child.maps,
+        child.peer_dependencies_meta.as_ref(),
+    );
+    if !child.bin.is_empty() {
+        let mut bin = JsObject::default();
+        for (command, target) in &child.bin {
+            bin.set(command.as_str(), JsValue::string(target));
+        }
+        entry.set("bin", JsValue::Object(bin));
+    }
+    entry
+}
+
+/// Every copy placed inside a bundling copy's `node_modules`, where its
+/// bundle lives: Node's walk from it, and from the bundle, would meet the
+/// other's packages, which neither placement nor the bundle's reading
+/// models.
+fn placed_inside_bundles(resolution: &NpmResolution, tree: &NpmPlacedTree) -> Vec<BundleProblem> {
+    let mut problems = Vec::new();
+    for bundler in &tree.copies {
+        let Some(instance) = resolution.instances.get(&bundler.instance) else {
+            continue;
+        };
+        if instance.manifest.extra.bundled.is_empty() {
+            continue;
+        }
+        let prefix = format!("{}/node_modules/", bundler.path.as_str());
+        for copy in &tree.copies {
+            if copy.path.as_str().starts_with(&prefix) {
+                problems.push(BundleProblem {
+                    package: bundler.instance.to_string(),
+                    path: Some(copy.path.as_str().to_string()),
+                    problem: BundleProblemKind::PlacedInside {
+                        copy: copy.instance.to_string(),
+                    },
+                });
+            }
+        }
+    }
+    problems
 }
 
 /// npm's flags as a lockfile writes them: `extraneous` alone, else `peer`,

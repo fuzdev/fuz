@@ -89,7 +89,8 @@ pub use error::{
 };
 pub use extract::{
     MAX_NPM_EXTRACTED_FILE, MAX_NPM_EXTRACTED_TOTAL, MAX_NPM_HEADER_SIZE, MAX_NPM_PATH_LENGTH,
-    extract_package,
+    MAX_VENDORED_MANIFESTS, extract_package, read_cached_vendored_manifests,
+    read_vendored_manifests,
 };
 pub use fetch::{
     DEFAULT_FETCH_CONCURRENCY, FetchError, FixtureSource, InstallError, LazySource, TarballSource,

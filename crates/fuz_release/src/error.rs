@@ -425,7 +425,9 @@ impl From<fuz_archive::ArchiveError> for TarballError {
             A::NullByte(p) => Self::NullByte(p),
             A::PathTooLong(p) => Self::PathTooLong(p),
             A::FileTooLarge(p, s) => Self::FileTooLarge(p, s),
-            A::TotalTooLarge(s) => Self::TotalTooLarge(s),
+            // fuz never reads an archive into memory (`safe_read`); its cap
+            // is a total cap, the same violation.
+            A::TotalTooLarge(s) | A::ReadTooLarge(s) => Self::TotalTooLarge(s),
             A::CompressionBomb(r) => Self::CompressionBomb(r),
             A::HeaderTooLarge(s) => Self::HeaderTooLarge(s),
             A::SetuidBit(p) => Self::SetuidBit(p),

@@ -17,13 +17,19 @@
 //! `.fuzi-installing-<rand>` rename, the free-space pre-flight, and `.bin`
 //! linking are materialization and live in `crate::staging` / `crate::materialize`.
 
+use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use fuz_archive::{
-    ArchiveError, ExtractLimits, ExtractReport, Placement, SymlinkPolicy, safe_extract,
+    ArchiveError, ExtractLimits, ExtractReport, Placement, SymlinkPolicy, safe_extract, safe_read,
 };
+use fuz_crypto::{ContentHash, Hasher};
 
+use crate::cache::NpmCache;
+use crate::error::{PackageError, io_err};
+use crate::materialize::HashingReader;
 use crate::staging::StagingDir;
 
 /// Per-tarball extracted-total ceiling.
@@ -207,7 +213,7 @@ fn is_node_modules(name: &std::ffi::OsStr) -> bool {
 /// Returns the [`ArchiveError`] on a malformed/oversized archive, a rejected
 /// entry type (symlink/hardlink/device), a compression bomb, or a read or
 /// filesystem failure. The caller names the package when it wraps it as
-/// [`PackageError::Extract`](crate::PackageError::Extract).
+/// [`PackageError::Extract`].
 pub fn extract_package<R: Read>(
     reader: R,
     compressed_size: u64,
@@ -221,6 +227,145 @@ pub fn extract_package<R: Read>(
         &StripFirstComponent,
         SymlinkPolicy::Reject,
     )
+}
+
+/// The most bytes of vendored `package.json` files one tarball read keeps
+/// ([`read_vendored_manifests`]): far past any real bundle's manifests, and
+/// small enough to hold in memory.
+pub const MAX_VENDORED_MANIFESTS: u64 = 16 * 1024 * 1024;
+
+/// Placement for [`read_vendored_manifests`]: the first component stripped,
+/// then only a `package.json` directly in a folder npm loads from a
+/// tarball's `node_modules` (arborist's `loadActual`: each entry of a
+/// `node_modules`, a scope's entries one level down, a name starting with
+/// `.` skipped, and each such folder's own `node_modules` likewise).
+struct VendoredManifests;
+
+impl Placement for VendoredManifests {
+    fn place(&self, entry: &Path) -> Option<PathBuf> {
+        let rest: Vec<&str> = entry
+            .components()
+            .skip(1)
+            .map(|c| match c {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let (last, folder) = rest.split_last()?;
+        (*last == "package.json" && is_vendored_folder(folder)).then(|| rest.iter().collect())
+    }
+}
+
+/// Whether `parts` is a folder npm loads from a tarball's `node_modules`:
+/// one or more `node_modules/<name>` or `node_modules/@<scope>/<name>`
+/// steps, no name starting with `.`.
+fn is_vendored_folder(mut parts: &[&str]) -> bool {
+    if parts.is_empty() {
+        return false;
+    }
+    while let Some((first, rest)) = parts.split_first() {
+        if *first != "node_modules" {
+            return false;
+        }
+        let rest = match rest {
+            [scope, name, rest @ ..] if scope.starts_with('@') => {
+                if name.starts_with('.') {
+                    return false;
+                }
+                rest
+            }
+            [name, rest @ ..] if !name.starts_with('.') && !name.starts_with('@') => rest,
+            _ => return false,
+        };
+        parts = rest;
+    }
+    true
+}
+
+/// The `package.json` of every folder a tarball vendors under
+/// `node_modules/`, read without extracting anything.
+///
+/// Keyed by folder path under the package (`node_modules/a`,
+/// `node_modules/a/node_modules/@s/b`), nested ones included; a folder
+/// without a `package.json` is absent. `fuz_archive::safe_read` with the
+/// npm extraction limits, at most [`MAX_VENDORED_MANIFESTS`] bytes kept.
+///
+/// # Errors
+///
+/// The [`ArchiveError`] of a malformed or hostile archive, a read failure,
+/// or manifests over the cap.
+pub fn read_vendored_manifests<R: Read>(
+    reader: R,
+    compressed_size: u64,
+) -> Result<BTreeMap<String, Vec<u8>>, ArchiveError> {
+    let files = safe_read(
+        reader,
+        compressed_size,
+        &npm_extract_limits(),
+        &VendoredManifests,
+        SymlinkPolicy::Reject,
+        MAX_VENDORED_MANIFESTS,
+    )?;
+    Ok(files
+        .into_iter()
+        .filter_map(|(path, bytes)| {
+            let folder = path.parent()?.to_str()?.to_string();
+            Some((folder, bytes))
+        })
+        .collect())
+}
+
+/// [`read_vendored_manifests`] over the cached tarball `integrity` keys,
+/// held to `integrity`.
+///
+/// Every byte read is hashed and the digest checked before anything read is
+/// returned: the fetch phase verified the entry, and this closes the gap
+/// between that check and this read, as extraction does. `package` labels
+/// the errors.
+///
+/// # Errors
+///
+/// [`PackageError::CacheTampered`] when the bytes read are not the ones
+/// `integrity` names (it outranks an archive error, as at extraction);
+/// [`PackageError::Extract`] for an archive refused or failing to read;
+/// [`PackageError::Io`] when the entry can't be opened, or a read failure
+/// leaves the digest unchecked.
+pub fn read_cached_vendored_manifests(
+    cache: &NpmCache,
+    integrity: &ContentHash,
+    package: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, PackageError> {
+    let file = File::open(cache.entry_path(integrity))
+        .map_err(io_err("open cached tarball to read its bundle"))?;
+    let compressed_size = file
+        .metadata()
+        .map_err(io_err("stat cached tarball"))?
+        .len();
+    let mut hasher = Hasher::new(integrity.algo());
+    let read = {
+        let mut reader = HashingReader {
+            inner: file,
+            hasher: &mut hasher,
+        };
+        let read = read_vendored_manifests(&mut reader, compressed_size).map_err(|source| {
+            PackageError::Extract {
+                package: package.to_string(),
+                source,
+            }
+        });
+        if read.is_err() {
+            std::io::copy(&mut reader, &mut std::io::sink()).map_err(io_err(
+                "read cached tarball to verify it after a failed read",
+            ))?;
+        }
+        read
+    };
+    if hasher.finalize() != *integrity {
+        return Err(PackageError::CacheTampered {
+            package: package.to_string(),
+        });
+    }
+    read
 }
 
 #[cfg(test)]
@@ -464,6 +609,76 @@ mod tests {
         match err {
             ArchiveError::CompressionBomb(_) => {}
             other => panic!("expected compression bomb, got {other:?}"),
+        }
+    }
+
+    /// The folders npm loads from a tarball's `node_modules`, nested and
+    /// scoped included; a dot-named folder, a scope's own `package.json`, a
+    /// `package.json` deeper inside a folder, and one under a `node_modules`
+    /// that isn't the package's are not.
+    #[test]
+    fn vendored_manifests_are_the_folders_npm_loads() {
+        let gz = gz_tar(&[
+            reg("package/package.json", 0o644, b"{}"),
+            reg("package/node_modules/a/package.json", 0o644, b"a"),
+            reg("package/node_modules/a/lib/package.json", 0o644, b"x"),
+            reg(
+                "package/node_modules/a/node_modules/b/package.json",
+                0o644,
+                b"b",
+            ),
+            reg("package/node_modules/@s/c/package.json", 0o644, b"c"),
+            reg("package/node_modules/@s/.d/package.json", 0o644, b"x"),
+            reg("package/node_modules/.bin/package.json", 0o644, b"x"),
+            reg("package/node_modules/.e/package.json", 0o644, b"x"),
+            reg("package/node_modules/@s/package.json", 0o644, b"x"),
+            reg("package/lib/node_modules/f/package.json", 0o644, b"x"),
+            reg(
+                "package/node_modules/g/node_modules/package.json",
+                0o644,
+                b"x",
+            ),
+            reg("package/node_modules/a/index.js", 0o644, b"x"),
+        ]);
+        let read = read_vendored_manifests(&gz[..], gz.len() as u64).unwrap();
+        assert_eq!(
+            read.into_iter()
+                .map(|(folder, bytes)| (folder, String::from_utf8(bytes).unwrap()))
+                .collect::<Vec<_>>(),
+            [
+                ("node_modules/@s/c".to_string(), "c".to_string()),
+                ("node_modules/a".to_string(), "a".to_string()),
+                ("node_modules/a/node_modules/b".to_string(), "b".to_string()),
+            ]
+        );
+    }
+
+    /// The cached read holds the bytes it read to the key: a cache entry
+    /// swapped after the fetch phase is `CacheTampered`, even when its archive
+    /// is one the reader refuses.
+    #[test]
+    fn a_cached_read_is_held_to_its_integrity() {
+        let hold = tempfile::tempdir().unwrap();
+        let cache = NpmCache::open(hold.path().join("npm")).unwrap();
+        let gz = gz_tar(&[reg("package/node_modules/a/package.json", 0o644, b"{}")]);
+        let integrity = crate::test_support::integrity_of(&gz);
+        let temp = cache.temp_path();
+        std::fs::write(&temp, &gz).unwrap();
+        cache.commit(&temp, &integrity).unwrap();
+        let read = read_cached_vendored_manifests(&cache, &integrity, "node_modules/x").unwrap();
+        assert_eq!(read.keys().collect::<Vec<_>>(), ["node_modules/a"]);
+
+        for swapped in [
+            gz_tar(&[reg("package/node_modules/b/package.json", 0o644, b"{}")]),
+            b"not a tarball".to_vec(),
+        ] {
+            std::fs::write(cache.entry_path(&integrity), &swapped).unwrap();
+            match read_cached_vendored_manifests(&cache, &integrity, "node_modules/x") {
+                Err(PackageError::CacheTampered { package }) => {
+                    assert_eq!(package, "node_modules/x");
+                }
+                other => panic!("expected CacheTampered, got {other:?}"),
+            }
         }
     }
 }

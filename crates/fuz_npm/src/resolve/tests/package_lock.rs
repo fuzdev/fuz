@@ -257,10 +257,11 @@ async fn the_lock_alone_projects_to_the_same_bytes() {
     assert_eq!(again, first);
 }
 
-/// A package that bundles dependencies refuses as the install plan does,
-/// every copy listed: its `inBundle` children aren't read yet.
+/// A package that bundles dependencies and whose children were never read
+/// from its tarball (`read_bundles`, before the lock is written) refuses,
+/// every copy listed, rather than project a lock without them.
 #[tokio::test]
-async fn a_bundling_package_refuses() {
+async fn an_unread_bundle_refuses() {
     let wasi = Doc::new("@tailwindcss/oxide-wasm32-wasi")
         .signed(
             "4.3.5",

@@ -424,9 +424,9 @@ fn extract_verified<R: Read>(
 /// matching the whole-file integrity key [`NpmCache::commit`] /
 /// [`NpmCache::verify_cached`] hash against; a reader left at the marker would
 /// leave the digest covering only a prefix.
-struct HashingReader<'a, R> {
-    inner: R,
-    hasher: &'a mut Hasher,
+pub struct HashingReader<'a, R> {
+    pub inner: R,
+    pub hasher: &'a mut Hasher,
 }
 
 impl<R: Read> Read for HashingReader<'_, R> {

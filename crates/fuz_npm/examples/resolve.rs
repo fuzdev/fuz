@@ -20,12 +20,17 @@
 //!   then holds it to itself: it must read back to the same lock and the
 //!   same bytes, and its derived graph must be the resolution's. A
 //!   failure prints the difference and exits 70.
+//! - Before the lock is written, each package that bundles dependencies and
+//!   whose children are not yet known (a fresh pick; one kept from
+//!   `fuzi.lock` carries them) has them read from its tarball: cached under
+//!   `<cache>/tarballs`, fetched online, read from that cache alone with
+//!   `--offline`, and verified against the version's integrity. A bundle
+//!   fuzi does not model ends the run with its error.
 //! - `--write-package-lock` (with `--write-lock`) also writes the graph's
 //!   `package-lock.json` projection to `<path>` and records its digest in
 //!   the `fuzi.lock`; the lock as read back, its graph placed again, must
-//!   project to the same bytes, and the digest must be theirs. A package
-//!   the projection refuses (one that bundles dependencies) ends the run
-//!   with its error.
+//!   project to the same bytes, and the digest must be theirs. A
+//!   projection refusal ends the run with its error.
 //! - The metadata cache is `--cache` (never `~/.fuz`): online, the
 //!   registry revalidated through it; `--offline`, the cache alone.
 //! - `--now` (RFC 3339 in UTC, `2026-12-18T12:00:00Z`) is the time the
@@ -62,17 +67,19 @@ use std::time::SystemTime;
 use argh::FromArgs;
 use fuz_npm::{
     Deprecation, Doctype, EX_USAGE, FuziError, FuziLock, MetadataCache, NpmExtra, NpmMetadata,
-    NpmPlacedTree, NpmRefusal, NpmResolution, NpmResolveInput, NpmSemver, NpmVersion,
-    OfflineMetadata, OnlineMetadata, PackageName, Packument, PackumentSource, Registry,
-    Unresolvable, VersionDocument, format_timestamp, fuzi_lock_root, graph_plan, name_from_folder,
-    parse_timestamp, prefer_fuzi_lock, project_package_lock, read_resolve_input,
-    read_root_manifest, record_package_lock, resolve_input, unmodeled_json, write_fuzi_lock,
+    NpmPlacedTree, NpmRefusal, NpmResolution, NpmResolveInput, NpmSemver, NpmTarballSource,
+    NpmVersion, OfflineMetadata, OnlineMetadata, PackageName, Packument, PackumentSource, Registry,
+    Unresolvable, VersionDocument, bundle_unread, format_timestamp, fuzi_lock_root, graph_plan,
+    name_from_folder, parse_timestamp, prefer_fuzi_lock, project_package_lock, read_bundles,
+    read_resolve_input, read_root_manifest, record_package_lock, resolve_input, unmodeled_json,
+    write_fuzi_lock,
 };
 use fuz_package::{
     Absence, Cpu, DepClass, DropReason, Dropped, EdgeMap, EdgeTarget, Exposure, HeldBack,
-    InstallPath, InstanceId, Libc, Omit, Origin, Os, Platform, PlatformToken, Requirer,
-    ResolveNote, ResolveRefusal, ResolvedEdge, Spec, Strictness, check_invariants, check_placement,
-    check_stale, copy_flags, derive_graph, graph_differences, place,
+    InstallPath, InstanceId, LazySource, Libc, NpmCache, Omit, Origin, Os, Platform, PlatformToken,
+    Requirer, ResolveNote, ResolveRefusal, ResolvedEdge, Spec, Strictness, check_invariants,
+    check_placement, check_stale, copy_flags, derive_graph, graph_differences, io_from_cache,
+    place,
 };
 use fuz_sys::text::{escape_untrusted, needs_escape};
 use serde_json::{Map, Value, json};
@@ -245,14 +252,7 @@ fn settled(
         return (document, EX_SOFTWARE);
     }
     if let Some(path) = args.write_lock.as_deref()
-        && let Err(problem) = write_lock(
-            path,
-            args.write_package_lock.as_deref(),
-            &args.dir,
-            input,
-            resolution,
-            &tree,
-        )
+        && let Err(problem) = write_lock(args, path, input, resolution, &tree)
     {
         return problem;
     }
@@ -354,13 +354,14 @@ fn read_fuzi_lock(
 /// bytes. `Err` is the run's JSON document and exit code: a violation's
 /// 70, a projection refusal's own.
 fn write_lock(
+    args: &Args,
     path: &std::path::Path,
-    package_lock: Option<&std::path::Path>,
-    dir: &std::path::Path,
     input: &NpmResolveInput,
     resolution: &NpmResolution,
     tree: &NpmPlacedTree,
 ) -> Result<(), (Value, u8)> {
+    let package_lock = args.write_package_lock.as_deref();
+    let dir = args.dir.as_path();
     let problem = |what: &str, detail: Vec<String>| {
         (
             json!({
@@ -373,6 +374,9 @@ fn write_lock(
     };
     let manifest =
         read_root_manifest(dir).map_err(|e| problem("package.json", vec![e.to_string()]))?;
+    let read =
+        read_bundled(args, resolution, tree).map_err(|e| (error_json(&e, false), e.exit_code()))?;
+    let resolution = read.as_ref().unwrap_or(resolution);
     let mut lock = write_fuzi_lock(resolution, &manifest, &input.policy)
         .map_err(|e| problem("write", vec![e.to_string()]))?;
     // The projection's inputs: package.json's bytes and the folder's name.
@@ -439,6 +443,36 @@ fn write_lock(
         }
     }
     Ok(())
+}
+
+/// The resolution with every unread bundle's children read from its
+/// tarball (`read_bundles`), or `None` when nothing bundles: tarballs are
+/// cached under `<cache>/tarballs`, opened only when one is read, and
+/// fetched only online.
+fn read_bundled(
+    args: &Args,
+    resolution: &NpmResolution,
+    tree: &NpmPlacedTree,
+) -> Result<Option<NpmResolution>, FuziError> {
+    if !resolution
+        .instances
+        .values()
+        .any(|instance| bundle_unread(&instance.manifest.extra))
+    {
+        return Ok(None);
+    }
+    let io = |what: &'static str| {
+        move |source: std::io::Error| fuz_package::PackageError::Io { what, source }
+    };
+    let cache = NpmCache::open(args.cache.join("tarballs")).map_err(io_from_cache)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(io("start async runtime"))?;
+    let mut read = resolution.clone();
+    let source = (!args.offline).then(|| LazySource::new(NpmTarballSource::new));
+    runtime.block_on(read_bundles(&mut read, tree, &cache, source.as_ref()))?;
+    Ok(Some(read))
 }
 
 /// A source that counts what it is asked, which asks went past the cache,

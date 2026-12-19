@@ -1,0 +1,83 @@
+{
+  "name": "pb",
+  "version": "0.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "pb",
+      "version": "0.0.0",
+      "dependencies": {
+        "fb": "^1.0.0"
+      }
+    },
+    "node_modules/fb": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/fb/-/fb-1.0.0.tgz",
+      "integrity": "sha512-57Ipqbc4Bsj3xgLe0HfYxJE221thXJ+bhsujGlvuPNORiua+BJgOHJLodQqKllQyf86qicsNl6OvO1wuMM8M+g==",
+      "bundleDependencies": [
+        "p",
+        "@s/r"
+      ],
+      "dependencies": {
+        "@s/r": "^1.0.0",
+        "p": "^1.0.0"
+      }
+    },
+    "node_modules/fb/node_modules/@s/r": {
+      "version": "1.0.0",
+      "deprecated": "old",
+      "inBundle": true,
+      "dependencies": {
+        "q": "^1.0.0"
+      }
+    },
+    "node_modules/fb/node_modules/opt": {
+      "version": "1.0.0",
+      "inBundle": true,
+      "optional": true,
+      "os": [
+        "darwin"
+      ]
+    },
+    "node_modules/fb/node_modules/p": {
+      "version": "1.0.0",
+      "inBundle": true,
+      "dependencies": {
+        "q": "^2.0.0",
+        "w": "^1.0.0"
+      },
+      "optionalDependencies": {
+        "opt": "^1.0.0"
+      }
+    },
+    "node_modules/fb/node_modules/p/node_modules/q": {
+      "version": "2.0.0",
+      "inBundle": true,
+      "license": "MIT"
+    },
+    "node_modules/fb/node_modules/q": {
+      "version": "1.0.0",
+      "inBundle": true,
+      "peerDependencies": {
+        "p": "*"
+      },
+      "peerDependenciesMeta": {
+        "p": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/fb/node_modules/w": {
+      "name": "w-real",
+      "version": "1.0.0",
+      "cpu": [
+        "x64"
+      ],
+      "inBundle": true,
+      "libc": [
+        "glibc"
+      ]
+    }
+  }
+}

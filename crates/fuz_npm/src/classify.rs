@@ -104,7 +104,10 @@ pub enum RefuseReason {
     /// paths the parent's own extraction produces (a race, since extraction is
     /// concurrent), while skipping it silently under-installs a root-level
     /// `bundleDependencies` entry, which has no parent tarball to come from.
-    /// Refusing is honest until a real lockfile exercises it. (A bundling parent
+    /// Refusing is honest until a real lockfile exercises it. The children of
+    /// a bundling package that isn't installed are the exception: one `omit`
+    /// leaves out, or an optional one off the host's platform (tailwind 4's
+    /// `@tailwindcss/oxide-wasm32-wasi`), takes its children with it. (A bundling parent
     /// typically also ships intra-tarball `.bin` symlinks, which
     /// `SymlinkPolicy::Reject` fails anyway — this refusal replaces that opaque
     /// extraction error with a teaching one.)
@@ -515,10 +518,21 @@ fn classify_one(
     }
 
     // 4b. Bundled — the bytes come from an ancestor's tarball, not this entry's
-    // `resolved`. Deferred (model-and-refuse); see the variant docs for why
-    // neither fetching nor skipping is safe without real data.
+    // `resolved`. The children of a bundling package `omit` leaves out, or of
+    // an optional one this host skips, go with it; any other is deferred
+    // (model-and-refuse; see the variant docs for why neither fetching nor
+    // skipping it is safe yet).
     if entry.in_bundle {
-        return Err(RefuseReason::BundledUnsupported);
+        let bundler = bundler_of(path.as_str(), links.packages);
+        return match bundler {
+            Some(bundler) if !retained(dep_flags(bundler), omit) => {
+                Ok(EntryDisposition::Omitted(path.clone()))
+            }
+            Some(bundler) if skipped_off_platform(bundler, host) => {
+                Ok(EntryDisposition::SkipOptionalMismatch(path.clone()))
+            }
+            _ => Err(RefuseReason::BundledUnsupported),
+        };
     }
 
     // 5. Resolved scheme.
@@ -584,6 +598,49 @@ fn classify_one(
     } else {
         Err(RefuseReason::PlatformMismatchRequired)
     }
+}
+
+/// The package whose tarball carries the `inBundle` entry at `key`: its
+/// nearest ancestor entry that is not `inBundle` itself. `None` for the root
+/// (a top-level `inBundle` entry) or an ancestor missing from the lock, so
+/// the child refuses.
+fn bundler_of<'a>(
+    key: &str,
+    packages: &'a BTreeMap<String, RawPackageEntry>,
+) -> Option<&'a RawPackageEntry> {
+    let mut key = key;
+    loop {
+        let parent = key.rfind("/node_modules/").map(|i| &key[..i])?;
+        let entry = packages.get(parent)?;
+        if !entry.in_bundle {
+            return Some(entry);
+        }
+        key = parent;
+    }
+}
+
+/// An entry's dependency-reason flags.
+const fn dep_flags(entry: &RawPackageEntry) -> DepFlags {
+    DepFlags {
+        dev: entry.dev,
+        optional: entry.optional,
+        dev_optional: entry.dev_optional,
+        peer: entry.peer,
+    }
+}
+
+/// Whether step 9 skips `bundler` on `host`: optional (or `devOptional`),
+/// with platform tokens that parse and don't match. A token that doesn't
+/// parse answers no.
+fn skipped_off_platform(bundler: &RawPackageEntry, host: &Platform) -> bool {
+    let (Ok(os), Ok(cpu), Ok(libc)) = (
+        parse_os_axis(&bundler.os),
+        parse_cpu_axis(&bundler.cpu),
+        parse_libc_axis(&libc_tokens(&bundler.libc)),
+    ) else {
+        return false;
+    };
+    (bundler.optional || bundler.dev_optional) && !host.matches_axes(&os, &cpu, &libc)
 }
 
 /// Classify a `link: true` entry (step 4 of [`classify_one`]).
@@ -947,6 +1004,133 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, RefuseReason::BundledUnsupported));
+    }
+
+    /// The tailwind 4 shape: an optional package off this host's platform
+    /// carries its dependencies, and its `inBundle` children (nested ones
+    /// too) skip with it. Children of a package this host places, of a
+    /// required one, of one whose tokens don't parse, or of the root still
+    /// refuse.
+    #[test]
+    fn an_off_platform_optional_bundlers_children_skip_with_it() {
+        let lock = |bundler: serde_json::Value| -> RawLockfile {
+            serde_json::from_value(json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "root"},
+                    "node_modules/wasi": bundler,
+                    "node_modules/wasi/node_modules/rt": {"version": "0.2.12", "inBundle": true, "optional": true},
+                    "node_modules/wasi/node_modules/rt/node_modules/tslib": {"version": "2.8.1", "inBundle": true, "optional": true},
+                    "node_modules/top": {"version": "1.0.0", "inBundle": true}
+                }
+            }))
+            .unwrap()
+        };
+        let bundler = |extra: serde_json::Value| {
+            let mut entry = json!({
+                "version": "4.0.0",
+                "resolved": "https://registry.npmjs.org/wasi/-/wasi-4.0.0.tgz",
+                "integrity": sha512_sri(b"wasi"),
+                "bundleDependencies": ["rt"]
+            });
+            entry
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            entry
+        };
+        let children = [
+            "node_modules/wasi/node_modules/rt",
+            "node_modules/wasi/node_modules/rt/node_modules/tslib",
+        ];
+
+        let off = lock(bundler(json!({"cpu": ["wasm32"], "optional": true})));
+        for key in children {
+            assert!(
+                matches!(
+                    outcome_at(&off, &[], key),
+                    Ok(EntryDisposition::SkipOptionalMismatch(_))
+                ),
+                "{key}"
+            );
+        }
+        assert!(matches!(
+            outcome_at(&off, &[], "node_modules/wasi"),
+            Ok(EntryDisposition::SkipOptionalMismatch(_))
+        ));
+        assert!(matches!(
+            outcome_at(&off, &[], "node_modules/top"),
+            Err(RefuseReason::BundledUnsupported)
+        ));
+        let dev_optional = lock(bundler(json!({"cpu": ["wasm32"], "devOptional": true})));
+        assert!(matches!(
+            outcome_at(&dev_optional, &[], children[1]),
+            Ok(EntryDisposition::SkipOptionalMismatch(_))
+        ));
+
+        for refused in [
+            bundler(json!({"cpu": ["x64"], "optional": true})),
+            bundler(json!({"optional": true})),
+            bundler(json!({"cpu": ["wasm32"]})),
+            bundler(json!({"cpu": ["!!wasm32"], "optional": true})),
+        ] {
+            let raw = lock(refused.clone());
+            for key in children {
+                assert!(
+                    matches!(
+                        outcome_at(&raw, &[], key),
+                        Err(RefuseReason::BundledUnsupported)
+                    ),
+                    "{refused} {key}"
+                );
+            }
+        }
+    }
+
+    /// The children of a bundling package `omit` leaves out go with it
+    /// (fixture c: a dev dependency that bundles, under `--omit dev`); kept,
+    /// they still refuse.
+    #[test]
+    fn an_omitted_bundlers_children_are_omitted_with_it() {
+        let raw: RawLockfile = serde_json::from_value(json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "root", "devDependencies": {"fc": "^1.0.0"}},
+                "node_modules/fc": {
+                    "version": "1.0.0",
+                    "resolved": "https://registry.npmjs.org/fc/-/fc-1.0.0.tgz",
+                    "integrity": sha512_sri(b"fc"),
+                    "bundleDependencies": ["m"],
+                    "dependencies": {"m": "^1.0.0"},
+                    "dev": true
+                },
+                "node_modules/fc/node_modules/m": {"version": "1.0.0", "inBundle": true, "dev": true},
+                "node_modules/fc/node_modules/m/node_modules/k": {"version": "1.0.0", "inBundle": true, "dev": true}
+            }
+        }))
+        .unwrap();
+        for key in [
+            "node_modules/fc",
+            "node_modules/fc/node_modules/m",
+            "node_modules/fc/node_modules/m/node_modules/k",
+        ] {
+            assert!(
+                matches!(
+                    outcome_at(&raw, &[Omit::Dev], key),
+                    Ok(EntryDisposition::Omitted(_))
+                ),
+                "{key}"
+            );
+        }
+        for omit in [&[][..], &[Omit::Optional][..], &[Omit::Peer][..]] {
+            assert!(
+                matches!(
+                    outcome_at(&raw, omit, "node_modules/fc/node_modules/m"),
+                    Err(RefuseReason::BundledUnsupported)
+                ),
+                "{omit:?}"
+            );
+        }
     }
 
     #[test]

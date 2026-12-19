@@ -13,9 +13,12 @@
 //! - `engines`, `deprecated` (a message or `true`), and
 //!   `peer_dependencies_meta`, raw, each written only when JS-truthy and not
 //!   `{}` or `[]`;
-//! - `bundle_dependencies` (the normalized names, which get no registry
-//!   edge) and `bundled` (the `inBundle` children by path under the
-//!   package, each a [`BundledChild`]);
+//! - `bundle_dependencies` (npm's normalized array, in declared order; its
+//!   names get no registry edge) and `bundled` (the `inBundle` children
+//!   read from the tarball, by path under the package, each a
+//!   [`BundledChild`]: its `package.json` as npm's loader normalizes it,
+//!   `license` and `funding` raw; absent until the tarball is read, `{}`
+//!   when the read keeps none);
 //! - at the root, `peer_dependencies_meta`; in `projections`,
 //!   `package_lock_blake3`.
 //!
@@ -71,8 +74,10 @@ pub struct NpmLockEntry {
     pub peer_dependencies_meta: Option<Value>,
     /// The names its tarball bundles.
     pub bundle_dependencies: Vec<String>,
-    /// Its `inBundle` children.
-    pub bundled: BTreeMap<String, BundledChild>,
+    /// Its `inBundle` children, once read from its tarball: `None` (no
+    /// `bundled` key) until then, and an empty map (`bundled: {}`) for a
+    /// tarball read that keeps none.
+    pub bundled: Option<BTreeMap<String, BundledChild>>,
 }
 
 /// What a `fuzi.lock` root carries beyond the engine's fields.
@@ -193,16 +198,16 @@ impl LockArm for NpmLock {
         let peer_dependencies_meta = read_raw(fields, "peer_dependencies_meta")?;
         let bundle_dependencies = fields.strings("bundle_dependencies")?;
         let bundled = match fields.object("bundled")? {
-            None => BTreeMap::new(),
+            None => None,
             Some(children) => {
                 let path = children.path().clone();
                 let bundled = read_children(children)?;
-                if !bundled.is_empty() && bundle_dependencies.is_empty() {
+                if bundle_dependencies.is_empty() {
                     return Err(
                         fields.invalid(path, "bundled packages without bundle_dependencies")
                     );
                 }
-                bundled
+                Some(bundled)
             }
         };
         Ok(NpmLockEntry {
@@ -239,12 +244,11 @@ impl LockArm for NpmLock {
                 JsonOut::strings(&entry.bundle_dependencies),
             );
         }
-        if !entry.bundled.is_empty() {
+        if let Some(bundled) = &entry.bundled {
             out.insert(
                 "bundled".into(),
                 JsonOut::Object(
-                    entry
-                        .bundled
+                    bundled
                         .iter()
                         .map(|(path, child)| (path.clone(), write_child(child)))
                         .collect(),

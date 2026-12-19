@@ -33,10 +33,10 @@ pub use endpoint::{DEFAULT_REGISTRY, Registry};
 pub use name::{InvalidPackageName, MAX_CACHE_STEM, MAX_PACKAGE_NAME_LEN, PackageName};
 pub use online::OnlineMetadata;
 pub use packument::{
-    ACCEPT_ABBREVIATED, ACCEPT_FULL, Deprecation, Dist, Doctype, MAX_ABBREVIATED_SIZE,
-    MAX_FULL_SIZE, MAX_VERSION_DOCUMENT_SIZE, Packument, PublishTimes, RegistrySignature,
-    VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp, parse_timestamp,
-    publish_times,
+    ACCEPT_ABBREVIATED, ACCEPT_FULL, DependencySpecs, Deprecation, Dist, Doctype,
+    MAX_ABBREVIATED_SIZE, MAX_FULL_SIZE, MAX_VERSION_DOCUMENT_SIZE, Packument, PublishTimes,
+    RegistrySignature, VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp,
+    parse_timestamp, publish_times,
 };
 pub use signatures::{NPM_REGISTRY_KEYS, RegistryKey, verify_registry_signatures};
 #[cfg(any(test, feature = "test_fixtures"))]

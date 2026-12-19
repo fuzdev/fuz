@@ -62,8 +62,9 @@ pub struct NpmExtra {
     pub resolved: String,
     /// Whether the package declares an install script (never run).
     pub has_install_script: bool,
-    /// The names its tarball bundles (`bundleDependencies`, normalized);
-    /// empty when it bundles nothing. Bundled names are no registry edges,
+    /// The names its tarball bundles: `bundleDependencies` as npm
+    /// normalizes it and writes it to `package-lock.json`, in declared
+    /// order; empty when it bundles nothing. Bundled names are no registry edges,
     /// and only an install that would place such a package refuses it.
     pub bundled: Vec<String>,
     /// The deprecation, as declared, for the lock and the deprecated-pick
@@ -87,9 +88,10 @@ pub struct NpmExtra {
     /// detected libc matches).
     pub libc: Vec<Option<String>>,
     /// The packages its tarball carries (`inBundle` children), by path
-    /// under it (`node_modules/…`). Filled from a lock only: reading them
-    /// from the tarball is planned.
-    pub bundled_children: BTreeMap<String, BundledChild>,
+    /// under it (`node_modules/…`): read from the tarball as the lock is
+    /// written (`read_bundles`), or kept from the `fuzi.lock` that holds
+    /// them; `None` until then, and empty when the read keeps none.
+    pub bundled_children: Option<BTreeMap<String, BundledChild>>,
 }
 
 /// A raw manifest field as npm's lock keeps it: `None` when JS-falsy or an

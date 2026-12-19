@@ -59,8 +59,63 @@ pub const MAX_FULL_SIZE: u64 = 64 * 1024 * 1024;
 
 /// A field's value when the field is present, `null` included (`Some`);
 /// with `#[serde(default)]`, an absent field stays `None`.
-fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
-    serde_json::Value::deserialize(d).map(Some)
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Json>, D::Error> {
+    Json::deserialize(d).map(Some)
+}
+
+/// A version's `dependencies` as served, with the order of their names.
+///
+/// The names are in the order JS's `Object.keys` gives them (array-index
+/// names first, ascending, then the document's order), which npm's
+/// `bundleDependencies: true` copies. A repeated name keeps its first place
+/// and its last spec, as `JSON.parse` leaves it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DependencySpecs {
+    specs: BTreeMap<String, String>,
+    keys: Vec<String>,
+}
+
+impl DependencySpecs {
+    /// The names in `Object.keys` order.
+    #[must_use]
+    pub fn keys_in_order(&self) -> &[String] {
+        &self.keys
+    }
+}
+
+impl std::ops::Deref for DependencySpecs {
+    type Target = BTreeMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.specs
+    }
+}
+
+impl<'de> Deserialize<'de> for DependencySpecs {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let Json::Object(members) = Json::deserialize(d)? else {
+            return Err(D::Error::custom(
+                "invalid type: expected a map of names to specs",
+            ));
+        };
+        let mut order = crate::js_json::JsObject::default();
+        let mut specs = BTreeMap::new();
+        for (name, spec) in members {
+            let Json::String(spec) = spec else {
+                return Err(D::Error::custom(format!(
+                    "invalid type: {}, expected a string",
+                    spec.shape()
+                )));
+            };
+            order.set(name.clone(), ());
+            specs.insert(name, spec);
+        }
+        Ok(Self {
+            specs,
+            keys: order.keys(),
+        })
+    }
 }
 
 /// The largest per-version document fuzi reads, decoded: 4 MiB.
@@ -140,9 +195,10 @@ pub struct Packument {
 pub struct VersionMeta {
     /// The version — equal to its key in [`Packument::versions`].
     pub version: String,
-    /// Runtime dependencies: name → range.
+    /// Runtime dependencies: name → range, and their order
+    /// (`bundleDependencies: true` bundles them in it).
     #[serde(default)]
-    pub dependencies: BTreeMap<String, String>,
+    pub dependencies: DependencySpecs,
     /// Optional dependencies: name → range.
     #[serde(default)]
     pub optional_dependencies: BTreeMap<String, String>,
@@ -186,17 +242,17 @@ pub struct VersionMeta {
     #[serde(default)]
     pub has_install_script: bool,
     /// The names its tarball carries rather than the registry
-    /// (`bundleDependencies`), as served: an array, `true` (every
-    /// dependency), an object, or `false`. Read through
+    /// (`bundleDependencies`), as served, members in document order: an
+    /// array, `true` (every dependency), an object, or `false`. Read through
     /// [`VersionMeta::bundled_names`].
-    /// `null` is present (`Some(Value::Null)`): npm reads the misspelling
+    /// `null` is present (`Some(Json::Null)`): npm reads the misspelling
     /// only when this field is `undefined`, and `null` bundles nothing.
     #[serde(default, deserialize_with = "present")]
-    pub bundle_dependencies: Option<serde_json::Value>,
+    pub bundle_dependencies: Option<Json>,
     /// The `bundledDependencies` spelling, read only when
     /// `bundleDependencies` is absent (npm's normalization).
     #[serde(default)]
-    pub bundled_dependencies: Option<serde_json::Value>,
+    pub bundled_dependencies: Option<Json>,
     /// Where the tarball is and how it is checked.
     pub dist: Dist,
 }
@@ -345,28 +401,36 @@ impl VersionMeta {
     /// The names this version bundles, as npm normalizes the field before
     /// resolving (`@npmcli/package-json`'s `bundledDependencies` and
     /// `bundleDependencies` steps, which pacote runs on every registry
-    /// manifest): `bundleDependencies`, else `bundledDependencies`; an array
-    /// as its string elements, `true` as every `dependencies` name, an
-    /// object as its keys; anything else as none. Sorted and deduplicated.
+    /// manifest) and writes it to `package-lock.json`: `bundleDependencies`,
+    /// else `bundledDependencies`; an array as its string elements in their
+    /// order, repeats kept; `true` as the `dependencies` names in
+    /// `Object.keys` order; an object as its keys in that order; anything
+    /// else as none. An array's other elements are left out, where npm keeps
+    /// them (they bundle nothing: npm matches names against them).
     #[must_use]
     pub fn bundled_names(&self) -> Vec<String> {
-        use serde_json::Value;
         let field = self
             .bundle_dependencies
             .as_ref()
             .or(self.bundled_dependencies.as_ref());
-        let mut names: Vec<String> = match field {
-            Some(Value::Array(items)) => items
+        match field {
+            Some(Json::Array(items)) => items
                 .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
+                .filter_map(|item| match item {
+                    Json::String(name) => Some(name.clone()),
+                    _ => None,
+                })
                 .collect(),
-            Some(Value::Bool(true)) => self.dependencies.keys().cloned().collect(),
-            Some(Value::Object(map)) => map.keys().cloned().collect(),
+            Some(Json::Bool(true)) => self.dependencies.keys_in_order().to_vec(),
+            Some(Json::Object(members)) => {
+                let mut keys = crate::js_json::JsObject::default();
+                for (name, _) in members {
+                    keys.set(name.clone(), ());
+                }
+                keys.keys()
+            }
             _ => Vec::new(),
-        };
-        names.sort();
-        names.dedup();
-        names
+        }
     }
 
     /// `dist.tarball`, once it passes the same policy a lockfile's `resolved`
@@ -698,13 +762,21 @@ mod tests {
             let p = Packument::from_json(doc(fields).as_bytes(), &name("a")).unwrap();
             p.versions["1.0.0"].bundled_names()
         };
-        let deps = r#""dependencies":{"x":"1","y":"2"},"#;
-        assert_eq!(names(r#""bundleDependencies":["y","x",1],"#), ["x", "y"]);
+        // Declared order, repeats kept; `true` and an object in
+        // `Object.keys` order (an array-index name first).
+        let deps = r#""dependencies":{"y":"2","x":"1","7":"1","y":"3"},"#;
+        assert_eq!(
+            names(r#""bundleDependencies":["y","x",1,"y"],"#),
+            ["y", "x", "y"]
+        );
         assert_eq!(
             names(&format!(r#"{deps}"bundleDependencies":true,"#)),
-            ["x", "y"]
+            ["7", "y", "x"]
         );
-        assert_eq!(names(r#""bundleDependencies":{"z":"1"},"#), ["z"]);
+        assert_eq!(
+            names(r#""bundleDependencies":{"z":"1","a":"2","3":"x"},"#),
+            ["3", "z", "a"]
+        );
         assert!(names(r#""bundleDependencies":false,"#).is_empty());
         assert!(names(&format!(r#"{deps}"bundleDependencies":"x","#)).is_empty());
         // The misspelling counts only when the right spelling is absent.

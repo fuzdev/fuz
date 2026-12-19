@@ -265,8 +265,12 @@ Hardened streaming `.tar.gz` extraction (`safe_extract`: zip-slip, null byte,
 path length, size and compression-ratio caps over the whole stream, a
 header-window cap, setuid and symlink refusal; every gzip member decoded and
 the tar end-of-archive marker required), parameterized by `Placement`,
-`ExtractLimits`, and `SymlinkPolicy`. A manifest-free leaf with no forbidden
-crates, so `fuz_release` and `fuz_package` both use it.
+`ExtractLimits`, and `SymlinkPolicy`. `safe_read` walks a stream under the
+same guards and keeps the files a placement places in memory instead of
+writing them, their total capped (`ReadTooLarge`, a security violation),
+each file counting its body, its path, and a fixed overhead. A
+manifest-free leaf with no forbidden crates, so `fuz_release` and
+`fuz_package` both use it.
 
 - **The root is never created.** Each file's parents are made strictly below
   the extraction root (`create_dir_all_below`, also exported for `fuz_package`'s
@@ -1512,6 +1516,14 @@ or `url` **(audited)**.
   required copy refuses, an off-host optional one is skipped with every
   copy only it keeps, and the ecosystem supplies each copy's tarball
   (`Artifact`) through a closure. Bundled children are not placed yet.
+- **Vendored manifests** (`read_vendored_manifests`,
+  `read_cached_vendored_manifests`): the `package.json` of every folder
+  under a package tarball's `node_modules/` (nested and scoped ones, never a
+  dot folder), the folders npm's loader reads as the package's bundle, read
+  through `safe_read` with the npm extraction limits and a total cap
+  (`MAX_VENDORED_MANIFESTS`). The cached form reads a CAS tarball through
+  the integrity tee: a digest that doesn't match is `CacheTampered`, never
+  a parse error.
 - The `test_fixtures` feature exposes `test_support` (the engine's test
   fixtures, the resolver's toy version scheme and `FixtureRegistry` among
   them, and placement's two-sided check: `place_checked` holds a tree the
@@ -1615,7 +1627,9 @@ until `fuzp` exists)**.
   `NpmMetadata`, the `MetadataSource` over a `MetadataSession` (versions from
   the abbreviated document; a manifest read in arborist's load order, one
   edge per name, `peerDependenciesMeta` marking optional peers, dev
-  dependencies ignored, bundled names left out and recorded in `NpmExtra`,
+  dependencies ignored, bundled names left out and recorded in `NpmExtra`
+  as npm's normalized `bundleDependencies` array (declared order, `true`
+  the dependencies' keys in the document's order, `DependencySpecs`),
   `bin` normalized as npm normalizes a manifest it picks (`registry_bins`:
   `./bin/x.js` is `bin/x.js`, so the lock, the projection and the `.bin`
   link agree; a `package-lock.json` entry's `bin` is kept as written, as
@@ -1658,14 +1672,29 @@ until `fuzp` exists)**.
   prints the tree and a host's plan
   (`graph_plan`: the engine's `host_plan` with each copy's tarball from its
   `NpmExtra`, and a package that bundles dependencies refused, as a lock's
-  bundled entry is).
+  bundled entry is). Before the lock is written, `read_bundles` reads each
+  bundling package's children from its tarball (`bundle_unread`: a fresh
+  pick; one kept from `fuzi.lock` carries them), fetched through the fetch
+  phase and its cache, offline from the cache alone. It keeps what npm's
+  second run keeps: the folders reached through Node's walk inside the
+  bundle from the package's own edges to its bundled names (never a dev
+  one) and then the kept children's, optional peers aside. A read that
+  keeps none is still read (`bundled: {}` in `fuzi.lock`). It refuses, as
+  `bundle_unmodeled` (65, every problem as `problems`), a bundled name the
+  tarball lacks, a child dependency the bundle doesn't carry (npm's first
+  lock leaves it missing and its next run installs it outside the bundle),
+  a carried copy of a dependency the package doesn't bundle, and a child
+  manifest fuzi doesn't model (nested bundling, `directories.bin`,
+  `acceptDependencies`, `workspaces`, a loose version).
 - **`fuzi.lock`** (`NpmLock`, not yet wired to a verb): npm's arm of the
   engine's lock. Its entry fields are `resolved` (held to the resolved-URL
   policy), `integrity` (one canonical sha512 through `Integrity`; a lone
   sha256 or blake3 refuses), `has_install_script`, `engines`, `deprecated`,
   `peer_dependencies_meta` (as the registry wrote it, kept when JS reads it
-  as truthy and not empty), and `bundle_dependencies` with `bundled` (each
-  child under a `node_modules/` key); the root adds
+  as truthy and not empty), and `bundle_dependencies` (in declared order)
+  with `bundled` (each child under a `node_modules/` key, its `license`
+  and `funding` raw; absent until the tarball is read, `{}` when the read
+  keeps none); the root adds
   `peer_dependencies_meta`.
   `write_fuzi_lock` writes one from a resolution and the project's
   manifest, `prefer_fuzi_lock` makes one the resolver's preference (every
@@ -1690,10 +1719,15 @@ until `fuzp` exists)**.
   normalizes `package.json`, and an entry per placed copy, every
   platform's (`resolved`, `integrity`, `copy_flags`' flags, the platform
   axes, `bin`, `engines`, `deprecated`, `hasInstallScript`, the maps as
-  declared; no `license` or `funding`). A package that bundles
-  dependencies refuses (`bundled_unsupported`, its `inBundle` children not
-  yet read), and so does a root that bundles or takes its `bin` from
-  `directories.bin` (`unmodeled_field`). Its rustdoc carries the rules.
+  declared; no `license` or `funding`). A bundling copy writes
+  `bundleDependencies` and an entry per child under it, as npm writes a
+  package loaded from a tarball: `inBundle`, flags by npm's walk inside the
+  bundle (`bundled_flags`), `license` (an object's `type`) and `funding` (a
+  string as `{url}`), no `resolved` or `integrity`. A bundling package whose
+  children were never read refuses (`bundled_unsupported`), a copy placed
+  inside a bundle's `node_modules/` is `bundle_unmodeled`, and a root that
+  bundles or takes its `bin` from `directories.bin` refuses
+  (`unmodeled_field`). Its rustdoc carries the rules.
 - The metadata cache reads an entry's header first: the request is
   conditional on its `ETag`, and the body is read and checked only after a
   `304` or offline, so a `200` replaces a corrupt body without reading it;

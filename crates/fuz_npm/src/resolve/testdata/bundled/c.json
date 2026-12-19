@@ -1,0 +1,39 @@
+{
+  "name": "pc",
+  "version": "0.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "pc",
+      "version": "0.0.0",
+      "devDependencies": {
+        "fc": "^1.0.0"
+      }
+    },
+    "node_modules/fc": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/fc/-/fc-1.0.0.tgz",
+      "integrity": "sha512-CZ79FrpHtbJQ/Odqhk0kIH0E/GEnKOnfjM0a/tgVDlwyzA6P9jC3IW4QucCUOobb6nITM1hOcuT4+DJV3A74ng==",
+      "bundleDependencies": [
+        "m",
+        "k"
+      ],
+      "dev": true,
+      "dependencies": {
+        "k": "^1.0.0",
+        "m": "^1.0.0"
+      }
+    },
+    "node_modules/fc/node_modules/k": {
+      "version": "1.0.0",
+      "dev": true,
+      "inBundle": true
+    },
+    "node_modules/fc/node_modules/m": {
+      "version": "1.0.0",
+      "dev": true,
+      "inBundle": true
+    }
+  }
+}

@@ -272,7 +272,7 @@ pub fn registry_manifest(
             os: meta.os.clone(),
             cpu: meta.cpu.clone(),
             libc: libc.to_vec(),
-            bundled_children: BTreeMap::new(),
+            bundled_children: None,
         },
     })
 }

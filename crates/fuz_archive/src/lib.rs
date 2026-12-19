@@ -330,6 +330,167 @@ pub fn safe_extract<R: Read, P: Placement>(
     placement: &P,
     policy: SymlinkPolicy,
 ) -> Result<ExtractReport, ArchiveError> {
+    let mut report = ExtractReport::default();
+    walk(
+        reader,
+        compressed_size,
+        limits,
+        placement,
+        policy,
+        &mut |rel, exec, body| {
+            let dest = root.join(&rel);
+            // TODO (defense-in-depth): these writes follow pre-existing symlinks in
+            // the destination tree (see the crate-level "Destination trust" note).
+            // Today safety relies on the caller owning a fresh root (fuzi: staging-
+            // swap). A hardened path would resolve each component with
+            // openat2(RESOLVE_BENEATH)/O_NOFOLLOW so even a subverted root is safe.
+            // The parents are created below `root` only, never `root` itself (see
+            // "Destination trust"); `0o777` before the umask, as `create_dir_all`.
+            if let Some(parent) = dest.parent() {
+                create_dir_all_below(root, parent, 0o777)?;
+            }
+
+            let mut hasher = Hasher::new(HashAlgo::Blake3);
+            let mut file = std::fs::File::create(&dest)?;
+            let file_size = read_body(body, |chunk| {
+                hasher.update(chunk);
+                file.write_all(chunk)?;
+                Ok(())
+            })?;
+            report.total_bytes += file_size;
+
+            // Set the mode explicitly (don't trust the tarball): preserve the
+            // owner-exec bit, normalize the rest. Chmod the **open descriptor**
+            // (`fchmod`), not the path: the fd names the exact inode this loop just
+            // wrote, so the mode can't land on a different file if the path is
+            // swapped between the write and the chmod — and it skips a second path
+            // resolution per entry.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = if exec { 0o755 } else { 0o644 };
+                file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
+            #[cfg(not(unix))]
+            let _ = exec;
+
+            report.files.insert(
+                rel,
+                ExtractedFile {
+                    hash: hasher.finalize(),
+                    size: file_size,
+                },
+            );
+            Ok(())
+        },
+    )?;
+    Ok(report)
+}
+
+/// What [`safe_read`] counts toward its cap for each file beyond its body
+/// and path: the map entry and the allocations that hold them.
+pub const READ_ENTRY_OVERHEAD: u64 = 64;
+
+/// Read the placed files of a `.tar.gz` from `reader` into memory, applying
+/// every guard [`safe_extract`] applies, and writing nothing.
+///
+/// For a caller that needs a few small files out of an archive (fuzi reads
+/// the `package.json` files a tarball vendors) without a destination
+/// directory: `placement` picks the files and names them, each is read
+/// whole, and what they hold together may not pass `max_read`
+/// ([`ArchiveError::ReadTooLarge`], checked as each file is read, so no more
+/// than `max_read` bytes are ever held). Each file counts its body, its
+/// path, and [`READ_ENTRY_OVERHEAD`], so many empty files reach the cap too. Every other guard, the end-of-archive
+/// check, and the reader's consumption to EOF are [`safe_extract`]'s, so a
+/// caller can tee `reader` into a hasher the same way. A path placed twice
+/// keeps its last body, as extracting it twice would leave it.
+///
+/// # Errors
+///
+/// [`safe_extract`]'s, less the filesystem ones (nothing is written), plus
+/// [`ArchiveError::ReadTooLarge`].
+pub fn safe_read<R: Read, P: Placement>(
+    reader: R,
+    compressed_size: u64,
+    limits: &ExtractLimits,
+    placement: &P,
+    policy: SymlinkPolicy,
+    max_read: u64,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>, ArchiveError> {
+    let mut files: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+    let mut held: u64 = 0;
+    walk(
+        reader,
+        compressed_size,
+        limits,
+        placement,
+        policy,
+        &mut |rel, _exec, body| {
+            let charge = |path: &PathBuf| path.as_os_str().len() as u64 + READ_ENTRY_OVERHEAD;
+            // A path read again replaces its earlier body, which no longer counts.
+            if let Some((key, earlier)) = files.remove_entry(&rel) {
+                held = held.saturating_sub(earlier.len() as u64 + charge(&key));
+            }
+            held = held.saturating_add(charge(&rel));
+            if held > max_read {
+                return Err(ArchiveError::ReadTooLarge(max_read));
+            }
+            let mut bytes = Vec::new();
+            read_body(body, |chunk| {
+                held = held.saturating_add(chunk.len() as u64);
+                if held > max_read {
+                    return Err(ArchiveError::ReadTooLarge(max_read));
+                }
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            files.insert(rel, bytes);
+            Ok(())
+        },
+    )?;
+    Ok(files)
+}
+
+/// Read one entry's body to its end in [`EXTRACT_BUFFER_SIZE`] chunks, each
+/// handed to `each`; the body's length. A read error is the tar layer's.
+fn read_body(
+    body: &mut dyn Read,
+    mut each: impl FnMut(&[u8]) -> Result<(), ArchiveError>,
+) -> Result<u64, ArchiveError> {
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "a 64 KiB stack buffer is fine here"
+    )]
+    let mut buf = [0u8; EXTRACT_BUFFER_SIZE];
+    let mut size: u64 = 0;
+    loop {
+        let n = body
+            .read(&mut buf)
+            .map_err(|source| tar_error("reading entry data", source))?;
+        if n == 0 {
+            return Ok(size);
+        }
+        size += n as u64;
+        each(&buf[..n])?;
+    }
+}
+
+/// What a walk does with one placed regular file: its path relative to the
+/// root, its owner-execute bit (`false` off unix, where it isn't read), and
+/// its body, to be read to its end.
+type OnFile<'a> = dyn FnMut(PathBuf, bool, &mut dyn Read) -> Result<(), ArchiveError> + 'a;
+
+/// The guarded pass over a `.tar.gz` both [`safe_extract`] and [`safe_read`]
+/// make: every guard, the placement, and the end-of-archive and drain steps,
+/// with each placed regular file handed to `on_file`.
+fn walk<R: Read, P: Placement>(
+    reader: R,
+    compressed_size: u64,
+    limits: &ExtractLimits,
+    placement: &P,
+    policy: SymlinkPolicy,
+    on_file: &mut OnFile<'_>,
+) -> Result<(), ArchiveError> {
     if compressed_size == 0 {
         return Err(ArchiveError::Empty);
     }
@@ -345,8 +506,6 @@ pub fn safe_extract<R: Read, P: Placement>(
         header_window: &header_window,
         captured: &captured,
     });
-
-    let mut report = ExtractReport::default();
 
     let mut entries = archive
         .entries()
@@ -444,61 +603,9 @@ pub fn safe_extract<R: Read, P: Placement>(
         #[cfg(unix)]
         let exec = header_owner_exec(entry.header())?;
 
-        let dest = root.join(&rel);
-        // TODO (defense-in-depth): these writes follow pre-existing symlinks in
-        // the destination tree (see the crate-level "Destination trust" note).
-        // Today safety relies on the caller owning a fresh root (fuzi: staging-
-        // swap). A hardened path would resolve each component with
-        // openat2(RESOLVE_BENEATH)/O_NOFOLLOW so even a subverted root is safe.
-        // The parents are created below `root` only, never `root` itself (see
-        // "Destination trust"); `0o777` before the umask, as `create_dir_all`.
-        if let Some(parent) = dest.parent() {
-            create_dir_all_below(root, parent, 0o777)?;
-        }
-
-        let mut hasher = Hasher::new(HashAlgo::Blake3);
-        let mut file = std::fs::File::create(&dest)?;
-        let mut file_size: u64 = 0;
-
-        #[expect(
-            clippy::large_stack_arrays,
-            reason = "a 64 KiB stack buffer is fine here"
-        )]
-        let mut buf = [0u8; EXTRACT_BUFFER_SIZE];
-        loop {
-            let n = entry
-                .read(&mut buf)
-                .map_err(|source| tar_error("reading entry data", source))?;
-            if n == 0 {
-                break;
-            }
-            file_size += n as u64;
-            report.total_bytes += n as u64;
-
-            hasher.update(&buf[..n]);
-            file.write_all(&buf[..n])?;
-        }
-
-        // Set the mode explicitly (don't trust the tarball): preserve the
-        // owner-exec bit, normalize the rest. Chmod the **open descriptor**
-        // (`fchmod`), not the path: the fd names the exact inode this loop just
-        // wrote, so the mode can't land on a different file if the path is
-        // swapped between the write and the chmod — and it skips a second path
-        // resolution per entry.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if exec { 0o755 } else { 0o644 };
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        }
-
-        report.files.insert(
-            rel,
-            ExtractedFile {
-                hash: hasher.finalize(),
-                size: file_size,
-            },
-        );
+        #[cfg(not(unix))]
+        let exec = false;
+        on_file(rel, exec, &mut entry)?;
     }
 
     // The end-of-archive marker (see *Gzip members and the end of the archive*
@@ -548,7 +655,7 @@ pub fn safe_extract<R: Read, P: Placement>(
         source,
     })?;
 
-    Ok(report)
+    Ok(())
 }
 
 /// Whether the tar header's owner-execute bit is set.

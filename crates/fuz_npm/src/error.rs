@@ -417,6 +417,15 @@ pub enum FuziError {
         copies: Vec<LockIntegrityCopy>,
     },
 
+    /// Packages that bundle their dependencies in a way fuzi does not model,
+    /// found reading their tarballs as their lock is written: every problem
+    /// of every such package (`resolve`'s bundle module).
+    #[error("{}", crate::resolve::render_bundle_problems(.problems))]
+    BundleUnmodeled {
+        /// The problems, by package.
+        problems: Vec<crate::resolve::BundleProblem>,
+    },
+
     /// `fuzi.lock` refused by its reader: conflict markers, no JSON, a
     /// version this fuzi doesn't read, or a schema error. Never repaired.
     #[error(transparent)]
@@ -656,7 +665,8 @@ impl FuziError {
             | Self::RegistryKeyExpired { .. }
             // The project's own inputs, as fuzi reads them for a resolve.
             | Self::PolicyInvalid { .. }
-            | Self::UnmodeledField { .. } => 65,
+            | Self::UnmodeledField { .. }
+            | Self::BundleUnmodeled { .. } => 65,
             // 65, or 75 when waiting out the cooldown fixes every refusal.
             Self::Unresolvable(u) => u.exit_code(),
             // EX_UNAVAILABLE — what `--offline` can't reach, as the engine's
@@ -686,6 +696,7 @@ impl FuziError {
             Self::Lockfile { .. } | Self::FuziLock(_) => "lockfile",
             Self::Drift { .. } => "drift",
             Self::Refused { .. } => "refused",
+            Self::BundleUnmodeled { .. } => "bundle_unmodeled",
             Self::HttpClient { .. } => "http_client",
             Self::UnsupportedCpu(_) => "unsupported_cpu",
             Self::VerifyFailed { .. } => "verify_failed",
@@ -1287,6 +1298,13 @@ mod tests {
                 },
                 65,
                 "lockfile",
+            ),
+            (
+                FuziError::BundleUnmodeled {
+                    problems: Vec::new(),
+                },
+                65,
+                "bundle_unmodeled",
             ),
             (
                 FuziError::FuziLock(fuz_package::LockReadError::NotObject { tool: "fuzi" }),

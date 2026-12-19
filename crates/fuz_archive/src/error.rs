@@ -32,6 +32,10 @@ pub enum ArchiveError {
     /// [`ExtractLimits::max_total_size`](crate::ExtractLimits::max_total_size).
     #[error("total extraction size exceeded: {0} bytes")]
     TotalTooLarge(u64),
+    /// The files [`safe_read`](crate::safe_read) keeps came to more than its
+    /// `max_read`, which this carries.
+    #[error("the files read from the archive exceeded {0} bytes")]
+    ReadTooLarge(u64),
     /// The decompression ratio exceeded
     /// [`ExtractLimits::max_compression_ratio`](crate::ExtractLimits::max_compression_ratio).
     #[error("compression ratio exceeded: {0}x")]
@@ -145,6 +149,7 @@ impl ArchiveError {
             | Self::PathTooLong(_)
             | Self::FileTooLarge(_, _)
             | Self::TotalTooLarge(_)
+            | Self::ReadTooLarge(_)
             | Self::CompressionBomb(_)
             | Self::HeaderTooLarge(_)
             | Self::SetuidBit(_)

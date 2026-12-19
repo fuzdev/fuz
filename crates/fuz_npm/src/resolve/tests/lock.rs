@@ -378,6 +378,10 @@ fn npm_field_refusals() {
         "fuzi.lock is invalid at packages[\"m@3.1.0\"].bundled: bundled packages without bundle_dependencies"
     );
     assert_eq!(
+        at("bundled", json!({})),
+        "fuzi.lock is invalid at packages[\"m@3.1.0\"].bundled: bundled packages without bundle_dependencies"
+    );
+    assert_eq!(
         small_with(&["projections"], json!({"package_lock_blake3": "ABC"})),
         "fuzi.lock is invalid at projections.package_lock_blake3: \"ABC\" is not a blake3 digest (64 lowercase hex digits)"
     );
@@ -1414,4 +1418,27 @@ fn kept_raw_drops_what_npm_drops() {
         assert_eq!(kept_raw(Some(&kept)), Some(kept.clone()), "{kept}");
     }
     assert_eq!(kept_raw(None), None);
+}
+
+/// `bundled: {}` (read, keeping no children) and no `bundled` (not read yet)
+/// are two states, and each reads and writes back as itself.
+#[test]
+fn an_empty_bundled_is_not_an_absent_one() {
+    let with = |bundled: Option<Value>| {
+        let mut lock = small();
+        lock["packages"]["m@3.1.0"]["bundle_dependencies"] = json!(["t"]);
+        if let Some(bundled) = bundled {
+            lock["packages"]["m@3.1.0"]["bundled"] = bundled;
+        }
+        let read = read(&lock).unwrap();
+        let bytes = read.to_bytes();
+        assert_eq!(FuziLock::read(&bytes).unwrap(), read);
+        let written: Value = serde_json::from_slice(&bytes).unwrap();
+        (read, written["packages"]["m@3.1.0"].get("bundled").cloned())
+    };
+    let (empty, empty_written) = with(Some(json!({})));
+    let (absent, absent_written) = with(None);
+    assert_eq!(empty_written, Some(json!({})));
+    assert_eq!(absent_written, None);
+    assert_ne!(empty, absent);
 }

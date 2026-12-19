@@ -93,7 +93,7 @@ pub fn build_plan_with_drift(
 /// A package that bundles dependencies refuses where the plan would place
 /// it, as a lock's bundled entry does
 /// ([`RefuseReason::BundledUnsupported`]): its children come from its own
-/// tarball, and the graph doesn't carry them yet.
+/// tarball, which the install path doesn't place yet.
 ///
 /// Not yet the install path: no verb reads a graph's plan.
 ///
@@ -108,7 +108,7 @@ pub fn graph_plan(
     host: &Platform,
     omit: &[Omit],
 ) -> Result<InstallPlan, FuziError> {
-    // TODO: place the `inBundle` children once the graph carries them.
+    // TODO: place the `inBundle` children `read_bundles` puts in the graph.
     let artifact = |_: &_, manifest: &fuz_package::Manifest<_, _, NpmExtra>| {
         let extra = &manifest.extra;
         if extra.bundled.is_empty() {
