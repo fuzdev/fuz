@@ -25,8 +25,8 @@ use crate::registry::VERSION_INTEGRITY_DIFFERS;
 use crate::registry::{Packument, PackumentSource, VersionDocument};
 use crate::semver::NpmVersion;
 use crate::{
-    Doctype, FixtureMetadata, MetadataCache, MetadataSession, OfflineMetadata, Registry,
-    parse_lockfile, parse_timestamp,
+    Doctype, FixtureMetadata, LockIntegrityCopy, MetadataCache, MetadataSession, OfflineMetadata,
+    Registry, parse_lockfile, parse_timestamp,
 };
 
 const SIGNED: &str = include_str!("testdata/signed_versions.json");
@@ -797,7 +797,7 @@ async fn a_lock_entry_without_resolved_or_integrity_still_pins_its_version() {
         }
     });
     let raw = parse_lockfile(&lock.to_string()).unwrap();
-    let preference = lock_preference(&raw);
+    let preference = lock_preference(&raw).unwrap();
     let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
     assert_eq!(pinned.len(), 1);
     assert_eq!(pinned[0].version.to_string(), "10.2.5");
@@ -839,7 +839,7 @@ fn a_pin_without_a_manifest_takes_one_from_another_copy() {
         .to_string(),
     )
     .unwrap();
-    let preference = lock_preference(&raw);
+    let preference = lock_preference(&raw).unwrap();
     let names: Vec<String> = preference.keys().map(ToString::to_string).collect();
     assert_eq!(names, ["minimatch"]);
     let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
@@ -868,7 +868,7 @@ fn review_a_manifest_fills_a_pin_seen_first() {
         .to_string(),
     )
     .unwrap();
-    let preference = lock_preference(&raw);
+    let preference = lock_preference(&raw).unwrap();
     let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
     assert_eq!(pinned.len(), 1);
     assert!(matches!(pinned[0].manifest, LockedManifest::Held(_)));
@@ -901,7 +901,7 @@ fn the_most_anchored_copy_of_a_version_counts() {
             .to_string(),
         )
         .unwrap();
-        let preference = lock_preference(&raw);
+        let preference = lock_preference(&raw).unwrap();
         let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
         assert_eq!(pinned.len(), 1);
         let LockedManifest::Anchored(anchor) = &pinned[0].manifest else {
@@ -911,20 +911,38 @@ fn the_most_anchored_copy_of_a_version_counts() {
     }
 }
 
-/// Copies of one version that disagree on integrity anchor nothing: the
-/// version is verified from the source, whichever copy comes first and
-/// whether the copies carry manifests or integrities alone.
+/// Copies of one version that disagree on integrity refuse the lock,
+/// whichever copy comes first and whether the copies carry manifests or
+/// integrities alone: each distinct integrity once, as the lock wrote it,
+/// with the first key carrying it.
 #[test]
-fn copies_that_disagree_on_integrity_leave_the_version_unanchored() {
+fn copies_that_disagree_on_integrity_refuse_the_lock() {
     let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
     let other = &signed_data()["minimatch"]["versions"]["10.2.6"]["integrity"];
     let held = |integrity: &Value| json!({"version": "10.2.5", "resolved": real["tarball"], "integrity": integrity});
     let anchored = |integrity: &Value| json!({"version": "10.2.5", "integrity": integrity});
-    for (first, second) in [
-        (held(&real["integrity"]), held(other)),
-        (held(&real["integrity"]), anchored(other)),
-        (anchored(other), held(&real["integrity"])),
-        (anchored(&real["integrity"]), anchored(other)),
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    for (first, second, order) in [
+        (
+            held(&real["integrity"]),
+            held(other),
+            [&real["integrity"], other],
+        ),
+        (
+            held(&real["integrity"]),
+            anchored(other),
+            [&real["integrity"], other],
+        ),
+        (
+            anchored(other),
+            held(&real["integrity"]),
+            [other, &real["integrity"]],
+        ),
+        (
+            anchored(&real["integrity"]),
+            anchored(other),
+            [&real["integrity"], other],
+        ),
     ] {
         let raw = parse_lockfile(
             &json!({
@@ -939,15 +957,220 @@ fn copies_that_disagree_on_integrity_leave_the_version_unanchored() {
             .to_string(),
         )
         .unwrap();
-        let preference = lock_preference(&raw);
-        let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
-        assert_eq!(pinned.len(), 1);
-        assert!(
-            matches!(pinned[0].manifest, LockedManifest::Unanchored),
-            "{:?}",
-            pinned[0].manifest
+        let err = lock_preference(&raw).unwrap_err();
+        assert_eq!(err.kind(), "lock_integrity_conflict", "{err}");
+        assert_eq!(err.exit_code(), 65);
+        let FuziError::LockIntegrityConflict {
+            name,
+            version,
+            copies,
+        } = &err
+        else {
+            panic!("{err:?}");
+        };
+        assert_eq!((name.as_str(), version.as_str()), ("minimatch", "10.2.5"));
+        assert_eq!(
+            copies,
+            &[
+                LockIntegrityCopy {
+                    path: "node_modules/minimatch".into(),
+                    integrity: text(order[0]),
+                },
+                LockIntegrityCopy {
+                    path: "node_modules/y/node_modules/minimatch".into(),
+                    integrity: text(order[1]),
+                },
+            ]
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "minimatch@10.2.5: package-lock.json pins two integrities for this version ({} at node_modules/minimatch, {} at node_modules/y/node_modules/minimatch) — the lock contradicts itself, so one copy was altered; do not install it until you know which",
+                text(order[0]),
+                text(order[1]),
+            )
         );
     }
+}
+
+/// Three integrities for one version are each named, counted as a
+/// numeral; of two conflicting versions, the first in name order is
+/// refused.
+#[test]
+fn three_integrities_are_counted_and_the_first_version_refuses() {
+    let versions = &signed_data()["minimatch"]["versions"];
+    let integrity = |v: &str| versions[v]["integrity"].clone();
+    let raw = parse_lockfile(
+        &json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/minimatch": {"version": "10.2.5", "integrity": integrity("10.2.5")},
+                "node_modules/x/node_modules/minimatch": {"version": "10.2.5", "integrity": integrity("10.2.6")},
+                "node_modules/y/node_modules/minimatch": {"version": "10.2.5", "integrity": integrity("10.2.5")},
+                "node_modules/z/node_modules/minimatch": {"version": "10.2.5", "integrity": integrity("9.0.9")},
+                "node_modules/zz": {"version": "1.0.0", "integrity": integrity("10.2.5")},
+                "node_modules/q/node_modules/zz": {"version": "1.0.0", "integrity": integrity("10.2.6")}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = lock_preference(&raw).unwrap_err();
+    let text = |v: &str| integrity(v).as_str().unwrap().to_string();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "minimatch@10.2.5: package-lock.json pins 3 integrities for this version ({} at node_modules/minimatch, {} at node_modules/x/node_modules/minimatch, {} at node_modules/z/node_modules/minimatch) — the lock contradicts itself, so one copy was altered; do not install it until you know which",
+            text("10.2.5"),
+            text("10.2.6"),
+            text("9.0.9"),
+        )
+    );
+}
+
+/// A conflict names each integrity as the lock wrote it, not re-encoded.
+#[test]
+fn a_conflict_names_each_integrity_as_the_lock_wrote_it() {
+    let versions = &signed_data()["minimatch"]["versions"];
+    let spelled = format!(
+        "{} sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        versions["10.2.5"]["integrity"].as_str().unwrap()
+    );
+    let raw = parse_lockfile(
+        &json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/minimatch": {"version": "10.2.5", "integrity": spelled},
+                "node_modules/y/node_modules/minimatch": {
+                    "version": "10.2.5", "integrity": versions["10.2.6"]["integrity"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let FuziError::LockIntegrityConflict { copies, .. } = lock_preference(&raw).unwrap_err() else {
+        panic!("not a conflict");
+    };
+    assert_eq!(copies[0].integrity, spelled);
+}
+
+/// A copy the preference leaves out for a field unrelated to its bytes (a
+/// bin or platform token that doesn't convert, `bundleDependencies`)
+/// still counts toward a conflict, and is still left out of the
+/// preference when nothing conflicts.
+#[test]
+fn a_copy_left_out_of_the_preference_still_counts_toward_a_conflict() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let other = &signed_data()["minimatch"]["versions"]["10.2.6"]["integrity"];
+    let odd = |integrity: &Value, field: &str, value: Value| {
+        let mut entry =
+            json!({"version": "10.2.5", "resolved": real["tarball"], "integrity": integrity});
+        entry[field] = value;
+        entry
+    };
+    for (field, value) in [
+        ("bin", json!({"../evil": "x.js"})),
+        ("os", json!([""])),
+        ("bundleDependencies", json!(["x"])),
+    ] {
+        let lock = |copy: Value| {
+            parse_lockfile(
+                &json!({
+                    "lockfileVersion": 3,
+                    "packages": {
+                        "": {},
+                        "node_modules/minimatch": {"version": "10.2.5", "integrity": real["integrity"]},
+                        "node_modules/q/node_modules/minimatch": copy
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let err = lock_preference(&lock(odd(other, field, value.clone()))).unwrap_err();
+        assert_eq!(err.kind(), "lock_integrity_conflict", "{field}: {err}");
+        assert_eq!(err.exit_code(), 65, "{field}");
+        // Alone, the odd copy pins nothing.
+        let alone = parse_lockfile(
+            &json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/q/node_modules/minimatch": odd(&real["integrity"], field, value)
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(lock_preference(&alone).unwrap().is_empty(), "{field}");
+    }
+}
+
+/// Copies that agree still anchor the version, however each spells its
+/// integrity (a second, sha1 token is no conflict), and a copy from another
+/// source (a `resolved` the policy refuses) conflicts with nothing.
+#[test]
+fn copies_that_agree_on_integrity_anchor_the_version() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let other = &signed_data()["minimatch"]["versions"]["10.2.6"]["integrity"];
+    let spelled = format!(
+        "{} sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        real["integrity"].as_str().unwrap()
+    );
+    let raw = parse_lockfile(
+        &json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/minimatch": {"version": "10.2.5", "integrity": real["integrity"]},
+                "node_modules/y/node_modules/minimatch": {"version": "10.2.5", "integrity": spelled},
+                "node_modules/z/node_modules/minimatch": {
+                    "version": "10.2.5", "resolved": real["tarball"], "integrity": real["integrity"]
+                },
+                "node_modules/g/node_modules/minimatch": {
+                    "version": "10.2.5", "resolved": "git+https://example.com/m.git#abc", "integrity": other
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let preference = lock_preference(&raw).unwrap();
+    let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
+    assert_eq!(pinned.len(), 1);
+    let LockedManifest::Held(manifest) = &pinned[0].manifest else {
+        panic!("{:?}", pinned[0].manifest);
+    };
+    assert_eq!(
+        manifest.extra.integrity.to_sri(),
+        real["integrity"].as_str().unwrap()
+    );
+}
+
+/// The refusal ends the run as the lock is read: nothing is selected, and
+/// no source is asked.
+#[tokio::test]
+async fn a_lock_that_contradicts_itself_ends_the_run_before_any_selection() {
+    let manifest = json!({"dependencies": {"minimatch": "^10.2.0"}});
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let other = &signed_data()["minimatch"]["versions"]["10.2.6"]["integrity"];
+    let lock = json!({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"minimatch": "^10.2.0"}},
+            "node_modules/minimatch": {"version": "10.2.5", "integrity": real["integrity"]},
+            "node_modules/y/node_modules/minimatch": {"version": "10.2.5", "integrity": other}
+        }
+    });
+    let dir = project(&manifest);
+    with_lock(dir.path(), &lock);
+    let metadata = registry(&[minimatch()]);
+    let err = run_with(dir.path(), &metadata, true).await.unwrap_err();
+    assert_eq!(err.kind(), "lock_integrity_conflict", "{err}");
+    assert_eq!(metadata.session().source().calls("minimatch"), (0, 0));
 }
 
 /// A held pin carries the lock entry's `deprecated`, as the registry's
@@ -974,7 +1197,7 @@ fn a_held_pin_carries_the_entrys_deprecation() {
             .to_string(),
         )
         .unwrap();
-        let preference = lock_preference(&raw);
+        let preference = lock_preference(&raw).unwrap();
         let LockedManifest::Held(manifest) =
             &preference[&PackageName::parse("minimatch").unwrap()][0].manifest
         else {
@@ -1121,6 +1344,7 @@ async fn a_locked_manifest_keeps_its_optional_peers_optional() {
     // The preference left out the link and the entry the policy refuses.
     let raw = parse_lockfile(&serde_json::to_string(&lock).unwrap()).unwrap();
     let names: Vec<String> = lock_preference(&raw)
+        .unwrap()
         .keys()
         .map(ToString::to_string)
         .collect();
@@ -1151,7 +1375,7 @@ async fn an_alias_entry_is_preferred_under_its_real_name() {
         .to_string(),
     )
     .unwrap();
-    let preference = lock_preference(&raw);
+    let preference = lock_preference(&raw).unwrap();
     let ts = &preference[&PackageName::parse("typescript").unwrap()];
     assert_eq!(ts.len(), 1, "one version, listed once");
     assert!(matches!(ts[0].manifest, LockedManifest::Held(_)));
@@ -1790,7 +2014,7 @@ fn a_bundling_lock_entry_is_no_preference() {
         .to_string(),
     )
     .unwrap();
-    assert!(lock_preference(&raw).is_empty());
+    assert!(lock_preference(&raw).unwrap().is_empty());
 }
 
 /// With the full document held, a signature by the retired key on a
@@ -1873,6 +2097,7 @@ fn the_preference_skips_keys_the_installer_refuses() {
     )
     .unwrap();
     let names: Vec<String> = lock_preference(&raw)
+        .unwrap()
         .keys()
         .map(ToString::to_string)
         .collect();
@@ -2132,8 +2357,9 @@ impl PackumentSource for PermanentVersionDocs {
         &self,
         name: &PackageName,
         doctype: Doctype,
+        missing: &str,
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
-        self.0.refetch(name, doctype)
+        self.0.refetch(name, doctype, missing)
     }
 
     fn version_document(

@@ -47,6 +47,10 @@ fuzi clean [--dry-run] [--json]   # sweep crash-leaked staging trees
 
 - Fetches exactly each entry's `resolved` URL, https only; redirects are
   refused. Every tarball is checked against its sha512 `integrity`.
+- A lock that gives one version copies with different sha512 integrities
+  contradicts itself and is refused before anything is fetched
+  (`lock_integrity_conflict`, 65), counting copies the install wouldn't
+  place (off-platform optional, omitted dev).
 - Platform packages are selected by os / cpu / libc (libc is probed on Linux
   only) and placed, never built. Skipped install scripts are reported.
 - Only depth-1 sibling `link: true` entries are linked, as relative symlinks; a
@@ -113,7 +117,7 @@ reached the disk, and `fuzi install --force` rebuilds the tree.
 | --- | --- |
 | `0` | ok |
 | `64` | usage |
-| `65` | bad data: lockfile, drift, a refused entry, an integrity or cache mismatch, a permanent fetch failure, a link target, a failed verify, a hostile tarball |
+| `65` | bad data: lockfile, drift, a lock that contradicts itself, a refused entry, an integrity or cache mismatch, a permanent fetch failure, a link target, a failed verify, a hostile tarball |
 | `66` | missing input |
 | `69` | `--offline` cache miss |
 | `73` | not enough disk space, or `node_modules` can't be created or replaced |

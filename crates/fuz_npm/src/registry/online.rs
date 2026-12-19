@@ -342,7 +342,12 @@ impl PackumentSource for OnlineMetadata {
         self.fetch(name, doctype, etag).await
     }
 
-    async fn refetch(&self, name: &PackageName, doctype: Doctype) -> Result<Packument, FuziError> {
+    async fn refetch(
+        &self,
+        name: &PackageName,
+        doctype: Doctype,
+        _missing: &str,
+    ) -> Result<Packument, FuziError> {
         self.fetch(name, doctype, None).await
     }
 
@@ -662,7 +667,11 @@ mod tests {
         .await;
         let n = name("a");
         f.source.packument(&n, Doctype::Abbreviated).await.unwrap();
-        let p = f.source.refetch(&n, Doctype::Abbreviated).await.unwrap();
+        let p = f
+            .source
+            .refetch(&n, Doctype::Abbreviated, "1.1.0")
+            .await
+            .unwrap();
         assert!(p.versions.contains_key("1.1.0"));
         assert!(!f.server.heads()[1].contains("if-none-match"));
         let CacheLookup::Hit(hit) = f
@@ -909,6 +918,10 @@ mod tests {
                 }
             ),
             "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "the cached metadata for a failed its check (re-run without --offline to replace it)"
         );
 
         // Online, header first: the header still names this document, so

@@ -321,11 +321,9 @@ pub enum FuziError {
 
     /// `--offline` needs registry metadata the cache can't give: none is
     /// cached for the package, the cached copy failed its check, or it lacks
-    /// the version asked for (which only a fetch could add).
-    #[error(
-        "metadata for {} is not cached (re-run without --offline to fetch it)",
-        escape_untrusted(.name)
-    )]
+    /// the version asked for (which only a fetch could add). One text per
+    /// cause.
+    #[error("{}", render_offline_miss(.name, .cause))]
     OfflineMetadataMiss {
         /// The package name.
         name: String,
@@ -403,6 +401,20 @@ pub enum FuziError {
         lock: String,
         /// The registry's integrity (SRI).
         registry: String,
+    },
+
+    /// `package-lock.json` gives one version copies with different
+    /// integrities: the lock contradicts itself, and no copy is taken over
+    /// another. Read with the lock, before anything is selected.
+    #[error("{}", render_integrity_conflict(.name, .version, .copies))]
+    LockIntegrityConflict {
+        /// The package name.
+        name: String,
+        /// The version.
+        version: String,
+        /// Each distinct integrity with the first lock path carrying it, in
+        /// lock key order: two or more.
+        copies: Vec<LockIntegrityCopy>,
     },
 
     /// A version's metadata carries no registry signature at all.
@@ -484,8 +496,7 @@ pub enum FuziError {
 }
 
 /// Why [`FuziError::OfflineMetadataMiss`] found nothing usable in the cache.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MetadataMissCause {
     /// Nothing is cached for the package.
     Absent,
@@ -494,7 +505,75 @@ pub enum MetadataMissCause {
     Corrupt,
     /// The cached metadata lacks the version asked for; only a fetch could
     /// add it.
-    Stale,
+    Stale {
+        /// The version asked for, raw.
+        version: String,
+    },
+}
+
+impl MetadataMissCause {
+    /// The cause's `--json` name.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Corrupt => "corrupt",
+            Self::Stale { .. } => "stale",
+        }
+    }
+}
+
+/// One integrity a [`FuziError::LockIntegrityConflict`] found, raw.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LockIntegrityCopy {
+    /// The lock key of the first copy carrying it
+    /// (`node_modules/x/node_modules/y`).
+    pub path: String,
+    /// The `integrity` as that copy wrote it.
+    pub integrity: String,
+}
+
+/// [`FuziError::OfflineMetadataMiss`]'s text for its cause.
+fn render_offline_miss(name: &str, cause: &MetadataMissCause) -> String {
+    let name = escape_untrusted(name);
+    match cause {
+        MetadataMissCause::Absent => {
+            format!("metadata for {name} is not cached (re-run without --offline to fetch it)")
+        }
+        MetadataMissCause::Corrupt => format!(
+            "the cached metadata for {name} failed its check (re-run without --offline to replace it)"
+        ),
+        MetadataMissCause::Stale { version } => format!(
+            "the cached metadata for {name} lacks {} (re-run without --offline to refetch it)",
+            escape_untrusted(version)
+        ),
+    }
+}
+
+/// [`FuziError::LockIntegrityConflict`]'s text: "two" for two copies, the
+/// numeral past that.
+fn render_integrity_conflict(name: &str, version: &str, copies: &[LockIntegrityCopy]) -> String {
+    let count = if copies.len() == 2 {
+        "two".to_string()
+    } else {
+        copies.len().to_string()
+    };
+    let listed = copies
+        .iter()
+        .map(|copy| {
+            format!(
+                "{} at {}",
+                escape_untrusted(&copy.integrity),
+                escape_untrusted(&copy.path)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{}@{}: package-lock.json pins {count} integrities for this version ({listed}) — the lock contradicts itself, so one copy was altered; do not install it until you know which",
+        escape_untrusted(name),
+        escape_untrusted(version),
+    )
 }
 
 /// What to do about a [`FuziError::VerifyFailed`]: a forced install rebuilds
@@ -562,6 +641,7 @@ impl FuziError {
             // And the registry's signatures: bytes not to trust.
             | Self::RegistrySignatureInvalid { .. }
             | Self::LockIntegrityDiffers { .. }
+            | Self::LockIntegrityConflict { .. }
             | Self::RegistrySignatureMissing { .. }
             | Self::RegistryKeyUnknown { .. }
             | Self::RegistryKeyExpired { .. }
@@ -610,6 +690,7 @@ impl FuziError {
             Self::MetadataFetchPermanent { .. } => "fetch_permanent",
             Self::RegistrySignatureInvalid { .. } => "registry_signature_invalid",
             Self::LockIntegrityDiffers { .. } => "lock_integrity_differs",
+            Self::LockIntegrityConflict { .. } => "lock_integrity_conflict",
             Self::RegistrySignatureMissing { .. } => "registry_signature_missing",
             Self::RegistryKeyUnknown { .. } => "registry_key_unknown",
             Self::RegistryKeyExpired { .. } => "registry_key_expired",
@@ -960,6 +1041,30 @@ mod tests {
                 1,
             ),
             (
+                FuziError::OfflineMetadataMiss {
+                    name: evil(),
+                    cause: MetadataMissCause::Stale { version: evil() },
+                },
+                1,
+            ),
+            (
+                FuziError::LockIntegrityConflict {
+                    name: evil(),
+                    version: evil(),
+                    copies: vec![
+                        LockIntegrityCopy {
+                            path: evil(),
+                            integrity: evil(),
+                        },
+                        LockIntegrityCopy {
+                            path: evil(),
+                            integrity: evil(),
+                        },
+                    ],
+                },
+                1,
+            ),
+            (
                 FuziError::MetadataFetch {
                     name: evil(),
                     reason: evil(),
@@ -1013,14 +1118,62 @@ mod tests {
             (
                 FuziError::OfflineMetadataMiss {
                     name: "@s/a".into(),
-                    cause: MetadataMissCause::Stale,
+                    cause: MetadataMissCause::Absent,
                 },
                 "metadata for @s/a is not cached (re-run without --offline to fetch it)",
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: "@s/a".into(),
+                    cause: MetadataMissCause::Corrupt,
+                },
+                "the cached metadata for @s/a failed its check (re-run without --offline to replace it)",
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: "@s/a".into(),
+                    cause: MetadataMissCause::Stale {
+                        version: "1.2.3".into(),
+                    },
+                },
+                "the cached metadata for @s/a lacks 1.2.3 (re-run without --offline to refetch it)",
             ),
         ];
         for (err, text) in cases {
             assert_eq!(err.to_string(), text);
         }
+    }
+
+    /// The owner-approved text, verbatim: "two" for two integrities, the
+    /// numeral past that, each with its first path.
+    #[test]
+    fn lock_integrity_conflict_text() {
+        let copy = |path: &str, integrity: &str| LockIntegrityCopy {
+            path: path.into(),
+            integrity: integrity.into(),
+        };
+        let err = |copies| FuziError::LockIntegrityConflict {
+            name: "@s/a".into(),
+            version: "1.2.3".into(),
+            copies,
+        };
+        assert_eq!(
+            err(vec![
+                copy("node_modules/@s/a", "sha512-AA=="),
+                copy("node_modules/x/node_modules/@s/a", "sha512-BB=="),
+            ])
+            .to_string(),
+            "@s/a@1.2.3: package-lock.json pins two integrities for this version (sha512-AA== at node_modules/@s/a, sha512-BB== at node_modules/x/node_modules/@s/a) — the lock contradicts itself, so one copy was altered; do not install it until you know which",
+        );
+        assert_eq!(
+            err(vec![
+                copy("node_modules/@s/a", "sha512-AA=="),
+                copy("node_modules/x/node_modules/@s/a", "sha512-BB=="),
+                copy("node_modules/y/node_modules/@s/a", "sha512-CC=="),
+            ])
+            .to_string(),
+            "@s/a@1.2.3: package-lock.json pins 3 integrities for this version (sha512-AA== at node_modules/@s/a, sha512-BB== at node_modules/x/node_modules/@s/a, sha512-CC== at node_modules/y/node_modules/@s/a) — the lock contradicts itself, so one copy was altered; do not install it until you know which",
+        );
     }
 
     #[test]
@@ -1256,6 +1409,24 @@ mod tests {
                 },
                 65,
                 "lock_integrity_differs",
+            ),
+            (
+                FuziError::LockIntegrityConflict {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    copies: vec![
+                        LockIntegrityCopy {
+                            path: "node_modules/a".into(),
+                            integrity: "sha512-AA==".into(),
+                        },
+                        LockIntegrityCopy {
+                            path: "node_modules/b/node_modules/a".into(),
+                            integrity: "sha512-BB==".into(),
+                        },
+                    ],
+                },
+                65,
+                "lock_integrity_conflict",
             ),
             (
                 FuziError::RegistrySignatureMissing {

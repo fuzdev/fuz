@@ -581,13 +581,27 @@ fn error_json(e: &FuziError) -> Value {
             put("lock", json!(lock));
             put("registry", json!(registry));
         }
+        FuziError::LockIntegrityConflict {
+            name,
+            version,
+            copies,
+        } => {
+            put("package", json!(name));
+            put("version", json!(version));
+            put("copies", to_value(copies));
+        }
         FuziError::PackumentMalformed { name, detail } => {
             put("package", json!(name));
             put("detail", json!(detail));
         }
+        // `cause` is always its name; the stale cause adds the version the
+        // cached document lacks.
         FuziError::OfflineMetadataMiss { name, cause } => {
             put("package", json!(name));
-            put("cause", to_value(cause));
+            put("cause", json!(cause.as_str()));
+            if let fuz_npm::MetadataMissCause::Stale { version } = cause {
+                put("version", json!(version));
+            }
         }
         // The engine's `fetch` / `fetch_permanent` payload shape: an agent
         // branching on the kind reads one `failures` array either way.
@@ -1400,6 +1414,22 @@ mod tests {
                 json!({"package": "a", "cause": "corrupt"}),
             ),
             (
+                FuziError::OfflineMetadataMiss {
+                    name: "a".into(),
+                    cause: fuz_npm::MetadataMissCause::Absent,
+                },
+                json!({"package": "a", "cause": "absent"}),
+            ),
+            (
+                FuziError::OfflineMetadataMiss {
+                    name: "a".into(),
+                    cause: fuz_npm::MetadataMissCause::Stale {
+                        version: "1.2.0".into(),
+                    },
+                },
+                json!({"package": "a", "cause": "stale", "version": "1.2.0"}),
+            ),
+            (
                 FuziError::MetadataFetch {
                     name: "a".into(),
                     reason: "503".into(),
@@ -1440,6 +1470,30 @@ mod tests {
                     "version": "1.0.0",
                     "lock": "sha512-AA==",
                     "registry": "sha512-BB==",
+                }),
+            ),
+            (
+                FuziError::LockIntegrityConflict {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    copies: vec![
+                        fuz_npm::LockIntegrityCopy {
+                            path: "node_modules/a".into(),
+                            integrity: "sha512-AA==".into(),
+                        },
+                        fuz_npm::LockIntegrityCopy {
+                            path: "node_modules/b/node_modules/a".into(),
+                            integrity: "sha512-BB==".into(),
+                        },
+                    ],
+                },
+                json!({
+                    "package": "a",
+                    "version": "1.0.0",
+                    "copies": [
+                        {"path": "node_modules/a", "integrity": "sha512-AA=="},
+                        {"path": "node_modules/b/node_modules/a", "integrity": "sha512-BB=="},
+                    ],
                 }),
             ),
             (

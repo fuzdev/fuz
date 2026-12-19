@@ -13,9 +13,11 @@
 //!
 //! `read_lockfile` reads the lockfile (a bounded read, then `parse_lockfile`:
 //! lenient serde + the `lockfileVersion` gate; an install also digests the
-//! bytes it parsed, for the install-state marker); then three pure stages:
-//! `parse_lockfile` → `classify` (per-entry disposition, accumulating
-//! refusals rather than failing fast) → `build_plan` (assemble the
+//! bytes it parsed, for the install-state marker); then the pure stages:
+//! `parse_lockfile` → the copies check (`lock_copies`: a lock whose copies
+//! of one version disagree on integrity refuses) → `classify` (per-entry
+//! disposition, accumulating refusals rather than failing fast) →
+//! `build_plan` (assemble the
 //! dedup-by-`Integrity` `fetch_set`, the depth-sorted `placements`, and the
 //! sibling `links`). Then the engine's effects: the link-target and
 //! `node_modules` target checks, both before any network and under
@@ -40,6 +42,7 @@ mod classify;
 mod drift;
 mod error;
 mod fetch;
+mod lock_copies;
 mod lockfile;
 mod plan;
 mod prune;
@@ -55,7 +58,8 @@ mod verify;
 pub use classify::{EntryDisposition, Refusal, RefuseReason, classify};
 pub use drift::{DriftReport, drift_against, drift_check};
 pub use error::{
-    EX_NOINPUT, EX_USAGE, FuziError, MetadataMissCause, ProjectFile, VERIFY_FAILED_NEXT_STEP,
+    EX_NOINPUT, EX_USAGE, FuziError, LockIntegrityCopy, MetadataMissCause, ProjectFile,
+    VERIFY_FAILED_NEXT_STEP,
 };
 pub use fetch::NpmTarballSource;
 pub use lockfile::{
@@ -187,10 +191,11 @@ pub struct VerifyOptions {
 ///
 /// # Errors
 /// Returns [`FuziError`] when the lockfile cannot be read, the manifest drifts,
-/// an entry is refused, a link target or `node_modules` fails its check, the
-/// fetch phase fails (transport / integrity / offline miss), or
-/// materialization fails (insufficient space / bad tarball / IO), or an
-/// interrupt drain fires first (`PackageError::Interrupted`).
+/// the lockfile contradicts itself (`lock_integrity_conflict`), an entry is
+/// refused, a link target or `node_modules` fails its check, the fetch phase
+/// fails (transport / integrity / offline miss), or materialization fails
+/// (insufficient space / bad tarball / IO), or an interrupt drain fires first
+/// (`PackageError::Interrupted`).
 pub fn install(options: &InstallOptions) -> Result<InstallReport, FuziError> {
     // Wiring only, twinned with `install_with`: add steps to `prepare` /
     // `fetch_and_materialize`, never here.
@@ -900,6 +905,120 @@ mod tests {
         online.force = false;
         let report = install_with(&online, &host, &cold, Some(&unbuildable())).unwrap();
         assert!(report.up_to_date, "{report:?}");
+    }
+
+    /// `<dir>`'s regular files, recursively.
+    fn files_under(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |entries| {
+            entries
+                .map(|e| e.unwrap())
+                .map(|e| {
+                    let kind = e.file_type().unwrap();
+                    if kind.is_dir() {
+                        files_under(&e.path())
+                    } else {
+                        usize::from(kind.is_file())
+                    }
+                })
+                .sum()
+        })
+    }
+
+    /// Two copies of `b@1.0.0` at distinct `https` tarball URLs, each
+    /// served bytes matching its own integrity: the second copy's bytes
+    /// differ (a bin) when `agree` is false. Returns (dir, source).
+    fn two_copy_project(agree: bool) -> (tempfile::TempDir, FixtureSource) {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = serde_json::json!({"b": "1.0.0", "x": "1.0.0"});
+        let x = package_tarball("x", "1.0.0", false);
+        let first = package_tarball("b", "1.0.0", false);
+        let second = package_tarball("b", "1.0.0", !agree);
+        let entry = |url: &str, bytes: &[u8]| {
+            serde_json::json!({
+                "version": "1.0.0",
+                "resolved": url,
+                "integrity": test_support::sha512_sri(bytes)
+            })
+        };
+        let (url_x, url_1, url_2) = (
+            "https://registry.npmjs.org/x/-/x-1.0.0.tgz",
+            "https://registry.npmjs.org/b/-/b-1.0.0.tgz",
+            "https://registry.npmjs.org/b/-/b-1.0.0-copy.tgz",
+        );
+        std::fs::write(
+            dir.path().join("package.json"),
+            serde_json::json!({"name": "app", "dependencies": deps}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("package-lock.json"),
+            serde_json::json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "app", "dependencies": deps},
+                    "node_modules/b": entry(url_1, &first),
+                    "node_modules/x": entry(url_x, &x),
+                    "node_modules/x/node_modules/b": entry(url_2, &second)
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let source = FixtureSource::new()
+            .with(url_x, x)
+            .with(url_1, first)
+            .with(url_2, second);
+        (dir, source)
+    }
+
+    /// A lock whose two copies of one version carry different integrities
+    /// is refused before anything is fetched, dry run or not, though each
+    /// copy's bytes would pass its own check; copies that agree install.
+    #[test]
+    fn copies_of_one_version_with_different_integrities_refuse_before_any_fetch() {
+        let host = test_support::host_linux_x64_glibc();
+        let (dir, source) = two_copy_project(false);
+        let cache_root = tempfile::tempdir().unwrap();
+        let cache = NpmCache::open(cache_root.path().join("npm")).unwrap();
+        for dry_run in [true, false] {
+            let err = install_with(
+                &options(dir.path().to_path_buf(), dry_run),
+                &host,
+                &cache,
+                Some(&source),
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), "lock_integrity_conflict", "{err}");
+            assert_eq!(err.exit_code(), 65);
+            let FuziError::LockIntegrityConflict {
+                name,
+                version,
+                copies,
+            } = &err
+            else {
+                panic!("{err:?}");
+            };
+            assert_eq!((name.as_str(), version.as_str()), ("b", "1.0.0"));
+            let paths: Vec<&str> = copies.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, ["node_modules/b", "node_modules/x/node_modules/b"]);
+        }
+        assert_eq!(files_under(cache_root.path()), 0, "nothing fetched");
+        assert!(!dir.path().join("node_modules").exists());
+
+        let (dir, source) = two_copy_project(true);
+        let report = install_with(
+            &options(dir.path().to_path_buf(), false),
+            &host,
+            &cache,
+            Some(&source),
+        )
+        .unwrap();
+        assert_eq!((report.fetched, report.placed), (2, 3), "{report:?}");
+        assert!(
+            dir.path()
+                .join("node_modules/x/node_modules/b/package.json")
+                .is_file()
+        );
     }
 
     /// A project for the no-op tests: `<w>/app` with registry packages `a`

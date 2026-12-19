@@ -82,8 +82,9 @@ pub struct ResolveProjectOptions {
 /// # Errors
 ///
 /// `package.json`'s read and parse kinds ([`read_root_manifest`]),
-/// [`FuziError::UnmodeledField`], [`FuziError::PolicyInvalid`], and a
-/// lockfile that exists but can't be read or parsed.
+/// [`FuziError::UnmodeledField`], [`FuziError::PolicyInvalid`], a
+/// lockfile that exists but can't be read or parsed, and
+/// [`FuziError::LockIntegrityConflict`] for one that contradicts itself.
 pub fn read_resolve_input(
     dir: &Path,
     prefer_lock: bool,
@@ -95,7 +96,7 @@ pub fn read_resolve_input(
     let policy = read_policy(policy.or_else(|| manifest.get("fuz")))?;
     let preference = if prefer_lock {
         match read_project_file(dir, ProjectFile::Lockfile) {
-            Ok(text) => lock_preference(&parse_lockfile(&text)?),
+            Ok(text) => lock_preference(&parse_lockfile(&text)?)?,
             Err(FuziError::MissingInput { .. }) => NpmPreference::new(),
             Err(e) => return Err(e),
         }

@@ -7,6 +7,7 @@ use crate::InstallOptions;
 use crate::classify::{EntryDisposition, classify};
 use crate::drift::drift_check;
 use crate::error::FuziError;
+use crate::lock_copies::check_copies_agree;
 use crate::lockfile::raw::RawLockfile;
 
 /// Build an `InstallPlan` from an already-parsed lockfile.
@@ -22,14 +23,21 @@ use crate::lockfile::raw::RawLockfile;
 /// keeps non-install callers (`fuzi verify`) honest — they pass their own omit
 /// set instead of fabricating an options struct whose other fields are lies.
 ///
+/// A lock whose copies of one version carry different integrities is
+/// refused first, over every copy whatever the host or `omit` (an
+/// off-platform optional or omitted dev copy is still evidence): the
+/// resolver's rule (`lock_copies`).
+///
 /// # Errors
 ///
-/// Returns `FuziError::Refused` if `classify` produced any refusals.
+/// Returns `FuziError::LockIntegrityConflict` for a lock that contradicts
+/// itself, and `FuziError::Refused` if `classify` produced any refusals.
 pub fn build_plan(
     raw: &RawLockfile,
     host: &Platform,
     omit: &[Omit],
 ) -> Result<InstallPlan, FuziError> {
+    check_copies_agree(raw)?;
     let (dispositions, refusals) = classify(raw, host, omit);
     if !refusals.is_empty() {
         return Err(FuziError::Refused { refusals });
@@ -50,8 +58,7 @@ pub fn build_plan(
 ///
 /// Returns `FuziError::MissingInput`/`PackageError::Io` when `package.json`
 /// cannot be read, `FuziError::Lockfile` when it cannot be parsed,
-/// `FuziError::Drift` on manifest↔lock drift, and `FuziError::Refused` on any
-/// classify refusal.
+/// `FuziError::Drift` on manifest↔lock drift, and [`build_plan`]'s errors.
 pub fn build_plan_with_drift(
     raw: &RawLockfile,
     host: &Platform,
@@ -146,6 +153,52 @@ mod tests {
         let plan = build_plan(&raw, &host_linux_x64_glibc(), NO_OMIT).unwrap();
         assert_eq!(plan.fetch_set.len(), 1);
         assert_eq!(plan.placements.len(), 2);
+    }
+
+    /// Copies the plan would never place still count toward a conflict:
+    /// an optional copy off this host, a dev copy under `--omit=dev`, one
+    /// whose bin the installer refuses. A copy whose `resolved` the policy
+    /// refuses doesn't count (another source can honestly differ).
+    #[test]
+    fn copies_the_plan_skips_still_conflict() {
+        let entry = |integrity: &[u8], extra: serde_json::Value| {
+            let mut entry = json!({
+                "version": "1.0.0",
+                "resolved": "https://registry.npmjs.org/s/-/s-1.0.0.tgz",
+                "integrity": sha512_sri(integrity)
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                entry[k] = v.clone();
+            }
+            entry
+        };
+        for odd in [
+            json!({"optional": true, "os": ["darwin"]}),
+            json!({"dev": true}),
+            json!({"bin": {"../evil": "x.js"}}),
+        ] {
+            let raw = raw_from(json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/s": entry(b"one", json!({})),
+                    "node_modules/q/node_modules/s": entry(b"two", odd.clone())
+                }
+            }));
+            let err = build_plan(&raw, &host_linux_x64_glibc(), &[Omit::Dev]).unwrap_err();
+            assert_eq!(err.kind(), "lock_integrity_conflict", "{odd}: {err}");
+        }
+        let raw = raw_from(json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "node_modules/s": entry(b"one", json!({})),
+                "node_modules/q/node_modules/s": entry(
+                    b"two",
+                    json!({"resolved": "git+https://example.com/s.git#abc"})
+                )
+            }
+        }));
+        let err = build_plan(&raw, &host_linux_x64_glibc(), NO_OMIT).unwrap_err();
+        assert_eq!(err.kind(), "refused", "{err}");
     }
 
     #[test]

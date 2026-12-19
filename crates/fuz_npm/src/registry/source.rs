@@ -43,11 +43,14 @@ pub trait PackumentSource {
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send;
 
     /// `name`'s `doctype` document fetched again with no conditional
-    /// request, replacing what is cached.
+    /// request, replacing what is cached. `missing` is the version the
+    /// held document lacks, which prompted the refetch: an offline source
+    /// names it in its miss.
     fn refetch(
         &self,
         name: &PackageName,
         doctype: Doctype,
+        missing: &str,
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send;
 
     /// `name@version`'s own document, held to `integrity` (the package
@@ -116,10 +119,13 @@ impl PackumentSource for OfflineMetadata {
         &self,
         name: &PackageName,
         _doctype: Doctype,
+        missing: &str,
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
         std::future::ready(Err(FuziError::OfflineMetadataMiss {
             name: name.to_string(),
-            cause: MetadataMissCause::Stale,
+            cause: MetadataMissCause::Stale {
+                version: missing.to_string(),
+            },
         }))
     }
 
@@ -306,6 +312,7 @@ impl PackumentSource for FixtureMetadata {
         &self,
         name: &PackageName,
         doctype: Doctype,
+        _missing: &str,
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
         std::future::ready(self.answer(name, doctype, true))
     }
@@ -432,7 +439,9 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
     /// of this document has succeeded this run. Calls after that get
     /// [`MetadataSession::packument`]'s answer and reach no source; a failed
     /// refetch leaves the document unrefetched, so the next miss asks again;
-    /// a caller that continues past a failure bounds the retries.
+    /// a caller that continues past a failure bounds the retries. `missing`
+    /// is the version the held document lacks
+    /// ([`PackumentSource::refetch`]).
     ///
     /// # Errors
     ///
@@ -441,6 +450,7 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
         &self,
         name: &PackageName,
         doctype: Doctype,
+        missing: &str,
     ) -> Result<Arc<Packument>, FuziError> {
         let key = (name.clone(), doctype);
         let done = self
@@ -451,7 +461,7 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
         if done {
             return self.packument(name, doctype).await;
         }
-        let packument = self.source.refetch(name, doctype).await?;
+        let packument = self.source.refetch(name, doctype, missing).await?;
         // Memoized and marked under the one lock: a concurrent refetch that
         // landed first keeps its document, and no call sees the document
         // marked refetched while the memo still holds the old one. Lock
@@ -533,7 +543,7 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
         if packument.versions.contains_key(version) {
             return Ok(packument);
         }
-        let packument = self.refetch(name, doctype).await?;
+        let packument = self.refetch(name, doctype, version).await?;
         if packument.versions.contains_key(version) {
             return Ok(packument);
         }
@@ -674,6 +684,7 @@ mod tests {
             &self,
             name: &PackageName,
             doctype: Doctype,
+            missing: &str,
         ) -> Result<Packument, FuziError> {
             tokio::task::yield_now().await;
             if self
@@ -685,7 +696,7 @@ mod tests {
                     reason: "HTTP 503".into(),
                 });
             }
-            self.inner.refetch(name, doctype).await
+            self.inner.refetch(name, doctype, missing).await
         }
 
         fn version_document(
@@ -762,8 +773,9 @@ mod tests {
             &self,
             name: &PackageName,
             doctype: Doctype,
+            missing: &str,
         ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
-            self.inner.refetch(name, doctype)
+            self.inner.refetch(name, doctype, missing)
         }
 
         fn version_document(
@@ -822,6 +834,7 @@ mod tests {
             &self,
             name: &PackageName,
             _doctype: Doctype,
+            _missing: &str,
         ) -> Result<Packument, FuziError> {
             let n = self
                 .refetches
@@ -910,9 +923,10 @@ mod tests {
             &self,
             name: &PackageName,
             doctype: Doctype,
+            missing: &str,
         ) -> Result<Packument, FuziError> {
             self.jitter().await;
-            self.inner.refetch(name, doctype).await
+            self.inner.refetch(name, doctype, missing).await
         }
 
         async fn version_document(
@@ -952,9 +966,12 @@ mod tests {
                             .packument(&a, Doctype::Abbreviated)
                             .await
                             .map(|_| ()),
-                        _ => session.refetch(&a, Doctype::Abbreviated).await.map(|p| {
-                            assert!(p.versions.contains_key("1.1.0"));
-                        }),
+                        _ => session
+                            .refetch(&a, Doctype::Abbreviated, "1.1.0")
+                            .await
+                            .map(|p| {
+                                assert!(p.versions.contains_key("1.1.0"));
+                            }),
                     }
                 }));
             }
@@ -1024,14 +1041,21 @@ mod tests {
                 .unwrap_err();
             assert!(
                 matches!(
-                    err,
+                    &err,
                     FuziError::OfflineMetadataMiss {
-                        cause: MetadataMissCause::Stale,
+                        cause: MetadataMissCause::Stale { version },
                         ..
-                    }
+                    } if version == missing
                 ),
                 "{missing}: {err:?}"
             );
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "the cached metadata for a lacks {missing} (re-run without --offline to refetch it)"
+                )
+            );
+            assert_eq!(err.exit_code(), 69);
         }
     }
 }

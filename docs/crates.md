@@ -1462,6 +1462,14 @@ until `fuzp` exists)**.
 - Only sibling `link: true` entries (depth 1, `resolved` exactly `../<dir>`)
   are linked; other link shapes are refused. Every placed key passes the
   engine's `validate_nm_key`.
+- A lock whose copies of one version carry different sha512 integrities
+  contradicts itself: `build_plan` refuses it (`lock_integrity_conflict`,
+  65) before classifying, so an install and a dry run stop before any
+  fetch, and `verify` refuses too. `lock_copies` is the one rule for which
+  copies count, shared with the resolver's preference: every registry copy
+  with a `resolved` the policy accepts (or none) and a sha512 integrity,
+  whether or not the plan places it (off-host optional, omitted dev, a bin
+  it refuses).
 - `verify` is structural (presence, version, links, bins).
 - The up-to-date check runs after the drift guard and the link-target and
   `node_modules` checks, before any cache, client, or staging; `force` skips
@@ -1537,13 +1545,14 @@ until `fuzp` exists)**.
   entries (an entry with `integrity` and no `resolved` anchors the pin by
   its integrity, and a registry manifest with another one is
   `lock_integrity_differs`, which ends the run; copies of one version that
-  disagree on integrity anchor nothing), and `Unresolvable` (kind `unresolvable`), which renders each
-  refusal and the one combined allowance block. Its exit is 75 when every
-  refusal is a cooldown that waiting fixes, else 65. `resolve_project` is
-  the entry point; `read_resolve_input` and `resolve_input` split it for a
-  caller with its own source, as the `resolve` example does: the
-  resolution gate's fuzi side (`scripts/fuzi-resolve-gate/README.md`),
-  never shipped.
+  disagree on integrity refuse the lock as `lock_integrity_conflict`, before
+  anything is selected), and `Unresolvable` (kind `unresolvable`), which
+  renders each refusal and the one combined allowance block. Its exit is
+  75 when every refusal is a cooldown that waiting fixes, else 65.
+  `resolve_project` is the entry point; `read_resolve_input` and
+  `resolve_input` split it for a caller with its own source, as the
+  `resolve` example does: the resolution gate's fuzi side
+  (`scripts/fuzi-resolve-gate/README.md`), never shipped.
 - The metadata cache reads an entry's header first: the request is
   conditional on its `ETag`, and the body is read and checked only after a
   `304` or offline, so a `200` replaces a corrupt body without reading it;

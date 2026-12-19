@@ -164,6 +164,7 @@ impl VerifyProblemKind {
 ///
 /// Returns [`PackageError::Io`](fuz_package::PackageError::Io) /
 /// [`FuziError::Lockfile`] if the lockfile cannot be read,
+/// [`FuziError::LockIntegrityConflict`] if it contradicts itself,
 /// [`FuziError::Refused`] if the lockfile itself does not classify cleanly, or
 /// [`FuziError::VerifyFailed`] if the tree diverges from the lock.
 pub fn verify(options: &VerifyOptions) -> Result<VerifyReport, FuziError> {
@@ -183,7 +184,8 @@ pub fn verify(options: &VerifyOptions) -> Result<VerifyReport, FuziError> {
 ///
 /// # Errors
 ///
-/// Returns [`FuziError::Refused`] if the lockfile does not classify cleanly, or
+/// Returns [`FuziError::LockIntegrityConflict`] if the lockfile contradicts
+/// itself, [`FuziError::Refused`] if it does not classify cleanly, or
 /// [`FuziError::VerifyFailed`] if the tree diverges from the lock.
 pub fn verify_against(
     raw: &RawLockfile,
@@ -758,6 +760,40 @@ mod tests {
             dir: dir.to_path_buf(),
             omit: Vec::new(),
         }
+    }
+
+    /// A lock that contradicts itself refuses verify too, over a tree whose
+    /// every placement is present at its locked version.
+    #[test]
+    fn a_lock_that_contradicts_itself_refuses_verify() {
+        let d = TempDir::new().unwrap();
+        let foo = |integrity: &[u8]| {
+            json!({
+                "version": "1.2.3",
+                "resolved": "https://registry.npmjs.org/foo/-/foo-1.2.3.tgz",
+                "integrity": sha512_sri(integrity)
+            })
+        };
+        write_lock(
+            d.path(),
+            &json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "node_modules/foo": foo(b"foo"),
+                    "node_modules/bar": {
+                        "version": "1.0.0",
+                        "resolved": "https://registry.npmjs.org/bar/-/bar-1.0.0.tgz",
+                        "integrity": sha512_sri(b"bar")
+                    },
+                    "node_modules/bar/node_modules/foo": foo(b"altered")
+                }
+            }),
+        );
+        write_pkg(d.path(), "foo", "1.2.3");
+        write_pkg(d.path(), "bar", "1.0.0");
+        write_pkg(d.path(), "bar/node_modules/foo", "1.2.3");
+        let err = verify(&opts(d.path())).unwrap_err();
+        assert_eq!(err.kind(), "lock_integrity_conflict", "{err}");
     }
 
     #[test]

@@ -333,13 +333,18 @@ impl<P: PackumentSource + Sync> PackumentSource for Counted<P> {
         result
     }
 
-    async fn refetch(&self, name: &PackageName, doctype: Doctype) -> Result<Packument, FuziError> {
+    async fn refetch(
+        &self,
+        name: &PackageName,
+        doctype: Doctype,
+        missing: &str,
+    ) -> Result<Packument, FuziError> {
         *self
             .counts()
             .refetches
             .entry((name.to_string(), doctype_tag(doctype)))
             .or_default() += 1;
-        self.inner.refetch(name, doctype).await
+        self.inner.refetch(name, doctype, missing).await
     }
 
     async fn version_document(
