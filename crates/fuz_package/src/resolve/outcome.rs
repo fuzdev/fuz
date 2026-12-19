@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use super::model::{DepClass, DropReason, InstanceId, Requirement, Requirer, Strictness};
 use super::scheme::{Slot, VersionScheme};
 use super::source::Unusable;
+use crate::place::PlacementViolation;
 
 /// A version that matches a range but can't be selected.
 #[derive(Debug, Clone)]
@@ -204,6 +205,91 @@ pub enum ResolveRefusal<S: VersionScheme, N> {
         /// The names that kept changing.
         changing: Vec<Changing<S, N>>,
     },
+    /// An optional peer the selection doesn't satisfy, to a name the graph
+    /// puts where the peer's requirer reaches it: no `node_modules` tree
+    /// holds the graph (a requirer must reach no copy of such a name).
+    OptionalPeerExposed {
+        /// The package.
+        name: N,
+        /// The optional peer.
+        peer: Requirement<S, N>,
+        /// The instance the requirer would reach.
+        exposed: InstanceId<S, N>,
+        /// The requirement that puts `exposed` where the requirer sees it:
+        /// the root's own edge, or a package's peer (a peer sits beside its
+        /// requirer).
+        holder: Requirement<S, N>,
+        /// Where.
+        at: Exposure<S, N>,
+    },
+    /// Two or more instances of one name that each must sit at the top of
+    /// `node_modules`, which holds one: the root's own targets, and their
+    /// peers' targets, transitively.
+    TopSlotConflict {
+        /// The package.
+        name: N,
+        /// Each instance that must sit there, in version order.
+        holders: Vec<TopHolder<S, N>>,
+    },
+    /// No tree placement builds holds the graph, though no shape above
+    /// names why: none may exist, or one placement's rules don't build.
+    NoLayout {
+        /// The optional peers the selection doesn't satisfy that the
+        /// failure involves, each with its name.
+        peers: Vec<(N, Requirement<S, N>)>,
+        /// The optional peers whose bound copy nothing but optional peers
+        /// reaches (npm leaves such a copy out).
+        bound: Vec<BoundPeer<S, N>>,
+        /// What the placed tree broke.
+        violations: Vec<PlacementViolation<S, N>>,
+    },
+}
+
+/// An optional peer bound to an instance whose copy, where the requirer
+/// reaches it, only optional peers reach.
+#[derive(Debug, Clone)]
+pub struct BoundPeer<S: VersionScheme, N> {
+    /// The package.
+    pub name: N,
+    /// The optional peer.
+    pub peer: Requirement<S, N>,
+    /// The instance it is bound to.
+    pub instance: InstanceId<S, N>,
+}
+
+/// Where an unsatisfied optional peer's requirer would reach the name.
+#[derive(Debug, Clone)]
+pub enum Exposure<S: VersionScheme, N> {
+    /// The top of `node_modules`, which every package sees.
+    Top {
+        /// The package.json dependency whose peers, transitively, put the
+        /// holder at the top; `None` when the holder is package.json or
+        /// one of its own dependencies.
+        through: Option<InstanceId<S, N>>,
+    },
+    /// Beside one of the requirer's own targets, which it sees.
+    Beside {
+        /// The target.
+        via: InstanceId<S, N>,
+        /// The requirer's edge to it: a dependency's class, or a peer's.
+        via_class: DepClass,
+    },
+}
+
+/// One instance a [`ResolveRefusal::TopSlotConflict`] needs at the top.
+#[derive(Debug, Clone)]
+pub struct TopHolder<S: VersionScheme, N> {
+    /// The instance.
+    pub instance: InstanceId<S, N>,
+    /// The requirement that puts it there: the root's own edge, or a
+    /// package's peer.
+    pub holder: Requirement<S, N>,
+    /// As [`Exposure::Top`]'s `through`.
+    pub through: Option<InstanceId<S, N>>,
+    /// Every requirer with an edge to the instance that keeps it in the
+    /// graph (any but an optional peer's), the root first: what brings
+    /// the line in.
+    pub bringers: Vec<Requirer<S, N>>,
 }
 
 /// What a resolve decided that the user should know.

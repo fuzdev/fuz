@@ -77,7 +77,7 @@ pub use lockfile::{
     KNOWN_INERT_ENTRY_FIELDS, RawLockfile, RawPackageEntry, parse_lockfile, read_lockfile,
     unknown_entry_fields,
 };
-pub use plan::{build_plan, build_plan_with_drift};
+pub use plan::{build_plan, build_plan_with_drift, graph_plan};
 pub use prune::reachable_set;
 #[cfg(any(test, feature = "test_fixtures"))]
 pub use registry::FixtureMetadata;
@@ -93,9 +93,9 @@ pub use registry::{
 pub use registry_http::ClientInitError;
 pub use resolve::{
     BundledChild, FuziLock, NpmDependency, NpmExtra, NpmLock, NpmLockEntry, NpmLockRoot,
-    NpmManifest, NpmMetadata, NpmNamePattern, NpmPolicy, NpmPreference, NpmRefusal, NpmRefused,
-    NpmResolution, NpmResolveInput, PolicyDetail, PolicyIssue, RefusalKind, RefusalWire,
-    ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable, fuzi_lock_root, kept_raw,
+    NpmManifest, NpmMetadata, NpmNamePattern, NpmPlacedTree, NpmPolicy, NpmPreference, NpmRefusal,
+    NpmRefused, NpmResolution, NpmResolveInput, PolicyDetail, PolicyIssue, RefusalKind,
+    RefusalWire, ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable, fuzi_lock_root, kept_raw,
     lock_preference, prefer_fuzi_lock, read_policy, read_resolve_input, read_root_manifest,
     resolve_input, resolve_project, root_dependencies, write_fuzi_lock,
 };

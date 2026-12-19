@@ -98,15 +98,21 @@ pub struct DepFlags {
 /// `omitted = (Dev∈O && dev) || (Optional∈O && optional)
 ///            || (Dev∈O && Optional∈O && dev_optional) || (Peer∈O && peer)`
 ///
-/// The one omit predicate: registry entries reach it through
-/// [`RegistryEntry::retained_under`], links with their target entry's flags.
+/// The engine's one omit predicate
+/// ([`CopyFlags::omitted_under`](fuz_package::CopyFlags::omitted_under), which
+/// the graph path's placed copies take), over a lock entry's flags: registry
+/// entries reach it through [`RegistryEntry::retained_under`], links with
+/// their target entry's flags.
+#[must_use]
 pub fn retained(flags: DepFlags, omit: &[Omit]) -> bool {
-    let has = |o: Omit| omit.contains(&o);
-    let omitted = (has(Omit::Dev) && flags.dev)
-        || (has(Omit::Optional) && flags.optional)
-        || (has(Omit::Dev) && has(Omit::Optional) && flags.dev_optional)
-        || (has(Omit::Peer) && flags.peer);
-    !omitted
+    !fuz_package::CopyFlags {
+        dev: flags.dev,
+        optional: flags.optional,
+        dev_optional: flags.dev_optional,
+        peer: flags.peer,
+        extraneous: false,
+    }
+    .omitted_under(omit)
 }
 
 /// A `link: true` entry fuzi places: a symlink at `path` to a sibling directory.

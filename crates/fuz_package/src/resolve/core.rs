@@ -19,6 +19,7 @@ use super::outcome::{
 use super::scheme::{Slot, VersionScheme};
 use super::source::{ManifestOf, MetadataSource, ReleaseAge, VersionList, VersionOf};
 use super::{ResolutionOf, ResolveErrorOf, ResolveInputOf};
+use crate::place::placement_refusals;
 
 /// The most rounds a resolve runs before refusing as unsettled.
 ///
@@ -143,6 +144,11 @@ type Fingerprint<M> = (Vec<(Nm<M>, Vec<(Ver<M>, bool)>)>, Vec<Nm<M>>);
 /// name and every spec but a range refuse, whatever the class; only an
 /// optional dependency no usable version satisfies is dropped there.
 ///
+/// **Then** the settled graph is held to its `node_modules` tree
+/// ([`placement_refusals`]): a graph no tree placement builds holds is
+/// refused, with no allowance (another line only moves the conflict to the
+/// top of `node_modules`), before anything is verified.
+///
 /// **Then** every reachable new instance is verified, in name order.
 ///
 /// # Errors
@@ -153,11 +159,42 @@ type Fingerprint<M> = (Vec<(Nm<M>, Vec<(Ver<M>, bool)>)>, Vec<Nm<M>>);
 /// settled graph still reaches it; then the first by name of the failures
 /// the settled graph reaches, or a verification failure (a new instance is
 /// never replaced by an older version when its check fails). [`ResolveError::Refused`] with every refusal of the settled
-/// graph, its notes, and the allowance block its conflicts need.
+/// graph, its notes, and the allowance block its conflicts need; or, with
+/// no other refusal, its placement refusals and notes.
 pub async fn resolve<M: MetadataSource>(
     source: &M,
     input: &ResolveInputOf<M>,
     concurrency: usize,
+) -> Result<ResolutionOf<M>, ResolveErrorOf<M>> {
+    settle(source, input, concurrency, Placement::Checked).await
+}
+
+/// The graph [`resolve`]'s placement refusals judge: settled, and returned
+/// whatever its `node_modules` tree, before the new instances are verified
+/// (a refusal comes first). For the tests that hold those refusals to an
+/// exhaustive search over the graph they refuse.
+#[cfg(test)]
+pub async fn resolve_unplaced<M: MetadataSource>(
+    source: &M,
+    input: &ResolveInputOf<M>,
+    concurrency: usize,
+) -> Result<ResolutionOf<M>, ResolveErrorOf<M>> {
+    settle(source, input, concurrency, Placement::Unchecked).await
+}
+
+/// Whether a settled graph is held to [`placement_refusals`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    Checked,
+    #[cfg(test)]
+    Unchecked,
+}
+
+async fn settle<M: MetadataSource>(
+    source: &M,
+    input: &ResolveInputOf<M>,
+    concurrency: usize,
+    placement: Placement,
 ) -> Result<ResolutionOf<M>, ResolveErrorOf<M>> {
     let mut run = Run::<M>::new(input);
     run.add_requirer(&Requirer::Root, &input.root, true);
@@ -190,7 +227,7 @@ pub async fn resolve<M: MetadataSource>(
             break;
         }
     }
-    run.finish(source, concurrency).await
+    run.finish(source, concurrency, placement).await
 }
 
 /// One name's candidates, in the candidate order.
@@ -732,12 +769,13 @@ impl<'a, M: MetadataSource> Run<'a, M> {
     }
 
     /// Read the settled state: any anchor mismatch, the reached names'
-    /// source errors, then their refusals, then verify the new instances
-    /// and build the graph.
+    /// source errors, then their refusals; build the graph and hold it to
+    /// [`placement_refusals`]; then verify the new instances.
     async fn finish(
         mut self,
         source: &M,
         concurrency: usize,
+        placement: Placement,
     ) -> Result<ResolutionOf<M>, ResolveErrorOf<M>> {
         if let Some(error) = self.anchor_error() {
             return Err(ResolveError::Source(error));
@@ -802,6 +840,46 @@ impl<'a, M: MetadataSource> Run<'a, M> {
                 allowance,
             })));
         }
+        let root = self.edges(&Requirer::Root, &self.input.root, true);
+        let instances = reach
+            .instances
+            .iter()
+            .filter_map(|instance| {
+                let (origin, manifest) =
+                    self.selected.get(&instance.name)?.get(&instance.version)?;
+                let edges =
+                    self.edges(&Requirer::Instance(instance.clone()), &manifest.deps, false);
+                Some((
+                    instance.clone(),
+                    Instance {
+                        origin: *origin,
+                        manifest: Arc::clone(manifest),
+                        edges,
+                    },
+                ))
+            })
+            .collect();
+        let resolution = Resolution {
+            root,
+            instances,
+            notes,
+        };
+        match placement {
+            Placement::Checked => {
+                let refusals = placement_refusals(&resolution);
+                if !refusals.is_empty() {
+                    // No allowance answers these: another line only moves
+                    // the conflict to the top of `node_modules`.
+                    return Err(ResolveError::Refused(Box::new(Refused {
+                        refusals,
+                        notes: resolution.notes,
+                        allowance: BTreeMap::new(),
+                    })));
+                }
+            }
+            #[cfg(test)]
+            Placement::Unchecked => return Ok(resolution),
+        }
         // Every new instance and every kept one the lock left unanchored, in
         // name order: the first failure by that order is the one returned,
         // however the checks interleave.
@@ -824,30 +902,7 @@ impl<'a, M: MetadataSource> Run<'a, M> {
         while let Some(checked) = checks.next().await {
             checked.map_err(ResolveError::Source)?;
         }
-        let root = self.edges(&Requirer::Root, &self.input.root, true);
-        let instances = reach
-            .instances
-            .iter()
-            .filter_map(|instance| {
-                let (origin, manifest) =
-                    self.selected.get(&instance.name)?.get(&instance.version)?;
-                let edges =
-                    self.edges(&Requirer::Instance(instance.clone()), &manifest.deps, false);
-                Some((
-                    instance.clone(),
-                    Instance {
-                        origin: *origin,
-                        manifest: Arc::clone(manifest),
-                        edges,
-                    },
-                ))
-            })
-            .collect();
-        Ok(Resolution {
-            root,
-            instances,
-            notes,
-        })
+        Ok(resolution)
     }
 
     /// `requirer`'s output edges.

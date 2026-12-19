@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use crate::entry::{BinCommand, BinTarget, parse_bin_pair};
 use crate::platform::{libc_tokens, parse_cpu_axis, parse_libc_axis, parse_os_axis};
-use crate::resolve::{Dependency, InstanceId, Manifest, PlatformAxes, Slot, VersionScheme};
+use crate::resolve::{
+    Dependency, InstanceId, Manifest, PlatformAxes, ResolveRefusal, Slot, VersionScheme,
+};
 
 use super::json::{Json, JsonOut, LockPath, TextProblem, parse_text, to_value, write_pretty};
 
@@ -72,6 +74,11 @@ pub trait LockArm: Debug + Clone + PartialEq + Sized + 'static {
     /// The detail for a slot the scheme can't read (the policy's text for
     /// the same mistake).
     fn bad_slot(text: &str) -> String;
+
+    /// A placement refusal's text, escaped: the resolver's own for a graph
+    /// no `node_modules` tree holds, which a lock encoding one reports as a
+    /// [`LockViolation::Placement`](super::LockViolation::Placement) line.
+    fn placement_text(refusal: &ResolveRefusal<Self::Scheme, Self::Name>) -> String;
 
     /// How the root file names a dependency field in a text.
     fn field_name(field: DepField) -> &'static str;

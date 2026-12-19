@@ -70,12 +70,40 @@ fn prod(name: &str, range: &str) -> Dependency<ToyScheme, String> {
     toy_dep(DepClass::Prod, name, range)
 }
 
+/// Resolve, holding a graph to its input and its placement: a resolved
+/// graph places with no violation, and a placement refusal is confirmed on
+/// the graph it refused (settled again without the refusal) by the
+/// exhaustive search ([`crate::test_support::confirm_placement_refusals`]).
 async fn run(registry: &FixtureRegistry, input: &Input) -> Result<Output, Error> {
     let result = resolve(registry, input, 4).await;
-    if let Ok(resolution) = &result {
-        check_invariants(input, resolution).unwrap();
+    match &result {
+        Ok(resolution) => {
+            check_invariants(input, resolution).unwrap();
+            let (tree, excused) = crate::test_support::place_checked(resolution);
+            assert!(
+                excused.is_none(),
+                "a resolved graph that doesn't place ({excused:?}): {tree:?}"
+            );
+        }
+        Err(ResolveError::Refused(refused))
+            if refused.refusals.iter().any(is_placement_refusal) =>
+        {
+            let graph = resolve_unplaced(registry, input, 4).await.unwrap();
+            check_invariants(input, &graph).unwrap();
+            crate::test_support::confirm_placement_refusals(&graph, &refused.refusals);
+        }
+        Err(_) => {}
     }
     result
+}
+
+const fn is_placement_refusal(refusal: &ResolveRefusal<ToyScheme, String>) -> bool {
+    matches!(
+        refusal,
+        ResolveRefusal::OptionalPeerExposed { .. }
+            | ResolveRefusal::TopSlotConflict { .. }
+            | ResolveRefusal::NoLayout { .. }
+    )
 }
 
 async fn resolved(registry: &FixtureRegistry, input: &Input) -> Output {
@@ -140,6 +168,9 @@ fn kinds(refused: &ToyRefused) -> Vec<&'static str> {
             ResolveRefusal::PeerNeedsContext { .. } => "peer_needs_context",
             ResolveRefusal::Cooldown { .. } => "cooldown",
             ResolveRefusal::Unsettled { .. } => "resolution_unsettled",
+            ResolveRefusal::OptionalPeerExposed { .. } => "optional_peer_exposed",
+            ResolveRefusal::TopSlotConflict { .. } => "top_slot_conflict",
+            ResolveRefusal::NoLayout { .. } => "no_layout",
         })
         .collect()
 }
@@ -1918,7 +1949,12 @@ async fn a_soft_range_never_makes_the_cooldown_refuse() {
         &[],
         1,
     );
-    let resolution = resolved(&registry, &input).await;
+    // The settled graph leaves the optional peer unsatisfied, with the
+    // cooldown's note; it is refused only for its placement (package.json's
+    // y sits at the top of node_modules, where v reaches it), never for
+    // the cooldown.
+    let resolution = resolve_unplaced(&registry, &input, 4).await.unwrap();
+    check_invariants(&input, &resolution).unwrap();
     assert_eq!(picked(&resolution), ["v@1.0.0", "y@1.0.0"]);
     assert!(matches!(
         target(
@@ -1934,6 +1970,9 @@ async fn a_soft_range_never_makes_the_cooldown_refuse() {
             .iter()
             .any(|n| matches!(n, ResolveNote::CooldownHeldBack { .. }))
     );
+    let refused = refuse(&registry, &input).await;
+    assert_eq!(kinds(&refused), ["optional_peer_exposed"]);
+    assert!(refused.allowance.is_empty());
 }
 
 #[tokio::test]
@@ -2833,8 +2872,9 @@ async fn a_version_picked_fresh_then_kept_takes_the_locks_edges() {
 //
 // PROP_N cases (default 2000) from PROP_SEED; each run's outcome goes to
 // PROP_OUT (one line per case) when set. Every resolved graph must pass
-// `check_invariants` (`run` asserts it), and every tenth case is re-run with
-// jittered answers and must give the same outcome.
+// `check_invariants` and place, passing `check_placement` unless it has a
+// shape no tree holds (`run` asserts both), and every tenth case is re-run
+// with jittered answers and must give the same outcome.
 
 struct Rng(u64);
 
@@ -3001,6 +3041,43 @@ async fn review_property_invariants_hold_over_random_registries() {
         let (registry, input) = prop_case(seed);
         // `run` panics on an invariant violation of a resolved graph.
         let result = run(&registry, &input).await;
+        // No copy of a resolved graph is extraneous to arborist's flags
+        // (one only optional peers keep, which `npm ci` drops): the check's
+        // `OptionalPeerOnly` against an independent reading.
+        if let Ok(resolution) = &result {
+            let tree = crate::place(resolution);
+            let extraneous: Vec<_> = crate::copy_flags(resolution, &tree)
+                .into_iter()
+                .filter(|(_, f)| f.extraneous)
+                .map(|(path, _)| path)
+                .collect();
+            assert!(
+                extraneous.is_empty(),
+                "seed {seed}: extraneous {extraneous:?}"
+            );
+        }
+        // `run` placed a resolved graph, and confirmed a placement refusal on
+        // the graph it refused; tally the refusals by kind and what the
+        // search made of the graph.
+        if let Err(ResolveError::Refused(refused)) = &result
+            && refused.refusals.iter().any(is_placement_refusal)
+        {
+            let graph = resolve_unplaced(&registry, &input, 4).await.unwrap();
+            let shape = crate::test_support::place_checked(&graph).1;
+            *tally.entry(format!("unplaceable {shape:?}")).or_default() += 1;
+            for kind in kinds(refused) {
+                *tally.entry(format!("refusal {kind}")).or_default() += 1;
+            }
+            for refusal in &refused.refusals {
+                if let ResolveRefusal::NoLayout { bound, .. } = refusal
+                    && !bound.is_empty()
+                {
+                    *tally
+                        .entry("no_layout for an optional-peer-only copy".into())
+                        .or_default() += 1;
+                }
+            }
+        }
         let outcome = prop_outcome(&result);
         let kind = outcome.split(' ').next().unwrap_or("").to_string();
         let kind = if kind.contains('@') {

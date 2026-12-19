@@ -20,7 +20,10 @@
 //! scheme and a metadata source a bridge implements, it settles one version
 //! per package (or per allowed slot) from the root's dependencies, the
 //! project's policy, and the previous lock's versions, and reports what it
-//! refuses as data. No verb drives it yet.
+//! refuses as data. No verb drives it yet. Placement ([`place()`]) turns a
+//! settled graph into a `node_modules` tree, [`check_placement`] holds the
+//! tree to the graph, and [`host_plan`] filters it for a host into an
+//! [`InstallPlan`].
 //!
 //! # Pipeline
 //!
@@ -61,6 +64,7 @@ mod key;
 mod link;
 mod lock;
 mod materialize;
+mod place;
 mod plan;
 mod platform;
 mod report;
@@ -111,6 +115,10 @@ pub use lock::{
     graph_differences, invalid, lock_escapes, lock_from_resolution, prefer_lock,
 };
 pub use materialize::materialize;
+pub use place::{
+    Artifact, CopyFlags, HostRefusal, MAX_PLACE_DEPTH, PlacedCopy, PlacedTree, PlacementViolation,
+    check_placement, copy_flags, host_plan, place, placement_refusals,
+};
 pub use plan::{FetchInfo, InstallPlan, LinkPlacement, PackagePlacement};
 pub use platform::{
     Cpu, Libc, NULL_PLATFORM_TOKEN, Os, Platform, PlatformToken, libc_tokens, parse_cpu_axis,
@@ -118,14 +126,14 @@ pub use platform::{
 };
 pub use report::{FetchOutcome, InstallReport};
 pub use resolve::{
-    Absence, AllowanceBlock, Changing, Cooldown, DEFAULT_COOLDOWN_DAYS,
+    Absence, AllowanceBlock, BoundPeer, Changing, Cooldown, DEFAULT_COOLDOWN_DAYS,
     DEFAULT_RESOLVE_CONCURRENCY, DepClass, Dependency, DependencyOf, DropReason, Dropped, EdgeMap,
-    EdgeTarget, Evidence, HeldBack, Instance, InstanceId, InvariantViolation, LineOf,
+    EdgeTarget, Evidence, Exposure, HeldBack, Instance, InstanceId, InvariantViolation, LineOf,
     LockedManifest, LockedVersion, MAX_RESOLVE_ROUNDS, Manifest, ManifestOf, MetadataSource,
     NamePattern, Origin, PlatformAxes, Policy, PolicyInvalid, PolicyOf, PolicyProblem, Preference,
     PreferenceOf, PublishedVersion, RangeNeed, RangeOf, Refused, ReleaseAge, Requirement, Requirer,
     Resolution, ResolutionOf, ResolveError, ResolveErrorOf, ResolveInput, ResolveInputOf,
-    ResolveNote, ResolveRefusal, ResolvedEdge, Routes, Slot, Spec, Strictness, Unusable,
+    ResolveNote, ResolveRefusal, ResolvedEdge, Routes, Slot, Spec, Strictness, TopHolder, Unusable,
     UnusableVersion, VersionList, VersionOf, VersionScheme, check_invariants, resolve,
 };
 pub use staging::{StagingDir, StagingTree, check_node_modules_target};

@@ -32,6 +32,8 @@ mod source;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use core::resolve_unplaced;
 pub use core::{DEFAULT_RESOLVE_CONCURRENCY, MAX_RESOLVE_ROUNDS, resolve};
 pub use invariant::{InvariantViolation, check_invariants};
 pub use model::{
@@ -40,8 +42,8 @@ pub use model::{
     Requirer, Resolution, ResolveInput, ResolvedEdge, Routes, Spec, Strictness,
 };
 pub use outcome::{
-    AllowanceBlock, Changing, Dropped, HeldBack, RangeNeed, Refused, ResolveError, ResolveNote,
-    ResolveRefusal, UnusableVersion,
+    AllowanceBlock, BoundPeer, Changing, Dropped, Exposure, HeldBack, RangeNeed, Refused,
+    ResolveError, ResolveNote, ResolveRefusal, TopHolder, UnusableVersion,
 };
 pub use policy::{Cooldown, DEFAULT_COOLDOWN_DAYS, Evidence, Policy, PolicyInvalid, PolicyProblem};
 pub use scheme::{Slot, VersionScheme};

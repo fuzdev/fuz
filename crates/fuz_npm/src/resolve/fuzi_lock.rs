@@ -32,8 +32,8 @@ use std::collections::BTreeMap;
 
 use fuz_package::{
     DepField, DependencyMaps, Fields, InstallPath, Json, JsonOut, Lock, LockArm, LockEntry,
-    LockReadError, LockRoot, Manifest, OutsideSlots, lock_from_resolution, parse_bin_pair,
-    prefer_lock, validate_nm_key,
+    LockReadError, LockRoot, Manifest, OutsideSlots, ResolveRefusal, lock_from_resolution,
+    parse_bin_pair, prefer_lock, validate_nm_key,
 };
 use serde_json::Value;
 
@@ -142,6 +142,10 @@ impl LockArm for NpmLock {
             ));
         }
         Ok(version)
+    }
+
+    fn placement_text(refusal: &ResolveRefusal<NpmSemver, PackageName>) -> String {
+        super::render::placement_text(refusal)
     }
 
     fn bad_slot(text: &str) -> String {

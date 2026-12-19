@@ -1391,8 +1391,11 @@ or `url` **(audited)**.
   without the source — each edge from the entry's declared spec and its
   `slots` — and holds it to `check_invariants` plus the lock's own rules
   (a slot per edge to a name with several instances, matching exactly one,
-  no stray slots, a required peer bound to one instance); its violations are
-  data (`GraphDrift`), separate from schema refusals. `check_stale` compares
+  no stray slots, a required peer bound to one instance), then, when it
+  breaks none of those, to `placement_refusals` (a hand edit can encode a
+  graph the resolver refuses; each refusal is a line, in the arm's text,
+  `LockArm::placement_text`); its violations are data (`GraphDrift`),
+  separate from schema refusals. `check_stale` compares
   the lock's root with the project's manifest and allowances (never the
   cooldown). `prefer_lock` makes a lock the resolver's preference: every
   instance kept with the lock's manifest, and each edge to a name with
@@ -1459,7 +1462,9 @@ or `url` **(audited)**.
   order, so the output is independent of their timing. A name whose locked
   version still satisfies is never listed. An optional peer's edge keeps
   nothing alive: the settled graph drops an instance only optional peers
-  reach. Refusals and notes are data with
+  reach. A settled graph no `node_modules` tree placement builds holds is
+  refused (`placement_refusals`, below) before the new instances are
+  verified. Refusals and notes are data with
   no `Display`, the bridge's to render; one refused run carries the
   whole paste-ready allowance block. `check_invariants` holds a settled graph
   to its input without the source: one edge per declared dependency (by
@@ -1472,9 +1477,49 @@ or `url` **(audited)**.
   own slot; everything reachable. It doesn't check that the selection is
   the one the candidate order picks.
   Ecosystem-neutral, and pure but for the source: `now` is an input.
+- **Placement** (`place`, not yet wired to a verb): a settled graph laid
+  out as a `node_modules` tree (`PlacedTree`, a list of `PlacedCopy`, each
+  an `InstallPath` holding an `InstanceId`), as npm lays one out so Node's
+  walk up the directories finds each edge's target. `place` never fails;
+  its rustdoc carries the rules (root slots, nesting, the prune).
+  `check_placement` is the bar, independent of the placer and stated in
+  paths: from every dependent, Node's walk reaches exactly each present
+  edge's target, a peer is never its requirer's own child, no
+  unsatisfied optional peer's requirer reaches any copy of the name, every
+  instance is placed, every copy is reached from the root by some path
+  with no optional peer's edge on it (as npm's flags walk it, a dropped
+  optional dependency that resolves to a copy counts; npm calls a copy
+  only optional peers keep extraneous, and `npm ci` leaves it out), and
+  no path holds two instances; its violations are data
+  (`PlacementViolation`).
+  `placement_refusals` is the resolver's last step on a settled graph,
+  before verification: the shapes no tree holds, read from the graph (an
+  unsatisfied optional peer's name in its requirer's reach,
+  `OptionalPeerExposed`; two instances the top of `node_modules` must hold,
+  `TopSlotConflict`), then `NoLayout` for a graph whose placed tree fails
+  the check (none may exist, or one placement's rules don't build),
+  naming the unsatisfied optional peers it involves and any optional peer
+  bound to a copy only optional peers keep. Each carries what its text
+  names: whether an exposure's `via` is a dependency or a peer of the
+  requirer, and for a holder at the top through peers, the `package.json`
+  dependency it hangs from; each `TopHolder` also lists what brings its
+  line in. None adds to the allowance block. `copy_flags`
+  gives each copy npm's dependency-reason flags (`CopyFlags`: dev,
+  optional, devOptional, peer, extraneous) by npm's walk over every edge
+  that resolves to a copy, and `CopyFlags::omitted_under` is the one omit
+  predicate. `host_plan`
+  lowers a tree to an `InstallPlan` for a host under `omit`: an off-host
+  required copy refuses, an off-host optional one is skipped with every
+  copy only it keeps, and the ecosystem supplies each copy's tarball
+  (`Artifact`) through a closure. Bundled children are not placed yet.
 - The `test_fixtures` feature exposes `test_support` (the engine's test
   fixtures, the resolver's toy version scheme and `FixtureRegistry` among
-  them); only `fuz_npm`'s `[dev-dependencies]` enable it.
+  them, and placement's two-sided check: `place_checked` holds a tree the
+  check refuses to an exhaustive search, `search_tree`, which must find
+  none within placement's rules, and names the graph's shape
+  (`Unplaceable`); `confirm_placement_refusals` holds the resolver's
+  placement refusals to the same search); only `fuz_npm`'s
+  `[dev-dependencies]` enable it.
 - Errors are `PackageError`; the reader's error wraps it and delegates its exit
   code and `kind`. Prints nothing; payload strings stay raw in the structs and
   are escaped in every human rendering.
@@ -1493,8 +1538,9 @@ until `fuzp` exists)**.
 - **npm's lock schema is here**: `Integrity` (the multi-token `integrity`
   field read down to its one sha512; sha1-only, malformed, and two different
   sha512s refuse), the classified `RegistryEntry` / `LinkEntry`, npm's
-  dependency-reason flags (`DepFlags`) and `retained`, the one omit
-  predicate over them, and `parse_bins` (npm's bare-string `bin` with its
+  dependency-reason flags (`DepFlags`) and `retained`, which reads them
+  through the engine's omit predicate (`CopyFlags::omitted_under`), and
+  `parse_bins` (npm's bare-string `bin` with its
   unscoped-name default, the object form through the engine's
   `parse_bin_map`). `build_plan` lowers them to the engine's types,
   keyed on the sha512's `ContentHash`.
@@ -1586,15 +1632,22 @@ until `fuzp` exists)**.
   `lock_integrity_differs`, which ends the run; copies of one version that
   disagree on integrity refuse the lock as `lock_integrity_conflict`, before
   anything is selected), and `Unresolvable` (kind `unresolvable`), which
-  renders each refusal and the one combined allowance block. Its exit is
-  75 when every refusal is a cooldown that waiting fixes, else 65.
+  renders each refusal and the one combined allowance block (the placement
+  refusals, `optional_peer_exposed`, `top_slot_conflict` and `no_layout`,
+  name the requirer, the copy and its holder, and suggest no allowance).
+  Its exit is 75 when every refusal is a cooldown that waiting fixes, else
+  65.
   `resolve_project` is the entry point; `read_resolve_input` and
   `resolve_input` split it for a caller with its own source, as the
   `resolve` example does: the resolution gate's fuzi side
   (`scripts/fuzi-resolve-gate/README.md`), never shipped. Its
   `--write-lock` writes a `fuzi.lock` and checks it reads back to the same
   bytes and graph; `--prefer-fuzi-lock` resolves with one as the
-  preference.
+  preference. Every run places its graph and holds the tree to
+  `check_placement`; `--place` prints the tree and a host's plan
+  (`graph_plan`: the engine's `host_plan` with each copy's tarball from its
+  `NpmExtra`, and a package that bundles dependencies refused, as a lock's
+  bundled entry is).
 - **`fuzi.lock`** (`NpmLock`, not yet wired to a verb): npm's arm of the
   engine's lock. Its entry fields are `resolved` (held to the resolved-URL
   policy), `integrity` (one canonical sha512 through `Integrity`; a lone

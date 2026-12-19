@@ -48,7 +48,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use fuz_package::{
-    DEFAULT_RESOLVE_CONCURRENCY, PackageError, Resolution, ResolveError, ResolveInput, resolve,
+    DEFAULT_RESOLVE_CONCURRENCY, PackageError, PlacedTree, Resolution, ResolveError, ResolveInput,
+    resolve,
 };
 
 use crate::FuziError;
@@ -64,6 +65,9 @@ pub type NpmResolveInput = ResolveInput<NpmSemver, PackageName, NpmExtra, NpmNam
 
 /// A settled graph as npm's types spell it.
 pub type NpmResolution = Resolution<NpmSemver, PackageName, NpmExtra>;
+
+/// A settled graph's `node_modules` tree as npm's types spell it.
+pub type NpmPlacedTree = PlacedTree<NpmSemver, PackageName>;
 
 /// What [`resolve_project`] reads, and where.
 #[derive(Debug, Clone)]

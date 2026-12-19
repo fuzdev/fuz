@@ -1,6 +1,6 @@
 //! Shared test helpers — SRI builders, a fixed test host, gzipped-tar
-//! builders, a link workspace, plan/state fixtures, and the resolver's toy
-//! version scheme and registry.
+//! builders, a link workspace, plan/state fixtures, the resolver's toy
+//! version scheme and registry, and placement's unplaceable shapes.
 //!
 //! Consolidated here so each module's `mod tests` reaches for the same
 //! primitives instead of re-deriving them; compiled for this crate's own tests
@@ -15,6 +15,8 @@
     reason = "test fixtures: a fixture that fails to build is a failed test"
 )]
 
+mod place;
+mod place_search;
 mod resolve;
 
 use std::io::Write as _;
@@ -23,6 +25,8 @@ use fuz_crypto::ContentHash;
 
 use crate::platform::{Cpu, Libc, Os, Platform};
 
+pub use place::{Unplaceable, confirm_placement_refusals, place_checked, unplaceable};
+pub use place_search::{Search, SearchRoot, rule_root_slots, search_tree};
 pub use resolve::{
     FixtureError, FixtureRegistry, SourceCalls, ToyLine, ToyPattern, ToyRange, ToyRelease,
     ToyScheme, ToyVersion, toy_bad_name, toy_dep, toy_dep_spec, toy_invalid, tr, tv,

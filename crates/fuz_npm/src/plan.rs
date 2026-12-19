@@ -1,14 +1,20 @@
 //! The orchestration that assembles an `InstallPlan` (the engine's
-//! format-agnostic seam) from a parsed `package-lock.json`.
+//! format-agnostic seam): from a parsed `package-lock.json`
+//! ([`build_plan`]), or from a settled graph the engine placed
+//! ([`graph_plan`]).
 
-use fuz_package::{FetchInfo, InstallPlan, LinkPlacement, Omit, PackagePlacement, Platform};
+use fuz_package::{
+    Artifact, FetchInfo, HostRefusal, InstallPlan, LinkPlacement, Omit, PackagePlacement, Platform,
+    host_plan,
+};
 
 use crate::InstallOptions;
-use crate::classify::{EntryDisposition, classify};
+use crate::classify::{EntryDisposition, Refusal, RefuseReason, classify};
 use crate::drift::drift_check;
 use crate::error::FuziError;
 use crate::lock_copies::check_copies_agree;
 use crate::lockfile::raw::RawLockfile;
+use crate::resolve::{NpmExtra, NpmPlacedTree, NpmResolution};
 
 /// Build an `InstallPlan` from an already-parsed lockfile.
 ///
@@ -74,6 +80,62 @@ pub fn build_plan_with_drift(
         });
     }
     build_plan(raw, host, &options.omit)
+}
+
+/// The install plan for `resolution` placed as `tree`, for `host` under
+/// `omit`.
+///
+/// It is the engine's host filter (`fuz_package::host_plan`) over the tree
+/// `fuz_package::place` built, with each copy's tarball from its
+/// [`NpmExtra`]: the sha512 integrity's content hash, `resolved`, and the
+/// install-script mark.
+///
+/// A package that bundles dependencies refuses where the plan would place
+/// it, as a lock's bundled entry does
+/// ([`RefuseReason::BundledUnsupported`]): its children come from its own
+/// tarball, and the graph doesn't carry them yet.
+///
+/// Not yet the install path: no verb reads a graph's plan.
+///
+/// # Errors
+///
+/// [`FuziError::Refused`] with every copy the host can't run that isn't
+/// optional (and isn't omitted), and every bundling package the plan would
+/// place.
+pub fn graph_plan(
+    resolution: &NpmResolution,
+    tree: &NpmPlacedTree,
+    host: &Platform,
+    omit: &[Omit],
+) -> Result<InstallPlan, FuziError> {
+    // TODO: place the `inBundle` children once the graph carries them.
+    let artifact = |_: &_, manifest: &fuz_package::Manifest<_, _, NpmExtra>| {
+        let extra = &manifest.extra;
+        if extra.bundled.is_empty() {
+            Ok(Artifact {
+                content_hash: extra.integrity.content_hash().clone(),
+                resolved: extra.resolved.clone(),
+                has_install_script: extra.has_install_script,
+            })
+        } else {
+            Err(RefuseReason::BundledUnsupported)
+        }
+    };
+    host_plan(resolution, tree, host, omit, artifact).map_err(|refused| FuziError::Refused {
+        refusals: refused
+            .into_iter()
+            .map(|refusal| match refusal {
+                HostRefusal::PlatformRequired { path, .. } => Refusal {
+                    path,
+                    reason: RefuseReason::PlatformMismatchRequired,
+                },
+                HostRefusal::Artifact { path, error, .. } => Refusal {
+                    path,
+                    reason: error,
+                },
+            })
+            .collect(),
+    })
 }
 
 /// Assemble dispositions into a plan. Pure.

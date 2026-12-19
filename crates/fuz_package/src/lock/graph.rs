@@ -18,6 +18,7 @@ use crate::resolve::{
 };
 
 use super::schema::{DependencyMaps, Lock, LockArm, LockEntry, LockKey, LockRoot};
+use crate::place::placement_refusals;
 
 type Sc<A> = <A as LockArm>::Scheme;
 type Nm<A> = <A as LockArm>::Name;
@@ -274,6 +275,13 @@ pub enum LockViolation<S: VersionScheme, N> {
     /// fault, which the lines above name. Kept, with a plain text, so a
     /// derivation bug reports rather than passes.
     Invariant(InvariantViolation<S, N>),
+    /// A graph no `node_modules` tree holds (a hand edit can encode one the
+    /// resolver refuses): the arm's text for the placement refusal
+    /// ([`LockArm::placement_text`]), already escaped.
+    Placement {
+        /// The text.
+        text: String,
+    },
 }
 
 /// A name, escaped.
@@ -451,6 +459,7 @@ impl<S: VersionScheme, N: Display + fmt::Debug> LockViolation<S, N> {
                     "{tool}.lock's graph breaks an invariant {tool} names no line for (a bug in {tool})"
                 )
             }
+            Self::Placement { text } => text.clone(),
         }
     }
 }
@@ -472,7 +481,8 @@ impl<A: LockArm> Display for GraphDrift<A> {
             A::TOOL
         )?;
         for violation in &self.violations {
-            write!(f, "\n  {}", violation.line(A::TOOL, A::ROOT_FILE))?;
+            let line = violation.line(A::TOOL, A::ROOT_FILE);
+            write!(f, "\n  {}", line.replace('\n', "\n  "))?;
         }
         write!(
             f,
@@ -536,7 +546,10 @@ enum Derived<S: VersionScheme, N> {
 /// counts as reaching every instance of its name, so the instances behind
 /// one broken edge aren't reported twice) each break it; and the graph is
 /// held to `check_invariants` with the lock's root as its input and a
-/// policy of the slot texts the lock uses.
+/// policy of the slot texts the lock uses. A graph that breaks none of
+/// these is then held to [`placement_refusals`]: a hand edit can encode a
+/// graph no `node_modules` tree holds, which the resolver would refuse, and
+/// each refusal is a [`LockViolation::Placement`].
 ///
 /// Every instance is [`Origin::Locked`]; the graph has no notes.
 ///
@@ -740,6 +753,13 @@ pub fn derive_graph<A: LockArm>(lock: &Lock<A>) -> Result<LockResolution<A>, Gra
         }
     }
 
+    if violations.is_empty() {
+        violations.extend(placement_refusals(&resolution).iter().map(|refusal| {
+            LockViolation::Placement {
+                text: A::placement_text(refusal),
+            }
+        }));
+    }
     if violations.is_empty() {
         Ok(resolution)
     } else {

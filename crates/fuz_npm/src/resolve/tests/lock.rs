@@ -526,6 +526,76 @@ fn a_merge_union_of_two_versions_without_a_slot_is_drift() {
     );
 }
 
+/// A hand edit can encode a graph the resolver refuses for placement: each
+/// refusal is a drift line, in the resolver's text.
+#[test]
+fn a_lock_encoding_a_graph_no_tree_holds_is_drift() {
+    let exposed = lock_json(
+        &[
+            (
+                "postcss-load-config@6.0.1",
+                json!({
+                    "peer_dependencies": {"yaml": "^2.4.2"},
+                    "peer_dependencies_meta": {"yaml": {"optional": true}}
+                }),
+            ),
+            ("yaml@1.10.2", json!({})),
+        ],
+        json!({"dependencies": {"postcss-load-config": "^6.0.0", "yaml": "^1.10.0"}}),
+    );
+    let drift: GraphDrift<NpmLock> = derive_graph(&read(&exposed).unwrap()).unwrap_err();
+    assert_eq!(
+        drift.to_string(),
+        "fuzi.lock no longer describes one settled graph (a merge or an edit changed it):\n  \
+         postcss-load-config@6.0.1's optional peer yaml ^2.4.2 does not match yaml@1.10.2, which package.json's yaml ^1.10.0 puts at the top of node_modules, where every package sees it — upgrade postcss-load-config@6.0.1, or change package.json's range for yaml\n\
+         — run fuzi install without --frozen to resolve it again"
+    );
+
+    let picomatch_2 = json!({"dependencies": {"picomatch": "^2.0.0"}, "slots": {"picomatch": "2"}});
+    let bound = lock_json(
+        &[
+            ("anymatch@1.0.0", picomatch_2.clone()),
+            ("chokidar@1.0.0", picomatch_2.clone()),
+            ("micromatch@1.0.0", picomatch_2.clone()),
+            ("readdirp@1.0.0", picomatch_2),
+            (
+                "fdir@6.5.0",
+                json!({
+                    "peer_dependencies": {"picomatch": "^4.0.0"},
+                    "peer_dependencies_meta": {"picomatch": {"optional": true}},
+                    "slots": {"picomatch": "4"}
+                }),
+            ),
+            ("picomatch@2.3.1", json!({})),
+            ("picomatch@4.0.3", json!({})),
+            (
+                "svelte-check@4.3.0",
+                json!({"dependencies": {"fdir": "^6.2.0"}}),
+            ),
+            (
+                "tinyglobby@0.2.15",
+                json!({
+                    "dependencies": {"fdir": "^6.5.0", "picomatch": "^4.0.3"},
+                    "slots": {"picomatch": "4"}
+                }),
+            ),
+        ],
+        json!({"dependencies": {
+            "anymatch": "^1.0.0", "chokidar": "^1.0.0", "micromatch": "^1.0.0",
+            "readdirp": "^1.0.0", "svelte-check": "^4.0.0", "tinyglobby": "^0.2.0"
+        }}),
+    );
+    let drift: GraphDrift<NpmLock> = derive_graph(&read(&bound).unwrap()).unwrap_err();
+    assert_eq!(
+        drift.to_string(),
+        "fuzi.lock no longer describes one settled graph (a merge or an edit changed it):\n  \
+         fuzi builds no node_modules layout for this graph: none may exist, or one its placement rules don't build:\n    \
+         fdir@6.5.0's optional peer picomatch ^4.0.0 binds to picomatch@4.0.3, which only optional peers would keep where fdir@6.5.0 sees it (npm ci leaves such a copy out)\n  \
+         — upgrade fdir@6.5.0\n\
+         — run fuzi install without --frozen to resolve it again"
+    );
+}
+
 /// The fallback for an invariant the derivation names no line for: plain
 /// text, never a `Debug` dump of the graph's types.
 #[test]
@@ -693,8 +763,8 @@ fn each_graph_violation_has_its_line() {
 #[test]
 fn absences_derive_as_the_resolver_writes_them() {
     // An optional dependency no version satisfies, an optional peer with
-    // no instance, one the instance doesn't satisfy, and an optional
-    // dependency npm drops for its spec.
+    // no instance, one the instance doesn't satisfy (held by `b`, where `a`
+    // doesn't see it), and an optional dependency npm drops for its spec.
     let lock = lock_json(
         &[
             (
@@ -705,9 +775,10 @@ fn absences_derive_as_the_resolver_writes_them() {
                     "peer_dependencies_meta": {"p": {"optional": true}, "m": {"optional": true}},
                 }),
             ),
+            ("b@1.0.0", json!({"dependencies": {"m": "^3"}})),
             ("m@3.1.0", json!({})),
         ],
-        json!({"dependencies": {"a": "1", "m": "^3"}}),
+        json!({"dependencies": {"a": "1", "b": "1"}}),
     );
     let lock = read(&lock).unwrap();
     let graph = derive_graph(&lock).unwrap();
@@ -1123,7 +1194,9 @@ fn dropped_for_no_version(resolution: &NpmResolution) -> BTreeSet<String> {
 /// derives to the same graph, is not stale, and as the preference resolves
 /// to the same graph and bytes with no source call (but for names an
 /// optional dependency dropped for no version, which a lock never holds).
-/// `PROP_DUMP` prints a failing case's manifest, lock, and documents.
+/// Each resolved graph places (`place_checked`), and the derived and
+/// re-resolved graphs place to the same tree; the placement refusals are
+/// tallied. `PROP_DUMP` prints a failing case's manifest, lock, and documents.
 #[tokio::test]
 async fn resolve_write_read_resolve_round_trips_with_no_source_calls() {
     let n: u64 = std::env::var("PROP_N")
@@ -1145,8 +1218,27 @@ async fn resolve_write_read_resolve_round_trips_with_no_source_calls() {
         let metadata = registry(&docs);
         let first = match resolve(&Unverified(&metadata), &input, 8).await {
             Ok(resolution) => resolution,
-            Err(ResolveError::Refused(_)) => {
+            Err(ResolveError::Refused(refused)) => {
                 *tally.entry("refused").or_default() += 1;
+                for refusal in &refused.refusals {
+                    match refusal {
+                        ResolveRefusal::OptionalPeerExposed { .. } => {
+                            *tally.entry("refusal optional_peer_exposed").or_default() += 1;
+                        }
+                        ResolveRefusal::TopSlotConflict { .. } => {
+                            *tally.entry("refusal top_slot_conflict").or_default() += 1;
+                        }
+                        ResolveRefusal::NoLayout { bound, .. } => {
+                            *tally.entry("refusal no_layout").or_default() += 1;
+                            if !bound.is_empty() {
+                                *tally
+                                    .entry("no_layout for an optional-peer-only copy")
+                                    .or_default() += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 continue;
             }
             Err(ResolveError::Source(_)) => {
@@ -1198,6 +1290,26 @@ async fn resolve_write_read_resolve_round_trips_with_no_source_calls() {
             Vec::<String>::new(),
             "seed {seed}: the derived graph"
         );
+        // A resolved graph places (the resolver refuses the rest), and the
+        // lock's derived graph places to the resolution's tree.
+        let (tree, excused) = fuz_package::test_support::place_checked(&first);
+        assert_eq!(
+            excused, None,
+            "seed {seed}: a resolved graph that doesn't place"
+        );
+        // No copy is extraneous to arborist's flags (one only optional
+        // peers keep, which `npm ci` drops).
+        assert!(
+            fuz_package::copy_flags(&first, &tree)
+                .values()
+                .all(|f| !f.extraneous),
+            "seed {seed}: an extraneous copy"
+        );
+        assert_eq!(
+            fuz_package::place(&derived),
+            tree,
+            "seed {seed}: the derived graph's tree"
+        );
         assert!(
             check_stale(&read, &fuzi_lock_root(&manifest), &input.policy).is_ok(),
             "seed {seed}: stale"
@@ -1246,6 +1358,11 @@ async fn resolve_write_read_resolve_round_trips_with_no_source_calls() {
             graph_differences(&first, &second),
             Vec::<String>::new(),
             "seed {seed}: the graph"
+        );
+        assert_eq!(
+            fuz_package::place(&second),
+            tree,
+            "seed {seed}: the re-resolved graph's tree"
         );
         let rewritten = write_fuzi_lock(&second, &manifest, &input.policy).unwrap();
         assert_eq!(rewritten.to_bytes(), bytes, "seed {seed}: the lock's bytes");

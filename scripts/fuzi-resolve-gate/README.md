@@ -16,7 +16,8 @@ committed.
   document on stdout (the same bytes for the same inputs), and the run's
   source calls and registry requests as `{"fetches": …}`, the last line of
   stderr (offline, a request shows as a write to the cache). Every graph
-  passes `check_invariants`; a violation exits 70.
+  passes `check_invariants`, and its placed tree `check_placement`; a
+  violation exits 70.
 - `snapshot.mjs` — the snapshot's two stores: fuzi's metadata cache
   (`fuzi-cache/`, filled by fuzi's online runs) and what only npm asked for
   (`npm/`, recorded by `serve.mjs --record`). A name's document is fuzi's

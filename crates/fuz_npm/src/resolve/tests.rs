@@ -498,19 +498,308 @@ async fn a_present_optional_peer_the_selection_misses_is_absent() {
         .signed("1.10.3", json!({}))
         .signed("2.9.1", json!({}))
         .latest("2.9.1");
+    // typescript (a signed stand-in) needs yaml 1, which nests under it, out
+    // of plc's reach.
+    let ts = Doc::new("typescript")
+        .signed("5.9.3", json!({"dependencies": {"yaml": "^1.10.0"}}))
+        .latest("5.9.3");
     let resolution = resolved(
-        &deps(json!({"postcss-load-config": "^6.0.0", "yaml": "^1.10.0"})),
-        &[plc, yaml],
+        &deps(json!({"postcss-load-config": "^6.0.0", "typescript": "^5.9.0"})),
+        &[plc, yaml, ts],
     )
     .await;
     assert_eq!(
         picked(&resolution),
-        ["postcss-load-config@6.0.1", "yaml@1.10.3"]
+        [
+            "postcss-load-config@6.0.1",
+            "typescript@5.9.3",
+            "yaml@1.10.3"
+        ]
     );
     assert!(matches!(
         edge(&resolution, "postcss-load-config@6.0.1", DepClass::OptionalPeer, "yaml"),
         EdgeTarget::Absent(Absence::Unsatisfied { selected }) if selected.len() == 1
     ));
+}
+
+// --- placement refusals -------------------------------------------------------
+
+/// A manifest with no cooldown and `allow` as its allowances.
+fn deps_allowing(dependencies: Value, allow: Value) -> Value {
+    let mut manifest = deps(dependencies);
+    manifest["fuz"]["allow_versions"] = allow;
+    manifest
+}
+
+#[tokio::test]
+async fn an_optional_peer_package_json_exposes_is_refused_with_no_allowance() {
+    let plc = Doc::new("postcss-load-config")
+        .signed(
+            "6.0.1",
+            json!({
+                "peerDependencies": {"yaml": "^2.4.2"},
+                "peerDependenciesMeta": {"yaml": {"optional": true}}
+            }),
+        )
+        .latest("6.0.1");
+    let yaml = Doc::new("yaml")
+        .signed("1.10.3", json!({}))
+        .signed("2.9.1", json!({}))
+        .latest("2.9.1");
+    let u = refused(
+        &deps(json!({"postcss-load-config": "^6.0.0", "yaml": "^1.10.0"})),
+        &[plc, yaml],
+    )
+    .await;
+    assert_eq!(
+        u.to_string(),
+        "postcss-load-config@6.0.1's optional peer yaml ^2.4.2 does not match yaml@1.10.3, which package.json's yaml ^1.10.0 puts at the top of node_modules, where every package sees it — upgrade postcss-load-config@6.0.1, or change package.json's range for yaml"
+    );
+    let wire = u.refusals_wire();
+    assert_eq!(wire.len(), 1);
+    assert_eq!(wire[0].kind, RefusalKind::OptionalPeerExposed);
+    assert_eq!(wire[0].package.as_deref(), Some("yaml"));
+    assert!(u.allowance_wire().is_empty());
+    assert_eq!(FuziError::Unresolvable(u).exit_code(), 65);
+}
+
+#[tokio::test]
+async fn an_optional_peer_a_dependencys_peer_exposes_is_refused_beside_it() {
+    let pkg_g = Doc::new("g")
+        .unsigned("1.0.0", json!({"dependencies": {"f": "^1.0.0"}}))
+        .latest("1.0.0");
+    let pkg_f = Doc::new("f")
+        .unsigned(
+            "1.0.0",
+            json!({
+                "dependencies": {"d": "^1.0.0"},
+                "peerDependencies": {"b": "^2.0.0"},
+                "peerDependenciesMeta": {"b": {"optional": true}}
+            }),
+        )
+        .latest("1.0.0");
+    let pkg_d = Doc::new("d")
+        .unsigned("1.0.0", json!({"peerDependencies": {"b": "^1.0.0"}}))
+        .latest("1.0.0");
+    let pkg_b = Doc::new("b").unsigned("1.0.0", json!({})).latest("1.0.0");
+    let u = refused(&deps(json!({"g": "^1.0.0"})), &[pkg_g, pkg_f, pkg_d, pkg_b]).await;
+    assert_eq!(
+        u.to_string(),
+        "f@1.0.0's optional peer b ^2.0.0 does not match b@1.0.0, which d@1.0.0's peer b ^1.0.0 puts beside d@1.0.0, a dependency of f@1.0.0, which sees it there — upgrade f@1.0.0 or d@1.0.0"
+    );
+}
+
+#[tokio::test]
+async fn an_optional_peer_exposed_beside_the_requirers_peer_says_peer() {
+    let pkg_p = Doc::new("p")
+        .unsigned(
+            "1.0.0",
+            json!({"dependencies": {"f": "^1.0.0", "d": "^1.0.0"}}),
+        )
+        .latest("1.0.0");
+    let pkg_f = Doc::new("f")
+        .unsigned(
+            "1.0.0",
+            json!({
+                "peerDependencies": {"d": "^1.0.0", "b": "^2.0.0"},
+                "peerDependenciesMeta": {"b": {"optional": true}}
+            }),
+        )
+        .latest("1.0.0");
+    let pkg_d = Doc::new("d")
+        .unsigned("1.0.0", json!({"peerDependencies": {"b": "^1.0.0"}}))
+        .latest("1.0.0");
+    let pkg_b = Doc::new("b").unsigned("1.0.0", json!({})).latest("1.0.0");
+    let u = refused(&deps(json!({"p": "^1.0.0"})), &[pkg_p, pkg_f, pkg_d, pkg_b]).await;
+    assert_eq!(
+        u.to_string(),
+        "f@1.0.0's optional peer b ^2.0.0 does not match b@1.0.0, which d@1.0.0's peer b ^1.0.0 puts beside d@1.0.0, a peer of f@1.0.0, which sees it there — upgrade f@1.0.0 or d@1.0.0"
+    );
+}
+
+#[tokio::test]
+async fn an_optional_peer_exposed_at_the_top_through_peers_names_the_root_dependency() {
+    let pkg_a = Doc::new("a")
+        .unsigned("1.0.0", json!({"peerDependencies": {"b": "^1.0.0"}}))
+        .latest("1.0.0");
+    let pkg_b = Doc::new("b")
+        .unsigned("1.0.0", json!({"peerDependencies": {"y": "^1.0.0"}}))
+        .latest("1.0.0");
+    let pkg_v = Doc::new("v")
+        .unsigned(
+            "1.0.0",
+            json!({
+                "peerDependencies": {"y": "^2.0.0"},
+                "peerDependenciesMeta": {"y": {"optional": true}}
+            }),
+        )
+        .latest("1.0.0");
+    let pkg_y = Doc::new("y").unsigned("1.0.0", json!({})).latest("1.0.0");
+    let u = refused(
+        &deps(json!({"a": "^1.0.0", "v": "^1.0.0"})),
+        &[pkg_a, pkg_b, pkg_v, pkg_y],
+    )
+    .await;
+    assert_eq!(
+        u.to_string(),
+        "v@1.0.0's optional peer y ^2.0.0 does not match y@1.0.0, which b@1.0.0's peer y ^1.0.0 puts at the top of node_modules (b@1.0.0 sits there through a@1.0.0's peers), where every package sees it — upgrade v@1.0.0 or b@1.0.0"
+    );
+}
+
+#[tokio::test]
+async fn two_versions_the_top_must_hold_are_refused_with_no_allowance() {
+    let pkg_c = Doc::new("c")
+        .unsigned("1.0.0", json!({}))
+        .unsigned("2.0.0", json!({}))
+        .latest("2.0.0");
+    let pkg_p = Doc::new("p")
+        .unsigned(
+            "1.0.0",
+            json!({
+                "peerDependencies": {"c": "^2.0.0"},
+                "peerDependenciesMeta": {"c": {"optional": true}}
+            }),
+        )
+        .latest("1.0.0");
+    let pkg_q = Doc::new("q")
+        .unsigned("1.0.0", json!({"dependencies": {"c": "^2.0.0"}}))
+        .latest("1.0.0");
+    let u = refused(
+        &deps_allowing(
+            json!({"c": "^1.0.0", "p": "^1.0.0", "q": "^1.0.0"}),
+            json!({"c": ["1", "2"]}),
+        ),
+        &[pkg_c, pkg_p, pkg_q],
+    )
+    .await;
+    assert_eq!(
+        u.to_string(),
+        "c: the top of node_modules holds one c, and package.json needs c@1.0.0 there (c ^1.0.0) and p@1.0.0's optional peer needs c@2.0.0 there (c ^2.0.0; q@1.0.0 brings it in) — upgrade p@1.0.0, or change package.json's range for c"
+    );
+    assert_eq!(u.refusals_wire()[0].kind, RefusalKind::TopSlotConflict);
+    assert!(u.allowance_wire().is_empty());
+}
+
+/// Several packages bring the peer's line in: the body names each.
+#[tokio::test]
+async fn a_top_line_several_packages_bring_in_names_each() {
+    let pkg_c = Doc::new("c")
+        .unsigned("1.0.0", json!({}))
+        .unsigned("2.0.0", json!({}))
+        .latest("2.0.0");
+    let pkg_p = Doc::new("p")
+        .unsigned(
+            "1.0.0",
+            json!({
+                "peerDependencies": {"c": "^2.0.0"},
+                "peerDependenciesMeta": {"c": {"optional": true}}
+            }),
+        )
+        .latest("1.0.0");
+    let pkg_q = Doc::new("q")
+        .unsigned("1.0.0", json!({"dependencies": {"c": "^2.0.0"}}))
+        .latest("1.0.0");
+    let pkg_r = Doc::new("r")
+        .unsigned("1.0.0", json!({"dependencies": {"c": "^2.0.0"}}))
+        .latest("1.0.0");
+    let u = refused(
+        &deps_allowing(
+            json!({"c": "^1.0.0", "p": "^1.0.0", "q": "^1.0.0", "r": "^1.0.0"}),
+            json!({"c": ["1", "2"]}),
+        ),
+        &[pkg_c, pkg_p, pkg_q, pkg_r],
+    )
+    .await;
+    assert_eq!(
+        u.to_string(),
+        "c: the top of node_modules holds one c, and package.json needs c@1.0.0 there (c ^1.0.0) and p@1.0.0's optional peer needs c@2.0.0 there (c ^2.0.0; q@1.0.0 and r@1.0.0 bring it in) — upgrade p@1.0.0, or change package.json's range for c"
+    );
+}
+
+#[tokio::test]
+async fn a_graph_placement_builds_no_layout_for_is_refused_naming_the_peer() {
+    let pkg_e = Doc::new("e")
+        .unsigned(
+            "1.0.0",
+            json!({
+                "peerDependencies": {"b": "^2.0.0"},
+                "peerDependenciesMeta": {"b": {"optional": true}}
+            }),
+        )
+        .unsigned("2.0.0", json!({"dependencies": {"d": "^1.0.0"}}))
+        .latest("2.0.0");
+    let pkg_d = Doc::new("d")
+        .unsigned("1.0.0", json!({"dependencies": {"b": "^1.0.0"}}))
+        .latest("1.0.0");
+    let pkg_b = Doc::new("b")
+        .unsigned("1.0.0", json!({"dependencies": {"e": "^1.0.0"}}))
+        .latest("1.0.0");
+    let u = refused(
+        &deps_allowing(json!({"e": "^2.0.0"}), json!({"e": ["1", "2"]})),
+        &[pkg_e, pkg_d, pkg_b],
+    )
+    .await;
+    assert_eq!(
+        u.to_string(),
+        "fuzi builds no node_modules layout for this graph: none may exist, or one its placement rules don't build:\n  e@1.0.0's optional peer b ^2.0.0, which no selected b matches, must see no b\n— upgrade e@1.0.0"
+    );
+    let wire = u.refusals_wire();
+    assert_eq!(wire[0].kind, RefusalKind::NoLayout);
+    assert_eq!(wire[0].package.as_deref(), Some("b"));
+}
+
+#[tokio::test]
+async fn a_copy_only_an_optional_peer_keeps_is_refused_as_no_layout() {
+    let picomatch = Doc::new("picomatch")
+        .unsigned("2.3.1", json!({}))
+        .unsigned("4.0.3", json!({}))
+        .latest("4.0.3");
+    let users: Vec<Doc> = ["anymatch", "chokidar", "micromatch", "readdirp"]
+        .into_iter()
+        .map(|name| {
+            Doc::new(name)
+                .unsigned("1.0.0", json!({"dependencies": {"picomatch": "^2.0.0"}}))
+                .latest("1.0.0")
+        })
+        .collect();
+    let fdir = Doc::new("fdir")
+        .unsigned(
+            "6.5.0",
+            json!({
+                "peerDependencies": {"picomatch": "^4.0.0"},
+                "peerDependenciesMeta": {"picomatch": {"optional": true}}
+            }),
+        )
+        .latest("6.5.0");
+    let tinyglobby = Doc::new("tinyglobby")
+        .unsigned(
+            "0.2.15",
+            json!({"dependencies": {"fdir": "^6.5.0", "picomatch": "^4.0.3"}}),
+        )
+        .latest("0.2.15");
+    let svelte_check = Doc::new("svelte-check")
+        .unsigned("4.3.0", json!({"dependencies": {"fdir": "^6.2.0"}}))
+        .latest("4.3.0");
+    let mut docs = vec![picomatch, fdir, tinyglobby, svelte_check];
+    docs.extend(users);
+    let u = refused(
+        &deps_allowing(
+            json!({
+                "anymatch": "^1.0.0", "chokidar": "^1.0.0", "micromatch": "^1.0.0",
+                "readdirp": "^1.0.0", "tinyglobby": "^0.2.0", "svelte-check": "^4.0.0"
+            }),
+            json!({"picomatch": ["2", "4"]}),
+        ),
+        &docs,
+    )
+    .await;
+    assert_eq!(
+        u.to_string(),
+        "fuzi builds no node_modules layout for this graph: none may exist, or one its placement rules don't build:\n  fdir@6.5.0's optional peer picomatch ^4.0.0 binds to picomatch@4.0.3, which only optional peers would keep where fdir@6.5.0 sees it (npm ci leaves such a copy out)\n— upgrade fdir@6.5.0"
+    );
+    let wire = u.refusals_wire();
+    assert_eq!(wire[0].kind, RefusalKind::NoLayout);
+    assert_eq!(wire[0].package.as_deref(), Some("picomatch"));
 }
 
 // --- bundled, libc -----------------------------------------------------------

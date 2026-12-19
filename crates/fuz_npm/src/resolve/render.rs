@@ -21,8 +21,8 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use fuz_package::{
-    AllowanceBlock, DepClass, HeldBack, RangeNeed, Refused, Requirement, Requirer, ResolveRefusal,
-    Slot, Unusable,
+    AllowanceBlock, BoundPeer, DepClass, Exposure, HeldBack, InstanceId, RangeNeed, Refused,
+    Requirement, Requirer, ResolveRefusal, Slot, TopHolder, Unusable,
 };
 use fuz_sys::text::escape_untrusted;
 
@@ -81,6 +81,14 @@ pub enum RefusalKind {
     Cooldown,
     /// The selections never settled.
     ResolutionUnsettled,
+    /// An unsatisfied optional peer's name the graph puts in its
+    /// requirer's reach.
+    OptionalPeerExposed,
+    /// Two instances of one name that each must sit at the top of
+    /// `node_modules`.
+    TopSlotConflict,
+    /// No `node_modules` layout fuzi's placement builds holds the graph.
+    NoLayout,
 }
 
 impl Unresolvable {
@@ -452,6 +460,9 @@ impl Unresolvable {
                     "resolution does not settle: {subject}{flip} — pin one in package.json"
                 ))
             }
+            ResolveRefusal::OptionalPeerExposed { .. }
+            | ResolveRefusal::TopSlotConflict { .. }
+            | ResolveRefusal::NoLayout { .. } => one(placement_text(refusal)),
         }
     }
 
@@ -614,6 +625,255 @@ const fn kind(refusal: &NpmRefusal) -> RefusalKind {
         ResolveRefusal::PeerNeedsContext { .. } => RefusalKind::PeerNeedsContext,
         ResolveRefusal::Cooldown { .. } => RefusalKind::Cooldown,
         ResolveRefusal::Unsettled { .. } => RefusalKind::ResolutionUnsettled,
+        ResolveRefusal::OptionalPeerExposed { .. } => RefusalKind::OptionalPeerExposed,
+        ResolveRefusal::TopSlotConflict { .. } => RefusalKind::TopSlotConflict,
+        ResolveRefusal::NoLayout { .. } => RefusalKind::NoLayout,
+    }
+}
+
+/// `optional_peer_exposed`: the requirer, the copy it would reach, the
+/// holder that puts it there, and the fix.
+/// A placement refusal's text (`optional_peer_exposed`,
+/// `top_slot_conflict`, `no_layout`); the resolve's and a hand-edited
+/// lock's drift line alike.
+pub fn placement_text(refusal: &NpmRefusal) -> String {
+    match refusal {
+        ResolveRefusal::OptionalPeerExposed {
+            name,
+            peer,
+            exposed,
+            holder,
+            at,
+        } => exposed_text(name, peer, exposed, holder, at),
+        ResolveRefusal::TopSlotConflict { name, holders } => top_slot_text(name, holders),
+        ResolveRefusal::NoLayout {
+            peers,
+            bound,
+            violations,
+        } => no_layout_text(peers, bound, violations),
+        _ => "fuzi names no placement line for this refusal (a bug in fuzi)".to_string(),
+    }
+}
+
+fn exposed_text(
+    name: &PackageName,
+    peer: &Requirement<NpmSemver, PackageName>,
+    exposed: &InstanceId<NpmSemver, PackageName>,
+    holder: &Requirement<NpmSemver, PackageName>,
+    at: &Exposure<NpmSemver, PackageName>,
+) -> String {
+    let n = escape_untrusted(name.as_str());
+    let requirer = requirer_text(&peer.requirer);
+    let holding = match &holder.requirer {
+        Requirer::Root => format!("package.json's {n} {}", range_text(&holder.range)),
+        Requirer::Instance(_) => format!(
+            "{}'s {} {n} {}",
+            requirer_text(&holder.requirer),
+            peer_word(holder.class),
+            range_text(&holder.range)
+        ),
+    };
+    let relation = |class: DepClass| {
+        if matches!(class, DepClass::Peer | DepClass::OptionalPeer) {
+            "peer"
+        } else {
+            "dependency"
+        }
+    };
+    let place = match (at, &holder.requirer) {
+        (Exposure::Top { through: None }, _) => {
+            "at the top of node_modules, where every package sees it".to_string()
+        }
+        (
+            Exposure::Top {
+                through: Some(root_level),
+            },
+            _,
+        ) => format!(
+            "at the top of node_modules ({} sits there through {}'s peers), where every package sees it",
+            requirer_text(&holder.requirer),
+            escape_untrusted(&root_level.to_string())
+        ),
+        (Exposure::Beside { via, via_class }, Requirer::Instance(beside)) if beside == via => {
+            format!(
+                "beside {}, a {} of {requirer}, which sees it there",
+                escape_untrusted(&via.to_string()),
+                relation(*via_class)
+            )
+        }
+        (Exposure::Beside { via, via_class }, _) => format!(
+            "beside {}, which {requirer} sees through its {} {}",
+            requirer_text(&holder.requirer),
+            relation(*via_class),
+            escape_untrusted(&via.to_string())
+        ),
+    };
+    format!(
+        "{requirer}'s optional peer {n} {} does not match {}, which {holding} puts {place} — {}",
+        range_text(&peer.range),
+        escape_untrusted(&exposed.to_string()),
+        fixes(name, [&peer.requirer, &holder.requirer])
+    )
+}
+
+/// `top_slot_conflict`: each instance with the requirement that puts it at
+/// the top, and the fix. No allowance: another line can't share the top.
+fn top_slot_text(name: &PackageName, holders: &[TopHolder<NpmSemver, PackageName>]) -> String {
+    let n = escape_untrusted(name.as_str());
+    let needs: Vec<String> = holders
+        .iter()
+        .map(
+            |TopHolder {
+                 instance: id,
+                 holder,
+                 bringers,
+                 ..
+             }| {
+                let who = match &holder.requirer {
+                    Requirer::Root => "package.json".to_string(),
+                    Requirer::Instance(_) => format!(
+                        "{}'s {}",
+                        requirer_text(&holder.requirer),
+                        peer_word(holder.class)
+                    ),
+                };
+                let others: Vec<String> = bringers
+                    .iter()
+                    .filter(|b| **b != holder.requirer)
+                    .map(requirer_text)
+                    .collect();
+                let brought = match others.len() {
+                    0 => String::new(),
+                    1 => format!("; {} brings it in", others[0]),
+                    _ => format!("; {} bring it in", and_list(&others)),
+                };
+                format!(
+                    "{who} needs {} there ({n} {}{brought})",
+                    escape_untrusted(&id.to_string()),
+                    range_text(&holder.range)
+                )
+            },
+        )
+        .collect();
+    format!(
+        "{n}: the top of node_modules holds one {n}, and {} — {}",
+        and_list(&needs),
+        fixes(name, holders.iter().map(|h| &h.holder.requirer))
+    )
+}
+
+/// `no_layout`: the unsatisfied optional peers the failure involves, or,
+/// with none, the first violation as placement reports it.
+fn no_layout_text(
+    peers: &[(PackageName, Requirement<NpmSemver, PackageName>)],
+    bound: &[BoundPeer<NpmSemver, PackageName>],
+    violations: &[fuz_package::PlacementViolation<NpmSemver, PackageName>],
+) -> String {
+    let head = "fuzi builds no node_modules layout for this graph: none may exist, or one its placement rules don't build";
+    if peers.is_empty() && bound.is_empty() {
+        let first = violations
+            .first()
+            .map_or_else(String::new, |v| escape_untrusted(&v.to_string()));
+        return format!("{head}; it names no optional peer, only: {first} — report it");
+    }
+    let mut lines: Vec<String> = peers
+        .iter()
+        .map(|(name, peer)| {
+            format!(
+                "  {}'s optional peer {} {}, which no selected {} matches, must see no {}",
+                requirer_text(&peer.requirer),
+                escape_untrusted(name.as_str()),
+                range_text(&peer.range),
+                escape_untrusted(name.as_str()),
+                escape_untrusted(name.as_str())
+            )
+        })
+        .collect();
+    lines.extend(bound.iter().map(|b| {
+        let who = requirer_text(&b.peer.requirer);
+        format!(
+            "  {who}'s optional peer {} {} binds to {}, which only optional peers would keep where {who} sees it (npm ci leaves such a copy out)",
+            escape_untrusted(b.name.as_str()),
+            range_text(&b.peer.range),
+            escape_untrusted(&b.instance.to_string())
+        )
+    }));
+    let mut upgrade: Vec<String> = Vec::new();
+    for peer in peers
+        .iter()
+        .map(|(_, p)| p)
+        .chain(bound.iter().map(|b| &b.peer))
+    {
+        let who = requirer_text(&peer.requirer);
+        if matches!(peer.requirer, Requirer::Instance(_)) && !upgrade.contains(&who) {
+            upgrade.push(who);
+        }
+    }
+    let fix = if upgrade.is_empty() {
+        "change package.json's optional peer ranges".to_string()
+    } else {
+        format!("upgrade {}", or_list(&upgrade))
+    };
+    format!("{head}:\n{}\n— {fix}", lines.join("\n"))
+}
+
+/// `peer` or `optional peer`, for a holder's edge.
+fn peer_word(class: DepClass) -> &'static str {
+    if class == DepClass::OptionalPeer {
+        "optional peer"
+    } else {
+        "peer"
+    }
+}
+
+/// The fix for a placement refusal: upgrade each package among `who`, and
+/// change package.json's range for `name` if it is among them, deduplicated
+/// in order.
+fn fixes<'a>(
+    name: &PackageName,
+    who: impl IntoIterator<Item = &'a Requirer<NpmSemver, PackageName>>,
+) -> String {
+    let mut upgrade: Vec<String> = Vec::new();
+    let mut root = false;
+    for requirer in who {
+        match requirer {
+            Requirer::Root => root = true,
+            Requirer::Instance(_) => {
+                let text = requirer_text(requirer);
+                if !upgrade.contains(&text) {
+                    upgrade.push(text);
+                }
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if !upgrade.is_empty() {
+        parts.push(format!("upgrade {}", or_list(&upgrade)));
+    }
+    if root {
+        parts.push(format!(
+            "change package.json's range for {}",
+            escape_untrusted(name.as_str())
+        ));
+    }
+    parts.join(", or ")
+}
+
+/// `a`, `a or b`, `a, b or c`.
+fn or_list(items: &[String]) -> String {
+    joined(items, "or")
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    joined(items, "and")
+}
+
+fn joined(items: &[String], word: &str) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {word} {last}", rest.join(", ")),
     }
 }
 
@@ -628,7 +888,13 @@ fn refused_name(refusal: &NpmRefusal) -> Option<String> {
         | ResolveRefusal::RangeConflict { name, .. }
         | ResolveRefusal::PeerConflict { name, .. }
         | ResolveRefusal::PeerNeedsContext { name, .. }
-        | ResolveRefusal::Cooldown { name, .. } => Some(name.to_string()),
+        | ResolveRefusal::Cooldown { name, .. }
+        | ResolveRefusal::OptionalPeerExposed { name, .. }
+        | ResolveRefusal::TopSlotConflict { name, .. } => Some(name.to_string()),
+        ResolveRefusal::NoLayout { peers, bound, .. } => peers
+            .first()
+            .map(|(name, _)| name.to_string())
+            .or_else(|| bound.first().map(|b| b.name.to_string())),
         ResolveRefusal::NameInvalid { .. } | ResolveRefusal::Unsettled { .. } => None,
     }
 }

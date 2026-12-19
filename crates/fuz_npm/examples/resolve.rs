@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run -p fuz_npm --example resolve -- <dir> --cache <dir> --now <time> \
 //!     [--offline] [--policy <json>] [--prefer-lock | --prefer-fuzi-lock <path>] \
-//!     [--write-lock <path>] --json
+//!     [--write-lock <path>] [--place <host> [--omit <class>]…] --json
 //! ```
 //!
 //! - The project at `<dir>` is read through `read_resolve_input`, with
@@ -23,8 +23,15 @@
 //!   registry revalidated through it; `--offline`, the cache alone.
 //! - `--now` (RFC 3339 in UTC, `2026-12-18T12:00:00Z`) is the time the
 //!   cooldown counts back from, so a replay is reproducible.
-//! - Every resolution passes `check_invariants`; a violation prints them
-//!   and exits 70.
+//! - Every resolution passes `check_invariants`, and its placed
+//!   `node_modules` tree (`place`) passes `check_placement`; a violation
+//!   prints them and exits 70. With `--write-lock`, the lock's derived graph
+//!   places to the same tree.
+//! - `--place <os>-<cpu>[-<libc>]` (`linux-x64-glibc`, `darwin-arm64`) adds
+//!   `placement` to the document: the tree by path (each copy's instance and
+//!   its dependency-reason flags), and that host's plan under `--omit`
+//!   (`dev`, `optional`, `peer`; repeatable): the paths installed in plan
+//!   order, `skipped`, `skipped_scripts`, or the refusals.
 //!
 //! stdout is one JSON document, the same bytes for the same inputs (an
 //! offline replay is compared to its online run byte for byte); stderr's
@@ -48,15 +55,16 @@ use std::time::SystemTime;
 use argh::FromArgs;
 use fuz_npm::{
     Deprecation, Doctype, EX_USAGE, FuziError, FuziLock, MetadataCache, NpmExtra, NpmMetadata,
-    NpmRefusal, NpmResolution, NpmResolveInput, NpmSemver, NpmVersion, OfflineMetadata,
-    OnlineMetadata, PackageName, Packument, PackumentSource, Registry, Unresolvable,
-    VersionDocument, format_timestamp, fuzi_lock_root, parse_timestamp, prefer_fuzi_lock,
-    read_resolve_input, read_root_manifest, resolve_input, write_fuzi_lock,
+    NpmPlacedTree, NpmRefusal, NpmResolution, NpmResolveInput, NpmSemver, NpmVersion,
+    OfflineMetadata, OnlineMetadata, PackageName, Packument, PackumentSource, Registry,
+    Unresolvable, VersionDocument, format_timestamp, fuzi_lock_root, graph_plan, parse_timestamp,
+    prefer_fuzi_lock, read_resolve_input, read_root_manifest, resolve_input, write_fuzi_lock,
 };
 use fuz_package::{
-    Absence, DepClass, DropReason, Dropped, EdgeMap, EdgeTarget, HeldBack, InstanceId, Libc,
-    Origin, PlatformToken, Requirer, ResolveNote, ResolveRefusal, ResolvedEdge, Spec, Strictness,
-    check_invariants, check_stale, derive_graph, graph_differences,
+    Absence, Cpu, DepClass, DropReason, Dropped, EdgeMap, EdgeTarget, Exposure, HeldBack,
+    InstallPath, InstanceId, Libc, Omit, Origin, Os, Platform, PlatformToken, Requirer,
+    ResolveNote, ResolveRefusal, ResolvedEdge, Spec, Strictness, check_invariants, check_placement,
+    check_stale, copy_flags, derive_graph, graph_differences, place,
 };
 use fuz_sys::text::{escape_untrusted, needs_escape};
 use serde_json::{Map, Value, json};
@@ -99,6 +107,14 @@ struct Args {
     #[argh(option)]
     write_lock: Option<PathBuf>,
 
+    /// print the placed tree and this host's plan: <os>-<cpu>[-<libc>] (dev-only)
+    #[argh(option)]
+    place: Option<String>,
+
+    /// a dependency class the --place plan omits: dev, optional, peer (repeatable)
+    #[argh(option)]
+    omit: Vec<String>,
+
     /// print the result as JSON
     #[argh(switch)]
     json: bool,
@@ -128,17 +144,34 @@ fn main() -> ExitCode {
         eprintln!("error: --prefer-lock and --prefer-fuzi-lock are one or the other");
         return ExitCode::from(EX_USAGE);
     }
+    let host = match args.place.as_deref().map(parse_host) {
+        None => None,
+        Some(Ok(host)) => Some(host),
+        Some(Err(problem)) => {
+            eprintln!("error: --place {problem}");
+            return ExitCode::from(EX_USAGE);
+        }
+    };
+    let omit = match args
+        .omit
+        .iter()
+        .map(|o| o.parse::<Omit>())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(omit) => omit,
+        Err(problem) => {
+            eprintln!("error: --omit: {}", escape_untrusted(&problem));
+            return ExitCode::from(EX_USAGE);
+        }
+    };
+    if host.is_none() && !omit.is_empty() {
+        eprintln!("error: --omit needs --place");
+        return ExitCode::from(EX_USAGE);
+    }
     let (outcome, fetches) = run(&args, now, policy.as_ref());
     let (document, code) = match outcome {
         Ok((input, resolution)) => match check_invariants(&input, &resolution) {
-            Ok(()) => match args
-                .write_lock
-                .as_deref()
-                .map(|path| write_lock(path, &args.dir, &input, &resolution))
-            {
-                Some(Err(problem)) => (problem, EX_SOFTWARE),
-                None | Some(Ok(())) => (resolution_json(&resolution), 0),
-            },
+            Ok(()) => settled(&args, &input, &resolution, host.as_ref(), &omit),
             Err(violations) => (
                 json!({
                     "status": "invariant_violation",
@@ -180,6 +213,44 @@ fn main() -> ExitCode {
         terminal_safe_json(&json!({ "fetches": fetches }).to_string())
     );
     ExitCode::from(code)
+}
+
+/// A resolution that passed `check_invariants`: placed and held to
+/// `check_placement`, its lock written when asked, and its document, with
+/// the placement for `host` when `--place` asked for one.
+fn settled(
+    args: &Args,
+    input: &NpmResolveInput,
+    resolution: &NpmResolution,
+    host: Option<&Platform>,
+    omit: &[Omit],
+) -> (Value, u8) {
+    let tree = place(resolution);
+    if let Err(violations) = check_placement(resolution, &tree) {
+        let document = json!({
+            "status": "placement_violation",
+            "violations": violations
+                .iter()
+                .map(|v| escape_untrusted(&v.to_string()))
+                .collect::<Vec<_>>(),
+        });
+        return (document, EX_SOFTWARE);
+    }
+    if let Some(path) = args.write_lock.as_deref()
+        && let Err(problem) = write_lock(path, &args.dir, input, resolution, &tree)
+    {
+        return (problem, EX_SOFTWARE);
+    }
+    let mut document = resolution_json(resolution);
+    if let (Some(host), Some(spec), Value::Object(map)) =
+        (host, args.place.as_deref(), &mut document)
+    {
+        map.insert(
+            "placement".into(),
+            placement_json(resolution, &tree, host, spec, omit),
+        );
+    }
+    (document, 0)
 }
 
 /// Read the input and resolve it over the cache (online or offline),
@@ -261,13 +332,15 @@ fn read_fuzi_lock(
 }
 
 /// Write the settled graph's `fuzi.lock` to `path` and hold it to itself:
-/// it reads back to the same lock and bytes, and derives the resolution's
-/// graph. `Err` is the problem as the run's JSON document.
+/// it reads back to the same lock and bytes, derives the resolution's
+/// graph, and that graph places to the resolution's `tree`. `Err` is the
+/// problem as the run's JSON document.
 fn write_lock(
     path: &std::path::Path,
     dir: &std::path::Path,
     input: &NpmResolveInput,
     resolution: &NpmResolution,
+    tree: &NpmPlacedTree,
 ) -> Result<(), Value> {
     let problem = |what: &str, detail: Vec<String>| {
         json!({
@@ -294,6 +367,12 @@ fn write_lock(
     let differences = graph_differences(resolution, &derived);
     if !differences.is_empty() {
         return Err(problem("derive", differences));
+    }
+    if place(&derived) != *tree {
+        return Err(problem(
+            "place",
+            vec!["the derived graph places to another tree".into()],
+        ));
     }
     if let Err(stale) = check_stale(&read, &fuzi_lock_root(&manifest), &input.policy) {
         return Err(problem("stale", vec![stale.to_string()]));
@@ -743,6 +822,68 @@ fn refusal_detail(refusal: &NpmRefusal) -> Value {
             "class": class_name(*class),
             "spec": spec,
         }),
+        ResolveRefusal::OptionalPeerExposed {
+            peer,
+            exposed,
+            holder,
+            at,
+            ..
+        } => json!({
+            "requirer": requirer_json(&peer.requirer),
+            "range": peer.range.to_string(),
+            "exposed": id_text(exposed),
+            "holder": requirer_json(&holder.requirer),
+            "holder_class": class_name(holder.class),
+            "holder_range": holder.range.to_string(),
+            "at": match at {
+                Exposure::Top { through } => json!({
+                    "top": { "through": through.as_ref().map(id_text) },
+                }),
+                Exposure::Beside { via, via_class } => json!({
+                    "beside": { "via": id_text(via), "class": class_name(*via_class) },
+                }),
+            },
+        }),
+        ResolveRefusal::TopSlotConflict { holders, .. } => json!({
+            "holders": holders
+                .iter()
+                .map(|top| json!({
+                    "instance": id_text(&top.instance),
+                    "requirer": requirer_json(&top.holder.requirer),
+                    "class": class_name(top.holder.class),
+                    "range": top.holder.range.to_string(),
+                    "through": top.through.as_ref().map(id_text),
+                    "bringers": top.bringers.iter().map(requirer_json).collect::<Vec<_>>(),
+                }))
+                .collect::<Vec<_>>(),
+        }),
+        ResolveRefusal::NoLayout {
+            peers,
+            bound,
+            violations,
+        } => json!({
+            "peers": peers
+                .iter()
+                .map(|(name, peer)| json!({
+                    "name": name.to_string(),
+                    "requirer": requirer_json(&peer.requirer),
+                    "range": peer.range.to_string(),
+                }))
+                .collect::<Vec<_>>(),
+            "bound": bound
+                .iter()
+                .map(|b| json!({
+                    "name": b.name.to_string(),
+                    "requirer": requirer_json(&b.peer.requirer),
+                    "range": b.peer.range.to_string(),
+                    "instance": id_text(&b.instance),
+                }))
+                .collect::<Vec<_>>(),
+            "violations": violations
+                .iter()
+                .map(|v| escape_untrusted(&v.to_string()))
+                .collect::<Vec<_>>(),
+        }),
         _ => Value::Null,
     }
 }
@@ -791,7 +932,13 @@ fn refusal_package(refusal: &NpmRefusal) -> Option<String> {
         | ResolveRefusal::RangeConflict { name, .. }
         | ResolveRefusal::PeerConflict { name, .. }
         | ResolveRefusal::PeerNeedsContext { name, .. }
-        | ResolveRefusal::Cooldown { name, .. } => Some(name.to_string()),
+        | ResolveRefusal::Cooldown { name, .. }
+        | ResolveRefusal::OptionalPeerExposed { name, .. }
+        | ResolveRefusal::TopSlotConflict { name, .. } => Some(name.to_string()),
+        ResolveRefusal::NoLayout { peers, bound, .. } => peers
+            .first()
+            .map(|(name, _)| name.to_string())
+            .or_else(|| bound.first().map(|b| b.name.to_string())),
         ResolveRefusal::NameInvalid { .. } | ResolveRefusal::Unsettled { .. } => None,
     }
 }
@@ -819,6 +966,107 @@ fn error_message(error: &FuziError, from_flag: bool) -> String {
             .join("\n"),
         _ => fuz_sys::cli::format_error_chain(error),
     }
+}
+
+/// `--place`'s host: `<os>-<cpu>[-<libc>]` in npm's tokens. `Err` is the
+/// problem, the spec quoted escaped.
+fn parse_host(spec: &str) -> Result<Platform, String> {
+    let parts: Vec<&str> = spec.split('-').collect();
+    let libc = match parts.get(2) {
+        None => None,
+        Some(token) => Some(
+            Libc::from_npm(token)
+                .ok_or_else(|| format!("{}: libc is glibc or musl", escape_untrusted(spec)))?,
+        ),
+    };
+    match parts[..] {
+        [os, cpu] | [os, cpu, _] if !os.is_empty() && !cpu.is_empty() => Ok(Platform {
+            os: Os::from_npm(os),
+            cpu: Cpu::from_npm(cpu),
+            libc,
+        }),
+        _ => Err(format!(
+            "{}: not <os>-<cpu>[-<libc>]",
+            escape_untrusted(spec)
+        )),
+    }
+}
+
+/// The placed tree with each copy's flags, and `host`'s plan under `omit`.
+fn placement_json(
+    resolution: &NpmResolution,
+    tree: &NpmPlacedTree,
+    host: &Platform,
+    spec: &str,
+    omit: &[Omit],
+) -> Value {
+    let flags = copy_flags(resolution, tree);
+    let mut copies = Map::new();
+    for copy in &tree.copies {
+        let set: Vec<&str> = flags.get(&copy.path).map_or_else(Vec::new, |f| {
+            [
+                (f.dev, "dev"),
+                (f.optional, "optional"),
+                (f.dev_optional, "dev_optional"),
+                (f.peer, "peer"),
+                (f.extraneous, "extraneous"),
+            ]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect()
+        });
+        copies.insert(
+            copy.path.as_str().to_string(),
+            json!({ "instance": id_text(&copy.instance), "flags": set }),
+        );
+    }
+    let paths =
+        |paths: &[InstallPath]| json!(paths.iter().map(InstallPath::as_str).collect::<Vec<_>>());
+    let mut out = Map::new();
+    out.insert("host".into(), json!(escape_untrusted(spec)));
+    out.insert(
+        "omit".into(),
+        json!(
+            omit.iter()
+                .map(|o| match o {
+                    Omit::Dev => "dev",
+                    Omit::Optional => "optional",
+                    Omit::Peer => "peer",
+                })
+                .collect::<Vec<_>>()
+        ),
+    );
+    out.insert("tree".into(), Value::Object(copies));
+    match graph_plan(resolution, tree, host, omit) {
+        Ok(plan) => {
+            out.insert(
+                "install".into(),
+                json!(
+                    plan.placements
+                        .iter()
+                        .map(|p| p.path.as_str())
+                        .collect::<Vec<_>>()
+                ),
+            );
+            out.insert("skipped".into(), paths(&plan.skipped));
+            out.insert("skipped_scripts".into(), paths(&plan.skipped_scripts));
+        }
+        Err(FuziError::Refused { refusals }) => {
+            out.insert(
+                "refused".into(),
+                json!(
+                    refusals
+                        .iter()
+                        .map(|r| json!({ "path": r.path.as_str(), "kind": r.reason.code() }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+        Err(e) => {
+            out.insert("error".into(), json!(e.kind()));
+        }
+    }
+    Value::Object(out)
 }
 
 /// Without `--json`: a line or two for a person.
