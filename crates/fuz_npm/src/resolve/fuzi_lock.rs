@@ -114,6 +114,9 @@ pub struct BundledChild {
     pub has_install_script: bool,
 }
 
+/// `projections`' name for the `package-lock.json` written beside the lock.
+pub const PACKAGE_LOCK_PROJECTION: &str = "package_lock_blake3";
+
 /// The fields every `fuzi.lock` source carries; `npm` is the one read.
 const SOURCE_NPM: &str = "npm";
 
@@ -127,7 +130,7 @@ impl LockArm for NpmLock {
     const TOOL: &'static str = "fuzi";
     const ROOT_FILE: &'static str = "package.json";
     const SOURCES: &'static [&'static str] = &[SOURCE_NPM];
-    const PROJECTIONS: &'static [&'static str] = &["package_lock_blake3"];
+    const PROJECTIONS: &'static [&'static str] = &[PACKAGE_LOCK_PROJECTION];
     const ALLOWANCES: &'static str = "\"fuz\".allow_versions";
 
     fn parse_name(text: &str) -> Result<PackageName, String> {

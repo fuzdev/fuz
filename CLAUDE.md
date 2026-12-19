@@ -364,11 +364,11 @@ shipped).
 
 **Package engine and npm bridge** — `fuz_package` (the engine: plan types,
 cache, staging, materialize, the resolver core, placement, and the generic
-lock schema) and `fuz_npm` (the `package-lock.json` reader, `fuzi.lock`'s npm
-arm, the registry tarball source, the registry metadata client and signature
-check, node-semver versions and ranges, and the resolver's npm adapter)
-behind `fuzi`: both print nothing and never run package code; `fuz_npm`
-depends on `fuz_package`, never the reverse.
+lock schema) and `fuz_npm` (the `package-lock.json` reader and projection,
+`fuzi.lock`'s npm arm, the registry tarball source, the registry metadata
+client and signature check, node-semver versions and ranges, and the
+resolver's npm adapter) behind `fuzi`: both print nothing and never run
+package code; `fuz_npm` depends on `fuz_package`, never the reverse.
 
 ## Sidecar workload
 

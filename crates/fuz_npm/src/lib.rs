@@ -47,11 +47,13 @@
 
 mod bin_normalize;
 mod classify;
+mod collate;
 mod drift;
 mod entry;
 mod error;
 mod fetch;
 mod integrity;
+mod js_json;
 mod lock_copies;
 mod lockfile;
 mod plan;
@@ -67,11 +69,12 @@ mod verify;
 // `pub` item in a private module is otherwise unnameable to a consumer.
 pub use bin_normalize::{registry_bins, root_bins};
 pub use classify::{EntryDisposition, Refusal, RefuseReason, classify};
+pub use collate::locale_compare_en;
 pub use drift::{DriftReport, drift_against, drift_check};
 pub use entry::{DepFlags, LinkEntry, RegistryEntry, parse_bins, retained};
 pub use error::{
-    EX_NOINPUT, EX_USAGE, FuziError, LockIntegrityCopy, MetadataMissCause, ProjectFile,
-    VERIFY_FAILED_NEXT_STEP,
+    EX_NOINPUT, EX_USAGE, FuziError, LockIntegrityCopy, MetadataMissCause, ProjectFile, Unmodeled,
+    VERIFY_FAILED_NEXT_STEP, unmodeled_json,
 };
 pub use fetch::NpmTarballSource;
 pub use integrity::{Integrity, IntegrityParse};
@@ -94,12 +97,13 @@ pub use registry::{
 };
 pub use registry_http::ClientInitError;
 pub use resolve::{
-    BundledChild, FuziLock, NpmDependency, NpmExtra, NpmLock, NpmLockEntry, NpmLockRoot,
-    NpmManifest, NpmMetadata, NpmNamePattern, NpmPlacedTree, NpmPolicy, NpmPreference, NpmRefusal,
-    NpmRefused, NpmResolution, NpmResolveInput, PolicyDetail, PolicyIssue, RefusalKind,
-    RefusalWire, ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable, fuzi_lock_root, kept_raw,
-    lock_preference, prefer_fuzi_lock, read_policy, read_resolve_input, read_root_manifest,
-    resolve_input, resolve_project, root_dependencies, write_fuzi_lock,
+    BundledChild, EXTENSION_FILES, FuziLock, NpmDependency, NpmExtra, NpmLock, NpmLockEntry,
+    NpmLockRoot, NpmManifest, NpmMetadata, NpmNamePattern, NpmPlacedTree, NpmPolicy, NpmPreference,
+    NpmRefusal, NpmRefused, NpmResolution, NpmResolveInput, PACKAGE_LOCK_PROJECTION, PolicyDetail,
+    PolicyIssue, RefusalKind, RefusalWire, ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable,
+    fuzi_lock_root, kept_raw, lock_preference, name_from_folder, prefer_fuzi_lock,
+    project_package_lock, read_policy, read_resolve_input, read_root_manifest, record_package_lock,
+    resolve_input, resolve_project, root_dependencies, root_extension_files, write_fuzi_lock,
 };
 pub use semver::{
     MAX_RANGE_LENGTH, MAX_SAFE_COMPONENT, NpmRange, NpmSemver, NpmSpec, NpmVersion, PrereleaseId,

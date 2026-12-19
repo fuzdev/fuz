@@ -7,22 +7,38 @@
 //! classified). A bad name, a tag, a non-registry spec, or an invalid range
 //! is passed through as its edge variant: the core refuses each at the
 //! root, in every class. What the reader refuses itself is what the core
-//! can't see: a `package.json` that declares `overrides` or `workspaces`
-//! ([`FuziError::UnmodeledField`]), and a dependency field that is not an
+//! can't see: a `package.json` that declares a field changing how npm
+//! resolves ([`UNMODELED_FIELDS`]: `overrides`, `workspaces`, and npm 12's
+//! `packageExtensions` and `patchedDependencies`), a root
+//! `.npm-extension.mjs` or `.npm-extension.cjs` that npm 12 runs to
+//! rewrite manifests ([`EXTENSION_FILES`]), each
+//! [`FuziError::UnmodeledField`], and a dependency field that is not an
 //! object.
 
 use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use fuz_package::PackageError;
+
 use crate::FuziError;
-use crate::error::{ProjectFile, read_project_file};
+use crate::error::{ProjectFile, Unmodeled, read_project_file};
 
 use super::manifest::{NpmDependency, edges, load_order, meta_marks_optional, value_specs};
 
 /// The `package.json` fields fuzi does not model; one present refuses the
 /// resolve.
-pub const UNMODELED_FIELDS: &[&str] = &["overrides", "workspaces"];
+pub const UNMODELED_FIELDS: &[&str] = &[
+    "overrides",
+    "workspaces",
+    "packageExtensions",
+    "patchedDependencies",
+];
+
+/// The root files npm 12 imports to rewrite manifests as it resolves
+/// (`.npm-extension`'s `transformManifest`); one present refuses the
+/// resolve. An `extension-file` set in npm's config is not read.
+pub const EXTENSION_FILES: &[&str] = &[".npm-extension.mjs", ".npm-extension.cjs"];
 
 /// The dependency maps a root manifest declares, in arborist's load order.
 const DEPENDENCY_FIELDS: &[&str] = &[
@@ -33,15 +49,18 @@ const DEPENDENCY_FIELDS: &[&str] = &[
 ];
 
 /// Read `<dir>/package.json` as JSON, with the drift guard's kinds: absent
-/// is [`FuziError::MissingInput`], unreadable [`PackageError::Io`](fuz_package::PackageError::Io),
+/// is [`FuziError::MissingInput`], unreadable [`PackageError::Io`],
 /// not JSON (or not an object) [`FuziError::Lockfile`].
+///
+/// A leading byte order mark is skipped, as npm skips it.
 ///
 /// # Errors
 ///
 /// As above.
 pub fn read_root_manifest(dir: &Path) -> Result<Value, FuziError> {
     let text = read_project_file(dir, ProjectFile::Manifest)?;
-    let manifest: Value = serde_json::from_str(&text).map_err(|e| FuziError::Lockfile {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let manifest: Value = serde_json::from_str(text).map_err(|e| FuziError::Lockfile {
         message: format!("package.json is not valid JSON: {e}"),
     })?;
     if !manifest.is_object() {
@@ -52,6 +71,31 @@ pub fn read_root_manifest(dir: &Path) -> Result<Value, FuziError> {
     Ok(manifest)
 }
 
+/// The [`EXTENSION_FILES`] present in `dir`, as npm finds them: a file
+/// that can be opened, a symlink followed (a dangling one is absent, as
+/// npm reads it).
+///
+/// # Errors
+///
+/// [`PackageError::Io`] when whether one
+/// exists can't be told.
+pub fn root_extension_files(dir: &Path) -> Result<Vec<Unmodeled>, FuziError> {
+    let mut found = Vec::new();
+    for file in EXTENSION_FILES {
+        let present = dir
+            .join(file)
+            .try_exists()
+            .map_err(|source| PackageError::Io {
+                what: "check for .npm-extension files",
+                source,
+            })?;
+        if present {
+            found.push(Unmodeled::ExtensionFile(file));
+        }
+    }
+    Ok(found)
+}
+
 /// The root's dependency edges (module doc).
 ///
 /// # Errors
@@ -60,10 +104,10 @@ pub fn read_root_manifest(dir: &Path) -> Result<Value, FuziError> {
 /// [`FuziError::Lockfile`] for a dependency field that is neither an object
 /// nor `null`.
 pub fn root_dependencies(manifest: &Value) -> Result<Vec<NpmDependency>, FuziError> {
-    let fields: Vec<String> = UNMODELED_FIELDS
+    let fields: Vec<Unmodeled> = UNMODELED_FIELDS
         .iter()
         .filter(|field| manifest.get(**field).is_some())
-        .map(ToString::to_string)
+        .map(|field| Unmodeled::Field((*field).to_string()))
         .collect();
     if !fields.is_empty() {
         return Err(FuziError::UnmodeledField { fields });

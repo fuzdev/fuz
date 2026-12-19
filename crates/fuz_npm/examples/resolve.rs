@@ -4,7 +4,8 @@
 //! ```text
 //! cargo run -p fuz_npm --example resolve -- <dir> --cache <dir> --now <time> \
 //!     [--offline] [--policy <json>] [--prefer-lock | --prefer-fuzi-lock <path>] \
-//!     [--write-lock <path>] [--place <host> [--omit <class>]…] --json
+//!     [--write-lock <path> [--write-package-lock <path>]] \
+//!     [--place <host> [--omit <class>]…] --json
 //! ```
 //!
 //! - The project at `<dir>` is read through `read_resolve_input`, with
@@ -19,6 +20,12 @@
 //!   then holds it to itself: it must read back to the same lock and the
 //!   same bytes, and its derived graph must be the resolution's. A
 //!   failure prints the difference and exits 70.
+//! - `--write-package-lock` (with `--write-lock`) also writes the graph's
+//!   `package-lock.json` projection to `<path>` and records its digest in
+//!   the `fuzi.lock`; the lock as read back, its graph placed again, must
+//!   project to the same bytes, and the digest must be theirs. A package
+//!   the projection refuses (one that bundles dependencies) ends the run
+//!   with its error.
 //! - The metadata cache is `--cache` (never `~/.fuz`): online, the
 //!   registry revalidated through it; `--offline`, the cache alone.
 //! - `--now` (RFC 3339 in UTC, `2026-12-18T12:00:00Z`) is the time the
@@ -57,8 +64,9 @@ use fuz_npm::{
     Deprecation, Doctype, EX_USAGE, FuziError, FuziLock, MetadataCache, NpmExtra, NpmMetadata,
     NpmPlacedTree, NpmRefusal, NpmResolution, NpmResolveInput, NpmSemver, NpmVersion,
     OfflineMetadata, OnlineMetadata, PackageName, Packument, PackumentSource, Registry,
-    Unresolvable, VersionDocument, format_timestamp, fuzi_lock_root, graph_plan, parse_timestamp,
-    prefer_fuzi_lock, read_resolve_input, read_root_manifest, resolve_input, write_fuzi_lock,
+    Unresolvable, VersionDocument, format_timestamp, fuzi_lock_root, graph_plan, name_from_folder,
+    parse_timestamp, prefer_fuzi_lock, project_package_lock, read_resolve_input,
+    read_root_manifest, record_package_lock, resolve_input, unmodeled_json, write_fuzi_lock,
 };
 use fuz_package::{
     Absence, Cpu, DepClass, DropReason, Dropped, EdgeMap, EdgeTarget, Exposure, HeldBack,
@@ -106,6 +114,10 @@ struct Args {
     /// write the settled graph's fuzi.lock here (dev-only)
     #[argh(option)]
     write_lock: Option<PathBuf>,
+
+    /// with --write-lock, also write the graph's package-lock.json here (dev-only)
+    #[argh(option)]
+    write_package_lock: Option<PathBuf>,
 
     /// print the placed tree and this host's plan: <os>-<cpu>[-<libc>] (dev-only)
     #[argh(option)]
@@ -164,6 +176,10 @@ fn main() -> ExitCode {
             return ExitCode::from(EX_USAGE);
         }
     };
+    if args.write_package_lock.is_some() && args.write_lock.is_none() {
+        eprintln!("error: --write-package-lock needs --write-lock");
+        return ExitCode::from(EX_USAGE);
+    }
     if host.is_none() && !omit.is_empty() {
         eprintln!("error: --omit needs --place");
         return ExitCode::from(EX_USAGE);
@@ -187,15 +203,7 @@ fn main() -> ExitCode {
             let code = unresolvable.exit_code();
             (unresolvable_json(&unresolvable), code)
         }
-        Err(e) => (
-            json!({
-                "status": "error",
-                "kind": e.kind(),
-                "exit": e.exit_code(),
-                "message": error_message(&e, policy.is_some()),
-            }),
-            e.exit_code(),
-        ),
+        Err(e) => (error_json(&e, policy.is_some()), e.exit_code()),
     };
     if args.json {
         match serde_json::to_string_pretty(&document) {
@@ -237,9 +245,16 @@ fn settled(
         return (document, EX_SOFTWARE);
     }
     if let Some(path) = args.write_lock.as_deref()
-        && let Err(problem) = write_lock(path, &args.dir, input, resolution, &tree)
+        && let Err(problem) = write_lock(
+            path,
+            args.write_package_lock.as_deref(),
+            &args.dir,
+            input,
+            resolution,
+            &tree,
+        )
     {
-        return (problem, EX_SOFTWARE);
+        return problem;
     }
     let mut document = resolution_json(resolution);
     if let (Some(host), Some(spec), Value::Object(map)) =
@@ -333,26 +348,52 @@ fn read_fuzi_lock(
 
 /// Write the settled graph's `fuzi.lock` to `path` and hold it to itself:
 /// it reads back to the same lock and bytes, derives the resolution's
-/// graph, and that graph places to the resolution's `tree`. `Err` is the
-/// problem as the run's JSON document.
+/// graph, and that graph places to the resolution's `tree`. With
+/// `package_lock`, the projection is written there and its digest
+/// recorded in the lock, and the derived graph must project to the same
+/// bytes. `Err` is the run's JSON document and exit code: a violation's
+/// 70, a projection refusal's own.
 fn write_lock(
     path: &std::path::Path,
+    package_lock: Option<&std::path::Path>,
     dir: &std::path::Path,
     input: &NpmResolveInput,
     resolution: &NpmResolution,
     tree: &NpmPlacedTree,
-) -> Result<(), Value> {
+) -> Result<(), (Value, u8)> {
     let problem = |what: &str, detail: Vec<String>| {
-        json!({
-            "status": "lock_violation",
-            "what": what,
-            "detail": detail.iter().map(|d| escape_untrusted(d)).collect::<Vec<_>>(),
-        })
+        (
+            json!({
+                "status": "lock_violation",
+                "what": what,
+                "detail": detail.iter().map(|d| escape_untrusted(d)).collect::<Vec<_>>(),
+            }),
+            EX_SOFTWARE,
+        )
     };
     let manifest =
         read_root_manifest(dir).map_err(|e| problem("package.json", vec![e.to_string()]))?;
-    let lock = write_fuzi_lock(resolution, &manifest, &input.policy)
+    let mut lock = write_fuzi_lock(resolution, &manifest, &input.policy)
         .map_err(|e| problem("write", vec![e.to_string()]))?;
+    // The projection's inputs: package.json's bytes and the folder's name.
+    let projection_input = || -> Result<(Vec<u8>, String), (Value, u8)> {
+        let bytes = std::fs::read(dir.join("package.json"))
+            .map_err(|e| problem("package.json", vec![e.to_string()]))?;
+        let folder =
+            std::fs::canonicalize(dir).map_err(|e| problem("package.json", vec![e.to_string()]))?;
+        Ok((bytes, name_from_folder(&folder)))
+    };
+    let projected = match package_lock {
+        None => None,
+        Some(target) => {
+            let (package_json, folder) = projection_input()?;
+            let bytes = project_package_lock(resolution, tree, &package_json, &folder)
+                .map_err(|e| (error_json(&e, false), e.exit_code()))?;
+            record_package_lock(&mut lock, &bytes);
+            std::fs::write(target, &bytes).map_err(|e| problem("write", vec![e.to_string()]))?;
+            Some((bytes, package_json, folder))
+        }
+    };
     let bytes = lock.to_bytes();
     std::fs::write(path, &bytes).map_err(|e| problem("write", vec![e.to_string()]))?;
     let read = FuziLock::read(&bytes).map_err(|e| problem("read back", vec![e.to_string()]))?;
@@ -368,7 +409,8 @@ fn write_lock(
     if !differences.is_empty() {
         return Err(problem("derive", differences));
     }
-    if place(&derived) != *tree {
+    let derived_tree = place(&derived);
+    if derived_tree != *tree {
         return Err(problem(
             "place",
             vec!["the derived graph places to another tree".into()],
@@ -376,6 +418,25 @@ fn write_lock(
     }
     if let Err(stale) = check_stale(&read, &fuzi_lock_root(&manifest), &input.policy) {
         return Err(problem("stale", vec![stale.to_string()]));
+    }
+    if let Some((projected, package_json, folder)) = projected {
+        // fuzi.lock and package.json alone: the lock as read, placed again.
+        let again = project_package_lock(&derived, &derived_tree, &package_json, &folder)
+            .map_err(|e| problem("project", vec![e.to_string()]))?;
+        if again != projected {
+            return Err(problem(
+                "project",
+                vec!["the lock's derived graph projects to other bytes".into()],
+            ));
+        }
+        let mut recorded = read.clone();
+        record_package_lock(&mut recorded, &again);
+        if recorded.projections != read.projections {
+            return Err(problem(
+                "project",
+                vec!["the lock records another digest".into()],
+            ));
+        }
     }
     Ok(())
 }
@@ -943,6 +1004,22 @@ fn refusal_package(refusal: &NpmRefusal) -> Option<String> {
     }
 }
 
+/// A failed run's document; an unmodeled input adds `fields` and `files`
+/// as `fuzi` writes them (`unmodeled_json`).
+fn error_json(error: &FuziError, policy_from_flag: bool) -> Value {
+    let mut document = json!({
+        "status": "error",
+        "kind": error.kind(),
+        "exit": error.exit_code(),
+        "message": error_message(error, policy_from_flag),
+    });
+    if let (FuziError::UnmodeledField { fields }, Some(object)) = (error, document.as_object_mut())
+    {
+        object.extend(unmodeled_json(fields));
+    }
+    document
+}
+
 /// An error's text as this example's command line has it: no next step
 /// naming fuzi's own flags (`--ignore-manifest`), and a policy problem
 /// placed in `--policy` when the block came from there.
@@ -1107,4 +1184,41 @@ fn terminal_safe_json(json: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use fuz_npm::Unmodeled;
+
+    use super::*;
+
+    /// An unmodeled input's document carries `fields` (the `package.json`
+    /// fields, always) and `files` (root files, only when there are any),
+    /// as `fuzi`'s error JSON does.
+    #[test]
+    fn an_unmodeled_input_lists_its_fields_and_files() {
+        let document =
+            |fields: Vec<Unmodeled>| error_json(&FuziError::UnmodeledField { fields }, false);
+        let v = document(vec![Unmodeled::Field("workspaces".to_string())]);
+        assert_eq!(v["kind"], json!("unmodeled_field"));
+        assert_eq!(v["exit"], json!(65));
+        assert_eq!(v["fields"], json!(["workspaces"]));
+        assert!(v.get("files").is_none());
+        let v = document(vec![
+            Unmodeled::Field("packageExtensions".to_string()),
+            Unmodeled::ExtensionFile(".npm-extension.mjs"),
+        ]);
+        assert_eq!(v["fields"], json!(["packageExtensions"]));
+        assert_eq!(v["files"], json!([".npm-extension.mjs"]));
+        assert_eq!(
+            v["message"],
+            json!(
+                "package.json declares \"packageExtensions\", which fuzi does not model — remove it, or install with npm\n\
+                 .npm-extension.mjs at the project root changes how npm resolves, which fuzi does not model — remove it, or install with npm"
+            )
+        );
+        let v = document(vec![Unmodeled::ExtensionFile(".npm-extension.cjs")]);
+        assert_eq!(v["fields"], json!([]));
+        assert_eq!(v["files"], json!([".npm-extension.cjs"]));
+    }
 }

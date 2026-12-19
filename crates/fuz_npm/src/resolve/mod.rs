@@ -15,6 +15,8 @@
 //! - `fuzi_lock` — `fuzi.lock`: npm's arm of the engine's lock
 //!   ([`NpmLock`]), the graph → lock writer, and the lock as the
 //!   preference.
+//! - `package_lock` — `package-lock.json` projected from a settled graph
+//!   ([`project_package_lock`]), and its digest in `fuzi.lock`.
 //! - `render` — [`Unresolvable`]: the approved texts, the `--json` shape,
 //!   and the exit code of a refused resolve.
 //!
@@ -25,6 +27,7 @@
 mod fuzi_lock;
 mod manifest;
 mod metadata;
+mod package_lock;
 mod policy;
 mod preference;
 mod project;
@@ -33,14 +36,17 @@ mod render;
 mod tests;
 
 pub use fuzi_lock::{
-    BundledChild, FuziLock, NpmLock, NpmLockEntry, NpmLockRoot, fuzi_lock_root, prefer_fuzi_lock,
-    write_fuzi_lock,
+    BundledChild, FuziLock, NpmLock, NpmLockEntry, NpmLockRoot, PACKAGE_LOCK_PROJECTION,
+    fuzi_lock_root, prefer_fuzi_lock, write_fuzi_lock,
 };
 pub use manifest::{NpmDependency, NpmManifest};
 pub use metadata::{NpmExtra, NpmMetadata, NpmNamePattern, kept_raw};
+pub use package_lock::{name_from_folder, project_package_lock, record_package_lock};
 pub use policy::{NpmPolicy, PolicyDetail, PolicyIssue, read_policy};
 pub use preference::{NpmPreference, lock_preference};
-pub use project::{UNMODELED_FIELDS, read_root_manifest, root_dependencies};
+pub use project::{
+    EXTENSION_FILES, UNMODELED_FIELDS, read_root_manifest, root_dependencies, root_extension_files,
+};
 pub use render::{NpmRefusal, NpmRefused, RefusalKind, RefusalWire, Unresolvable};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,7 +100,8 @@ pub struct ResolveProjectOptions {
 /// # Errors
 ///
 /// `package.json`'s read and parse kinds ([`read_root_manifest`]),
-/// [`FuziError::UnmodeledField`], [`FuziError::PolicyInvalid`], a
+/// [`FuziError::UnmodeledField`] for its fields and the root's
+/// extension files together, [`FuziError::PolicyInvalid`], a
 /// lockfile that exists but can't be read or parsed, and
 /// [`FuziError::LockIntegrityConflict`] for one that contradicts itself.
 pub fn read_resolve_input(
@@ -104,7 +111,15 @@ pub fn read_resolve_input(
     now: SystemTime,
 ) -> Result<NpmResolveInput, FuziError> {
     let manifest = read_root_manifest(dir)?;
-    let root = root_dependencies(&manifest)?;
+    let files = root_extension_files(dir)?;
+    let root = match root_dependencies(&manifest) {
+        Err(FuziError::UnmodeledField { mut fields }) => {
+            fields.extend(files);
+            return Err(FuziError::UnmodeledField { fields });
+        }
+        Ok(_) if !files.is_empty() => return Err(FuziError::UnmodeledField { fields: files }),
+        other => other?,
+    };
     let policy = read_policy(policy.or_else(|| manifest.get("fuz")))?;
     let preference = if prefer_lock {
         match read_project_file(dir, ProjectFile::Lockfile) {

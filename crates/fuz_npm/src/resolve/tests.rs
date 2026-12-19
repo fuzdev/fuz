@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod lock;
+mod package_lock;
 
 const SIGNED: &str = include_str!("testdata/signed_versions.json");
 
@@ -1899,6 +1900,90 @@ fn unmodeled_fields_refuse() {
         "package.json declares \"overrides\", which fuzi does not model — remove it, or install with npm\n\
          package.json declares \"workspaces\", which fuzi does not model — remove it, or install with npm"
     );
+}
+
+/// npm 12's resolution hooks: `packageExtensions` and `patchedDependencies`
+/// in `package.json`, and a root `.npm-extension` file, each a line of one
+/// refusal, fields first.
+#[test]
+fn npm_resolution_hooks_refuse_as_unmodeled() {
+    let refusal = |package_json: &str, files: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("package.json"), package_json).unwrap();
+        for file in files {
+            std::fs::write(
+                dir.path().join(file),
+                "export const transformManifest = (p) => p\n",
+            )
+            .unwrap();
+        }
+        let err = read_resolve_input(dir.path(), false, None, now()).unwrap_err();
+        assert_eq!(err.kind(), "unmodeled_field");
+        assert_eq!(err.exit_code(), 65);
+        err.to_string()
+    };
+    // A project fuzi resolved before, as npm 12 resolves it differently.
+    assert_eq!(
+        refusal(
+            r#"{
+  "name": "pe",
+  "version": "1.0.0",
+  "packageExtensions": {"left-pad": {"dependencies": {"x": "1"}}}
+}
+"#,
+            &[]
+        ),
+        "package.json declares \"packageExtensions\", which fuzi does not model — remove it, or install with npm"
+    );
+    assert_eq!(
+        refusal(
+            r#"{"name": "pd", "patchedDependencies": {"left-pad@1.0.0": "patches/x.patch"}}"#,
+            &[]
+        ),
+        "package.json declares \"patchedDependencies\", which fuzi does not model — remove it, or install with npm"
+    );
+    assert_eq!(
+        refusal(r#"{"name": "x"}"#, &[".npm-extension.mjs"]),
+        ".npm-extension.mjs at the project root changes how npm resolves, which fuzi does not model — remove it, or install with npm"
+    );
+    assert_eq!(
+        refusal(
+            r#"{"overrides": {}, "dependencies": {"a": "1"}}"#,
+            &[".npm-extension.cjs", ".npm-extension.mjs"]
+        ),
+        "package.json declares \"overrides\", which fuzi does not model — remove it, or install with npm\n\
+         .npm-extension.mjs at the project root changes how npm resolves, which fuzi does not model — remove it, or install with npm\n\
+         .npm-extension.cjs at the project root changes how npm resolves, which fuzi does not model — remove it, or install with npm"
+    );
+    // A dangling symlink is no file to npm, which reads it and finds none.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("package.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("gone.mjs"),
+        dir.path().join(".npm-extension.mjs"),
+    )
+    .unwrap();
+    assert!(read_resolve_input(dir.path(), false, None, now()).is_ok());
+    // Another name is not looked for.
+    std::fs::remove_file(dir.path().join(".npm-extension.mjs")).unwrap();
+    std::fs::write(dir.path().join(".npm-extension.js"), "").unwrap();
+    assert!(read_resolve_input(dir.path(), false, None, now()).is_ok());
+}
+
+/// A `package.json` that starts with a byte order mark reads as npm reads
+/// it, the mark skipped.
+#[test]
+fn a_manifest_with_a_byte_order_mark_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("package.json"),
+        "\u{feff}{\"name\": \"bo\", \"dependencies\": {\"a\": \"^1.0.0\"}}",
+    )
+    .unwrap();
+    let manifest = read_root_manifest(dir.path()).unwrap();
+    assert_eq!(manifest["name"], json!("bo"));
+    let input = read_resolve_input(dir.path(), false, None, now()).unwrap();
+    assert_eq!(input.root.len(), 1);
 }
 
 #[test]

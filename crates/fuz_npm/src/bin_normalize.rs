@@ -33,7 +33,9 @@
 //! ignored): a command that normalizes to `__proto__` is dropped, whether
 //! it is a key, an array element's basename or a renamed key's base. Only
 //! a root `bin` that declares `__proto__` as its own key keeps it, as
-//! `JSON.parse` defines it.
+//! `JSON.parse` defines it, which decides what a collision onto it leaves;
+//! npm's writer then drops it: json-stringify-nice rebuilds each object by
+//! assignment, so a lockfile never holds a `__proto__` key.
 //!
 //! An array element that isn't a string is a refusal. From the registry,
 //! npm's `basename` throws on it and the install fails; at the root, npm
@@ -46,74 +48,7 @@ use std::collections::BTreeMap;
 
 use fuz_package::Json;
 
-/// A JS object's own string keys as `Object.keys` lists them: array-index
-/// keys (`0` to `2^32 − 2`, spelled canonically) first in ascending order,
-/// then the rest in insertion order. Setting a key that exists keeps its
-/// place and takes the new value.
-#[derive(Debug, Default)]
-struct JsObject<T> {
-    members: Vec<(String, T)>,
-}
-
-impl<T> JsObject<T> {
-    fn set(&mut self, key: String, value: T) {
-        if let Some(slot) = self.members.iter_mut().find(|(k, _)| *k == key) {
-            slot.1 = value;
-        } else {
-            self.members.push((key, value));
-        }
-    }
-
-    fn delete(&mut self, key: &str) {
-        self.members.retain(|(k, _)| k != key);
-    }
-
-    fn get(&self, key: &str) -> Option<&T> {
-        self.members.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    /// JS assignment, `object[key] = value`: [`set`](Self::set), except
-    /// that `__proto__` without an own `__proto__` member reaches
-    /// `Object.prototype`'s setter, which ignores a string, and nothing is
-    /// set. `set` is `JSON.parse`'s define.
-    fn assign(&mut self, key: String, value: T) {
-        if key == "__proto__" && self.get(&key).is_none() {
-            return;
-        }
-        self.set(key, value);
-    }
-
-    /// The keys in `Object.keys` order.
-    fn keys(&self) -> Vec<String> {
-        let mut indices: Vec<(u32, &str)> = Vec::new();
-        let mut rest: Vec<&str> = Vec::new();
-        for (key, _) in &self.members {
-            match array_index(key) {
-                Some(index) => indices.push((index, key)),
-                None => rest.push(key),
-            }
-        }
-        indices.sort_unstable();
-        indices
-            .into_iter()
-            .map(|(_, key)| key)
-            .chain(rest)
-            .map(str::to_string)
-            .collect()
-    }
-}
-
-/// The array index a key spells (`0` to `2^32 − 2`, no leading zero), or
-/// `None`.
-fn array_index(key: &str) -> Option<u32> {
-    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
-        return None;
-    }
-    if !key.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    key.parse::<u32>().ok().filter(|&n| n != u32::MAX)
-}
+use crate::js_json::JsObject;
 
 /// Node's `path.posix.basename`: the last segment, trailing `/`s ignored.
 fn basename(path: &str) -> &str {
@@ -247,7 +182,7 @@ fn package_json_step(mut bin: JsObject<Option<String>>) -> BTreeMap<String, Stri
         }
         bin.assign(base, Some(target));
     }
-    bin.members
+    bin.into_members()
         .into_iter()
         .filter_map(|(command, target)| target.map(|target| (command, target)))
         .collect()
@@ -273,7 +208,7 @@ pub fn registry_bins(name: &str, bin: Option<&Json>) -> Result<BTreeMap<String, 
     };
     let clean = pick_manifest_step(&orig);
     let mut step2 = JsObject::default();
-    for (key, value) in clean.members {
+    for (key, value) in clean.into_members() {
         step2.set(key, Some(value));
     }
     Ok(package_json_step(step2))

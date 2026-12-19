@@ -485,12 +485,15 @@ pub enum FuziError {
         issues: Vec<crate::PolicyIssue>,
     },
 
-    /// `package.json` declares a field fuzi does not model (`overrides`,
-    /// `workspaces`): one line per field.
+    /// The project declares what fuzi does not model: a `package.json`
+    /// field that changes how npm resolves or links (`overrides`,
+    /// `workspaces`, `packageExtensions`, …), or a root `.npm-extension`
+    /// file. One line each.
     #[error("{}", render_unmodeled(.fields))]
     UnmodeledField {
-        /// The fields present, as named in `package.json`.
-        fields: Vec<String>,
+        /// What is present; each is named on the wire by
+        /// [`Unmodeled::name`].
+        fields: Vec<Unmodeled>,
     },
 
     /// A package-engine error — the fetch phase, the cache, the staging tree,
@@ -717,15 +720,72 @@ fn render_block_lines(issues: &[crate::PolicyIssue]) -> String {
         .join("\n")
 }
 
-/// One line per unmodeled field, each its approved text.
-fn render_unmodeled(fields: &[String]) -> String {
+/// What [`FuziError::UnmodeledField`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unmodeled {
+    /// A root `package.json` field, as named there.
+    Field(String),
+    /// `directories.bin` without `bin`: npm links every file in that
+    /// directory, read from disk.
+    DirectoriesBin,
+    /// A root `.npm-extension.mjs` or `.npm-extension.cjs`, which npm runs
+    /// to rewrite the manifests it resolves.
+    ExtensionFile(&'static str),
+}
+
+impl Unmodeled {
+    /// The name the wire carries: the field or `directories.bin` in
+    /// `fields`, the file's name in `files` ([`unmodeled_json`]).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Field(field) => field,
+            Self::DirectoriesBin => "directories.bin",
+            Self::ExtensionFile(file) => file,
+        }
+    }
+
+    /// Whether this is a root file rather than a `package.json` field.
+    #[must_use]
+    pub const fn is_file(&self) -> bool {
+        matches!(self, Self::ExtensionFile(_))
+    }
+}
+
+/// [`FuziError::UnmodeledField`]'s members in a JSON error: `fields`, the
+/// `package.json` fields, always; `files`, the root files, only when
+/// there are any.
+#[must_use]
+pub fn unmodeled_json(items: &[Unmodeled]) -> serde_json::Map<String, serde_json::Value> {
+    let names = |files: bool| -> Vec<serde_json::Value> {
+        items
+            .iter()
+            .filter(|item| item.is_file() == files)
+            .map(|item| item.name().into())
+            .collect()
+    };
+    let mut members = serde_json::Map::new();
+    members.insert("fields".to_string(), names(false).into());
+    let files = names(true);
+    if !files.is_empty() {
+        members.insert("files".to_string(), files.into());
+    }
+    members
+}
+
+/// One line per unmodeled input, each its approved text.
+fn render_unmodeled(fields: &[Unmodeled]) -> String {
     fields
         .iter()
-        .map(|field| {
-            format!(
+        .map(|unmodeled| match unmodeled {
+            Unmodeled::Field(field) => format!(
                 "package.json declares \"{}\", which fuzi does not model — remove it, or install with npm",
                 escape_untrusted(field)
-            )
+            ),
+            Unmodeled::DirectoriesBin => "package.json declares \"directories.bin\" without \"bin\", which fuzi does not model — declare \"bin\", or install with npm".to_string(),
+            Unmodeled::ExtensionFile(file) => format!(
+                "{file} at the project root changes how npm resolves, which fuzi does not model — remove it, or install with npm"
+            ),
         })
         .collect::<Vec<_>>()
         .join("\n")

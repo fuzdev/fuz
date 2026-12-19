@@ -651,7 +651,11 @@ fn error_json(e: &FuziError) -> Value {
                 .collect();
             put("problems", Value::Array(items));
         }
-        FuziError::UnmodeledField { fields } => put("fields", json!(fields)),
+        FuziError::UnmodeledField { fields } => {
+            for (key, value) in fuz_npm::unmodeled_json(fields) {
+                put(&key, value);
+            }
+        }
         FuziError::Package(p) => match p {
             PackageError::NodeModulesMountPoint
             | PackageError::NodeModulesNotRenameable
@@ -869,6 +873,33 @@ mod tests {
         assert_envelope(&v, &err);
         assert_eq!(v["error"]["kind"], json!("unmodeled_field"));
         assert_eq!(v["error"]["fields"], json!(["workspaces"]));
+        assert!(v["error"].get("files").is_none());
+        // Root files go in `files`, present only when there are any;
+        // `fields` stays, empty when no field is declared.
+        let err = FuziError::UnmodeledField {
+            fields: vec![
+                fuz_npm::Unmodeled::Field("packageExtensions".to_string()),
+                fuz_npm::Unmodeled::DirectoriesBin,
+                fuz_npm::Unmodeled::ExtensionFile(".npm-extension.mjs"),
+                fuz_npm::Unmodeled::ExtensionFile(".npm-extension.cjs"),
+            ],
+        };
+        let v = error_json(&err);
+        assert_envelope(&v, &err);
+        assert_eq!(
+            v["error"]["fields"],
+            json!(["packageExtensions", "directories.bin"])
+        );
+        assert_eq!(
+            v["error"]["files"],
+            json!([".npm-extension.mjs", ".npm-extension.cjs"])
+        );
+        let err = FuziError::UnmodeledField {
+            fields: vec![fuz_npm::Unmodeled::ExtensionFile(".npm-extension.cjs")],
+        };
+        let v = error_json(&err);
+        assert_eq!(v["error"]["fields"], json!([]));
+        assert_eq!(v["error"]["files"], json!([".npm-extension.cjs"]));
     }
 
     #[test]

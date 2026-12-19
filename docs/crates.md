@@ -1627,10 +1627,15 @@ until `fuzp` exists)**.
   the full document's `time`, a version it lacks having an unknown age;
   registry signatures checked on new selections and on locked versions the
   lock leaves unanchored),
-  the root manifest reader (`overrides` and `workspaces` refuse as
-  `unmodeled_field`), the `"fuz"` block (`allow_versions`, `cooldown.days`,
-  `cooldown.exempt`; every unknown key and bad value is `policy_invalid`,
-  one line each), the preference read from `package-lock.json`'s registry
+  the root manifest reader (`overrides`, `workspaces`, and npm 12's
+  `packageExtensions` and `patchedDependencies` refuse as
+  `unmodeled_field`, as does a root `.npm-extension.mjs` or
+  `.npm-extension.cjs`; a JSON error lists the fields in `fields` and the
+  files in `files`, present only when there are any, `unmodeled_json`; a
+  leading byte order mark is skipped), the
+  `"fuz"` block (`allow_versions`, `cooldown.days`, `cooldown.exempt`;
+  every unknown key and bad value is `policy_invalid`, one line each), the
+  preference read from `package-lock.json`'s registry
   entries (an entry with `integrity` and no `resolved` anchors the pin by
   its integrity, and a registry manifest with another one is
   `lock_integrity_differs`, which ends the run; copies of one version that
@@ -1646,9 +1651,11 @@ until `fuzp` exists)**.
   `resolve` example does: the resolution gate's fuzi side
   (`scripts/fuzi-resolve-gate/README.md`), never shipped. Its
   `--write-lock` writes a `fuzi.lock` and checks it reads back to the same
-  bytes and graph; `--prefer-fuzi-lock` resolves with one as the
-  preference. Every run places its graph and holds the tree to
-  `check_placement`; `--place` prints the tree and a host's plan
+  bytes and graph, and `--write-package-lock` its `package-lock.json`
+  projection, which the lock's derived graph must project to again;
+  `--prefer-fuzi-lock` resolves with one as the preference. Every run
+  places its graph and holds the tree to `check_placement`; `--place`
+  prints the tree and a host's plan
   (`graph_plan`: the engine's `host_plan` with each copy's tarball from its
   `NpmExtra`, and a package that bundles dependencies refused, as a lock's
   bundled entry is).
@@ -1670,6 +1677,23 @@ until `fuzp` exists)**.
   it), and bundled children; a version kept from `package-lock.json`
   carries the entry's `engines` and `libc` too, so it writes what a fresh
   pick would.
+- **The `package-lock.json` projection** (`project_package_lock`, not yet
+  wired to a verb): the v3 lock npm writes for a settled graph's placed
+  tree, from the graph and the root `package.json` alone, so a `fuzi.lock`
+  decides it (`record_package_lock` keeps its blake3 in the lock's
+  `projections`). npm's serialization (`json-stringify-nice` order:
+  scalars before objects, npm's preferred keys, then ICU `en` collation,
+  which `locale_compare_en` hand-implements over ASCII and the
+  `collate_diff` test holds to node's, `scripts/collate-diff/README.md`;
+  `JSON.stringify`'s escapes and JS number text; indent and line ending
+  read from `package.json` as npm reads them), the root entry as npm
+  normalizes `package.json`, and an entry per placed copy, every
+  platform's (`resolved`, `integrity`, `copy_flags`' flags, the platform
+  axes, `bin`, `engines`, `deprecated`, `hasInstallScript`, the maps as
+  declared; no `license` or `funding`). A package that bundles
+  dependencies refuses (`bundled_unsupported`, its `inBundle` children not
+  yet read), and so does a root that bundles or takes its `bin` from
+  `directories.bin` (`unmodeled_field`). Its rustdoc carries the rules.
 - The metadata cache reads an entry's header first: the request is
   conditional on its `ETag`, and the body is read and checked only after a
   `304` or offline, so a `200` replaces a corrupt body without reading it;
