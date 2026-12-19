@@ -1174,6 +1174,97 @@ async fn editor_grant_on_a_rejected_contribution_stops_admitting_writes() {
     assert_rpc_ok(run(&options, "cell_update", json!({"cell_id": post}), &author).await);
 }
 
+/// A patch that waits on the cell's row lock reads the editor's level after
+/// the lock, so a revoke committed during the wait refuses it — a content
+/// write and a patch with no content alike, since either answers the cell.
+///
+/// Folding the level into the locking `SELECT` would admit it: at READ
+/// COMMITTED a lock that waited re-reads only the row it locked, while the
+/// statement's subquery on `cell_grant` keeps its first snapshot.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_revoke_landing_during_a_patchs_lock_wait_refuses_the_patch() {
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    for patch in [json!({"data": {"label": "edited"}}), json!({})] {
+        let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+        assert_rpc_ok(
+            run(
+                &options,
+                "cell_grant_create",
+                json!({"cell_id": cell, "level": "editor",
+                       "principal": {"kind": "actor", "actor_id": editor_actor}}),
+                &owner,
+            )
+            .await,
+        );
+        let mut params = patch.clone();
+        params["cell_id"] = json!(cell);
+        // control: the grant admits the patch
+        assert_rpc_ok(run(&options, "cell_update", params.clone(), &editor).await);
+        let before = cell_revision(&pool, cell).await;
+
+        // the revoke, holding the cell's row as a write would
+        let mut holder_client = pool.get().await.unwrap();
+        let holder = holder_client.transaction().await.unwrap();
+        holder
+            .execute("SELECT 1 FROM cell WHERE id = $1 FOR UPDATE", &[&cell])
+            .await
+            .unwrap();
+        let revoked = holder
+            .execute(
+                "DELETE FROM cell_grant WHERE cell_id = $1 AND actor_id = $2",
+                &[&cell, &editor_actor],
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoked, 1);
+        let holder_pid = fuz_testing::backend_pid(&holder).await;
+        let write = tokio::spawn({
+            let options = options.clone();
+            let editor = editor.clone();
+            async move { run(&options, "cell_update", params, &editor).await }
+        });
+        let waited = fuz_testing::until_blocked_by_or(
+            &pool,
+            holder_pid,
+            || write.is_finished(),
+            "the patch waits on the cell row the revoke holds",
+        )
+        .await;
+        assert!(
+            waited,
+            "the patch didn't wait on the revoke ({patch}): {:?}",
+            write.await
+        );
+        holder.commit().await.unwrap();
+
+        let refused = write.await.unwrap();
+        assert_eq!(
+            refusal(&refused),
+            (404, "cell_not_found".to_owned()),
+            "{patch}"
+        );
+        assert_eq!(
+            cell_revision(&pool, cell).await,
+            before,
+            "nothing was written ({patch})"
+        );
+    }
+}
+
+async fn cell_revision(pool: &Pool, cell: Uuid) -> i64 {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one("SELECT revision::int8 FROM cell WHERE id = $1", &[&cell])
+        .await
+        .unwrap()
+        .get(0)
+}
+
 /// `cell_grant_revoke`'s `still_admitted` recompute follows `review_state`: a
 /// holder leaving a rejected cell is not still admitted by a remaining role
 /// grant.

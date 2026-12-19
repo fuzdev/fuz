@@ -4,9 +4,8 @@
 //! relevant partial unique index (actor-shaped on `(cell_id, actor_id)`,
 //! role-shaped on `(cell_id, role, scope_id)` with `NULLS NOT DISTINCT`),
 //! so re-granting the same principal updates `level` + `granted_by` rather
-//! than duplicating. `delete` returns the deleted row so the handler can
-//! audit the principal + recompute `still_admitted` without a second
-//! fetch. `created_at` projects SQL-side as a UTC ISO-8601 string.
+//! than duplicating. `delete` returns the deleted row, which the handler
+//! audits. `created_at` projects SQL-side as a UTC ISO-8601 string.
 
 use deadpool_postgres::GenericClient;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
@@ -139,8 +138,8 @@ pub async fn query_cell_grant_get<C: GenericClient + ?Sized>(
 /// caller whose decision read the level fences the delete to the row it
 /// decided on, so a level change landing in between deletes nothing.
 ///
-/// Returning the row lets the caller audit the principal + recompute
-/// `still_admitted` against the remaining grants without a second fetch.
+/// Returning the row lets the caller audit the principal and level it
+/// deleted; `still_admitted` is the one read, run again after the delete.
 ///
 /// # Errors
 ///

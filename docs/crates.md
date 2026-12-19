@@ -1070,10 +1070,10 @@ reflects the raw relation. Slot verbs act by slot: `cell_item_move`
 reaches only the slots forward `cell_item_list` shows (a hidden or soft-deleted
 child's slot answers as an empty one), while item and field deletes and
 `cell_item_position_taken` reveal occupancy, never the child.
-`root_reviewer_sql` answers how a caller reviews under a root: `Manager` (a
-global admin or its owner) or `Moderator` (a live root and an active grant of
-one of `RoleRegistry::moderator_roles` scoped to its id; a global grant row
-counts for nothing). The steward arm (`cell_steward_sql`) is a separate reviewer
+`root_reviewer_sql` answers how a caller reviews under a live root: `Manager`
+(a global admin or its owner) or `Moderator` (an active grant of one of
+`RoleRegistry::moderator_roles` scoped to its id; a global grant row counts for
+nothing). A deleted root has no reviewers. The steward arm (`cell_steward_sql`) is a separate reviewer
 read arm over it, never part of the level, consulted only at the surfaces its
 rustdoc names; `query_cell_for_viewer_with_review` answers it beside the level,
 and `query_cell_list` and `query_cell_proposal_list` embed the same texts.

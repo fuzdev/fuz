@@ -426,8 +426,9 @@ pub fn root_reviewer_sql(
 /// output, `cell_review_list`, the cell-scoped fact route, and
 /// `cell_list`'s general predicate. A site consults it only once the level
 /// is [`CellAccess::None`]. The review verbs' own root-authority check is
-/// wider and is no read: it reaches any contribution under a root the caller
-/// reviews, an admitted one its author narrowed to private included.
+/// wider: it reads the root's reviewer, not the contribution's read rule, so it
+/// reaches any contribution under a root the caller reviews, an admitted one
+/// its author narrowed to private included.
 ///
 /// **Where it must not** — every other read keeps the view rule alone:
 /// `cell_clone` (a steward copying a contribution out from under its

@@ -13,6 +13,7 @@
 //! correlated subquery over the cell's `cell_grant` rows.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 use deadpool_postgres::GenericClient;
 use fuz_auth::RequestActorContext;
@@ -287,10 +288,19 @@ const FOR_VIEWER_PARAMS: CellViewerSqlParams<'static> = CellViewerSqlParams {
     actor_id: "$3",
 };
 
-/// The one read's statement: the role-grants CTE, the row, and the caller's
-/// level (`access`), then with `review` the reviewer and steward answers (the
-/// moderator roles at `$6`). Both statements share every other text, so the
-/// level can't differ between them.
+/// The one read's statement, built once: the role-grants CTE, the row, and
+/// the caller's level (`access`).
+static CELL_FOR_VIEWER_SQL: LazyLock<String> = LazyLock::new(|| cell_for_viewer_sql(false));
+
+/// The one read's review statement, built once:
+/// [`CELL_FOR_VIEWER_SQL`] plus the reviewer and steward answers (the
+/// moderator roles at `$6`).
+static CELL_FOR_VIEWER_WITH_REVIEW_SQL: LazyLock<String> =
+    LazyLock::new(|| cell_for_viewer_sql(true));
+
+/// Build the one read's statement, with the review columns when `review`.
+/// Both statements share every other text, so the level can't differ between
+/// them.
 fn cell_for_viewer_sql(review: bool) -> String {
     let review_columns = if review {
         format!(
@@ -315,16 +325,9 @@ fn cell_for_viewer_sql(review: bool) -> String {
     )
 }
 
-/// The `access` column, after [`cell_columns`]' appended `grant_count`.
-const FOR_VIEWER_ACCESS: usize = CELL_COLUMNS.len() + 1;
-/// The `reviewer` column of the review statement.
-const FOR_VIEWER_REVIEWER: usize = CELL_COLUMNS.len() + 2;
-/// The `steward` column of the review statement.
-const FOR_VIEWER_STEWARD: usize = CELL_COLUMNS.len() + 3;
-
 /// Decode the one read's `access` column, refusing a text no level names.
 fn decode_access(row: &tokio_postgres::Row) -> Result<CellAccess, CellError> {
-    let text: String = row.get(FOR_VIEWER_ACCESS);
+    let text: String = row.get("access");
     CellAccess::from_db(&text).ok_or_else(|| CellError::Decode(format!("access: {text:?}")))
 }
 
@@ -361,7 +364,7 @@ pub async fn query_cell_for_viewer<C: GenericClient + ?Sized>(
     let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
     let row = client
         .query_opt(
-            &cell_for_viewer_sql(false),
+            CELL_FOR_VIEWER_SQL.as_str(),
             &[&id, is_admin, actor_id, roles, scope_ids],
         )
         .await?;
@@ -397,14 +400,14 @@ pub async fn query_cell_for_viewer_with_review<C: GenericClient + ?Sized>(
     let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
     let row = client
         .query_opt(
-            &cell_for_viewer_sql(true),
+            CELL_FOR_VIEWER_WITH_REVIEW_SQL.as_str(),
             &[&id, is_admin, actor_id, roles, scope_ids, &moderator_roles],
         )
         .await?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let reviewer_text: Option<String> = row.get(FOR_VIEWER_REVIEWER);
+    let reviewer_text: Option<String> = row.get("reviewer");
     let reviewer = reviewer_text
         .map(|text| {
             RootReviewer::from_db(&text)
@@ -415,7 +418,7 @@ pub async fn query_cell_for_viewer_with_review<C: GenericClient + ?Sized>(
         cell: decode_row(&row)?,
         access: decode_access(&row)?,
         reviewer,
-        steward: row.get::<_, Option<bool>>(FOR_VIEWER_STEWARD) == Some(true),
+        steward: row.get::<_, Option<bool>>("steward") == Some(true),
     }))
 }
 

@@ -821,12 +821,12 @@ pub(crate) enum ContentWrite {
     Stage(Box<CellRow>),
 }
 
-/// Lock the cell a content write targets and decide its path: the cell row
-/// under [`query_cell_lock_for_write`] (a cell deleted since its gate is the
-/// 404 mask), the caller's level read again after the lock (a grant revoked
-/// since the unlocked gate is the same 404 mask), then
-/// [`cell_edit_needs_review`] over the locked row, with
-/// `data` the cell's `data` once the write lands (`None` = unchanged).
+/// Lock the cell a write targets and gate the caller on edit again: the cell
+/// row under [`query_cell_lock_for_write`] (a cell deleted since its gate is
+/// the 404 mask), then the caller's level read again after the lock (a grant
+/// revoked since the unlocked gate is the same 404 mask). Returns the locked
+/// row and the level read under the lock, which every later decision of the
+/// write reads.
 ///
 /// Called after the verb's edit gate and its own input checks; the lock is
 /// the write's first on the cell row, so a review decision and the write take
@@ -838,6 +838,30 @@ pub(crate) enum ContentWrite {
 /// waited re-reads only the row it locked, while a subquery on `cell_grant`
 /// keeps the statement's first snapshot, so a grant revoked during the wait
 /// would still admit.
+pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    cell_id: Uuid,
+) -> Result<CellForViewer, JsonrpcError> {
+    let cell = query_cell_lock_for_write(client, cell_id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?
+        .ok_or_else(cell_not_found)?;
+    let read = query_cell_for_viewer(client, Some(auth), cell.id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    match read {
+        Some(read) if access_edits(read.access) => Ok(CellForViewer {
+            cell,
+            access: read.access,
+        }),
+        _ => Err(cell_not_found()),
+    }
+}
+
+/// Lock the cell a content write targets ([`lock_editable_cell`]) and decide
+/// its path: [`cell_edit_needs_review`] over the locked row, with `data` the
+/// cell's `data` once the write lands (`None` = unchanged).
 pub(crate) async fn begin_content_write<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     db: &ActionDb<'_>,
@@ -846,19 +870,21 @@ pub(crate) async fn begin_content_write<C: deadpool_postgres::GenericClient + ?S
     data: Option<&Value>,
     authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<ContentWrite, JsonrpcError> {
-    let cell = query_cell_lock_for_write(client, cell_id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?
-        .ok_or_else(cell_not_found)?;
-    // the edit gate ran on an unlocked read: read the level again after the
-    // lock, in a statement of its own, with the edit gate's mask, so a revoke
-    // that committed in between wins
-    let read = query_cell_for_viewer(client, Some(auth), cell.id)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    if !read.is_some_and(|read| access_edits(read.access)) {
-        return Err(cell_not_found());
-    }
+    let CellForViewer { cell, .. } = lock_editable_cell(client, auth, cell_id).await?;
+    plan_content_write(client, db, auth, cell, data, authorizer).await
+}
+
+/// Decide where a content write on the locked `cell` goes:
+/// [`cell_edit_needs_review`] over it, with `data` the cell's `data` once the
+/// write lands (`None` = unchanged).
+async fn plan_content_write<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    db: &ActionDb<'_>,
+    auth: &RequestActorContext,
+    cell: CellRow,
+    data: Option<&Value>,
+    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
+) -> Result<ContentWrite, JsonrpcError> {
     let data = data.unwrap_or(&cell.data);
     let needs_review = cell_edit_needs_review(client, db, auth, &cell, data, authorizer).await?;
     Ok(if needs_review {
@@ -1291,7 +1317,8 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
         access,
     } = require_editable_cell(client, auth, input.cell_id).await?;
     // Visibility writes are manage-tier only — gated on an actual change so
-    // a client round-tripping the unchanged value isn't rejected.
+    // a client round-tripping the unchanged value isn't rejected. Checked here
+    // so a refused caller takes no lock, and again under it below.
     if let Some(new_visibility) = input.visibility
         && new_visibility != existing.visibility
         && access != CellAccess::Manage
@@ -1316,13 +1343,28 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
     // the unique index.
     let path_value_write = matches!(input.path, Some(Some(_)));
     let path_arg = input.path.as_ref().map(Option::as_deref);
-    // A `data` or `path` write is a content write: lock the cell and decide
-    // whether it lands directly or is staged for review. A visibility-only
-    // patch is neither. A `path` write is admin-only, and an admin's write is
-    // never staged, so a staged patch carries `data` alone.
+    // Every patch locks the cell and reads the caller's level again under the
+    // lock, so a grant revoked while the write waited refuses it (the 404
+    // mask), and the visibility check reads that level.
+    let CellForViewer {
+        cell: locked,
+        access,
+    } = lock_editable_cell(client, auth, input.cell_id).await?;
+    if let Some(new_visibility) = input.visibility
+        && new_visibility != locked.visibility
+        && access != CellAccess::Manage
+    {
+        return Err(fuz_http::forbidden(
+            "cell.visibility is manage-tier only",
+            Some(ERROR_CELL_VISIBILITY_MANAGE_ONLY),
+        ));
+    }
+    // A `data` or `path` write is a content write: decide whether it lands
+    // directly or is staged for review. A visibility-only patch is neither. A
+    // `path` write is admin-only, and an admin's write is never staged, so a
+    // staged patch carries `data` alone.
     if data.is_some() || path_provided {
-        let plan =
-            begin_content_write(client, &ctx.db, auth, input.cell_id, data, authorizer).await?;
+        let plan = plan_content_write(client, &ctx.db, auth, locked, data, authorizer).await?;
         // Possession-gated ref admission against the locked row's refs: refs
         // the cell already carries stay, whoever introduced them.
         if let Some(data) = data {
@@ -1380,7 +1422,8 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
     .await
     .map_err(|e| map_cell_error(e, path_value_write))?;
     let Some(updated) = updated else {
-        // Raced with a deleter between the authz check and the UPDATE.
+        // The row is locked since `lock_editable_cell`, so no delete lands
+        // first; the 404 mask if one ever does.
         return Err(cell_not_found());
     };
     emit_cell_audit(
