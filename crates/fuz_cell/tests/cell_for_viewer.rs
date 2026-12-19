@@ -385,3 +385,26 @@ async fn an_unauthenticated_caller_reads_as_anonymous() {
     assert_eq!(access_of(&client, None, public_id).await, CellAccess::View);
     assert_eq!(access_of(&client, None, private_id).await, CellAccess::None);
 }
+
+/// The one read runs prepared: each of its two statements lands in the
+/// connection's statement cache once (`fuz_db::query_opt_prepared`), and a
+/// second read reuses it.
+#[tokio::test]
+async fn the_one_read_runs_prepared() {
+    let db = fresh_db().await;
+    let client = db.get().await.expect("pool get");
+    let owner = seed_actor(&db, "owner").await;
+    let id = create(&client, Some(owner), CellVisibility::Private).await;
+    let auth = ctx(owner, &[]);
+    assert_eq!(client.statement_cache.size(), 0);
+
+    for _ in 0..2 {
+        query_cell_for_viewer(&client, Some(&auth), id)
+            .await
+            .expect("read");
+        query_cell_access_for_viewer(&client, Some(&auth), id)
+            .await
+            .expect("read the level");
+    }
+    assert_eq!(client.statement_cache.size(), 2);
+}

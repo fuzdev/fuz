@@ -18,7 +18,8 @@ use fuz_db::{
     DbError, Divergence, Migration, MigrationError, MigrationNamespace, PgErrorKind, Pool,
     RESERVED_NAMESPACES, assert_valid_sql_identifier, baseline, check_schema_drift,
     classify_pg_error, commit_checked, format_db_status, is_pg_unique_violation, query_db_status,
-    query_ready_columns, query_schema_snapshot, run_migrations, sqlstate_in_chain,
+    query_opt_prepared, query_ready_columns, query_schema_snapshot, run_migrations,
+    sqlstate_in_chain,
 };
 use fuz_testing::{TestEngine, TestingDbOptions};
 
@@ -37,6 +38,41 @@ async fn pool_acquire_works() {
     let row = client.query_one("SELECT 42::int4 as v", &[]).await.unwrap();
     let v: i32 = row.get("v");
     assert_eq!(v, 42);
+}
+
+/// The statement `query_opt_prepared` runs is prepared once on the connection:
+/// a second call, and a call in a transaction on it, reuse the cached
+/// statement (one cache entry, and the answer each time).
+#[tokio::test]
+async fn query_opt_prepared_prepares_once_per_connection() {
+    const SQL: &str = "SELECT $1::int4 + 1 AS v";
+    let pool = DB.open().await;
+    let mut client = pool.get().await.unwrap();
+    assert_eq!(client.statement_cache.size(), 0);
+
+    for n in [1_i32, 2] {
+        let row = query_opt_prepared(&client, SQL, &[&n])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<_, i32>("v"), n + 1);
+    }
+    assert_eq!(client.statement_cache.size(), 1);
+
+    let tx = client.transaction().await.unwrap();
+    let row = query_opt_prepared(&tx, SQL, &[&9_i32])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get::<_, i32>("v"), 10);
+    tx.commit().await.unwrap();
+    assert_eq!(client.statement_cache.size(), 1);
+
+    let none = query_opt_prepared(&client, "SELECT 1 WHERE false", &[])
+        .await
+        .unwrap();
+    assert!(none.is_none());
+    assert_eq!(client.statement_cache.size(), 2);
 }
 
 #[tokio::test]

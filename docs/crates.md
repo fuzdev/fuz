@@ -420,6 +420,10 @@ mounts), and the `db-status` CLI (`status::run_db_status_cli`). **Commit
 with `commit_checked`**: a bare `COMMIT` silently rolls back a transaction
 an earlier error aborted; `commit_checked` reports it
 (`DbError::TransactionAborted`).
+`query_opt_prepared` runs a fixed statement through deadpool's
+per-connection statement cache (`prepare_cached`); it takes `&'static str`,
+so a text built per call, which the never-evicting cache would grow on,
+doesn't compile. Twin of fuz_app's `prepared_sql`.
 
 `ActionDb` is a request's handle — a pooled client, or the request
 transaction for a side-effecting action. `GenericClient` is sealed and not

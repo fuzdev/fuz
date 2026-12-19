@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 
 use deadpool_postgres::GenericClient;
 use fuz_auth::RequestActorContext;
-use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
+use fuz_db::{col, iso8601_timestamp_expr, qualify_columns, query_opt_prepared};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -319,12 +319,12 @@ pub async fn query_cell_for_viewer<C: GenericClient + ?Sized>(
 ) -> Result<Option<CellForViewer>, CellError> {
     let viewer = CellViewer::new(auth);
     let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
-    let row = client
-        .query_opt(
-            CELL_FOR_VIEWER_SQL.as_str(),
-            &[&id, is_admin, actor_id, roles, scope_ids],
-        )
-        .await?;
+    let row = query_opt_prepared(
+        client,
+        CELL_FOR_VIEWER_SQL.as_str(),
+        &[&id, is_admin, actor_id, roles, scope_ids],
+    )
+    .await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -359,12 +359,12 @@ pub async fn query_cell_access_for_viewer<C: GenericClient + ?Sized>(
 ) -> Result<Option<CellAccess>, CellError> {
     let viewer = CellViewer::new(auth);
     let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
-    let row = client
-        .query_opt(
-            CELL_ACCESS_FOR_VIEWER_SQL.as_str(),
-            &[&id, is_admin, actor_id, roles, scope_ids],
-        )
-        .await?;
+    let row = query_opt_prepared(
+        client,
+        CELL_ACCESS_FOR_VIEWER_SQL.as_str(),
+        &[&id, is_admin, actor_id, roles, scope_ids],
+    )
+    .await?;
     row.as_ref().map(decode_access).transpose()
 }
 

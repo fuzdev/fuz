@@ -31,6 +31,7 @@ pub mod migration_schema;
 pub mod pg_error;
 pub mod pg_param;
 pub mod pool;
+pub mod prepared;
 pub mod schema_ready;
 pub mod schema_snapshot;
 pub mod sql_helpers;
@@ -56,6 +57,7 @@ pub use pool::{
     DEFAULT_SESSION_TIMEOUTS, Pool, PoolClient, PoolOptions, SessionTimeouts, checkout_timeouts,
     commit_checked, create_pool,
 };
+pub use prepared::query_opt_prepared;
 pub use schema_ready::{
     ExpectedSchema, MissingColumns, SchemaDriftResult, check_schema_drift, format_schema_drift,
     merge_expected_schemas, query_ready_columns,
