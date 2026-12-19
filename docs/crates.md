@@ -1406,8 +1406,21 @@ or `url` **(audited)**.
   carried through untouched as `InstallError::SourceInit` for the reader to
   classify. `LazySource` builds the source at the first download, so a
   cache-satisfied install never builds one.
+- **The resolver's traits and model** (`resolve`, not yet wired to a
+  verb): `VersionScheme` (versions, ranges, lines, and policy slots; a
+  line's order is its versions' order), `MetadataSource` (a name's versions
+  with the promoted one and per-version deprecated and unusable marks, one
+  version's parsed manifest, a per-candidate release age against the
+  cooldown's cutoff, and the trust check on a new selection; RPITIT, not
+  object-safe, with its own `Error` like `TarballSource`), the policy model
+  (`Policy::new` returns every allowance with fewer than two slots,
+  overlapping slots, or an unreadable slot as data), and the input, output
+  graph, refusal, and note types. Ecosystem-neutral: the npm bridge
+  implements both traits and reads the policy from the project's files.
+  Refusals and notes are data with no `Display`; the bridge renders them.
 - The `test_fixtures` feature exposes `test_support` (the engine's test
-  fixtures); only `fuz_npm`'s `[dev-dependencies]` enable it.
+  fixtures, the resolver's toy version scheme among them); only `fuz_npm`'s
+  `[dev-dependencies]` enable it.
 - Errors are `PackageError`; the reader's error wraps it and delegates its exit
   code and `kind`. Prints nothing; payload strings stay raw in the structs and
   are escaped in every human rendering.
@@ -1461,8 +1474,10 @@ until `fuzp` exists)**.
   the resolver will be its caller): `NpmVersion` (node-semver's `SemVer`:
   build metadata outside `Eq`/`Ord`, numbers at most 2^53−1; `line()` is the
   caret line, a prerelease taking its base's), `NpmRange` (node-semver's
-  `Range`: `as_str` equals `new Range(r).range`, `test` applies its
-  prerelease rule, `max_satisfying` takes the first of equal versions), and
+  `Range`: `as_str` equals `new Range(r).range` and is its equality,
+  `Display` is the range as written less surrounding whitespace, `test`
+  applies its prerelease rule, `max_satisfying` takes the first of equal
+  versions), and
   `NpmSpec::classify` (npm-package-arg's registry-spec reading: version,
   range, tag, or not a registry spec). The parse is node-semver's own regex
   pipeline over its own patterns, run by a small backtracking matcher with
@@ -1473,7 +1488,10 @@ until `fuzp` exists)**.
   `||` alternative (as `*`), input with a non-ASCII byte, or a range over
   `MAX_RANGE_LENGTH` (256 bytes), on its other merits. A major, minor, or
   patch above 2^53−1 (incl. a desugared upper bound) npm refuses too. Its
-  `Display` texts are reason fragments for a caller's message. Packument
+  `Display` texts are reason fragments for a caller's message. `NpmSemver`
+  is the three as the resolver's `VersionScheme`: a policy slot in line
+  form (`3`, `0.30`) is a line, a full version spelled as npm prints it an
+  exact version, and `0.0.p` the line. Packument
   version keys parse through `NpmVersion` and must be spelled canonically. Held to npm by the
   `semver_diff` test over a table generated from npm's bundled semver
   (`scripts/semver-diff/README.md`), regenerated in CI.

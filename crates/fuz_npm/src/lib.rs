@@ -67,8 +67,8 @@ pub use registry::{
 };
 pub use registry_http::ClientInitError;
 pub use semver::{
-    MAX_RANGE_LENGTH, MAX_SAFE_COMPONENT, NpmRange, NpmSpec, NpmVersion, PrereleaseId, RangeError,
-    VersionCore, VersionLine,
+    MAX_RANGE_LENGTH, MAX_SAFE_COMPONENT, NpmRange, NpmSemver, NpmSpec, NpmVersion, PrereleaseId,
+    RangeError, VersionCore, VersionLine,
 };
 pub use verify::{VerifyProblem, VerifyProblemKind, VerifyReport, verify, verify_against};
 

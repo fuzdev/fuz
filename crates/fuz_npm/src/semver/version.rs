@@ -65,14 +65,18 @@ pub struct NpmVersion {
 }
 
 /// The compatibility line a version belongs to: what a caret range pins.
+///
+/// The derived `Ord` is version order (every `0.0.p` line below every
+/// `0.m` line, below every major line), so the variants stay in that
+/// order: the resolver orders an allowance's slots by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum VersionLine {
-    /// `M.x.x` for a major above 0; displays as `M`.
-    Major(u64),
-    /// `0.m.x` for a minor above 0; displays as `0.m`.
-    Minor(u64),
     /// `0.0.p`; displays as `0.0.p`.
     Patch(u64),
+    /// `0.m.x` for a minor above 0; displays as `0.m`.
+    Minor(u64),
+    /// `M.x.x` for a major above 0; displays as `M`.
+    Major(u64),
 }
 
 impl fmt::Display for VersionLine {
@@ -432,5 +436,15 @@ mod tests {
         assert_eq!(VersionLine::Minor(3).to_string(), "0.3");
         assert_eq!(VersionLine::Patch(4).to_string(), "0.0.4");
         assert_eq!(VersionLine::Major(2).to_string(), "2");
+    }
+
+    #[test]
+    fn lines_order_as_their_versions() {
+        let lines = ["0.0.4", "0.30.1", "3.0.0", "11.2.0"].map(|s| v(s).line());
+        for pair in lines.windows(2) {
+            assert!(pair[0] < pair[1], "{} < {}", pair[0], pair[1]);
+        }
+        assert!(v("0.0.4").line() < v("0.0.5").line());
+        assert!(v("0.9.0").line() < v("0.10.0").line());
     }
 }

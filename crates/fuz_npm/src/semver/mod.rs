@@ -5,7 +5,8 @@
 //! equality and order), [`NpmRange`] its `Range` (the normalized string is
 //! byte-identical to `new Range(r).range`, and [`NpmRange::test`] applies
 //! its prerelease rule), and [`NpmSpec::classify`] is npm-package-arg's
-//! registry-spec reading (version, range, or tag).
+//! registry-spec reading (version, range, or tag). [`NpmSemver`] is the
+//! three as the resolver's version scheme.
 //!
 //! The grammar is strict. npm reads every dependency spec in node-semver's
 //! loose mode; wherever strict parses, loose reads the same, and what only
@@ -42,11 +43,13 @@ mod error;
 mod pattern;
 mod range;
 mod re;
+mod scheme;
 mod spec;
 mod version;
 
 pub use error::RangeError;
 pub use range::{MAX_RANGE_LENGTH, NpmRange};
+pub use scheme::NpmSemver;
 pub use spec::NpmSpec;
 pub use version::{MAX_SAFE_COMPONENT, NpmVersion, PrereleaseId, VersionCore, VersionLine};
 

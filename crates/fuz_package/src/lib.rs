@@ -4,7 +4,11 @@
 //! reader produces (`fuz_npm` reads `package-lock.json` into one) — and does
 //! everything downstream of it: verifies and content-addresses tarballs into
 //! a local cache under `~/.fuz/cache/npm/`, then materializes `node_modules`.
-//! No resolver, no install/lifecycle scripts, no compilation.
+//! No install/lifecycle scripts, no compilation.
+//!
+//! The resolver's traits and model live here too (`resolve`): a version
+//! scheme and a metadata source a bridge implements, the policy, and the
+//! data a resolve reads and reports.
 //!
 //! # Pipeline
 //!
@@ -47,6 +51,7 @@ mod materialize;
 mod plan;
 mod platform;
 mod report;
+mod resolve;
 mod staging;
 #[cfg(any(test, feature = "test_fixtures"))]
 pub mod test_support;
@@ -93,6 +98,16 @@ pub use platform::{
     Cpu, Libc, Os, Platform, PlatformToken, parse_cpu_axis, parse_libc_axis, parse_os_axis,
 };
 pub use report::{FetchOutcome, InstallReport};
+pub use resolve::{
+    Absence, AllowanceBlock, Changing, Cooldown, DEFAULT_COOLDOWN_DAYS, DepClass, Dependency,
+    DependencyOf, DropReason, Dropped, EdgeMap, EdgeTarget, Evidence, HeldBack, Instance,
+    InstanceId, LineOf, LockedVersion, Manifest, ManifestOf, MetadataSource, NamePattern, Origin,
+    PlatformAxes, Policy, PolicyInvalid, PolicyOf, PolicyProblem, Preference, PreferenceOf,
+    PublishedVersion, RangeNeed, RangeOf, Refused, ReleaseAge, Requirement, Requirer, Resolution,
+    ResolutionOf, ResolveError, ResolveErrorOf, ResolveInput, ResolveInputOf, ResolveNote,
+    ResolveRefusal, ResolvedEdge, Slot, Spec, Strictness, UnusableVersion, VersionList, VersionOf,
+    VersionScheme,
+};
 pub use staging::{StagingDir, StagingTree, check_node_modules_target};
 pub use text::is_package_name_char;
 

@@ -1,0 +1,72 @@
+//! The resolver's traits and model: a package ecosystem's versions and
+//! ranges ([`VersionScheme`]), its registry metadata ([`MetadataSource`]),
+//! the policy, and the input, output, refusal, and note data a resolve
+//! works in.
+//!
+//! Ecosystem-neutral: `fuz_npm`'s `NpmSemver` implements the scheme for
+//! npm; the npm metadata source, and reading a project's policy from its
+//! own files into a [`Policy`], are planned.
+//!
+//! # One version per package
+//!
+//! A name resolves to one instance, unless the root policy allows it
+//! several slots: whole lines ([`VersionScheme::Line`]) or exact versions,
+//! two or more per name, disjoint. A requirement that no allowed slot
+//! answers is refused with the allowance that would accept it, as data the
+//! bridge prints ready to paste.
+
+mod model;
+mod outcome;
+mod policy;
+mod scheme;
+mod source;
+
+pub use model::{
+    Absence, DepClass, Dependency, DropReason, EdgeMap, EdgeTarget, Instance, InstanceId,
+    LockedVersion, Manifest, Origin, PlatformAxes, Preference, Requirement, Requirer, Resolution,
+    ResolveInput, ResolvedEdge, Spec, Strictness,
+};
+pub use outcome::{
+    AllowanceBlock, Changing, Dropped, HeldBack, RangeNeed, Refused, ResolveError, ResolveNote,
+    ResolveRefusal, UnusableVersion,
+};
+pub use policy::{Cooldown, DEFAULT_COOLDOWN_DAYS, Evidence, Policy, PolicyInvalid, PolicyProblem};
+pub use scheme::{Slot, VersionScheme};
+pub use source::{
+    LineOf, ManifestOf, MetadataSource, NamePattern, PublishedVersion, RangeOf, ReleaseAge,
+    VersionList, VersionOf,
+};
+
+/// A dependency as the source's types spell it.
+pub type DependencyOf<M> = Dependency<<M as MetadataSource>::Scheme, <M as MetadataSource>::Name>;
+/// A policy as the source's types spell it.
+pub type PolicyOf<M> = Policy<
+    <M as MetadataSource>::Scheme,
+    <M as MetadataSource>::Name,
+    <M as MetadataSource>::Pattern,
+>;
+/// A preference as the source's types spell it.
+pub type PreferenceOf<M> = Preference<
+    <M as MetadataSource>::Scheme,
+    <M as MetadataSource>::Name,
+    <M as MetadataSource>::Extra,
+>;
+/// A resolve's input as the source's types spell it.
+pub type ResolveInputOf<M> = ResolveInput<
+    <M as MetadataSource>::Scheme,
+    <M as MetadataSource>::Name,
+    <M as MetadataSource>::Extra,
+    <M as MetadataSource>::Pattern,
+>;
+/// A resolution as the source's types spell it.
+pub type ResolutionOf<M> = Resolution<
+    <M as MetadataSource>::Scheme,
+    <M as MetadataSource>::Name,
+    <M as MetadataSource>::Extra,
+>;
+/// A resolve's error as the source's types spell it.
+pub type ResolveErrorOf<M> = ResolveError<
+    <M as MetadataSource>::Error,
+    <M as MetadataSource>::Scheme,
+    <M as MetadataSource>::Name,
+>;

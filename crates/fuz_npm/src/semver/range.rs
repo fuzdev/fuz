@@ -108,11 +108,18 @@ impl Comparator {
 }
 
 /// A range as npm reads it (node-semver's `Range`, strict).
+///
+/// Two texts: `Display` prints the range as the requirer wrote it, less
+/// surrounding whitespace (npm-package-arg's `fetchSpec`, the text npm's own
+/// messages print), and [`NpmRange::as_str`] the normalized reading. Equality
+/// is the normalized reading's: `^1.2.3` equals `>=1.2.3 <2.0.0-0`.
 #[derive(Debug, Clone)]
 pub struct NpmRange {
     /// Alternatives (`||`), each a conjunction of comparators.
     set: Vec<Vec<Comparator>>,
     normalized: String,
+    /// As written, trimmed.
+    raw: String,
 }
 
 impl NpmRange {
@@ -148,7 +155,10 @@ impl NpmRange {
             return Err(RangeError::EmptyAlternative);
         }
         match Self::parse_mode(&parts, Mode::Strict) {
-            Ok(range) => Ok(range),
+            Ok(range) => Ok(Self {
+                raw: js_trim(text).to_string(),
+                ..range
+            }),
             Err(e) => match Self::parse_mode(&parts, Mode::Loose) {
                 Ok(range) => Err(RangeError::LooseOnly {
                     reading: range.normalized,
@@ -199,7 +209,11 @@ impl NpmRange {
             })
             .collect::<Vec<_>>()
             .join("||");
-        Ok(Self { set, normalized })
+        Ok(Self {
+            set,
+            normalized,
+            raw: String::new(),
+        })
     }
 
     /// The normalized range, identical to node-semver's `new Range(r).range`
@@ -244,9 +258,11 @@ impl PartialEq for NpmRange {
 
 impl Eq for NpmRange {}
 
+/// The range as written, trimmed; the normalized reading is
+/// [`NpmRange::as_str`].
 impl fmt::Display for NpmRange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.normalized)
+        f.write_str(&self.raw)
     }
 }
 
@@ -568,6 +584,19 @@ mod tests {
         ] {
             assert_eq!(norm(range), expected, "{range}");
         }
+    }
+
+    #[test]
+    fn display_is_the_range_as_written_equality_the_reading() {
+        let caret = NpmRange::parse("  ^3.0.0 ").unwrap();
+        assert_eq!(caret.to_string(), "^3.0.0");
+        assert_eq!(caret.as_str(), ">=3.0.0 <4.0.0-0");
+        assert_eq!(NpmRange::parse("*").unwrap().to_string(), "*");
+        assert_eq!(
+            NpmRange::parse("1.x ||  2").unwrap().to_string(),
+            "1.x ||  2"
+        );
+        assert_eq!(caret, NpmRange::parse(">=3.0.0 <4.0.0-0").unwrap());
     }
 
     #[test]

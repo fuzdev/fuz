@@ -154,7 +154,10 @@ fn ranges_match_node_semver() {
                 }
                 agreed += 1;
             }
-            (Ok(range), None) => panic!("{input:?}: accepted as {range}, npm refuses it strictly"),
+            (Ok(range), None) => panic!(
+                "{input:?}: accepted as {}, npm refuses it strictly",
+                range.as_str()
+            ),
             (Err(e), Some(_)) => {
                 assert!(
                     named_and_applies(e, input),

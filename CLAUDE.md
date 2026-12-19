@@ -362,10 +362,11 @@ shipped).
   id seeding runner.
 
 **Package engine and npm bridge** — `fuz_package` (the engine: plan types,
-cache, staging, materialize) and `fuz_npm` (the `package-lock.json` reader, the
-registry tarball source, the registry metadata client and signature check, and
-node-semver versions and ranges) behind `fuzi`: both print nothing and never run
-package code; `fuz_npm` depends on `fuz_package`, never the reverse.
+cache, staging, materialize, and the resolver's traits and model) and `fuz_npm`
+(the `package-lock.json` reader, the registry tarball source, the registry
+metadata client and signature check, and node-semver versions and ranges)
+behind `fuzi`: both print nothing and never run package code; `fuz_npm`
+depends on `fuz_package`, never the reverse.
 
 ## Sidecar workload
 
