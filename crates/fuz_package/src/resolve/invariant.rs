@@ -1,6 +1,6 @@
 //! The invariants a settled graph keeps, checked from the outside: the
-//! tests run it on every resolution, and the planned resolution gate will
-//! run it on every owned tree.
+//! tests run it on every resolution, and the resolution gate's `resolve`
+//! example (in `fuz_npm`) on every tree it resolves.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -1413,16 +1413,23 @@ or `url` **(audited)**.
   versions with the promoted one and per-version deprecated and unusable
   marks (`Unusable`: no integrity, or the artifact refused), one version's
   parsed manifest, a per-candidate release age against the cooldown's
-  cutoff, and the trust check on a new selection; RPITIT, not
-  object-safe, with its own `Error` like `TarballSource`). One version per
-  package unless the policy allows slots (`Policy::new` returns every
-  allowance with fewer than two slots, overlapping slots, or an unreadable
-  slot as data). Settles by rounds over the changed names, each reading the
-  state as of the round's start; refusals and source errors count only for
-  what the settled graph reaches; metadata reads run concurrently and apply
-  in name order, so the output is independent of their timing. A name whose
-  locked version still satisfies is never listed. Refusals and notes are data
-  with no `Display`, the bridge's to render; one refused run carries the
+  cutoff, the trust check on a new selection, and the check of a locked
+  version's manifest against the content hash the lock holds for it;
+  RPITIT, not object-safe, with its own `Error` like `TarballSource`). A
+  locked version (`LockedManifest`) carries its manifest (kept with no
+  source call), only its content hash (the source's manifest held to it; a
+  mismatch ends the run whatever later rounds select), or neither (the
+  source's manifest verified like a new selection's). The lock's word counts
+  only for a version kept from it: a fresh pick of the same version reads
+  the source's manifest and is verified. One version per package unless
+  the policy allows slots (`Policy::new` returns every allowance with fewer
+  than two slots, overlapping slots, or an unreadable slot as data).
+  Settles by rounds over the changed names, each reading the state as of
+  the round's start; refusals and source errors count only for what the
+  settled graph reaches; metadata reads run concurrently and apply in name
+  order, so the output is independent of their timing. A name whose locked
+  version still satisfies is never listed. Refusals and notes are data with
+  no `Display`, the bridge's to render; one refused run carries the
   whole paste-ready allowance block. `check_invariants` holds a settled graph
   to its input without the source: one edge per declared dependency (by
   class and name) carrying the declared spec, and none undeclared; each
@@ -1521,16 +1528,22 @@ until `fuzp` exists)**.
   full document's entry when the registry refuses the version's own; the
   cooldown's ages from `modified` when that predates the cutoff, else from
   the full document's `time`, a version it lacks having an unknown age;
-  registry signatures checked on new selections only),
+  registry signatures checked on new selections and on locked versions the
+  lock leaves unanchored),
   the root manifest reader (`overrides` and `workspaces` refuse as
   `unmodeled_field`), the `"fuz"` block (`allow_versions`, `cooldown.days`,
   `cooldown.exempt`; every unknown key and bad value is `policy_invalid`,
   one line each), the preference read from `package-lock.json`'s registry
-  entries, and `Unresolvable` (kind `unresolvable`), which renders each
+  entries (an entry with `integrity` and no `resolved` anchors the pin by
+  its integrity, and a registry manifest with another one is
+  `lock_integrity_differs`, which ends the run; copies of one version that
+  disagree on integrity anchor nothing), and `Unresolvable` (kind `unresolvable`), which renders each
   refusal and the one combined allowance block. Its exit is 75 when every
   refusal is a cooldown that waiting fixes, else 65. `resolve_project` is
   the entry point; `read_resolve_input` and `resolve_input` split it for a
-  caller with its own source.
+  caller with its own source, as the `resolve` example does: the
+  resolution gate's fuzi side (`scripts/fuzi-resolve-gate/README.md`),
+  never shipped.
 - The metadata cache reads an entry's header first: the request is
   conditional on its `ETag`, and the body is read and checked only after a
   `304` or offline, so a `200` replaces a corrupt body without reading it;

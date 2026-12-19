@@ -570,6 +570,17 @@ fn error_json(e: &FuziError) -> Value {
             put("package", json!(name));
             put("version", json!(version));
         }
+        FuziError::LockIntegrityDiffers {
+            name,
+            version,
+            lock,
+            registry,
+        } => {
+            put("package", json!(name));
+            put("version", json!(version));
+            put("lock", json!(lock));
+            put("registry", json!(registry));
+        }
         FuziError::PackumentMalformed { name, detail } => {
             put("package", json!(name));
             put("detail", json!(detail));
@@ -1416,6 +1427,20 @@ mod tests {
                     version: "1.0.0".into(),
                 },
                 json!({"package": "a", "version": "1.0.0"}),
+            ),
+            (
+                FuziError::LockIntegrityDiffers {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    lock: "sha512-AA==".into(),
+                    registry: "sha512-BB==".into(),
+                },
+                json!({
+                    "package": "a",
+                    "version": "1.0.0",
+                    "lock": "sha512-AA==",
+                    "registry": "sha512-BB==",
+                }),
             ),
             (
                 FuziError::RegistryKeyUnknown {

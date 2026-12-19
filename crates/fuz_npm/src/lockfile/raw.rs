@@ -45,7 +45,6 @@ pub struct RawLockfile {
 pub const KNOWN_INERT_ENTRY_FIELDS: &[&str] = &[
     "acceptDependencies",
     "bundleDependencies",
-    "deprecated",
     "engines",
     "funding",
     "hasShrinkwrap",
@@ -117,8 +116,14 @@ pub struct RawPackageEntry {
     #[serde(default, deserialize_with = "platform_axis")]
     pub cpu: Vec<String>,
     /// `libc` allowlist/denylist tokens (`glibc` / `musl`; string or array, as
-    /// `os`).
-    #[serde(default, deserialize_with = "platform_axis")]
+    /// `os`). A list holding a `null` anywhere (npm writes `"libc": [null]`
+    /// when a package's own `libc` held one) reads as the one token `null`,
+    /// which no detected libc matches, as the registry side reads it:
+    /// `npm-install-checks` never accepts such a list, so on a host whose
+    /// libc is detected an optional entry is skipped and a required one
+    /// refuses as a platform mismatch. A host with no detected libc applies
+    /// no libc filter, this token included.
+    #[serde(default, deserialize_with = "libc_axis")]
     pub libc: Vec<String>,
     /// Present-as-`true` or absent — never literal `false` in the fuz projects'
     /// own lockfiles.
@@ -136,6 +141,12 @@ pub struct RawPackageEntry {
     /// `hasInstallScript` — surfaced in the plan's skipped-scripts report, never run.
     #[serde(default)]
     pub has_install_script: bool,
+    /// `deprecated` — the deprecation message npm copied from the version,
+    /// for the resolver's locked manifest (the installer reads none of it).
+    /// `Some("")` for a bare `true`; `None` when absent, falsy, or another
+    /// shape, which never fails the read: it decides no install.
+    #[serde(default, deserialize_with = "deprecation")]
+    pub deprecated: Option<String>,
     /// `extraneous: true` — classify-and-skip.
     #[serde(default)]
     pub extraneous: bool,
@@ -189,6 +200,37 @@ pub struct RawPackageEntry {
     pub unknown: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
+/// What a `libc` list holding a `null` reads as, whole: no host's libc, so
+/// the entry is placed on no host that has a detected libc rather than on
+/// every host.
+pub const NULL_PLATFORM_TOKEN: &str = "null";
+
+/// `deprecated` as npm's truthiness reads it (`!mani.deprecated`): a
+/// non-empty message, or `Some("")` for `true`; anything else is `None`.
+///
+/// # Errors
+///
+/// None of its own: any JSON value reads.
+fn deprecation<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Value::deserialize(deserializer)? {
+        Value::String(message) if !message.is_empty() => Some(message),
+        Value::Bool(true) => Some(String::new()),
+        _ => None,
+    })
+}
+
+/// A `libc` list that held a `null`, as it reads: `npm-install-checks`'
+/// `checkList` throws on the `null` (after a positive match too) or
+/// returns false first on a matching negation, so no token beside it
+/// counts.
+#[must_use]
+pub fn null_libc() -> Vec<String> {
+    vec![NULL_PLATFORM_TOKEN.to_string()]
+}
+
 /// Deserialize a platform axis (`os` / `cpu` / `libc`) the way
 /// `npm-install-checks` reads one: an array of tokens, or a single token as a
 /// bare string (`checkList` wraps a string in a one-element list). `null`
@@ -203,40 +245,71 @@ fn platform_axis<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    struct AxisVisitor;
+    deserializer.deserialize_any(AxisVisitor {
+        null_elements: false,
+    })
+}
 
-    impl<'de> serde::de::Visitor<'de> for AxisVisitor {
-        type Value = Vec<String>;
+/// [`platform_axis`] for `libc`, where a list holding a `null` reads as
+/// [`NULL_PLATFORM_TOKEN`] alone.
+///
+/// # Errors
+///
+/// As [`platform_axis`], but for a `null` element.
+fn libc_axis<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_any(AxisVisitor {
+        null_elements: true,
+    })
+}
 
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a platform token string or an array of them")
-        }
+/// The axis reader; `null_elements` reads a list holding a `null` as
+/// [`NULL_PLATFORM_TOKEN`] alone instead of refusing it.
+struct AxisVisitor {
+    null_elements: bool,
+}
 
-        fn visit_str<E: serde::de::Error>(self, token: &str) -> Result<Self::Value, E> {
-            Ok(vec![token.to_string()])
-        }
+impl<'de> serde::de::Visitor<'de> for AxisVisitor {
+    type Value = Vec<String>;
 
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut tokens = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a platform token string or an array of them")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, token: &str) -> Result<Self::Value, E> {
+        Ok(vec![token.to_string()])
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut tokens = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        if self.null_elements {
+            let mut null = false;
+            while let Some(token) = seq.next_element::<Option<String>>()? {
+                match token {
+                    Some(token) => tokens.push(token),
+                    None => null = true,
+                }
+            }
+            if null {
+                return Ok(null_libc());
+            }
+        } else {
             while let Some(token) = seq.next_element::<String>()? {
                 tokens.push(token);
             }
-            Ok(tokens)
         }
-
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-
-        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
+        Ok(tokens)
     }
 
-    deserializer.deserialize_any(AxisVisitor)
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Vec::new())
+    }
 }
 
 /// The lockfile field names that are neither modeled by [`RawPackageEntry`] nor
@@ -352,6 +425,28 @@ mod tests {
     }
 
     #[test]
+    fn a_libc_list_holding_a_null_reads_as_the_one_null_token() {
+        for libc in [
+            json!([null]),
+            json!([null, "glibc"]),
+            json!(["glibc", null]),
+        ] {
+            let raw = lockfile(json!({
+                "lockfileVersion": 3,
+                "packages": {"node_modules/a": {"libc": libc}}
+            }));
+            assert_eq!(raw.packages["node_modules/a"].libc, vec!["null"], "{libc}");
+        }
+        // Only `libc`, the one axis a null has been seen in (the registry
+        // side's rule too).
+        let err = serde_json::from_value::<RawLockfile>(json!({
+            "lockfileVersion": 3,
+            "packages": {"node_modules/a": {"os": [null]}}
+        }));
+        assert!(err.is_err());
+    }
+
+    #[test]
     fn platform_axis_of_another_shape_is_an_error() {
         for os in [json!(7), json!({"x": 1}), json!(["linux", 7])] {
             let err = serde_json::from_value::<RawLockfile>(json!({
@@ -380,7 +475,32 @@ mod tests {
             );
         }
         assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"name"));
-        // The resolver reads it, for a locked manifest's optional peers.
+        // The resolver reads them, for a locked manifest's optional peers
+        // and its deprecation.
         assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"peerDependenciesMeta"));
+        assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"deprecated"));
+    }
+
+    #[test]
+    fn deprecated_reads_as_npm_truthiness_and_never_fails() {
+        for (value, want) in [
+            (json!("use y"), Some("use y")),
+            (json!(true), Some("")),
+            (json!(""), None),
+            (json!(false), None),
+            (json!(null), None),
+            (json!(7), None),
+            (json!({"x": 1}), None),
+        ] {
+            let raw = lockfile(json!({
+                "lockfileVersion": 3,
+                "packages": {"node_modules/x": {"deprecated": value}}
+            }));
+            assert_eq!(
+                raw.packages["node_modules/x"].deprecated.as_deref(),
+                want,
+                "{value}"
+            );
+        }
     }
 }

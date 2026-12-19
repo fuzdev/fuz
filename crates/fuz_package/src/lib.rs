@@ -105,12 +105,12 @@ pub use resolve::{
     Absence, AllowanceBlock, Changing, Cooldown, DEFAULT_COOLDOWN_DAYS,
     DEFAULT_RESOLVE_CONCURRENCY, DepClass, Dependency, DependencyOf, DropReason, Dropped, EdgeMap,
     EdgeTarget, Evidence, HeldBack, Instance, InstanceId, InvariantViolation, LineOf,
-    LockedVersion, MAX_RESOLVE_ROUNDS, Manifest, ManifestOf, MetadataSource, NamePattern, Origin,
-    PlatformAxes, Policy, PolicyInvalid, PolicyOf, PolicyProblem, Preference, PreferenceOf,
-    PublishedVersion, RangeNeed, RangeOf, Refused, ReleaseAge, Requirement, Requirer, Resolution,
-    ResolutionOf, ResolveError, ResolveErrorOf, ResolveInput, ResolveInputOf, ResolveNote,
-    ResolveRefusal, ResolvedEdge, Slot, Spec, Strictness, Unusable, UnusableVersion, VersionList,
-    VersionOf, VersionScheme, check_invariants, resolve,
+    LockedManifest, LockedVersion, MAX_RESOLVE_ROUNDS, Manifest, ManifestOf, MetadataSource,
+    NamePattern, Origin, PlatformAxes, Policy, PolicyInvalid, PolicyOf, PolicyProblem, Preference,
+    PreferenceOf, PublishedVersion, RangeNeed, RangeOf, Refused, ReleaseAge, Requirement, Requirer,
+    Resolution, ResolutionOf, ResolveError, ResolveErrorOf, ResolveInput, ResolveInputOf,
+    ResolveNote, ResolveRefusal, ResolvedEdge, Slot, Spec, Strictness, Unusable, UnusableVersion,
+    VersionList, VersionOf, VersionScheme, check_invariants, resolve,
 };
 pub use staging::{StagingDir, StagingTree, check_node_modules_target};
 pub use text::is_package_name_char;

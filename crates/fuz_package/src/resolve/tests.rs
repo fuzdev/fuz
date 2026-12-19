@@ -10,6 +10,7 @@ use crate::test_support::{
     FixtureError, FixtureRegistry, ToyPattern, ToyRelease, ToyScheme, toy_bad_name, toy_dep,
     toy_dep_spec, toy_invalid, tr, tv,
 };
+use fuz_crypto::ContentHash;
 
 type Input = ResolveInput<ToyScheme, String, (), ToyPattern>;
 type Output = Resolution<ToyScheme, String, ()>;
@@ -443,7 +444,7 @@ fn locked(registry: &FixtureRegistry, pins: &[(&str, &str)]) -> Preference<ToySc
             .or_default()
             .push(LockedVersion {
                 version: tv(version),
-                manifest: Some(Arc::new(registry.manifest_of(name, version))),
+                manifest: LockedManifest::Held(Arc::new(registry.manifest_of(name, version))),
             });
     }
     preference
@@ -477,28 +478,195 @@ async fn locked_versions_that_still_satisfy_are_kept_with_no_source_calls() {
     assert_eq!(registry.calls("b").total(), 0);
 }
 
-#[tokio::test]
-async fn a_locked_version_without_its_manifest_costs_a_manifest_read_only() {
-    let registry = FixtureRegistry::new()
-        .publish("a", "1.0.0", rel())
-        .publish("a", "1.5.0", rel());
+/// `a` pinned to 1.0.0 (1.5.0 published) with what the lock says of it.
+fn pinned_a(manifest: LockedManifest<ToyScheme, String, ()>) -> Input {
     let mut input = input(vec![prod("a", "^1.0.0")]);
     input.preference.insert(
         "a".to_string(),
         vec![LockedVersion {
             version: tv("1.0.0"),
-            manifest: None,
+            manifest,
         }],
     );
+    input
+}
+
+fn a_registry() -> FixtureRegistry {
+    FixtureRegistry::new()
+        .publish("a", "1.0.0", rel())
+        .publish("a", "1.5.0", rel())
+}
+
+fn an_anchor() -> ContentHash {
+    ContentHash::sha512(b"a@1.0.0")
+}
+
+#[tokio::test]
+async fn an_unanchored_pin_reads_its_manifest_and_is_verified() {
+    let registry = a_registry();
+    let input = pinned_a(LockedManifest::Unanchored);
     let resolution = resolved(&registry, &input).await;
     assert_eq!(picked(&resolution), ["a@1.0.0"]);
+    assert_eq!(
+        resolution.instances.values().next().unwrap().origin,
+        Origin::Locked
+    );
+    // No listing and no cooldown; the source's manifest is a new fact.
     assert_eq!(
         registry.calls("a"),
         crate::test_support::SourceCalls {
             manifest: 1,
+            verify: 1,
             ..Default::default()
         }
     );
+    let registry = a_registry().fail_verify("a", "1.0.0");
+    match run(&registry, &input).await {
+        Err(ResolveError::Source(e)) => assert_eq!(e.what, "verification failed"),
+        other => panic!("expected the verification failure, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_anchored_pin_is_held_to_the_lock_and_not_verified() {
+    let registry = a_registry();
+    let input = pinned_a(LockedManifest::Anchored(an_anchor()));
+    let resolution = resolved(&registry, &input).await;
+    assert_eq!(picked(&resolution), ["a@1.0.0"]);
+    assert_eq!(
+        resolution.instances.values().next().unwrap().origin,
+        Origin::Locked
+    );
+    assert_eq!(
+        registry.calls("a"),
+        crate::test_support::SourceCalls {
+            manifest: 1,
+            anchor: 1,
+            ..Default::default()
+        }
+    );
+    // The source's manifest disagrees with the lock: the run ends, with no
+    // fresh selection in its place, and nothing that manifest declares is
+    // ever read.
+    let registry = FixtureRegistry::new()
+        .publish("a", "1.0.0", rel().dep(DepClass::Prod, "d", "^1.0.0"))
+        .publish("a", "1.5.0", rel())
+        .publish("d", "1.0.0", rel())
+        .fail_anchor("a", "1.0.0");
+    match run(&registry, &input).await {
+        Err(ResolveError::Source(e)) => assert_eq!(e.what, "the lock's anchor differs"),
+        other => panic!("expected the anchor failure, got {other:?}"),
+    }
+    assert_eq!(registry.calls("a").versions, 0);
+    assert_eq!(registry.calls("a").verify, 0);
+    assert_eq!(registry.calls("d").total(), 0);
+}
+
+/// An anchor mismatch ends the run even when a later round would select
+/// the name afresh: round one sees only the root's `x ^1.0.0` and keeps the
+/// anchored pin 1.0.0 (mismatch); round two adds `a`'s `x ^1.1.0`, which the
+/// pin misses, and the fresh path picks 1.1.0. The lock and the source
+/// disagreed about x@1.0.0; that must not vanish.
+#[tokio::test]
+async fn review_an_anchor_mismatch_is_not_outlived_by_a_fresh_pick() {
+    let registry = FixtureRegistry::new()
+        .publish("a", "1.0.0", rel().dep(DepClass::Prod, "x", "^1.1.0"))
+        .publish("x", "1.0.0", rel())
+        .publish("x", "1.1.0", rel())
+        .fail_anchor("x", "1.0.0");
+    let mut input = input(vec![prod("a", "^1.0.0"), prod("x", "^1.0.0")]);
+    input.preference.insert(
+        "x".to_string(),
+        vec![LockedVersion {
+            version: tv("1.0.0"),
+            manifest: LockedManifest::Anchored(an_anchor()),
+        }],
+    );
+    let result = run(&registry, &input).await;
+    assert!(
+        matches!(&result, Err(ResolveError::Source(e)) if e.what == "the lock's anchor differs"),
+        "{result:?}"
+    );
+}
+
+/// A name in `unlock` is selected afresh and verified against the source;
+/// the manifest it carries must be the source's, not the lock's held one
+/// for the same version.
+#[tokio::test]
+async fn review_an_unlocked_name_never_takes_the_locks_manifest() {
+    let registry = FixtureRegistry::new()
+        .publish("a", "1.0.0", rel())
+        .publish("a", "1.5.0", rel())
+        .publish("z", "1.0.0", rel());
+    let mut input = input(vec![prod("a", "^1.0.0")]);
+    let lock_manifest = rel().dep(DepClass::Prod, "z", "^1.0.0").manifest();
+    input.preference.insert(
+        "a".to_string(),
+        vec![LockedVersion {
+            version: tv("1.5.0"),
+            manifest: LockedManifest::Held(Arc::new(lock_manifest)),
+        }],
+    );
+    input.unlock.insert("a".to_string());
+    let resolution = resolved(&registry, &input).await;
+    assert_eq!(
+        resolution.instances.values().next().unwrap().origin,
+        Origin::New
+    );
+    assert_eq!(picked(&resolution), ["a@1.5.0"]);
+}
+
+/// The slot path's fresh picks of versions the lock holds (`m` unlocked,
+/// allowed in two lines, no one version answering both ranges): each takes
+/// the source's manifest, never the lock's (whose `z` edge is never read),
+/// and is verified as new.
+#[tokio::test]
+async fn a_fresh_slot_pick_of_a_locked_version_takes_the_sources_manifest() {
+    let registry = FixtureRegistry::new()
+        .publish("m", "1.0.0", rel())
+        .publish("m", "2.0.0", rel())
+        .publish("p", "1.0.0", rel().dep(DepClass::Prod, "m", "^2.0.0"))
+        .publish("z", "1.0.0", rel());
+    let mut input = input(vec![prod("m", "^1.0.0"), prod("p", "^1.0.0")]);
+    let allow = BTreeMap::from([("m".to_string(), vec!["1".to_string(), "2".to_string()])]);
+    input.policy = policy_from(&allow, 0).unwrap();
+    let lock_manifest = Arc::new(rel().dep(DepClass::Prod, "z", "^1.0.0").manifest());
+    input.preference.insert(
+        "m".to_string(),
+        ["1.0.0", "2.0.0"]
+            .iter()
+            .map(|v| LockedVersion {
+                version: tv(v),
+                manifest: LockedManifest::Held(Arc::clone(&lock_manifest)),
+            })
+            .collect(),
+    );
+    input.unlock.insert("m".to_string());
+    let resolution = resolved(&registry, &input).await;
+    assert_eq!(picked(&resolution), ["m@1.0.0", "m@2.0.0", "p@1.0.0"]);
+    for (id, instance) in &resolution.instances {
+        if id.name == "m" {
+            assert_eq!(instance.origin, Origin::New, "{id}");
+            assert!(
+                instance.manifest.deps.is_empty(),
+                "{id}: the lock's manifest"
+            );
+        }
+    }
+    assert_eq!(registry.calls("m").manifest, 2);
+    assert_eq!(registry.calls("m").verify, 2);
+    assert_eq!(registry.calls("z").total(), 0);
+}
+
+#[tokio::test]
+async fn a_held_pin_reads_nothing() {
+    let registry = a_registry();
+    let held = LockedManifest::Held(Arc::new(registry.manifest_of("a", "1.0.0")));
+    assert_eq!(
+        picked(&resolved(&registry, &pinned_a(held)).await),
+        ["a@1.0.0"]
+    );
+    assert_eq!(registry.calls("a").total(), 0);
 }
 
 #[tokio::test]
@@ -1915,11 +2083,11 @@ async fn resolutions_are_independent_of_timing_and_input_order() {
         let mut locked = vec![
             LockedVersion {
                 version: tv("2.3.2"),
-                manifest: None,
+                manifest: LockedManifest::Unanchored,
             },
             LockedVersion {
                 version: tv("11.0.0"),
-                manifest: None,
+                manifest: LockedManifest::Unanchored,
             },
         ];
         if reverse {
@@ -2322,4 +2490,416 @@ async fn a_peer_only_requirement_a_stale_lock_misses_is_selected_afresh() {
     input.preference = locked(&registry, &[("s", "1.0.0"), ("plug", "1.0.0")]);
     let resolution = resolved(&registry, &input).await;
     assert_eq!(picked(&resolution), ["plug@1.0.0", "s@2.0.0"]);
+}
+
+fn anchored_x(input: &mut Input, name: &str) {
+    input.preference.insert(
+        name.to_string(),
+        vec![LockedVersion {
+            version: tv("1.0.0"),
+            manifest: LockedManifest::Anchored(an_anchor()),
+        }],
+    );
+}
+
+/// An anchor mismatch beside selections that never settle: the mismatch,
+/// not `resolution_unsettled`, is what the run returns.
+#[tokio::test]
+async fn review_an_anchor_mismatch_outranks_an_unsettled_run() {
+    let registry = FixtureRegistry::new()
+        .publish("a", "1.0.0", rel())
+        .publish("a", "2.0.0", rel().dep(DepClass::Prod, "b", "1.0.0"))
+        .publish("b", "1.0.0", rel())
+        .publish("b", "2.0.0", rel().dep(DepClass::Prod, "a", "1.0.0"))
+        .publish("x", "1.0.0", rel())
+        .fail_anchor("x", "1.0.0");
+    let mut input = input(vec![
+        prod("a", ">=1.0.0"),
+        prod("b", ">=1.0.0"),
+        prod("x", "^1.0.0"),
+    ]);
+    anchored_x(&mut input, "x");
+    let result = run(&registry, &input).await;
+    assert!(
+        matches!(&result, Err(ResolveError::Source(e)) if e.name == "x"),
+        "{result:?}"
+    );
+}
+
+/// The same past the round cap.
+#[tokio::test]
+async fn review_an_anchor_mismatch_outranks_the_round_cap() {
+    let mut registry = FixtureRegistry::new();
+    let depth = MAX_RESOLVE_ROUNDS + 12;
+    for i in 0..depth {
+        let release = if i + 1 < depth {
+            rel().dep(DepClass::Prod, &format!("n{:03}", i + 1), "^1.0.0")
+        } else {
+            rel()
+        };
+        registry = registry.publish(&format!("n{i:03}"), "1.0.0", release);
+    }
+    let registry = registry
+        .publish("x", "1.0.0", rel())
+        .fail_anchor("x", "1.0.0");
+    let mut input = input(vec![prod("n000", "^1.0.0"), prod("x", "^1.0.0")]);
+    anchored_x(&mut input, "x");
+    let result = run(&registry, &input).await;
+    assert!(
+        matches!(&result, Err(ResolveError::Source(e)) if e.name == "x"),
+        "{result:?}"
+    );
+}
+
+/// Two names' mismatches: the first by name is returned.
+#[tokio::test]
+async fn review_the_first_anchor_mismatch_by_name_is_returned() {
+    let registry = FixtureRegistry::new()
+        .publish("x", "1.0.0", rel())
+        .publish("y", "1.0.0", rel())
+        .fail_anchor("x", "1.0.0")
+        .fail_anchor("y", "1.0.0");
+    let mut input = input(vec![prod("y", "^1.0.0"), prod("x", "^1.0.0")]);
+    anchored_x(&mut input, "x");
+    anchored_x(&mut input, "y");
+    let result = run(&registry, &input).await;
+    assert!(
+        matches!(&result, Err(ResolveError::Source(e)) if e.name == "x"),
+        "{result:?}"
+    );
+}
+
+/// Settles round 2's claim. Round two sees x's root range `^1.0.0` and p's
+/// required peer `^2.0.0`: the lock's 1.0.0 misses the peer, so
+/// `locked_choice` returns None, no version meets both, and the peer
+/// fallback's `pick_single(base)` re-picks the lock's 1.0.0 as a fresh
+/// selection. The run must refuse (the peer conflicts), and the re-pick
+/// reads the source's manifest, never the lock's. No settled graph
+/// carries the re-pick: a later round that drops the peer keeps x again.
+#[tokio::test]
+async fn review_a_lock_version_re_picked_fresh_only_in_a_refused_run() {
+    let registry = FixtureRegistry::new()
+        .publish("x", "1.0.0", rel())
+        .publish("x", "2.0.0", rel())
+        .publish("p", "1.0.0", rel().dep(DepClass::Peer, "x", "^2.0.0"))
+        .publish("z", "1.0.0", rel());
+    let mut input = input(vec![prod("x", "^1.0.0"), prod("p", "1.0.0")]);
+    let lock_manifest = rel().dep(DepClass::Prod, "z", "^1.0.0").manifest();
+    input.preference.insert(
+        "x".to_string(),
+        vec![LockedVersion {
+            version: tv("1.0.0"),
+            manifest: LockedManifest::Held(Arc::new(lock_manifest)),
+        }],
+    );
+    let result = run(&registry, &input).await;
+    let Err(ResolveError::Refused(refused)) = &result else {
+        panic!("expected a refusal, got {result:?}");
+    };
+    assert!(
+        refused
+            .refusals
+            .iter()
+            .any(|r| matches!(r, ResolveRefusal::PeerConflict { .. })),
+        "{refused:?}"
+    );
+    // The fresh re-pick read x@1.0.0's manifest from the source.
+    assert_eq!(registry.calls("x").manifest, 1, "{:?}", registry.calls("x"));
+    // (z was read in round one, while x was still kept with the lock's
+    // manifest; the refusal carries no graph.)
+}
+
+/// A version picked fresh in one round and kept from the lock in a later
+/// one carries the lock's held manifest, never the source's cached for the
+/// fresh pick. Round one keeps x@1.0.0 and picks p@2.0.0 (a required peer
+/// `x ^2.0.0`) and r (which needs p 1.0.0). Round two: the peer misses the
+/// lock's 1.0.0, and the peer fallback re-picks 1.0.0 fresh (the source's
+/// manifest, now cached), while p settles on 1.0.0 (no peer). Round three:
+/// the peer is gone, x@1.0.0 is kept from the lock again, and its `z` edge
+/// (the lock's manifest only) is in the graph.
+#[tokio::test]
+async fn a_version_kept_after_a_fresh_pick_carries_the_locks_manifest() {
+    let registry = FixtureRegistry::new()
+        .publish("x", "1.0.0", rel())
+        .publish("x", "2.0.0", rel())
+        .publish("p", "1.0.0", rel())
+        .publish("p", "2.0.0", rel().dep(DepClass::Peer, "x", "^2.0.0"))
+        .publish("r", "1.0.0", rel().dep(DepClass::Prod, "p", "1.0.0"))
+        .publish("z", "1.0.0", rel());
+    let mut input = input(vec![
+        prod("x", "^1.0.0"),
+        prod("p", ">=1.0.0"),
+        prod("r", "^1.0.0"),
+    ]);
+    let lock_manifest = rel().dep(DepClass::Prod, "z", "^1.0.0").manifest();
+    input.preference.insert(
+        "x".to_string(),
+        vec![LockedVersion {
+            version: tv("1.0.0"),
+            manifest: LockedManifest::Held(Arc::new(lock_manifest)),
+        }],
+    );
+    let resolution = resolved(&registry, &input).await;
+    assert_eq!(
+        picked(&resolution),
+        ["p@1.0.0", "r@1.0.0", "x@1.0.0", "z@1.0.0"]
+    );
+    let x = resolution
+        .instances
+        .iter()
+        .find_map(|(id, i)| (id.to_string() == "x@1.0.0").then_some(i))
+        .unwrap();
+    assert_eq!(x.origin, Origin::Locked);
+    assert_eq!(
+        x.manifest.deps.len(),
+        1,
+        "the source's manifest, not the lock's"
+    );
+    // The fresh re-pick in round two read the source's manifest once.
+    assert_eq!(registry.calls("x").manifest, 1);
+}
+
+/// A version picked fresh first and kept from the lock later: `x` is first
+/// reached in round two (by `r`), while `p@2.0.0`'s required peer
+/// `x ^2.0.0` is live, so the peer fallback picks x@1.0.0 fresh with the
+/// source's manifest (no edges). Once p settles on 1.0.0 the peer is gone
+/// and x@1.0.0 is kept from the lock, whose manifest adds `z`: the same
+/// version with another manifest must retract and re-add its edges, or `z`
+/// is never resolved and the graph misses an edge.
+#[tokio::test]
+async fn a_version_picked_fresh_then_kept_takes_the_locks_edges() {
+    let registry = FixtureRegistry::new()
+        .publish("x", "1.0.0", rel())
+        .publish("x", "2.0.0", rel())
+        .publish("p", "1.0.0", rel())
+        .publish("p", "2.0.0", rel().dep(DepClass::Peer, "x", "^2.0.0"))
+        .publish(
+            "r",
+            "1.0.0",
+            rel()
+                .dep(DepClass::Prod, "x", "^1.0.0")
+                .dep(DepClass::Prod, "p", "1.0.0"),
+        )
+        .publish("z", "1.0.0", rel());
+    let mut input = input(vec![prod("p", ">=1.0.0"), prod("r", "^1.0.0")]);
+    let lock_manifest = rel().dep(DepClass::Prod, "z", "^1.0.0").manifest();
+    input.preference.insert(
+        "x".to_string(),
+        vec![LockedVersion {
+            version: tv("1.0.0"),
+            manifest: LockedManifest::Held(Arc::new(lock_manifest)),
+        }],
+    );
+    // `resolved` holds the graph to `check_invariants`.
+    let resolution = resolved(&registry, &input).await;
+    assert_eq!(
+        picked(&resolution),
+        ["p@1.0.0", "r@1.0.0", "x@1.0.0", "z@1.0.0"]
+    );
+    let x = resolution
+        .instances
+        .iter()
+        .find_map(|(id, i)| (id.to_string() == "x@1.0.0").then_some(i))
+        .unwrap();
+    assert_eq!(x.origin, Origin::Locked);
+    assert_eq!(x.manifest.deps.len(), 1);
+    // The fresh pick in round two read the source's manifest.
+    assert_eq!(registry.calls("x").manifest, 1);
+}
+
+// --- A property loop over random toy registries -------------------------------
+// --- review 5d round 4: a property loop over random toy registries ---------------
+//
+// PROP_N cases (default 2000) from PROP_SEED; each run's outcome goes to
+// PROP_OUT (one line per case) when set. Every resolved graph must pass
+// `check_invariants` (`run` asserts it), and every tenth case is re-run with
+// jittered answers and must give the same outcome.
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[usize::try_from(self.below(items.len() as u64)).unwrap()]
+    }
+}
+
+const PROP_NAMES: &[&str] = &["a", "b", "c", "d", "e"];
+const PROP_VERSIONS: &[&str] = &["1.0.0", "1.1.0", "2.0.0"];
+const PROP_RANGES: &[&str] = &[
+    "^1.0.0", "^2.0.0", ">=1.0.0", "1.0.0", "~1.1.0", "1.1.0", "2.0.0",
+];
+
+fn prop_class(rng: &mut Rng) -> DepClass {
+    match rng.below(10) {
+        0..=5 => DepClass::Prod,
+        6 | 7 => DepClass::Peer,
+        8 => DepClass::OptionalPeer,
+        _ => DepClass::Optional,
+    }
+}
+
+fn prop_release(rng: &mut Rng, own: &str) -> ToyRelease {
+    let mut release = rel();
+    for _ in 0..rng.below(3) {
+        let name = *rng.pick(PROP_NAMES);
+        if name != own {
+            release = release.dep(prop_class(rng), name, rng.pick(PROP_RANGES));
+        }
+    }
+    if rng.chance(10) {
+        release = release.deprecated();
+    }
+    release
+}
+
+fn prop_case(seed: u64) -> (FixtureRegistry, Input) {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut registry = FixtureRegistry::new();
+    let mut published: Vec<(&str, &str)> = Vec::new();
+    for name in PROP_NAMES {
+        for version in PROP_VERSIONS {
+            if rng.chance(75) {
+                registry = registry.publish(name, version, prop_release(&mut rng, name));
+                published.push((name, version));
+            }
+        }
+    }
+    let mut root = Vec::new();
+    for _ in 0..=rng.below(3) {
+        let class = if rng.chance(20) {
+            DepClass::Dev
+        } else {
+            DepClass::Prod
+        };
+        root.push(toy_dep(class, rng.pick(PROP_NAMES), rng.pick(PROP_RANGES)));
+    }
+    let mut input = input(root);
+    for name in PROP_NAMES {
+        if !rng.chance(55) {
+            continue;
+        }
+        let mut locked = Vec::new();
+        for _ in 0..=rng.below(2) {
+            let version = *rng.pick(PROP_VERSIONS);
+            let is_published = published.contains(&(name, version));
+            let manifest = match rng.below(4) {
+                0 if is_published => {
+                    LockedManifest::Held(Arc::new(registry.manifest_of(name, version)))
+                }
+                0 | 1 => LockedManifest::Held(Arc::new(prop_release(&mut rng, name).manifest())),
+                2 => {
+                    if rng.chance(30) {
+                        registry = registry.fail_anchor(name, version);
+                    }
+                    LockedManifest::Anchored(an_anchor())
+                }
+                _ => {
+                    if rng.chance(20) {
+                        registry = registry.fail_verify(name, version);
+                    }
+                    LockedManifest::Unanchored
+                }
+            };
+            locked.push(LockedVersion {
+                version: tv(version),
+                manifest,
+            });
+        }
+        input.preference.insert((*name).to_string(), locked);
+        if rng.chance(15) {
+            input.unlock.insert((*name).to_string());
+        }
+    }
+    let slots: Vec<(&str, &[&str])> = PROP_NAMES
+        .iter()
+        .filter(|_| rng.chance(25))
+        .map(|n| (*n, &["1", "2"][..]))
+        .collect();
+    if !slots.is_empty() {
+        let preference = std::mem::take(&mut input.preference);
+        let unlock = std::mem::take(&mut input.unlock);
+        input = with_policy(input, &slots, 0, &[]);
+        input.preference = preference;
+        input.unlock = unlock;
+    }
+    (registry, input)
+}
+
+fn prop_outcome(result: &Result<Output, Error>) -> String {
+    match result {
+        Ok(resolution) => resolution
+            .instances
+            .iter()
+            .map(|(id, i)| format!("{id}:{:?}:{}", i.origin, i.manifest.deps.len()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(ResolveError::Source(e)) => format!("source {} {}", e.name, e.what),
+        Err(ResolveError::Refused(refused)) => {
+            let mut kinds: Vec<String> = refused
+                .refusals
+                .iter()
+                .map(|r| {
+                    format!("{r:?}")
+                        .split([' ', '{', '('])
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect();
+            kinds.sort();
+            format!("refused {}", kinds.join(","))
+        }
+    }
+}
+
+#[tokio::test]
+async fn review_property_invariants_hold_over_random_registries() {
+    let n: u64 = std::env::var("PROP_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2000);
+    let base: u64 = std::env::var("PROP_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let mut lines = Vec::new();
+    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+    for seed in base..base + n {
+        let (registry, input) = prop_case(seed);
+        // `run` panics on an invariant violation of a resolved graph.
+        let result = run(&registry, &input).await;
+        let outcome = prop_outcome(&result);
+        let kind = outcome.split(' ').next().unwrap_or("").to_string();
+        let kind = if kind.contains('@') {
+            "resolved".to_string()
+        } else {
+            kind
+        };
+        *tally.entry(kind).or_default() += 1;
+        if seed % 10 == 0 {
+            let (registry, input) = prop_case(seed);
+            let again = prop_outcome(&run(&registry.jitter(seed), &input).await);
+            assert_eq!(
+                outcome, again,
+                "seed {seed}: jittered answers changed the outcome"
+            );
+        }
+        lines.push(format!("{seed}\t{outcome}"));
+    }
+    if let Ok(path) = std::env::var("PROP_OUT") {
+        std::fs::write(path, lines.join("\n") + "\n").unwrap();
+    }
+    eprintln!("tally {tally:?}");
 }

@@ -14,8 +14,10 @@
 //! ([`RangeError::is_npm_difference`]) are refusals on grounds npm does not
 //! apply. npm accepts:
 //!
-//! - loose-only input: `1.2.3beta`, `>=01.0.0`, and `=1.2.3` as a spec
-//!   (npm: `1.2.3-beta`, `>=1.0.0`, version `1.2.3`);
+//! - loose-only input: `1.2.3beta`, `>=01.0.0` (npm: `1.2.3-beta`,
+//!   `>=1.0.0`). A spec that is `=` and a version strict parses is no
+//!   difference: [`NpmSpec::classify`] reads `=1.2.3` as version `1.2.3`,
+//!   as npm does;
 //! - a numeric prerelease identifier above 2^53−1, which npm keeps and
 //!   compares as a lossy float.
 //!

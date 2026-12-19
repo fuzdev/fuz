@@ -383,6 +383,28 @@ pub enum FuziError {
         keyid: String,
     },
 
+    /// A version the lock pins by its integrity alone (an entry with no
+    /// `resolved`) has another integrity in the registry's metadata: the
+    /// lock came from another registry, or one of the two was altered, and
+    /// the registry's is never taken in the lock's place.
+    #[error(
+        "{}@{}: package-lock.json pins integrity {}, but the registry's metadata gives {} — the lock came from another registry, or one of the two was altered; do not install it until you know which",
+        escape_untrusted(.name),
+        escape_untrusted(.version),
+        escape_untrusted(.lock),
+        escape_untrusted(.registry)
+    )]
+    LockIntegrityDiffers {
+        /// The package name.
+        name: String,
+        /// The version.
+        version: String,
+        /// The lock's integrity (SRI).
+        lock: String,
+        /// The registry's integrity (SRI).
+        registry: String,
+    },
+
     /// A version's metadata carries no registry signature at all.
     #[error(
         "{}@{} carries no registry signature",
@@ -539,6 +561,7 @@ impl FuziError {
             | Self::MetadataFetchPermanent { .. }
             // And the registry's signatures: bytes not to trust.
             | Self::RegistrySignatureInvalid { .. }
+            | Self::LockIntegrityDiffers { .. }
             | Self::RegistrySignatureMissing { .. }
             | Self::RegistryKeyUnknown { .. }
             | Self::RegistryKeyExpired { .. }
@@ -586,6 +609,7 @@ impl FuziError {
             Self::MetadataFetch { .. } => "fetch",
             Self::MetadataFetchPermanent { .. } => "fetch_permanent",
             Self::RegistrySignatureInvalid { .. } => "registry_signature_invalid",
+            Self::LockIntegrityDiffers { .. } => "lock_integrity_differs",
             Self::RegistrySignatureMissing { .. } => "registry_signature_missing",
             Self::RegistryKeyUnknown { .. } => "registry_key_unknown",
             Self::RegistryKeyExpired { .. } => "registry_key_expired",
@@ -1222,6 +1246,16 @@ mod tests {
                 },
                 65,
                 "registry_signature_invalid",
+            ),
+            (
+                FuziError::LockIntegrityDiffers {
+                    name: "a".into(),
+                    version: "1.0.0".into(),
+                    lock: "sha512-AA==".into(),
+                    registry: "sha512-BB==".into(),
+                },
+                65,
+                "lock_integrity_differs",
             ),
             (
                 FuziError::RegistrySignatureMissing {

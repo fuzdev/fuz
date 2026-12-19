@@ -6,6 +6,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use fuz_crypto::ContentHash;
+
 use crate::entry::{BinCommand, BinTarget};
 use crate::platform::{Cpu, Libc, Os, PlatformToken};
 
@@ -173,8 +175,9 @@ pub struct Requirement<S: VersionScheme, N> {
 /// Where a selected instance came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// The preference kept it: no version listing, no cooldown, no
-    /// verification.
+    /// The preference kept it: no version listing and no cooldown, and no
+    /// verification unless the lock left its manifest unanchored
+    /// ([`LockedManifest::Unanchored`]).
     Locked,
     /// Newly selected from the source's versions, past the cooldown and
     /// verified.
@@ -264,15 +267,47 @@ pub struct Resolution<S: VersionScheme, N, X> {
     pub notes: Vec<super::ResolveNote<S, N>>,
 }
 
-/// A version the previous lock holds, with its manifest when the lock
-/// carries one.
+/// A version the previous lock holds, with what the lock says of it.
 #[derive(Debug, Clone)]
 pub struct LockedVersion<S: VersionScheme, N, X> {
     /// The version.
     pub version: S::Version,
-    /// Its manifest, so keeping it needs no source call; `None` asks the
-    /// source.
-    pub manifest: Option<Arc<Manifest<S, N, X>>>,
+    /// Its manifest, or what anchors the one the source gives.
+    pub manifest: LockedManifest<S, N, X>,
+}
+
+/// What the previous lock holds of a locked version beyond the version.
+///
+/// Keeping a version never lists it or holds it to the cooldown. Whether
+/// it is verified turns on what anchors the manifest: the lock's own
+/// bytes, a content hash the lock holds the source's manifest to, or
+/// nothing, which makes the source's `name@version` and its hash a new
+/// fact like a new selection's.
+#[derive(Debug, Clone)]
+pub enum LockedManifest<S: VersionScheme, N, X> {
+    /// The lock carries the manifest: keeping the version needs no source
+    /// call, and the lock is its anchor, so it is not verified.
+    Held(Arc<Manifest<S, N, X>>),
+    /// The lock carries the artifact's content hash (npm: its sha512
+    /// integrity) but no manifest: the source's manifest is taken and held
+    /// to the hash
+    /// ([`MetadataSource::check_anchor`](super::MetadataSource::check_anchor)),
+    /// which makes it anchored, so it is not verified.
+    Anchored(ContentHash),
+    /// The lock pins the version and nothing else: the source's manifest is
+    /// taken and verified like a new selection's.
+    Unanchored,
+}
+
+impl<S: VersionScheme, N, X> LockedManifest<S, N, X> {
+    /// The manifest the lock carries, if it carries one.
+    #[must_use]
+    pub const fn held(&self) -> Option<&Arc<Manifest<S, N, X>>> {
+        match self {
+            Self::Held(manifest) => Some(manifest),
+            Self::Anchored(_) | Self::Unanchored => None,
+        }
+    }
 }
 
 /// The previous lock's versions: name → every version it holds (several

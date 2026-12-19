@@ -16,8 +16,8 @@ use std::sync::OnceLock;
 use serde_json::{Map, Value, json};
 
 use fuz_package::{
-    Absence, Changing, DepClass, EdgeTarget, Libc, MetadataSource, Origin, PlatformToken, Refused,
-    ResolveNote, ResolveRefusal, check_invariants,
+    Absence, Changing, DepClass, EdgeTarget, Libc, LockedManifest, MetadataSource, Origin,
+    PlatformToken, Refused, ResolveNote, ResolveRefusal, check_invariants,
 };
 
 use super::*;
@@ -594,6 +594,23 @@ async fn libc_comes_from_the_per_version_document() {
     );
 }
 
+/// A registry `libc` holding a `null` beside a token reads as the one
+/// token no detected libc matches, as the lock side reads it.
+#[tokio::test]
+async fn a_registry_libc_holding_a_null_matches_no_detected_libc() {
+    let doc = rolldown().with("1.5.1", |v| v["libc"] = json!(["glibc", null]));
+    let resolution = run(
+        &deps(json!({"@rolldown/binding-linux-x64-gnu": "1.5.1"})),
+        &registry(&[doc]),
+    )
+    .await
+    .unwrap();
+    let platform = &instance(&resolution, "@rolldown/binding-linux-x64-gnu@1.5.1")
+        .manifest
+        .platform;
+    assert_eq!(platform.libc, [PlatformToken::Is(Libc::Unrecognized)]);
+}
+
 #[tokio::test]
 async fn a_per_version_integrity_mismatch_is_malformed() {
     let other =
@@ -767,6 +784,280 @@ async fn a_new_selection_is_verified_and_a_locked_one_is_not() {
     assert_eq!(metadata.session().source().calls("minimatch"), (0, 0));
 }
 
+/// npm writes lock entries with neither `resolved` nor `integrity`: the
+/// version is still pinned, its manifest read from the source.
+#[tokio::test]
+async fn a_lock_entry_without_resolved_or_integrity_still_pins_its_version() {
+    let manifest = json!({"dependencies": {"minimatch": "^10.2.0"}});
+    let lock = json!({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"minimatch": "^10.2.0"}},
+            "node_modules/minimatch": {"version": "10.2.5", "dev": true, "license": "ISC"}
+        }
+    });
+    let raw = parse_lockfile(&lock.to_string()).unwrap();
+    let preference = lock_preference(&raw);
+    let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
+    assert_eq!(pinned.len(), 1);
+    assert_eq!(pinned[0].version.to_string(), "10.2.5");
+    assert!(matches!(pinned[0].manifest, LockedManifest::Unanchored));
+    let dir = project(&manifest);
+    with_lock(dir.path(), &lock);
+    let metadata = registry(&[minimatch()]);
+    let resolution = run_with(dir.path(), &metadata, true).await.unwrap();
+    // Kept below the newest (10.2.6), with the registry's manifest.
+    assert_eq!(picked(&resolution), ["minimatch@10.2.5"]);
+    let kept = instance(&resolution, "minimatch@10.2.5");
+    assert_eq!(kept.origin, Origin::Locked);
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    assert_eq!(
+        kept.manifest.extra.integrity.to_sri(),
+        real["integrity"].as_str().unwrap()
+    );
+    assert_eq!(metadata.session().source().calls("minimatch").0, 1);
+}
+
+/// A copy of a version that carries a manifest fills one that doesn't; a
+/// `resolved` outside the registry pins nothing, integrity or not.
+#[test]
+fn a_pin_without_a_manifest_takes_one_from_another_copy() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let raw = parse_lockfile(
+        &json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/minimatch": {"version": "10.2.5"},
+                "node_modules/a/node_modules/minimatch": {
+                    "version": "10.2.5",
+                    "resolved": real["tarball"], "integrity": real["integrity"]
+                },
+                "node_modules/g": {"version": "1.0.0", "resolved": "git+https://example.com/g.git#abc"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let preference = lock_preference(&raw);
+    let names: Vec<String> = preference.keys().map(ToString::to_string).collect();
+    assert_eq!(names, ["minimatch"]);
+    let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
+    assert_eq!(pinned.len(), 1);
+    assert!(matches!(pinned[0].manifest, LockedManifest::Held(_)));
+}
+
+/// The fill-in branch: the copy without a manifest sorts first
+/// (`node_modules/minimatch` < `node_modules/z/...`), the one with it
+/// second, and the pin ends with the manifest.
+#[test]
+fn review_a_manifest_fills_a_pin_seen_first() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let raw = parse_lockfile(
+        &json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/minimatch": {"version": "10.2.5"},
+                "node_modules/z/node_modules/minimatch": {
+                    "version": "10.2.5",
+                    "resolved": real["tarball"], "integrity": real["integrity"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let preference = lock_preference(&raw);
+    let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
+    assert_eq!(pinned.len(), 1);
+    assert!(matches!(pinned[0].manifest, LockedManifest::Held(_)));
+}
+
+/// A version's copies rank by how far the lock anchors them: the
+/// integrity beats the version alone, whichever comes first.
+#[test]
+fn the_most_anchored_copy_of_a_version_counts() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    for (first, second) in [
+        (
+            json!({"version": "10.2.5", "integrity": real["integrity"]}),
+            json!({"version": "10.2.5"}),
+        ),
+        (
+            json!({"version": "10.2.5"}),
+            json!({"version": "10.2.5", "integrity": real["integrity"]}),
+        ),
+    ] {
+        let raw = parse_lockfile(
+            &json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/minimatch": first,
+                    "node_modules/z/node_modules/minimatch": second
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let preference = lock_preference(&raw);
+        let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
+        assert_eq!(pinned.len(), 1);
+        let LockedManifest::Anchored(anchor) = &pinned[0].manifest else {
+            panic!("{:?}", pinned[0].manifest);
+        };
+        assert_eq!(anchor.to_sri(), real["integrity"].as_str().unwrap());
+    }
+}
+
+/// Copies of one version that disagree on integrity anchor nothing: the
+/// version is verified from the source, whichever copy comes first and
+/// whether the copies carry manifests or integrities alone.
+#[test]
+fn copies_that_disagree_on_integrity_leave_the_version_unanchored() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let other = &signed_data()["minimatch"]["versions"]["10.2.6"]["integrity"];
+    let held = |integrity: &Value| json!({"version": "10.2.5", "resolved": real["tarball"], "integrity": integrity});
+    let anchored = |integrity: &Value| json!({"version": "10.2.5", "integrity": integrity});
+    for (first, second) in [
+        (held(&real["integrity"]), held(other)),
+        (held(&real["integrity"]), anchored(other)),
+        (anchored(other), held(&real["integrity"])),
+        (anchored(&real["integrity"]), anchored(other)),
+    ] {
+        let raw = parse_lockfile(
+            &json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/minimatch": first,
+                    "node_modules/y/node_modules/minimatch": second,
+                    "node_modules/z/node_modules/minimatch": held(&real["integrity"])
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let preference = lock_preference(&raw);
+        let pinned = &preference[&PackageName::parse("minimatch").unwrap()];
+        assert_eq!(pinned.len(), 1);
+        assert!(
+            matches!(pinned[0].manifest, LockedManifest::Unanchored),
+            "{:?}",
+            pinned[0].manifest
+        );
+    }
+}
+
+/// A held pin carries the lock entry's `deprecated`, as the registry's
+/// manifest would.
+#[test]
+fn a_held_pin_carries_the_entrys_deprecation() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    for (deprecated, want) in [
+        (json!("use 11"), Some("use 11")),
+        (json!(true), Some("")),
+        (json!(false), None),
+    ] {
+        let raw = parse_lockfile(
+            &json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/minimatch": {
+                        "version": "10.2.5", "resolved": real["tarball"],
+                        "integrity": real["integrity"], "deprecated": deprecated
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let preference = lock_preference(&raw);
+        let LockedManifest::Held(manifest) =
+            &preference[&PackageName::parse("minimatch").unwrap()][0].manifest
+        else {
+            panic!("a held pin");
+        };
+        assert_eq!(manifest.extra.deprecated.as_deref(), want, "{deprecated}");
+    }
+}
+
+/// A pin the lock gives no integrity for takes its integrity from the
+/// registry: that is a new `name@version:integrity` fact, so its registry
+/// signature must be checked like a new selection's.
+#[tokio::test]
+async fn review_a_pin_without_lock_integrity_is_verified() {
+    let manifest = json!({"dependencies": {"minimatch": "^10.2.0"}});
+    let lock = json!({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"minimatch": "^10.2.0"}},
+            "node_modules/minimatch": {"version": "10.2.5"}
+        }
+    });
+    let dir = project(&manifest);
+    with_lock(dir.path(), &lock);
+    let metadata = registry(&[tampered(minimatch(), "10.2.5")]);
+    let err = run_with(dir.path(), &metadata, true).await.unwrap_err();
+    assert_eq!(err.kind(), "registry_signature_invalid", "{err}");
+}
+
+/// An entry with `integrity` and no `resolved` (npm's
+/// `omit-lockfile-registry-resolved`), one way or the other.
+fn integrity_only_lock(integrity: &Value) -> Value {
+    json!({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"minimatch": "^10.2.0"}},
+            "node_modules/minimatch": {"version": "10.2.5", "integrity": integrity}
+        }
+    })
+}
+
+/// The lock's integrity anchors the bytes: the registry's integrity for
+/// the pin must not silently replace it. Another one ends the run.
+#[tokio::test]
+async fn review_a_lock_integrity_without_resolved_is_kept() {
+    let manifest = json!({"dependencies": {"minimatch": "^10.2.0"}});
+    let other = signed_data()["minimatch"]["versions"]["10.2.6"]["integrity"].clone();
+    let dir = project(&manifest);
+    with_lock(dir.path(), &integrity_only_lock(&other));
+    let metadata = registry(&[minimatch()]);
+    let err = run_with(dir.path(), &metadata, true).await.unwrap_err();
+    assert_eq!(err.kind(), "lock_integrity_differs", "{err}");
+    assert_eq!(err.exit_code(), 65);
+    let real = signed_data()["minimatch"]["versions"]["10.2.5"]["integrity"].clone();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "minimatch@10.2.5: package-lock.json pins integrity {}, but the registry's metadata gives {} — the lock came from another registry, or one of the two was altered; do not install it until you know which",
+            other.as_str().unwrap(),
+            real.as_str().unwrap()
+        )
+    );
+}
+
+/// The same integrity in the lock and the registry: the pin is anchored,
+/// so it is kept without a signature check (a tampered signature passes).
+#[tokio::test]
+async fn a_lock_integrity_the_registry_matches_anchors_the_pin() {
+    let manifest = json!({"dependencies": {"minimatch": "^10.2.0"}});
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    let dir = project(&manifest);
+    with_lock(dir.path(), &integrity_only_lock(&real["integrity"]));
+    let metadata = registry(&[tampered(minimatch(), "10.2.5")]);
+    let resolution = run_with(dir.path(), &metadata, true).await.unwrap();
+    assert_eq!(picked(&resolution), ["minimatch@10.2.5"]);
+    let kept = instance(&resolution, "minimatch@10.2.5");
+    assert_eq!(kept.origin, Origin::Locked);
+    assert_eq!(
+        kept.manifest.extra.integrity.to_sri(),
+        real["integrity"].as_str().unwrap()
+    );
+}
+
 #[tokio::test]
 async fn a_locked_manifest_keeps_its_optional_peers_optional() {
     // Locked estree and typescript: zero calls for any name, and the
@@ -863,7 +1154,7 @@ async fn an_alias_entry_is_preferred_under_its_real_name() {
     let preference = lock_preference(&raw);
     let ts = &preference[&PackageName::parse("typescript").unwrap()];
     assert_eq!(ts.len(), 1, "one version, listed once");
-    assert!(ts[0].manifest.is_some());
+    assert!(matches!(ts[0].manifest, LockedManifest::Held(_)));
 }
 
 #[tokio::test]
@@ -923,7 +1214,7 @@ fn root_edges_follow_arborists_load_order() {
 fn root_specs_pass_through_as_their_edge_variants() {
     let deps = root_dependencies(&json!({"dependencies": {
         "Bad Name": "^1", "t": "next", "f": "file:../f", "a": "npm:b@1",
-        "loose": "=1.2.3", "bad": "a b", "n": 7, "x": "v1.2.3"
+        "loose": "1.2.3beta", "eq": "=1.2.3", "bad": "a b", "n": 7, "x": "v1.2.3"
     }}))
     .unwrap();
     let shapes: BTreeMap<String, String> = deps
@@ -952,6 +1243,7 @@ fn root_specs_pass_through_as_their_edge_variants() {
     assert_eq!(shapes["n"], "invalid Shared");
     // A version spec is its exact range, as written.
     assert_eq!(shapes["x"], "range v1.2.3");
+    assert_eq!(shapes["eq"], "range =1.2.3");
 }
 
 #[test]

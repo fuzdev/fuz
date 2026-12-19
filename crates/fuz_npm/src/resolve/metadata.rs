@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use fuz_crypto::ContentHash;
 use fuz_package::{
     Integrity, IntegrityParse, MetadataSource, NamePattern, PublishedVersion, ReleaseAge, Unusable,
     VersionList,
@@ -55,8 +56,7 @@ pub struct NpmExtra {
     /// and only an install that would place such a package refuses it.
     pub bundled: Vec<String>,
     /// The deprecation message (`Some("")` for a bare `true`), for the
-    /// deprecated-pick note. `None` from a lock entry: npm's lock entries
-    /// carry `deprecated`, and the lock reader drops it.
+    /// deprecated-pick note: the registry's, or a lock entry's.
     pub deprecated: Option<String>,
 }
 
@@ -311,5 +311,24 @@ impl<P: PackumentSource + Sync> MetadataSource for NpmMetadata<P> {
             &meta.dist.signatures,
             published,
         )
+    }
+
+    fn check_anchor(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        manifest: &NpmManifest,
+        anchor: &ContentHash,
+    ) -> Result<(), FuziError> {
+        let registry = manifest.extra.integrity.content_hash();
+        if registry == anchor {
+            return Ok(());
+        }
+        Err(FuziError::LockIntegrityDiffers {
+            name: name.to_string(),
+            version: version.to_string(),
+            lock: anchor.to_sri(),
+            registry: registry.to_sri(),
+        })
     }
 }

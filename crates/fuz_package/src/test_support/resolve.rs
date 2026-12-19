@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use fuz_crypto::ContentHash;
+
 use crate::resolve::{
     DepClass, Dependency, Manifest, MetadataSource, NamePattern, PlatformAxes, PublishedVersion,
     ReleaseAge, Slot, Spec, Strictness, Unusable, VersionList, VersionScheme,
@@ -350,12 +352,14 @@ pub struct SourceCalls {
     pub release_age: usize,
     /// `verify`.
     pub verify: usize,
+    /// `check_anchor`.
+    pub anchor: usize,
 }
 
 impl SourceCalls {
     /// Every call.
     pub const fn total(&self) -> usize {
-        self.versions + self.manifest + self.release_age + self.verify
+        self.versions + self.manifest + self.release_age + self.verify + self.anchor
     }
 }
 
@@ -385,6 +389,7 @@ pub struct FixtureRegistry {
     packages: BTreeMap<String, ToyPackage>,
     failing: BTreeSet<String>,
     failing_verify: BTreeSet<(String, ToyVersion)>,
+    failing_anchor: BTreeSet<(String, ToyVersion)>,
     jitter: Option<u64>,
     ticks: AtomicU64,
     calls: Mutex<BTreeMap<String, SourceCalls>>,
@@ -424,6 +429,13 @@ impl FixtureRegistry {
         self
     }
 
+    /// Make the lock's anchor for `name@version` disagree with this
+    /// registry's manifest.
+    pub fn fail_anchor(mut self, name: &str, version: &str) -> Self {
+        self.failing_anchor.insert((name.to_string(), tv(version)));
+        self
+    }
+
     /// Delay every answer by a pseudo-random amount drawn from `seed`.
     pub const fn jitter(mut self, seed: u64) -> Self {
         self.jitter = Some(seed);
@@ -451,6 +463,7 @@ impl FixtureRegistry {
                 manifest: a.manifest + c.manifest,
                 release_age: a.release_age + c.release_age,
                 verify: a.verify + c.verify,
+                anchor: a.anchor + c.anchor,
             })
     }
 
@@ -569,6 +582,28 @@ impl MetadataSource for FixtureRegistry {
             return Err(FixtureError {
                 name: name.clone(),
                 what: "verification failed",
+            });
+        }
+        Ok(())
+    }
+
+    fn check_anchor(
+        &self,
+        name: &String,
+        version: &ToyVersion,
+        _manifest: &Manifest<ToyScheme, String, ()>,
+        _anchor: &ContentHash,
+    ) -> Result<(), FixtureError> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .entry(name.clone())
+            .or_default()
+            .anchor += 1;
+        if self.failing_anchor.contains(&(name.clone(), *version)) {
+            return Err(FixtureError {
+                name: name.clone(),
+                what: "the lock's anchor differs",
             });
         }
         Ok(())

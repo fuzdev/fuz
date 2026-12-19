@@ -36,8 +36,8 @@ pub use core::{DEFAULT_RESOLVE_CONCURRENCY, MAX_RESOLVE_ROUNDS, resolve};
 pub use invariant::{InvariantViolation, check_invariants};
 pub use model::{
     Absence, DepClass, Dependency, DropReason, EdgeMap, EdgeTarget, Instance, InstanceId,
-    LockedVersion, Manifest, Origin, PlatformAxes, Preference, Requirement, Requirer, Resolution,
-    ResolveInput, ResolvedEdge, Spec, Strictness,
+    LockedManifest, LockedVersion, Manifest, Origin, PlatformAxes, Preference, Requirement,
+    Requirer, Resolution, ResolveInput, ResolvedEdge, Spec, Strictness,
 };
 pub use outcome::{
     AllowanceBlock, Changing, Dropped, HeldBack, RangeNeed, Refused, ResolveError, ResolveNote,

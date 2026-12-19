@@ -32,6 +32,10 @@ graviola.workspace = true
 
 [dev-dependencies]
 fuz_package = { workspace = true, features = ["test_fixtures"] }
+# The `resolve` example (the resolution gate's fuzi side) parses its command
+# line as every binary does: argh through `fuz_sys::cli::parse_env_args`.
+argh.workspace = true
+fuz_sys = { workspace = true, features = ["tls", "argh"] }
 tempfile.workspace = true
 nix.workspace = true
 

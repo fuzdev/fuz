@@ -9,8 +9,8 @@ use std::time::SystemTime;
 use futures::StreamExt as _;
 
 use super::model::{
-    Absence, DepClass, Dependency, DropReason, EdgeMap, EdgeTarget, Instance, InstanceId, Origin,
-    Requirement, Requirer, Resolution, ResolvedEdge, Spec, Strictness,
+    Absence, DepClass, Dependency, DropReason, EdgeMap, EdgeTarget, Instance, InstanceId,
+    LockedManifest, Origin, Requirement, Requirer, Resolution, ResolvedEdge, Spec, Strictness,
 };
 use super::outcome::{
     Changing, Dropped, HeldBack, RangeNeed, Refused, ResolveError, ResolveNote, ResolveRefusal,
@@ -38,6 +38,7 @@ const UNSETTLED_WINDOW: usize = 8;
 
 type Sc<M> = <M as MetadataSource>::Scheme;
 type Nm<M> = <M as MetadataSource>::Name;
+type Ex<M> = <M as MetadataSource>::Extra;
 type Ver<M> = VersionOf<M>;
 type Rng<M> = <Sc<M> as VersionScheme>::Range;
 type Id<M> = InstanceId<Sc<M>, Nm<M>>;
@@ -53,9 +54,9 @@ type SlotOf<M> = Slot<Sc<M>>;
 type Ranged<'a, M> = (&'a Key<M>, &'a Rng<M>);
 /// A selection: version → origin and manifest.
 type Chosen<M> = BTreeMap<Ver<M>, (Origin, Man<M>)>;
-/// The state a fingerprint compares: every name's versions, and the dirty
-/// set.
-type Fingerprint<M> = (Vec<(Nm<M>, Vec<Ver<M>>)>, Vec<Nm<M>>);
+/// The state a fingerprint compares: every name's versions, each with
+/// whether it carries the lock's manifest, and the dirty set.
+type Fingerprint<M> = (Vec<(Nm<M>, Vec<(Ver<M>, bool)>)>, Vec<Nm<M>>);
 
 /// Resolve `input` against `source`, reading at most `concurrency`
 /// names' metadata at once.
@@ -64,11 +65,15 @@ type Fingerprint<M> = (Vec<(Nm<M>, Vec<Ver<M>>)>, Vec<Nm<M>>);
 /// requirements; then rounds re-select the names whose requirements
 /// changed, in name order, each against the state as of the round's start,
 /// with every edge a new selection adds or an old one retracts applied at
-/// the round's end. A name's refusals, notes, and source error are its
-/// state as of its last evaluation, read only once the graph settles and
-/// only for names the root still reaches, so a refusal or error caused by a
-/// selection later undone is never reported. A repeated state (the
-/// selections and the names left to re-select) or [`MAX_RESOLVE_ROUNDS`]
+/// the round's end. An instance's edges derive from its version and its
+/// manifest, so a version kept with another manifest (picked fresh with the
+/// source's, then kept from the lock with the lock's) retracts its edges
+/// and adds the new manifest's. A name's refusals, notes, and source error
+/// are its state as of its last evaluation, read only once the graph
+/// settles and only for names the root still reaches, so a refusal or
+/// error caused by a selection later undone is never reported. A repeated
+/// state (the selections, each with whether it carries the lock's
+/// manifest, and the names left to re-select) or [`MAX_RESOLVE_ROUNDS`]
 /// refuses as [`ResolveRefusal::Unsettled`]. Once settled, instances the
 /// root no longer reaches (a cycle keeping itself alive) are dropped and
 /// their edges retracted, and the rounds resume if that changed anything.
@@ -78,9 +83,11 @@ type Fingerprint<M> = (Vec<(Nm<M>, Vec<Ver<M>>)>, Vec<Nm<M>>);
 /// **Prefer locked.** A name not in `unlock` keeps the highest preferred
 /// version that satisfies its requirements (with its optional peers'
 /// ranges when one does), or per allowed slot the highest preferred version
-/// in each slot, with no version listing, cooldown, or verification; it
-/// costs a manifest read only when the preference carries none. So a name
-/// whose lock still answers is never listed.
+/// in each slot, with no version listing or cooldown; it costs a manifest
+/// read only when the preference carries none. A kept version is verified
+/// only when the lock left its manifest unanchored, and one the lock
+/// anchors by hash is held to it. So a name whose lock still answers is
+/// never listed.
 ///
 /// **The candidate order.** Usable versions at or below the promoted one
 /// and not deprecated, then at or below and deprecated, then above it, then
@@ -134,10 +141,12 @@ type Fingerprint<M> = (Vec<(Nm<M>, Vec<Ver<M>>)>, Vec<Nm<M>>);
 ///
 /// # Errors
 ///
-/// [`ResolveError::Source`] with the source's error: the first by name of
-/// the failures the settled graph reaches, or a verification failure (a
-/// new instance is never replaced by an older version when its check
-/// fails). [`ResolveError::Refused`] with every refusal of the settled
+/// [`ResolveError::Source`] with the source's error: first an anchor
+/// mismatch (a kept version whose manifest the source gave with another
+/// content hash than the lock's), the first by name, whether or not the
+/// settled graph still reaches it; then the first by name of the failures
+/// the settled graph reaches, or a verification failure (a new instance is
+/// never replaced by an older version when its check fails). [`ResolveError::Refused`] with every refusal of the settled
 /// graph, its notes, and the allowance block its conflicts need.
 pub async fn resolve<M: MetadataSource>(
     source: &M,
@@ -154,6 +163,9 @@ pub async fn resolve<M: MetadataSource>(
         while !run.dirty.is_empty() {
             rounds += 1;
             if rounds > MAX_RESOLVE_ROUNDS {
+                if let Some(error) = run.anchor_error() {
+                    return Err(ResolveError::Source(error));
+                }
                 let start = history.len().saturating_sub(UNSETTLED_WINDOW);
                 return Err(unsettled::<M>(&history[start..]));
             }
@@ -161,6 +173,9 @@ pub async fn resolve<M: MetadataSource>(
             let fingerprint = run.fingerprint();
             history.push(run.versions_by_name());
             if let Some(&start) = seen.get(&fingerprint) {
+                if let Some(error) = run.anchor_error() {
+                    return Err(ResolveError::Source(error));
+                }
                 return Err(unsettled::<M>(&history[start..]));
             }
             seen.insert(fingerprint, history.len() - 1);
@@ -301,6 +316,9 @@ struct Evaluation<M: MetadataSource> {
     state: NameState<M>,
     versions: Option<Arc<Candidates<Sc<M>>>>,
     ages: Vec<(Ver<M>, ReleaseAge)>,
+    /// A kept version's manifest the source gave with another content hash
+    /// than the lock's: not the name's state but the run's (`Run::anchors`).
+    anchor: Option<M::Error>,
 }
 
 /// A name's state as of its last evaluation.
@@ -378,8 +396,13 @@ struct Run<'a, M: MetadataSource> {
     requirers: BTreeMap<Req<M>, RequirerState<M>>,
     dirty: BTreeSet<Nm<M>>,
     versions: BTreeMap<Nm<M>, Arc<Candidates<Sc<M>>>>,
+    /// Manifests the source gave, by instance: never one the lock carries.
     manifests: BTreeMap<Id<M>, Man<M>>,
     ages: BTreeMap<Id<M>, ReleaseAge>,
+    /// The first anchor mismatch per name, kept whatever later rounds
+    /// select: the lock and the source disagreed about one version's
+    /// artifact, which no later selection undoes.
+    anchors: BTreeMap<Nm<M>, M::Error>,
 }
 
 /// What the root reaches: requirers' instances, and every name a reached
@@ -402,7 +425,14 @@ impl<'a, M: MetadataSource> Run<'a, M> {
             versions: BTreeMap::new(),
             manifests: BTreeMap::new(),
             ages: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
+    }
+
+    /// The first anchor mismatch by name, if any: it ends the run before
+    /// anything else is read.
+    fn anchor_error(&mut self) -> Option<M::Error> {
+        self.anchors.pop_first().map(|(_, e)| e)
     }
 
     /// Evaluate the dirty names against the state as of now, concurrently,
@@ -442,24 +472,44 @@ impl<'a, M: MetadataSource> Run<'a, M> {
             state,
             versions,
             ages,
+            anchor,
         } = evaluation;
+        if let Some(e) = anchor {
+            self.anchors.entry(name.clone()).or_insert(e);
+        }
         if let Some(versions) = versions {
             self.versions.insert(name.clone(), versions);
         }
         for (version, age) in ages {
             self.ages.insert(id::<M>(&name, &version), age);
         }
+        // An instance's requirements derive from its version and its
+        // manifest: a version kept with another manifest than last round's
+        // (a fresh pick's source manifest, then the lock's held one) is
+        // retracted and recorded again. Manifests compare by identity: each
+        // load yields one `Arc` per version and provenance (the lock's own,
+        // or the source's, memoized at its first apply), so a different
+        // `Arc` is a different manifest.
         let old = self.selected.remove(&name).unwrap_or_default();
-        for version in old.keys() {
-            if !chosen.contains_key(version) {
+        let same = |version: &Ver<M>, manifest: &Man<M>| {
+            old.get(version)
+                .is_some_and(|(_, was)| Arc::ptr_eq(was, manifest))
+        };
+        for (version, (_, was)) in &old {
+            if !chosen
+                .get(version)
+                .is_some_and(|(_, manifest)| Arc::ptr_eq(was, manifest))
+            {
                 self.remove_requirer(&Requirer::Instance(id::<M>(&name, version)));
             }
         }
-        for (version, (_, manifest)) in &chosen {
+        for (version, (origin, manifest)) in &chosen {
             let instance = id::<M>(&name, version);
-            self.manifests
-                .insert(instance.clone(), Arc::clone(manifest));
-            if !old.contains_key(version) {
+            if lock_held::<M>(self.input, &name, version, *origin).is_none() {
+                self.manifests
+                    .insert(instance.clone(), Arc::clone(manifest));
+            }
+            if !same(version, manifest) {
                 self.add_requirer(&Requirer::Instance(instance), &manifest.deps, false);
             }
         }
@@ -592,9 +642,24 @@ impl<'a, M: MetadataSource> Run<'a, M> {
             .collect()
     }
 
+    /// The state a repeat is judged by: each name's versions, each with
+    /// whether it carries the lock's manifest (its requirements turn on
+    /// that too), and the dirty set.
     fn fingerprint(&self) -> Fingerprint<M> {
         (
-            self.versions_by_name().into_iter().collect(),
+            self.selected
+                .iter()
+                .map(|(name, chosen)| {
+                    let versions = chosen
+                        .iter()
+                        .map(|(version, (origin, _))| {
+                            let held = lock_held::<M>(self.input, name, version, *origin).is_some();
+                            (version.clone(), held)
+                        })
+                        .collect();
+                    (name.clone(), versions)
+                })
+                .collect(),
             self.dirty.iter().cloned().collect(),
         )
     }
@@ -654,13 +719,17 @@ impl<'a, M: MetadataSource> Run<'a, M> {
         !unreachable.is_empty()
     }
 
-    /// Read the settled state: the reached names' source errors, then their
-    /// refusals, then verify the new instances and build the graph.
+    /// Read the settled state: any anchor mismatch, the reached names'
+    /// source errors, then their refusals, then verify the new instances
+    /// and build the graph.
     async fn finish(
         mut self,
         source: &M,
         concurrency: usize,
     ) -> Result<ResolutionOf<M>, ResolveErrorOf<M>> {
+        if let Some(error) = self.anchor_error() {
+            return Err(ResolveError::Source(error));
+        }
         let reach = self.reach();
         for name in &reach.names {
             if let Some(error) = self.names.get_mut(name).and_then(|s| s.error.take()) {
@@ -721,13 +790,22 @@ impl<'a, M: MetadataSource> Run<'a, M> {
                 allowance,
             })));
         }
-        // Every new instance, in name order: the first failure by that order
-        // is the one returned, however the checks interleave.
+        // Every new instance and every kept one the lock left unanchored, in
+        // name order: the first failure by that order is the one returned,
+        // however the checks interleave.
         let new = reach.instances.iter().filter(|i| {
             self.selected
                 .get(&i.name)
                 .and_then(|c| c.get(&i.version))
-                .is_some_and(|(origin, _)| *origin == Origin::New)
+                .is_some_and(|(origin, _)| match origin {
+                    Origin::New => true,
+                    Origin::Locked => self.input.preference.get(&i.name).is_some_and(|l| {
+                        l.iter().any(|l| {
+                            l.version == i.version
+                                && matches!(l.manifest, LockedManifest::Unanchored)
+                        })
+                    }),
+                })
         });
         let mut checks = futures::stream::iter(new.map(|i| source.verify(&i.name, &i.version)))
             .buffered(concurrency);
@@ -862,6 +940,7 @@ async fn evaluate<M: MetadataSource>(
         state: NameState::default(),
         versions: None,
         ages: Vec::new(),
+        anchor: None,
     };
     let mut hard: Vec<Ranged<'_, M>> = Vec::new();
     let mut soft: Vec<Ranged<'_, M>> = Vec::new();
@@ -982,7 +1061,7 @@ async fn evaluate<M: MetadataSource>(
 }
 
 /// The preference's selection, when the locked versions answer every
-/// requirement: no listing, no cooldown, no verification. A required peer
+/// requirement: no listing and no cooldown. A required peer
 /// the one locked pick misses leaves the choice to the fresh path, which
 /// can tell a conflict from a peer another slot would satisfy.
 fn locked_choice<'a, M: MetadataSource>(
@@ -1501,13 +1580,16 @@ async fn finish_choice<M: MetadataSource>(
             }),
         }
     }
-    let locked = ctx.input.preference.get(name);
     for (version, origin) in choice.picks {
         let instance = id::<M>(name, &version);
-        let preferred = locked
-            .and_then(|l| l.iter().find(|l| l.version == version))
-            .and_then(|l| l.manifest.clone());
-        let manifest = match ctx.manifests.get(&instance).cloned().or(preferred) {
+        // The lock's word on a version counts only for a version kept from
+        // it: a fresh pick of the same version reads the source and is
+        // verified like any new selection.
+        let pinned = (origin == Origin::Locked)
+            .then(|| pinned::<M>(ctx.input, name, &version))
+            .flatten();
+        let held = pinned.and_then(LockedManifest::held).cloned();
+        let manifest = match held.or_else(|| ctx.manifests.get(&instance).cloned()) {
             Some(m) => m,
             None => match ctx.source.manifest(name, &version).await {
                 Ok(m) => Arc::new(m),
@@ -1518,8 +1600,45 @@ async fn finish_choice<M: MetadataSource>(
                 }
             },
         };
+        // A kept version the lock anchors by hash alone: the source's
+        // manifest must carry that hash, or the run ends, however later
+        // rounds select the name.
+        if let Some(LockedManifest::Anchored(anchor)) = pinned
+            && let Err(e) = ctx.source.check_anchor(name, &version, &manifest, anchor)
+        {
+            ev.anchor = Some(e);
+            ev.chosen.clear();
+            return;
+        }
         ev.chosen.insert(version, (origin, manifest));
     }
+}
+
+/// What the lock says of `name@version`, if it holds that version.
+fn pinned<'a, M: MetadataSource>(
+    input: &'a ResolveInputOf<M>,
+    name: &Nm<M>,
+    version: &Ver<M>,
+) -> Option<&'a LockedManifest<Sc<M>, Nm<M>, Ex<M>>> {
+    input
+        .preference
+        .get(name)?
+        .iter()
+        .find(|l| &l.version == version)
+        .map(|l| &l.manifest)
+}
+
+/// The manifest the lock carries for a version kept from it.
+fn lock_held<'a, M: MetadataSource>(
+    input: &'a ResolveInputOf<M>,
+    name: &Nm<M>,
+    version: &Ver<M>,
+    origin: Origin,
+) -> Option<&'a Man<M>> {
+    if origin != Origin::Locked {
+        return None;
+    }
+    pinned::<M>(input, name, version).and_then(LockedManifest::held)
 }
 
 /// Whether `slots` (two or more) hold another slot than `selected`'s with a

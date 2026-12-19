@@ -1077,6 +1077,7 @@ dependencies = [
 name = "fuz_npm"
 version = "0.1.0"
 dependencies = [
+ "argh",
  "base64",
  "blake3",
  "flate2",

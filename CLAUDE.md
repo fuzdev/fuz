@@ -228,6 +228,7 @@ fuzd logs [--no-follow] [-n N]
 fuzi install [--force] | verify | clean    # install is a no-op when node_modules matches the lockfile (--force re-installs); clean sweeps crash-leaked staging dirs, never node_modules or the CAS; never run it during an install
 scripts/fuzi-gate.sh [--glibc-only | --musl-only]   # acceptance gate (scripts/fuzi-gate/README.md)
 scripts/fuzi-bench.sh [--compare <other-fuzi>]      # perf claims about fuzi come from here, not reasoning; TMPDIR picks the filesystem it measures
+node scripts/fuzi-resolve-gate/run.mjs fill|replay --gate <dir> <project-dir>…   # resolver vs npm over a frozen snapshot (scripts/fuzi-resolve-gate/README.md)
 
 # install.sh end-to-end + mutation gate (scripts/install-test/README.md)
 scripts/install-test.sh && scripts/install-test-mutants.sh

@@ -9,7 +9,7 @@ use super::version::NpmVersion;
 /// What a dependency spec asks for.
 #[derive(Debug, Clone)]
 pub enum NpmSpec {
-    /// One exact version (`1.2.3`, `v1.2.3`).
+    /// One exact version (`1.2.3`, `v1.2.3`, `=1.2.3`).
     Version(NpmVersion),
     /// A range (`^1.2.3`, `>=1 <3`, `*`, the empty spec).
     Range(NpmRange),
@@ -23,8 +23,9 @@ pub enum NpmSpec {
 
 impl NpmSpec {
     /// Classify `spec` as npm-package-arg does (`resolve`'s routing, then
-    /// `fromRegistry`): a version when it parses as one, else a range, else
-    /// a tag when it is URL-safe as it stands.
+    /// `fromRegistry`): a version when it parses as one, or is `=` and a
+    /// version (npm-package-arg's loose `semver.valid` reads it so, as that
+    /// version), else a range, else a tag when it is URL-safe as it stands.
     ///
     /// The routing to [`NpmSpec::NotRegistry`] mirrors npm-package-arg's
     /// order (`file:` and path prefixes, `npm:`, a URL scheme, a `/`, a
@@ -34,8 +35,8 @@ impl NpmSpec {
     /// # Errors
     ///
     /// The named differences from npm ([`RangeError::is_npm_difference`]):
-    /// a spec npm reads only loosely (`=1.2.3`, which npm takes as version
-    /// `1.2.3`; `1.2.3beta`), an empty `||` alternative, a non-ASCII byte, a
+    /// a spec npm reads only loosely (`1.2.3beta`, `>=01.0.0`), an empty
+    /// `||` alternative, a non-ASCII byte, a
     /// prerelease number above 2^53−1, a spec over [`MAX_RANGE_LENGTH`];
     /// and [`RangeError::InvalidSpec`] for one that is no version, range, or
     /// valid tag (npm refuses it too). A spec npm refuses as a version and
@@ -53,6 +54,13 @@ impl NpmSpec {
         }
         if !spec.is_ascii() {
             return Err(RangeError::NonAscii);
+        }
+        // `=` and a strict version is that version: the one loose-only
+        // version form read here, since its meaning is the strict one's.
+        if let Some(version) = spec.strip_prefix('=')
+            && let Ok(v) = NpmVersion::parse(version)
+        {
+            return Ok(Self::Version(v));
         }
         // A refusal npm makes too sends it on to the next reading, as in
         // npm-package-arg; a named difference stops here.
@@ -131,7 +139,12 @@ mod tests {
             ("a/b", "other"),
             ("git+https://x/y.git", "other"),
             ("./x.tgz", "other"),
-            ("=1.2.3", "refused"),
+            ("=1.2.3", "version"),
+            ("= 1.2.3", "version"),
+            ("=v1.2.3", "version"),
+            ("==1.2.3", "refused"),
+            ("=1.2.3beta", "refused"),
+            ("1.2.3beta", "refused"),
             ("01.2.3-9007199254740992", "refused"),
             ("99999999999999999999", "tag"),
             ("^1 ||", "refused"),

@@ -6,6 +6,8 @@ use std::future::Future;
 use std::hash::Hash;
 use std::time::SystemTime;
 
+use fuz_crypto::ContentHash;
+
 use super::model::Manifest;
 use super::scheme::VersionScheme;
 
@@ -76,12 +78,32 @@ pub trait MetadataSource: Sync {
     ) -> impl Future<Output = Result<ReleaseAge, Self::Error>> + Send;
 
     /// Check the metadata of a version the resolver newly selected (npm: its
-    /// registry signatures). A locked version is not checked again.
+    /// registry signatures), or of a locked one whose manifest the lock left
+    /// unanchored
+    /// ([`LockedManifest::Unanchored`](super::LockedManifest::Unanchored)).
+    /// A locked version the lock anchors is not checked again.
     fn verify(
         &self,
         name: &Self::Name,
         version: &VersionOf<Self>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Hold the manifest this source gave for a locked version to the
+    /// content hash the lock holds for it
+    /// ([`LockedManifest::Anchored`](super::LockedManifest::Anchored)). An
+    /// error ends the run: the lock and the source disagree about the same
+    /// version's artifact, and the source's is never taken in its place.
+    ///
+    /// # Errors
+    ///
+    /// The source's own error for the disagreement.
+    fn check_anchor(
+        &self,
+        name: &Self::Name,
+        version: &VersionOf<Self>,
+        manifest: &ManifestOf<Self>,
+        anchor: &ContentHash,
+    ) -> Result<(), Self::Error>;
 }
 
 /// A pattern over names: the resolver only asks whether one matches.

@@ -52,7 +52,8 @@ pub enum RangeError {
     #[error("a prerelease number exceeds 2^53-1")]
     PrereleaseTooLarge,
     /// Valid only under npm's loose parsing, which npm applies to every
-    /// dependency spec (`1.2.3beta`, `>=01.0.0`, `=1.2.3` as a spec).
+    /// dependency spec (`1.2.3beta`, `>=01.0.0`; `=1.2.3` read as a version
+    /// alone, which a spec of that form is not: `NpmSpec::classify`).
     ///
     /// The reading is node-semver's text, except for a numeric prerelease
     /// identifier of 2^53−1 written with leading zeros, which npm keeps

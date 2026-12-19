@@ -129,3 +129,7 @@ reached the disk, and `fuzi install --force` rebuilds the tree.
   (../scripts/fuzi-gate/README.md).
 - `scripts/fuzi-bench.sh [--compare <other-fuzi>]` — performance claims about
   fuzi come from here; `TMPDIR` picks the filesystem it measures.
+- `scripts/fuzi-resolve-gate/` — the resolver held to npm over a frozen
+  metadata snapshot: fuzi's side is `fuz_npm`'s `resolve` example, every
+  difference from `npm install --package-lock-only` must be a named kind;
+  local only (../scripts/fuzi-resolve-gate/README.md).

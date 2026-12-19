@@ -31,6 +31,7 @@ use fuz_package::{
 };
 
 use crate::FuziError;
+use crate::lockfile::raw::null_libc;
 use crate::registry::{Bin, PackageName, VersionMeta};
 use crate::semver::{NpmRange, NpmSemver, NpmSpec, RangeError};
 
@@ -242,10 +243,13 @@ pub fn registry_manifest(
         ),
         &bundled,
     );
-    let libc: Vec<String> = libc
-        .iter()
-        .map(|token| token.clone().unwrap_or_else(|| "null".to_string()))
-        .collect();
+    // A `null` anywhere makes the whole list match no detected libc, as the
+    // lock side reads it.
+    let libc: Vec<String> = if libc.iter().any(Option::is_none) {
+        null_libc()
+    } else {
+        libc.iter().flatten().cloned().collect()
+    };
     let platform = platform_axes(&meta.os, &meta.cpu, &libc).map_err(malformed)?;
     let bin = meta.bin.as_ref().map(|bin| match bin {
         Bin::Map(map) => Value::Object(

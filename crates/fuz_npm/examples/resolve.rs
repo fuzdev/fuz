@@ -1,0 +1,754 @@
+//! The resolution gate's fuzi side: resolve one project and print the
+//! settled graph, or the refusal, as JSON (`scripts/fuzi-resolve-gate/`).
+//!
+//! ```text
+//! cargo run -p fuz_npm --example resolve -- <dir> --cache <dir> --now <time> \
+//!     [--offline] [--policy <json>] [--prefer-lock] --json
+//! ```
+//!
+//! - The project at `<dir>` is read through `read_resolve_input`, with
+//!   `--policy` in place of its `"fuz"` block and, with `--prefer-lock`,
+//!   `package-lock.json` as the preference (else none).
+//! - The metadata cache is `--cache` (never `~/.fuz`): online, the
+//!   registry revalidated through it; `--offline`, the cache alone.
+//! - `--now` (RFC 3339 in UTC, `2026-12-18T12:00:00Z`) is the time the
+//!   cooldown counts back from, so a replay is reproducible.
+//! - Every resolution passes `check_invariants`; a violation prints them
+//!   and exits 70.
+//!
+//! stdout is one JSON document, the same bytes for the same inputs (an
+//! offline replay is compared to its online run byte for byte); stderr's
+//! last line is the run's source calls and requests as one JSON object
+//! (`{"fetches": …}`), which differ between the two: online every
+//! document call is a request, offline a request shows as a write to the
+//! cache, which a replay must not make. Exits 0 resolved; a
+//! refused resolve's code (65, or 75 when waiting fixes it); another
+//! failure's fuzi exit code; 64 for a bad command line.
+//!
+//! Not shipped: an example is built only by `cargo run --example` and the
+//! workspace's `--all-targets` gates.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
+
+use argh::FromArgs;
+use fuz_npm::{
+    Doctype, EX_USAGE, FuziError, MetadataCache, NpmExtra, NpmMetadata, NpmRefusal, NpmResolution,
+    NpmResolveInput, NpmSemver, NpmVersion, OfflineMetadata, OnlineMetadata, PackageName,
+    Packument, PackumentSource, Registry, Unresolvable, VersionDocument, format_timestamp,
+    parse_timestamp, read_resolve_input, resolve_input,
+};
+use fuz_package::{
+    Absence, DepClass, DropReason, Dropped, EdgeMap, EdgeTarget, HeldBack, InstanceId, Libc,
+    Origin, PlatformToken, Requirer, ResolveNote, ResolveRefusal, ResolvedEdge, Spec, Strictness,
+    check_invariants,
+};
+use fuz_sys::text::{escape_untrusted, needs_escape};
+use serde_json::{Map, Value, json};
+
+/// `EX_SOFTWARE`: the resolver broke one of its own invariants.
+const EX_SOFTWARE: u8 = 70;
+
+/// Resolve one project for the resolution gate and print it as JSON.
+#[derive(FromArgs)]
+struct Args {
+    /// the project directory (holding package.json)
+    #[argh(positional)]
+    dir: PathBuf,
+
+    /// the metadata cache root (the gate's snapshot)
+    #[argh(option)]
+    cache: PathBuf,
+
+    /// the time the cooldown counts back from (RFC 3339, UTC)
+    #[argh(option)]
+    now: String,
+
+    /// read only the metadata cache
+    #[argh(switch)]
+    offline: bool,
+
+    /// a "fuz" block (JSON) in place of package.json's
+    #[argh(option)]
+    policy: Option<String>,
+
+    /// prefer the versions package-lock.json holds
+    #[argh(switch)]
+    prefer_lock: bool,
+
+    /// print the result as JSON
+    #[argh(switch)]
+    json: bool,
+}
+
+fn main() -> ExitCode {
+    let args = match fuz_sys::cli::parse_env_args::<Args>(EX_USAGE) {
+        Ok(args) => args,
+        Err(code) => return code,
+    };
+    let Some(now) = parse_timestamp(&args.now) else {
+        eprintln!(
+            "error: --now {} is not an RFC 3339 UTC time (2026-12-18T12:00:00Z)",
+            escape_untrusted(&args.now)
+        );
+        return ExitCode::from(EX_USAGE);
+    };
+    let policy = match args.policy.as_deref().map(serde_json::from_str::<Value>) {
+        None => None,
+        Some(Ok(policy)) => Some(policy),
+        Some(Err(e)) => {
+            eprintln!("error: --policy is not JSON: {e}");
+            return ExitCode::from(EX_USAGE);
+        }
+    };
+    let (outcome, fetches) = run(&args, now, policy.as_ref());
+    let (document, code) = match outcome {
+        Ok((input, resolution)) => match check_invariants(&input, &resolution) {
+            Ok(()) => (resolution_json(&resolution), 0),
+            Err(violations) => (
+                json!({
+                    "status": "invariant_violation",
+                    "violations": violations
+                        .iter()
+                        .map(|v| escape_untrusted(&format!("{v:?}")))
+                        .collect::<Vec<_>>(),
+                }),
+                EX_SOFTWARE,
+            ),
+        },
+        Err(FuziError::Unresolvable(unresolvable)) => {
+            let code = unresolvable.exit_code();
+            (unresolvable_json(&unresolvable), code)
+        }
+        Err(e) => (
+            json!({
+                "status": "error",
+                "kind": e.kind(),
+                "exit": e.exit_code(),
+                "message": error_message(&e, policy.is_some()),
+            }),
+            e.exit_code(),
+        ),
+    };
+    if args.json {
+        match serde_json::to_string_pretty(&document) {
+            Ok(text) => println!("{}", terminal_safe_json(&text)),
+            Err(e) => {
+                eprintln!("error: the result did not serialize: {e}");
+                return ExitCode::from(EX_SOFTWARE);
+            }
+        }
+    } else {
+        print_human(&document);
+    }
+    eprintln!(
+        "{}",
+        terminal_safe_json(&json!({ "fetches": fetches }).to_string())
+    );
+    ExitCode::from(code)
+}
+
+/// Read the input and resolve it over the cache (online or offline),
+/// counting the source's calls.
+fn run(
+    args: &Args,
+    now: SystemTime,
+    policy: Option<&Value>,
+) -> (Result<(NpmResolveInput, NpmResolution), FuziError>, Value) {
+    let input = match read_resolve_input(&args.dir, args.prefer_lock, policy, now) {
+        Ok(input) => input,
+        Err(e) => return (Err(e), Value::Null),
+    };
+    let cache = MetadataCache::at(args.cache.clone());
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(source) => {
+            return (
+                Err(fuz_package::PackageError::Io {
+                    what: "start async runtime",
+                    source,
+                }
+                .into()),
+                Value::Null,
+            );
+        }
+    };
+    if args.offline {
+        let metadata = NpmMetadata::new(Counted::new(
+            OfflineMetadata::new(cache.clone()),
+            cache,
+            false,
+        ));
+        let result = runtime.block_on(resolve_input(&input, &metadata));
+        let fetches = metadata.session().source().report();
+        (result.map(|r| (input, r)), fetches)
+    } else {
+        let metadata = NpmMetadata::new(Counted::new(
+            OnlineMetadata::new(cache.clone()),
+            cache,
+            true,
+        ));
+        let result = runtime.block_on(resolve_input(&input, &metadata));
+        let fetches = metadata.session().source().report();
+        (result.map(|r| (input, r)), fetches)
+    }
+}
+
+/// A source that counts what it is asked, which asks went past the cache,
+/// and what they wrote to it.
+#[derive(Debug)]
+struct Counted<P> {
+    inner: P,
+    cache: MetadataCache,
+    registry: Registry,
+    online: bool,
+    counts: Mutex<Counts>,
+}
+
+/// One run's calls, by kind.
+#[derive(Debug, Default)]
+struct Counts {
+    /// `(name, doctype)` → calls, and how many of them a `200` answered.
+    documents: BTreeMap<(String, &'static str), (u32, u32)>,
+    /// Unconditional refetches, by `(name, doctype)`.
+    refetches: BTreeMap<(String, &'static str), u32>,
+    /// Per-version documents asked for; the subset not in the cache before
+    /// the call; and the subset the call wrote to the cache.
+    version_calls: u32,
+    version_absent: BTreeSet<String>,
+    version_written: BTreeSet<String>,
+    /// Per-version documents the registry refused (`name@version` → kind).
+    version_refused: BTreeMap<String, &'static str>,
+}
+
+impl<P> Counted<P> {
+    fn new(inner: P, cache: MetadataCache, online: bool) -> Self {
+        Self {
+            inner,
+            cache,
+            registry: Registry::npmjs(),
+            online,
+            counts: Mutex::new(Counts::default()),
+        }
+    }
+
+    fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The entry file's identity, to tell a `304` (untouched) from a
+    /// `200` (replaced).
+    fn stamp(&self, name: &PackageName, doctype: Doctype) -> Option<(SystemTime, u64)> {
+        file_stamp(&self.cache.entry_path(&self.registry, name, doctype))
+    }
+
+    /// The counts as the stderr report, with each full document's size.
+    fn report(&self) -> Value {
+        let counts = self.counts();
+        let mut by_doctype: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+        let mut full = Map::new();
+        for ((name, doctype), (calls, downloads)) in &counts.documents {
+            let entry = by_doctype.entry(doctype).or_default();
+            entry.0 += calls;
+            entry.1 += downloads;
+            if *doctype == "full" {
+                let size = PackageName::parse(name)
+                    .ok()
+                    .and_then(|n| {
+                        std::fs::metadata(self.cache.entry_path(&self.registry, &n, Doctype::Full))
+                            .ok()
+                    })
+                    .map(|m| m.len());
+                full.insert(name.clone(), json!(size));
+            }
+        }
+        let documents: Map<String, Value> = by_doctype
+            .into_iter()
+            .map(|(doctype, (calls, downloads))| {
+                // Online every call revalidates; offline no call can reach
+                // the registry, so a request shows only as a cache write.
+                let requests = if self.online { calls } else { downloads };
+                (
+                    doctype.to_string(),
+                    json!({ "calls": calls, "requests": requests, "downloaded": downloads }),
+                )
+            })
+            .collect();
+        let refetches: u32 = counts.refetches.values().sum();
+        json!({
+            "mode": if self.online { "online" } else { "offline" },
+            "documents": documents,
+            "refetches": refetches,
+            "version_documents": {
+                "calls": counts.version_calls,
+                "requests": if self.online {
+                    counts.version_absent.len()
+                } else {
+                    counts.version_written.len()
+                },
+                "refused": counts.version_refused,
+            },
+            "full_documents": full,
+        })
+    }
+}
+
+/// A file's `(mtime, length)`, or `None` when it is absent.
+fn file_stamp(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+const fn doctype_tag(doctype: Doctype) -> &'static str {
+    match doctype {
+        Doctype::Abbreviated => "abbrev",
+        Doctype::Full => "full",
+    }
+}
+
+impl<P: PackumentSource + Sync> PackumentSource for Counted<P> {
+    async fn packument(
+        &self,
+        name: &PackageName,
+        doctype: Doctype,
+    ) -> Result<Packument, FuziError> {
+        let before = self.stamp(name, doctype);
+        let result = self.inner.packument(name, doctype).await;
+        let replaced = self.stamp(name, doctype) != before;
+        let mut counts = self.counts();
+        let entry = counts
+            .documents
+            .entry((name.to_string(), doctype_tag(doctype)))
+            .or_default();
+        entry.0 += 1;
+        entry.1 += u32::from(replaced);
+        drop(counts);
+        result
+    }
+
+    async fn refetch(&self, name: &PackageName, doctype: Doctype) -> Result<Packument, FuziError> {
+        *self
+            .counts()
+            .refetches
+            .entry((name.to_string(), doctype_tag(doctype)))
+            .or_default() += 1;
+        self.inner.refetch(name, doctype).await
+    }
+
+    async fn version_document(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> Result<VersionDocument, FuziError> {
+        let id = format!("{name}@{version}");
+        let path = self.cache.version_entry_path(&self.registry, name, version);
+        let before = file_stamp(&path);
+        {
+            let mut counts = self.counts();
+            counts.version_calls += 1;
+            if before.is_none() {
+                counts.version_absent.insert(id.clone());
+            }
+        }
+        let result = self.inner.version_document(name, version, integrity).await;
+        if file_stamp(&path) != before {
+            self.counts().version_written.insert(id.clone());
+        }
+        if self.online
+            && let Err(e) = &result
+        {
+            self.counts().version_refused.insert(id, e.kind());
+        }
+        result
+    }
+}
+
+// --- JSON ------------------------------------------------------------------
+
+const fn class_name(class: DepClass) -> &'static str {
+    match class {
+        DepClass::Prod => "prod",
+        DepClass::Optional => "optional",
+        DepClass::Peer => "peer",
+        DepClass::OptionalPeer => "optional_peer",
+        DepClass::Dev => "dev",
+    }
+}
+
+fn id_text(id: &InstanceId<NpmSemver, PackageName>) -> String {
+    id.to_string()
+}
+
+fn requirer_json(requirer: &Requirer<NpmSemver, PackageName>) -> Value {
+    match requirer {
+        Requirer::Root => Value::Null,
+        Requirer::Instance(id) => json!(id_text(id)),
+    }
+}
+
+fn spec_json(spec: &Spec<NpmSemver>, out: &mut Map<String, Value>) {
+    match spec {
+        Spec::Range(range) => {
+            out.insert("spec".into(), json!(range.to_string()));
+        }
+        Spec::NotRegistry { spec } => {
+            out.insert("spec".into(), json!(spec));
+            out.insert("spec_kind".into(), json!("not_registry"));
+        }
+        Spec::Tag { tag } => {
+            out.insert("spec".into(), json!(tag));
+            out.insert("spec_kind".into(), json!("tag"));
+        }
+        Spec::Invalid {
+            spec, strictness, ..
+        } => {
+            out.insert("spec".into(), json!(spec));
+            out.insert(
+                "spec_kind".into(),
+                json!(match strictness {
+                    Strictness::Shared => "invalid",
+                    Strictness::Stricter => "invalid_stricter",
+                }),
+            );
+        }
+    }
+}
+
+fn drop_reason_json(reason: &DropReason<NpmSemver>) -> Value {
+    match reason {
+        DropReason::NotRegistry { spec } => json!({ "kind": "not_registry", "spec": spec }),
+        DropReason::InvalidRange { spec, reason } => {
+            json!({ "kind": "invalid_range", "spec": spec, "reason": reason })
+        }
+        DropReason::NoVersion { range } => {
+            json!({ "kind": "no_version", "range": range.to_string() })
+        }
+    }
+}
+
+fn edge_json(edge: &ResolvedEdge<NpmSemver, PackageName>) -> Value {
+    let mut out = Map::new();
+    spec_json(&edge.spec, &mut out);
+    match &edge.target {
+        EdgeTarget::Instance(id) => {
+            out.insert("target".into(), json!(id_text(id)));
+        }
+        EdgeTarget::Absent(Absence::NotRequired) => {
+            out.insert("absent".into(), json!("not_required"));
+        }
+        EdgeTarget::Absent(Absence::Unsatisfied { selected }) => {
+            out.insert("absent".into(), json!("unsatisfied"));
+            out.insert(
+                "selected".into(),
+                json!(selected.iter().map(id_text).collect::<Vec<_>>()),
+            );
+        }
+        EdgeTarget::Absent(Absence::Dropped(reason)) => {
+            out.insert("absent".into(), json!("dropped"));
+            out.insert("reason".into(), drop_reason_json(reason));
+        }
+    }
+    Value::Object(out)
+}
+
+fn edges_json(edges: &EdgeMap<NpmSemver, PackageName>) -> Value {
+    let mut out = Map::new();
+    for (class, by_name) in edges {
+        let names: Map<String, Value> = by_name
+            .iter()
+            .map(|(name, edge)| (name.to_string(), edge_json(edge)))
+            .collect();
+        out.insert(class_name(*class).into(), Value::Object(names));
+    }
+    Value::Object(out)
+}
+
+fn token_json<T>(tokens: &[PlatformToken<T>], text: impl Fn(&T) -> String) -> Value {
+    json!(
+        tokens
+            .iter()
+            .map(|t| match t {
+                PlatformToken::Is(x) => text(x),
+                PlatformToken::Not(x) => format!("!{}", text(x)),
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn extra_json(extra: &NpmExtra, out: &mut Map<String, Value>) {
+    out.insert("integrity".into(), json!(extra.integrity.to_sri()));
+    out.insert("resolved".into(), json!(extra.resolved));
+    out.insert("has_install_script".into(), json!(extra.has_install_script));
+    out.insert("bundled".into(), json!(extra.bundled));
+    out.insert("deprecated".into(), json!(extra.deprecated));
+}
+
+fn held_json(held: &[HeldBack<NpmSemver>]) -> Value {
+    json!(
+        held.iter()
+            .map(|h| json!({
+                "version": h.version.to_string(),
+                "published": h.published.map(format_timestamp),
+                "qualifies_at": h.qualifies_at.map(format_timestamp),
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn note_json(note: &ResolveNote<NpmSemver, PackageName>) -> Value {
+    match note {
+        ResolveNote::Deprecated { instance } => {
+            json!({ "kind": "deprecated", "instance": id_text(instance) })
+        }
+        ResolveNote::AbovePromoted { instance, promoted } => json!({
+            "kind": "above_promoted",
+            "instance": id_text(instance),
+            "promoted": promoted.to_string(),
+        }),
+        ResolveNote::CooldownHeldBack { instance, held } => json!({
+            "kind": "cooldown_held_back",
+            "instance": id_text(instance),
+            "held": held_json(held),
+        }),
+        ResolveNote::OptionalDropped { requirer, dropped } => match dropped {
+            Dropped::Named { name, reason } => json!({
+                "kind": "optional_dropped",
+                "requirer": requirer_json(requirer),
+                "name": name.to_string(),
+                "reason": drop_reason_json(reason),
+            }),
+            Dropped::BadName { raw, reason } => json!({
+                "kind": "optional_dropped",
+                "requirer": requirer_json(requirer),
+                "raw": raw,
+                "reason": { "kind": "bad_name", "reason": reason },
+            }),
+        },
+        ResolveNote::UnusedAllowance { name, slots } => json!({
+            "kind": "unused_allowance",
+            "name": name.to_string(),
+            "slots": slots.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }),
+        ResolveNote::UnusedSlot { name, slot } => json!({
+            "kind": "unused_slot",
+            "name": name.to_string(),
+            "slot": slot.to_string(),
+        }),
+    }
+}
+
+fn resolution_json(resolution: &NpmResolution) -> Value {
+    let mut instances = Map::new();
+    for (id, instance) in &resolution.instances {
+        let manifest = &instance.manifest;
+        let mut out = Map::new();
+        out.insert("name".into(), json!(id.name.to_string()));
+        out.insert("version".into(), json!(id.version.to_string()));
+        out.insert(
+            "origin".into(),
+            json!(match instance.origin {
+                Origin::Locked => "locked",
+                Origin::New => "new",
+            }),
+        );
+        extra_json(&manifest.extra, &mut out);
+        let platform = &manifest.platform;
+        out.insert("os".into(), token_json(&platform.os, |o| o.as_npm().into()));
+        out.insert(
+            "cpu".into(),
+            token_json(&platform.cpu, |c| c.as_npm().into()),
+        );
+        out.insert(
+            "libc".into(),
+            token_json(&platform.libc, |l| {
+                match l {
+                    Libc::Glibc => "glibc",
+                    Libc::Musl => "musl",
+                    Libc::Unrecognized => "?",
+                }
+                .into()
+            }),
+        );
+        let bins: Map<String, Value> = manifest
+            .bins
+            .iter()
+            .map(|(command, target)| (command.as_str().to_string(), json!(target.as_str())))
+            .collect();
+        out.insert("bin".into(), Value::Object(bins));
+        out.insert("edges".into(), edges_json(&instance.edges));
+        instances.insert(id_text(id), Value::Object(out));
+    }
+    json!({
+        "status": "resolved",
+        "root": edges_json(&resolution.root),
+        "instances": instances,
+        "notes": resolution.notes.iter().map(note_json).collect::<Vec<_>>(),
+    })
+}
+
+/// A refusal's data beyond its text, where the gate classifies by it.
+fn refusal_detail(refusal: &NpmRefusal) -> Value {
+    match refusal {
+        ResolveRefusal::RangeInvalid {
+            requirer,
+            class,
+            spec,
+            reason,
+            strictness,
+            ..
+        } => json!({
+            "requirer": requirer_json(requirer),
+            "class": class_name(*class),
+            "spec": spec,
+            "reason": reason,
+            "stricter": matches!(strictness, Strictness::Stricter),
+        }),
+        ResolveRefusal::PeerConflict { selected, peer, .. } => json!({
+            "selected": selected.to_string(),
+            "requirer": requirer_json(&peer.requirer),
+            "range": peer.range.to_string(),
+        }),
+        ResolveRefusal::PeerNeedsContext {
+            peer, candidates, ..
+        } => json!({
+            "requirer": requirer_json(&peer.requirer),
+            "class": class_name(peer.class),
+            "range": peer.range.to_string(),
+            "candidates": candidates.iter().map(id_text).collect::<Vec<_>>(),
+        }),
+        ResolveRefusal::Cooldown { held, .. } => json!({ "held": held_json(held) }),
+        ResolveRefusal::NotRegistrySpec {
+            requirer,
+            class,
+            spec,
+            ..
+        } => json!({
+            "requirer": requirer_json(requirer),
+            "class": class_name(*class),
+            "spec": spec,
+        }),
+        _ => Value::Null,
+    }
+}
+
+fn unresolvable_json(unresolvable: &Unresolvable) -> Value {
+    let refusals: Vec<Value> = unresolvable
+        .rendered()
+        .into_iter()
+        .map(|(kind, refusal, message)| {
+            json!({
+                "kind": kind,
+                "package": refusal_package(refusal),
+                "message": message,
+                "detail": refusal_detail(refusal),
+            })
+        })
+        .collect();
+    let mut document = json!({
+        "status": "unresolvable",
+        "exit": unresolvable.exit_code(),
+        "refusals": refusals,
+        "allowance": unresolvable.allowance_wire(),
+        "notes": unresolvable.refused.notes.iter().map(note_json).collect::<Vec<_>>(),
+        "text": unresolvable.to_string(),
+    });
+    // The block as a policy writes it, for the gate to pass back.
+    if let Value::Object(map) = &mut document
+        && !unresolvable.refused.allowance.is_empty()
+    {
+        map.insert(
+            "policy".into(),
+            json!({ "allow_versions": unresolvable.allowance_wire() }),
+        );
+    }
+    document
+}
+
+/// The package a refusal concerns, as `RefusalWire` reports it.
+fn refusal_package(refusal: &NpmRefusal) -> Option<String> {
+    match refusal {
+        ResolveRefusal::RangeUnsatisfiable { name, .. }
+        | ResolveRefusal::RangeInvalid { name, .. }
+        | ResolveRefusal::NotRegistrySpec { name, .. }
+        | ResolveRefusal::TagSpec { name, .. }
+        | ResolveRefusal::LineConflict { name, .. }
+        | ResolveRefusal::RangeConflict { name, .. }
+        | ResolveRefusal::PeerConflict { name, .. }
+        | ResolveRefusal::PeerNeedsContext { name, .. }
+        | ResolveRefusal::Cooldown { name, .. } => Some(name.to_string()),
+        ResolveRefusal::NameInvalid { .. } | ResolveRefusal::Unsettled { .. } => None,
+    }
+}
+
+/// An error's text as this example's command line has it: no next step
+/// naming fuzi's own flags (`--ignore-manifest`), and a policy problem
+/// placed in `--policy` when the block came from there.
+fn error_message(error: &FuziError, from_flag: bool) -> String {
+    match error {
+        FuziError::MissingInput { file, dir } => format!(
+            "no {} in {}",
+            file.file_name(),
+            escape_untrusted(&dir.display().to_string())
+        ),
+        FuziError::PolicyInvalid { issues } if from_flag => issues
+            .iter()
+            .map(|issue| {
+                format!(
+                    "--policy{} is invalid: {}",
+                    escape_untrusted(&issue.path),
+                    issue.detail
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => fuz_sys::cli::format_error_chain(error),
+    }
+}
+
+/// Without `--json`: a line or two for a person.
+fn print_human(document: &Value) {
+    match document.get("status").and_then(Value::as_str) {
+        Some("resolved") => {
+            let count = document
+                .get("instances")
+                .and_then(Value::as_object)
+                .map_or(0, Map::len);
+            let notes = document
+                .get("notes")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            println!("resolved: {count} instances, {notes} notes");
+        }
+        Some("unresolvable") => {
+            if let Some(text) = document.get("text").and_then(Value::as_str) {
+                println!("{text}");
+            }
+        }
+        _ => println!("{}", terminal_safe_json(&document.to_string())),
+    }
+}
+
+/// JSON with every non-printing character as `\uXXXX`: the same value to a
+/// parser, inert to a terminal (fuzi's own `--json` rule).
+fn terminal_safe_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c == '\n' || !needs_escape(c) {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                // Writing to a String is infallible.
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    out
+}

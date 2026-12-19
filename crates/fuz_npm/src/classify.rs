@@ -888,6 +888,46 @@ mod tests {
         assert!(matches!(err, RefuseReason::PlatformMismatchRequired));
     }
 
+    /// npm writes `"libc": [null]` (js-framework-exploration's lock): the
+    /// lock still reads, and the null token matches no host, as
+    /// npm-install-checks fails a list holding one (it throws on the null).
+    #[test]
+    fn a_null_libc_token_matches_no_host() {
+        let entry = |optional: bool| {
+            json!({
+                "resolved": "https://registry.npmjs.org/n/-/n-1.0.0.tgz",
+                "integrity": sha512_sri(b"n"),
+                "os": ["linux"], "cpu": ["x64"], "libc": [null],
+                "optional": optional
+            })
+        };
+        let d = classify_single("node_modules/n", entry(true)).unwrap();
+        assert!(matches!(d, EntryDisposition::SkipOptionalMismatch(_)));
+        let err = classify_single("node_modules/n", entry(false)).unwrap_err();
+        assert!(matches!(err, RefuseReason::PlatformMismatchRequired));
+    }
+
+    /// npm-install-checks' `checkList` never returns true for a list
+    /// holding a null: it throws on the null (after a positive match too),
+    /// or returns false first on a matching negation. So a null anywhere
+    /// makes the axis match no host, `["glibc", null]` on glibc included.
+    #[test]
+    fn review_a_null_beside_a_matching_libc_token_still_matches_no_host() {
+        for libc in [json!(["glibc", null]), json!([null, "glibc"])] {
+            let entry = json!({
+                "resolved": "https://registry.npmjs.org/n/-/n-1.0.0.tgz",
+                "integrity": sha512_sri(b"n"),
+                "os": ["linux"], "cpu": ["x64"], "libc": libc,
+                "optional": true
+            });
+            let d = classify_single("node_modules/n", entry).unwrap();
+            assert!(
+                matches!(d, EntryDisposition::SkipOptionalMismatch(_)),
+                "{libc}: {d:?}"
+            );
+        }
+    }
+
     #[test]
     fn bundled_entry_refused() {
         // `inBundle: true` ships inside an ancestor's tarball. Fetching and
