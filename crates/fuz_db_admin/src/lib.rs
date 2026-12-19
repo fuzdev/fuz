@@ -151,12 +151,9 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 ///   grant or offer racing it at that cell-backed scope is not serialized
 ///   against it, and it writes no `cell_delete` or `cell_grant_revoke` row.
 ///   Delete through `cell_delete` and `cell_grant_revoke`.
-/// - `cell_proposal` and `cell_review_decision` — the review record. A row
-///   delete erases a decision (and with a proposal, every decision on it)
-///   that the cached `review_state` and an applied proposal's content rest
-///   on, or drops a staged edit unseen, and writes no
-///   `cell_proposal_withdraw` row. Withdraw through `cell_proposal_withdraw`;
-///   decisions are append-only.
+/// - `cell_proposal` and `cell_review_decision` — the review record, which
+///   nothing writes since the review verbs went; a row delete would erase a
+///   decision the cached `review_state` rests on.
 /// - `schema_version` — the migration tracker. Already refused by the
 ///   single-column-primary-key rule (its key is `(namespace, name)`), but
 ///   that is incidental: naming it here keeps the protection if the key
@@ -1951,8 +1948,7 @@ mod row_delete_pg_tests {
 
     /// Cell content and its review record: a row delete would hard-delete
     /// past `cell_delete`'s scope lock, write no `cell_delete` /
-    /// `cell_grant_revoke` / `cell_proposal_withdraw` row, or erase an
-    /// append-only decision.
+    /// `cell_grant_revoke` row, or erase a decision.
     #[tokio::test]
     async fn cell_rows_are_refused_and_survive() {
         let pool = DB.open().await;

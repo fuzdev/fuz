@@ -417,18 +417,13 @@ pub fn root_reviewer_sql(
 /// **Who reviews** is [`root_reviewer_sql`]: a manager of the governing root
 /// (a global admin or its owner), or a moderator of it (an active grant of a
 /// [`ScopeAuthority::Moderator`](fuz_auth::ScopeAuthority::Moderator) role
-/// scoped to the root). A moderator reviews and reads as a steward but holds
-/// no manage power, and is refused (`cell_review_own_contribution`) a
-/// decision on anything its own account authored.
+/// scoped to the root). A moderator reads as a steward but holds no manage
+/// power.
 ///
 /// **Where the steward arm applies** — the reads a reviewer works from:
-/// `cell_get`, `cell_review`'s mask and its output, `cell_proposal_review`'s
-/// output, `cell_review_list`, the cell-scoped fact route, and
-/// `cell_list`'s general predicate. A site consults it only once the level
-/// is [`CellAccess::None`]. The review verbs' own root-authority check is
-/// wider: it reads the root's reviewer, not the contribution's read rule, so it
-/// reaches any contribution under a root the caller reviews, an admitted one
-/// its author narrowed to private included.
+/// `cell_get`, the cell-scoped fact route, and `cell_list`'s general
+/// predicate. A site consults it only once the level is
+/// [`CellAccess::None`].
 ///
 /// **Where it must not** — every other read keeps the view rule alone:
 /// `cell_clone` (a steward copying a contribution out from under its

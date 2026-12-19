@@ -86,112 +86,59 @@ const MIGRATION_NAMESPACES: &[fuz_db::MigrationNamespace] = &[
     fuz_fact::FACT_MIGRATIONS,
 ];
 
-/// Test [`fuz_cell_actions::CellContributionAuthorize`] policy the
+/// Test [`fuz_cell_actions::CellCreateAuthorize`] policy the
 /// role-gated-participation cross case drives — the **directory model**.
 ///
-/// Admin bypasses everything (`Allow{ review_required: false }`). For a
-/// non-admin:
-/// - **Root creation** (`parent_id`/`root_id` = `None`): `kind = "space"` is
-///   admin-only → `Deny`; every *other* parentless kind stays open, so
-///   the plain-create `cell_crud` / `cell_relations` cross cases are unaffected.
-/// - **Contribution** (`root_id = Some`): the governing root's
-///   `policy[kind] = { min_role?, review_required? }` decides — a missing
-///   entry (or no policy) denies; a present `min_role` the actor lacks denies;
-///   otherwise it admits with the entry's `review_required` folded into the
-///   verdict (so the suite can assert `pending` vs `admitted`). The root's
-///   policy arrives in the input (the handler read it in-tx) — the predicate is
-///   **pure**, no DB handle.
+/// A global admin may create anything. For anyone else:
+/// - **Root creation** (`parent_id = None`): `kind = "space"` is admin-only
+///   → `Deny`; every *other* parentless kind stays open, so the plain-create
+///   `cell_crud` / `cell_relations` cross cases are unaffected.
+/// - **Under a `space` or a `post`** (the parent's `kind`): only the edges
+///   `space → post`, `space → react` and `post → comment` are allowed, and
+///   only to an actor holding the global `participant` role; every other
+///   kind under them is denied.
+/// - **Under any other parent**: open.
 ///
-/// It answers an edit (`op: Edit`) as it answers a create of the same kind
-/// under the same root: an edit the policy would gate is staged for review on
-/// an admitted contribution, a denied one too (the spine fails closed), an
-/// ungated one writes directly. `op` is read by no branch.
-///
-/// It accepts a root policy whose every entry is an object with an optional
-/// string `min_role` and an optional boolean `review_required`, and
-/// refuses any other with `cell_policy_invalid`.
+/// The predicate is **pure**: the parent's kind arrives in the input (the
+/// handler read it with the parent), so it takes no DB handle.
 ///
 /// Byte-equivalent with the TS `test_cell_gated_create_authorize`; the cross
 /// case mounts both. A cross-language test contract.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TestCellGatedCreateAuthorize;
 
-impl fuz_cell_actions::CellContributionAuthorize for TestCellGatedCreateAuthorize {
+impl fuz_cell_actions::CellCreateAuthorize for TestCellGatedCreateAuthorize {
     fn authorize<'a>(
         &'a self,
         auth: &'a fuz_auth::RequestActorContext,
-        input: &'a fuz_cell_actions::CellContributionAuthorizeInput,
+        input: &'a fuz_cell_actions::CellCreateAuthorizeInput,
         _db: &'a fuz_db::ActionDb<'a>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<fuz_cell_actions::CellContributionVerdict, fuz_http::JsonrpcError>,
+        Result<fuz_cell_actions::CellCreateVerdict, fuz_http::JsonrpcError>,
     > {
-        use fuz_cell_actions::CellContributionVerdict as Verdict;
-        // Admin bypass — admins create roots + any kind, live immediately.
-        if auth.has_scoped_role(fuz_auth::ROLE_ADMIN, None) {
-            return Box::pin(async {
-                Ok(Verdict::Allow {
-                    review_required: false,
-                })
-            });
-        }
-        // Root creation (no governing root): `space` is admin-only; other
-        // parentless kinds stay open (the plain-create cross cases).
-        if input.root_id.is_none() {
-            let verdict = if input.kind.as_deref() == Some("space") {
-                Verdict::Deny
+        use fuz_cell_actions::CellCreateVerdict as Verdict;
+        let allow = |allowed: bool| {
+            if allowed {
+                Verdict::Allow
             } else {
-                Verdict::Allow {
-                    review_required: false,
-                }
-            };
-            return Box::pin(async move { Ok(verdict) });
-        }
-        // Contribution: resolve the governing root's per-kind policy from the
-        // handler-supplied `root_policy` (no DB read of our own).
-        let kind = input.kind.as_deref().unwrap_or_default();
-        // No rule for this kind under the governed root → denied.
-        let verdict =
-            input
-                .root_policy
-                .as_ref()
-                .and_then(|p| p.get(kind))
-                .map_or(Verdict::Deny, |rule| {
-                    let min_role = rule.get("min_role").and_then(serde_json::Value::as_str);
-                    let review_required = rule
-                        .get("review_required")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false);
-                    if min_role.is_none_or(|role| auth.has_scoped_role(role, None)) {
-                        Verdict::Allow { review_required }
-                    } else {
-                        Verdict::Deny
-                    }
-                });
-        Box::pin(async move { Ok(verdict) })
-    }
-
-    fn validate_policy(&self, policy: &serde_json::Value) -> Result<(), fuz_http::JsonrpcError> {
-        let rule_is_valid = |rule: &serde_json::Value| {
-            rule.as_object().is_some_and(|rule| {
-                rule.iter().all(|(key, value)| match key.as_str() {
-                    "min_role" => value.is_string(),
-                    "review_required" => value.is_boolean(),
-                    _ => false,
-                })
-            })
+                Verdict::Deny
+            }
         };
-        let valid = policy
-            .as_object()
-            .is_some_and(|rules| rules.values().all(rule_is_valid));
-        if valid {
-            Ok(())
+        let kind = input.kind.as_deref();
+        let verdict = if auth.has_scoped_role(fuz_auth::ROLE_ADMIN, None) {
+            Verdict::Allow
+        } else if input.parent_id.is_none() {
+            allow(kind != Some("space"))
         } else {
-            Err(fuz_http::invalid_params(
-                "invalid space policy",
-                Some(fuz_cell_actions::ERROR_CELL_POLICY_INVALID),
-            ))
-        }
+            let participant = || auth.has_scoped_role("participant", None);
+            match input.parent_kind.as_deref() {
+                Some("space") => allow(matches!(kind, Some("post" | "react")) && participant()),
+                Some("post") => allow(kind == Some("comment") && participant()),
+                _ => Verdict::Allow,
+            }
+        };
+        Box::pin(async move { Ok(verdict) })
     }
 }
 
@@ -955,11 +902,10 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // `cell_grant`s validate against the role registry above, as the TS side's
     // `create_all_cell_actions({roles: spine_roles})` does.
     // The directory-model creation-capability policy: roots of `kind:
-    // "space"` are admin-only; a contribution is gated by its governing root's
-    // `policy[kind]` (the ladder + `review_required`); plain parentless
-    // creates stay open. The role-gated-participation cross case (authored
+    // "space"` are admin-only; the edges under a space or a post need the
+    // `participant` role; other creates stay open. The role-gated-participation cross case (authored
     // upstream in fuz_app) drives this against the byte-equivalent TS policy.
-    let cell_contribution_authorizer: Arc<dyn fuz_cell_actions::CellContributionAuthorize> =
+    let cell_create_authorizer: Arc<dyn fuz_cell_actions::CellCreateAuthorize> =
         Arc::new(TestCellGatedCreateAuthorize);
     // And the steward-revoke policy: a scoped `participant` grant stewards its
     // scope, so its holder may revoke a role-shaped cell grant bound there. The
@@ -971,7 +917,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             grant_revoke_authorizer: Some(cell_grant_revoke_authorizer),
             ..fuz_cell_actions::CellSpecSetOptions::new(
                 Arc::clone(&role_registry),
-                Some(cell_contribution_authorizer),
+                Some(cell_create_authorizer),
             )
         },
     ));

@@ -10,16 +10,14 @@
 
 mod common;
 
-use common::{fresh_db, fresh_postgres_db, seed_actor};
+use common::{fresh_db, seed_actor};
+use fuz_cell::CellVisibility;
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_MAX, CellListParams, query_cell_create, query_cell_delete, query_cell_get,
-    query_cell_get_by_path, query_cell_list, query_cell_list_by_kind, query_cell_set_policy,
-    query_cell_set_review_state, query_cell_update,
+    query_cell_get_by_path, query_cell_list, query_cell_list_by_kind, query_cell_update,
 };
-use fuz_cell::{CellReviewOutcome, CellVisibility};
 use fuz_db::is_pg_unique_violation;
-use fuz_testing::{backend_pid, until_blocked_by_or};
 use serde_json::json;
 
 #[tokio::test]
@@ -107,7 +105,6 @@ async fn update_partial_keeps_then_clears_path() {
         None,
         None,
         Some(Some(actor)),
-        true,
     )
     .await
     .expect("update")
@@ -131,7 +128,6 @@ async fn update_partial_keeps_then_clears_path() {
         None,
         Some(None),
         Some(Some(actor)),
-        true,
     )
     .await
     .expect("clear path")
@@ -150,14 +146,13 @@ async fn update_partial_keeps_then_clears_path() {
         None,
         None,
         None,
-        true,
     )
     .await
     .expect("actor-less update")
     .expect("present");
     assert_eq!(kept.updated_by, Some(actor));
     assert_eq!(kept.revision, cleared.revision + 1);
-    let unstamped = query_cell_update(&client, created.id, None, None, None, Some(None), true)
+    let unstamped = query_cell_update(&client, created.id, None, None, None, Some(None))
         .await
         .expect("clear updated_by")
         .expect("present");
@@ -517,9 +512,8 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     assert!(!after.iter().any(|c| c.id == created[0].id));
 }
 
-/// `policy` round-trips on a root, and the table CHECK holds it to roots and
-/// to JSON objects; `query_cell_set_policy` writes only a root and
-/// `query_cell_update` never touches it.
+/// `policy` round-trips on a root, the table CHECK holds it to roots and to
+/// JSON objects, and `query_cell_update` never touches it.
 #[tokio::test]
 async fn policy_is_a_roots_json_object() {
     let pool = fresh_db().await;
@@ -581,215 +575,17 @@ async fn policy_is_a_roots_json_object() {
         assert!(refused.is_err(), "{parent:?} {bad}");
     }
 
-    // The dedicated write moves a root and refuses a contribution.
-    let open = json!({"post": {"review_required": false}});
-    let set = query_cell_set_policy(&client, root.id, Some(&open), Some(actor))
-        .await
-        .expect("set")
-        .expect("a root matches");
-    assert_eq!(set.cell.policy.as_ref(), Some(&open));
-    assert_eq!(set.cell.updated_by, Some(actor));
-    assert_eq!(set.previous_policy.as_ref(), Some(&policy));
-    assert!(
-        query_cell_set_policy(&client, child.id, Some(&open), Some(actor))
-            .await
-            .expect("set on a contribution")
-            .is_none(),
-        "a contribution never matches"
-    );
     // A `data` write leaves the column.
     let updated = query_cell_update(
         &client,
         root.id,
-        Some(&json!({"policy": policy})),
+        Some(&json!({"policy": {}})),
         None,
         None,
         Some(Some(actor)),
-        true,
     )
     .await
     .expect("update")
     .expect("present");
-    assert_eq!(updated.policy.as_ref(), Some(&open));
-    let cleared = query_cell_set_policy(&client, root.id, None, Some(actor))
-        .await
-        .expect("clear")
-        .expect("present");
-    assert_eq!(cleared.cell.policy, None);
-    assert_eq!(cleared.previous_policy.as_ref(), Some(&open));
-    let again = query_cell_set_policy(&client, root.id, Some(&policy), Some(actor))
-        .await
-        .expect("set after clear")
-        .expect("present");
-    assert_eq!(again.previous_policy, None);
-    assert_eq!(again.cell.policy.as_ref(), Some(&policy));
-}
-
-/// A `query_cell_set_policy` waiting on a concurrent set's row lock answers
-/// the policy that set committed, not the one its own snapshot held — so
-/// `cell_policy_set`'s audited `previous_policy` is what the write replaced.
-/// Twin of `fuz_app`'s `cell_queries.set_policy.db.test.ts`.
-#[tokio::test]
-#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
-async fn policy_set_reads_the_previous_policy_under_its_lock() {
-    let pool = fresh_postgres_db().await;
-    let actor = seed_actor(&pool, "owner").await;
-    let first_policy = json!({"post": {"review_required": true}});
-    let second_policy = json!({"post": {"review_required": false}});
-    let third_policy = json!({"comment": {"review_required": true}});
-    let root = {
-        let client = pool.get().await.expect("pool.get");
-        query_cell_create(
-            &client,
-            &json!({}),
-            Some("forum"),
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(&first_policy),
-            Some(actor),
-        )
-        .await
-        .expect("create")
-    };
-
-    let mut first_client = pool.get().await.expect("pool.get");
-    let first = first_client.transaction().await.expect("begin");
-    let set = query_cell_set_policy(&first, root.id, Some(&second_policy), Some(actor))
-        .await
-        .expect("first set")
-        .expect("present");
-    assert_eq!(set.previous_policy.as_ref(), Some(&first_policy));
-
-    let second = tokio::spawn({
-        let pool = pool.clone();
-        let third_policy = third_policy.clone();
-        async move {
-            let mut client = pool.get().await.expect("pool.get");
-            let tx = client.transaction().await.expect("begin");
-            let set = query_cell_set_policy(&tx, root.id, Some(&third_policy), Some(actor))
-                .await
-                .expect("second set")
-                .expect("present");
-            tx.commit().await.expect("commit");
-            set
-        }
-    });
-    let waited = until_blocked_by_or(
-        &pool,
-        backend_pid(&first).await,
-        || second.is_finished(),
-        "the second set waits on the first's row lock",
-    )
-    .await;
-    assert!(waited, "the second set waits on the first's row lock");
-    first.commit().await.expect("commit");
-    let set = tokio::time::timeout(std::time::Duration::from_secs(10), second)
-        .await
-        .expect("the second set completes")
-        .expect("join");
-    assert_eq!(
-        set.previous_policy.as_ref(),
-        Some(&second_policy),
-        "the committed value, not the snapshot"
-    );
-    assert_eq!(set.cell.policy.as_ref(), Some(&third_policy));
-}
-
-/// `query_cell_set_review_state` binds its write to the revision decided on
-/// and an allowed from-state (`pending`, or `admitted` to `rejected`), as the
-/// TS twin's table in `cell_actions.review.db.test.ts` holds: a miss is
-/// `None` and leaves the row as it was, and a write leaves `updated_by`.
-#[tokio::test]
-async fn set_review_state_guards_the_revision_and_from_state() {
-    let pool = fresh_db().await;
-    let client = pool.get().await.expect("pool.get");
-    let owner = seed_actor(&pool, "author").await;
-    let create = |review_state: Option<&'static str>| {
-        let client = &client;
-        async move {
-            query_cell_create(
-                client,
-                &json!({}),
-                Some("post"),
-                Some(CellVisibility::Private),
-                None,
-                None,
-                None,
-                review_state,
-                None,
-                Some(owner),
-            )
-            .await
-            .expect("create")
-        }
-    };
-
-    // no write from a marker that isn't pending, bar admitted → rejected
-    for (from, to) in [
-        (None, CellReviewOutcome::Admitted),
-        (Some("admitted"), CellReviewOutcome::Admitted),
-        (Some("rejected"), CellReviewOutcome::Admitted),
-        (Some("rejected"), CellReviewOutcome::Rejected),
-    ] {
-        let cell = create(from).await;
-        let written = query_cell_set_review_state(&client, cell.id, to, cell.revision)
-            .await
-            .expect("set");
-        assert!(written.is_none(), "{from:?} → {to:?} must not write");
-        let after = query_cell_get(&client, cell.id)
-            .await
-            .expect("get")
-            .expect("live");
-        assert_eq!(after.review_state.as_deref(), from, "{from:?} unchanged");
-    }
-
-    // a stale revision misses
-    let cell = create(Some("pending")).await;
-    let stale = query_cell_set_review_state(
-        &client,
-        cell.id,
-        CellReviewOutcome::Admitted,
-        cell.revision + 1,
-    )
-    .await
-    .expect("set");
-    assert!(stale.is_none(), "another revision must not write");
-
-    // pending → admitted, then admitted → rejected, `updated_by` untouched
-    let admitted =
-        query_cell_set_review_state(&client, cell.id, CellReviewOutcome::Admitted, cell.revision)
-            .await
-            .expect("set")
-            .expect("pending admits");
-    assert_eq!(admitted.review_state.as_deref(), Some("admitted"));
-    assert_eq!(
-        admitted.updated_by, cell.updated_by,
-        "the reviewer isn't stamped"
-    );
-    let rejected = query_cell_set_review_state(
-        &client,
-        cell.id,
-        CellReviewOutcome::Rejected,
-        admitted.revision,
-    )
-    .await
-    .expect("set")
-    .expect("admitted rejects");
-    assert_eq!(rejected.review_state.as_deref(), Some("rejected"));
-
-    // a tombstone misses
-    let gone = create(Some("pending")).await;
-    query_cell_delete(&client, gone.id, Some(owner))
-        .await
-        .expect("delete");
-    assert!(
-        query_cell_set_review_state(&client, gone.id, CellReviewOutcome::Admitted, gone.revision)
-            .await
-            .expect("set")
-            .is_none(),
-        "a tombstone must not write"
-    );
+    assert_eq!(updated.policy.as_ref(), Some(&policy));
 }

@@ -11,8 +11,7 @@
 //! Wire inputs are duck-typed: a local `Deserialize` struct per verb
 //! parsed from `serde_json::Value`. Typed codegen lands later; the wire
 //! contract is the TS `cell_action_specs.ts` schemas. The content a write
-//! carries decodes as [`CellData`], the twin of the TS `CellData` schema, and
-//! a root's contribution policy as [`CellPolicy`], the twin of `CellPolicy`.
+//! carries decodes as [`CellData`], the twin of the TS `CellData` schema.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -123,26 +122,16 @@ pub struct CellRow {
     /// queries — `root_id = parent.root_id ?? parent.id`, so a root has
     /// `None`. Set once at create, immutable in v1. Serialized even when null.
     pub root_id: Option<Uuid>,
-    /// Review-lifecycle marker for a gated contribution (`pending` /
-    /// `admitted` / `rejected`); `None` = unreviewed. A control field with a
-    /// non-author writer (set by the server from the contribution
-    /// authorizer's verdict, decided by `cell_review`) — peer to `visibility`,
-    /// never inside `data` (an author can edit their own `data` and would
-    /// self-admit). Serialized even when null.
+    /// Review-lifecycle marker (`pending` / `admitted` / `rejected`); `None`
+    /// = unreviewed. No verb writes it; the read rule still honors a marker
+    /// a row carries. Serialized even when null.
     pub review_state: Option<String>,
     /// The content version: `0` at birth (a create or a clone), bumped once
     /// by every applied content write — a `cell_update` touching more than
-    /// `visibility`, a field write on the cell, an item write under it, an
-    /// admitted proposal's whole replay. A review decision names the revision
-    /// it read (`expected_revision`), and a proposal the revision it was
-    /// opened on (`base_revision`).
+    /// `visibility`, a field write on the cell, an item write under it.
     pub revision: i32,
-    /// A root's contribution policy — an opaque JSON object the consumer's
-    /// contribution authorizer interprets (`None` = the authorizer's floor governs).
-    /// Roots only (the table CHECK). A control field with a manage-tier writer
-    /// (set at a root's `cell_create`, changed only by `cell_policy_set`),
-    /// never inside `data` — an editor grant can write `data`, and the policy
-    /// decides who may contribute. Serialized even when null.
+    /// A root's contribution policy, an opaque JSON object; roots only (the
+    /// table CHECK). No verb writes it. Serialized even when null.
     pub policy: Option<Value>,
     pub created_at: String,
     pub updated_at: Option<String>,
@@ -227,65 +216,6 @@ impl<'de> Deserialize<'de> for CellData {
     }
 }
 
-// -- Cell policy ------------------------------------------------------------
-
-/// Why a JSON value is not a [`CellPolicy`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CellPolicyError {
-    /// The value is not a JSON object.
-    #[error("cell policy must be an object")]
-    NotObject,
-}
-
-/// A root's contribution policy as a write carries it — the twin of
-/// `fuz_app`'s `CellPolicy`, `loose_object({})`.
-///
-/// Any JSON object: the spine stores it without reading it, and the mounted
-/// contribution authorizer both validates
-/// (`CellContributionAuthorize::validate_policy`) and interprets it. A non-object
-/// fails the param decode — the generic `invalid params` the twin's schema
-/// step answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct CellPolicy(Value);
-
-impl CellPolicy {
-    /// The policy as a JSON value — always a [`Value::Object`].
-    #[must_use]
-    pub const fn as_value(&self) -> &Value {
-        &self.0
-    }
-}
-
-impl TryFrom<Value> for CellPolicy {
-    type Error = CellPolicyError;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        if value.is_object() {
-            Ok(Self(value))
-        } else {
-            Err(CellPolicyError::NotObject)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for CellPolicy {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::try_from(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Decode a required key whose value may be `null` — the twin of a TS
-/// `nullable` (absent is refused, `null` is `None`). A bare `Option` field
-/// would read an absent key as `None` too.
-fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
 // -- Wire inputs ------------------------------------------------------------
 
 /// `cell_create` input. `created_by` is NOT on the wire — stamped from
@@ -311,13 +241,6 @@ pub struct CellCreateInput {
     /// `review_state` are handler-derived, never caller input.
     #[serde(default, deserialize_with = "fuz_http::deserialize_nullish_wire_uuid")]
     pub parent_id: Option<Uuid>,
-    /// The new root's contribution policy. Only a root takes one (a `Some`
-    /// with a `parent_id` is refused `cell_policy_root_only`), and a mounted
-    /// contribution authorizer must accept it (`validate_policy`); with none mounted
-    /// a policy is refused `cell_policy_unsupported`. `None` / absent / `null`
-    /// = no policy.
-    #[serde(default)]
-    pub policy: Option<CellPolicy>,
     /// Acting-actor selector. Read by the dispatcher's authorization phase
     /// (`perform_action`) to resolve the acting actor on multi-actor accounts;
     /// the handler reads `auth.actor.id` off the resolved context and ignores
@@ -373,9 +296,6 @@ pub struct CellDeleteInput {
 /// A `cell.review_state` marker on the wire — the twin of the TS
 /// `CellReviewState` (`'pending' | 'admitted' | 'rejected'`).
 ///
-/// The markers the contribution authorizer's verdict and the review outcome
-/// `cell_review` computes write.
-///
 /// `cell_list`'s `review_state` filter decodes as one, so another value is
 /// `invalid_params` with no reason at decode rather than a filter matching
 /// nothing, as on the twin.
@@ -400,159 +320,6 @@ impl CellReviewState {
             Self::Rejected => crate::cell_review::CELL_REVIEW_REJECTED,
         }
     }
-
-    /// The decided outcome this marker names, `None` for `pending`.
-    #[must_use]
-    pub const fn decided(self) -> Option<CellReviewOutcome> {
-        match self {
-            Self::Pending => None,
-            Self::Admitted => Some(CellReviewOutcome::Admitted),
-            Self::Rejected => Some(CellReviewOutcome::Rejected),
-        }
-    }
-}
-
-/// A decided review outcome, what
-/// [`crate::cell_queries::query_cell_set_review_state`] writes.
-///
-/// A write of `pending` doesn't compile. Twin of the TS write's
-/// `typeof CELL_REVIEW_ADMITTED | typeof CELL_REVIEW_REJECTED`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CellReviewOutcome {
-    /// [`crate::cell_review::CELL_REVIEW_ADMITTED`].
-    Admitted,
-    /// [`crate::cell_review::CELL_REVIEW_REJECTED`].
-    Rejected,
-}
-
-impl CellReviewOutcome {
-    /// The `cell.review_state` literal this outcome writes.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Admitted => crate::cell_review::CELL_REVIEW_ADMITTED,
-            Self::Rejected => crate::cell_review::CELL_REVIEW_REJECTED,
-        }
-    }
-}
-
-/// The largest `cell.revision` or `cell_proposal.revision` — the columns are
-/// PostgreSQL `integer`s. Twin of the TS `CELL_REVISION_MAX`.
-pub const CELL_REVISION_MAX: i32 = i32::MAX;
-
-/// A content revision on the wire (`expected_revision`).
-///
-/// An integer from `0` to [`CELL_REVISION_MAX`]. Decoded through `fuz_http::deserialize_wire_int`,
-/// so a value out of range is the generic `invalid params`, as the twin's
-/// `CellRevision` schema answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CellRevision(i32);
-
-impl CellRevision {
-    /// The revision.
-    #[must_use]
-    pub const fn get(self) -> i32 {
-        self.0
-    }
-}
-
-impl TryFrom<i64> for CellRevision {
-    type Error = ();
-
-    fn try_from(n: i64) -> Result<Self, ()> {
-        i32::try_from(n)
-            .ok()
-            .filter(|n| *n >= 0)
-            .map(Self)
-            .ok_or(())
-    }
-}
-
-/// A reviewer's verdict on the wire — the twin of the TS `CellReviewVerdict`
-/// (`'admit' | 'reject'`), the input of `cell_review` and
-/// `cell_proposal_review` and the `verdict` a `cell_review_decision` row
-/// records.
-///
-/// What the verdict does to the reviewed target is the review outcome over
-/// its decisions (`crate::cell_review::cell_review_outcome` by default): the
-/// latest verdict decides. Neither verdict touches `visibility` — the
-/// `review_state` marker alone hides a contribution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CellReviewVerdict {
-    /// Admit: a contribution's `review_state → admitted`, a proposal's ops
-    /// replayed on its cell.
-    Admit,
-    /// Reject: a contribution's `review_state → rejected` (from `pending`,
-    /// or the takedown of an `admitted` one), a proposal closed unapplied.
-    Reject,
-}
-
-impl CellReviewVerdict {
-    /// The wire / `cell_review_decision.verdict` literal.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Admit => crate::cell_review::CELL_REVIEW_VERDICT_ADMIT,
-            Self::Reject => crate::cell_review::CELL_REVIEW_VERDICT_REJECT,
-        }
-    }
-
-    /// Decode a stored `cell_review_decision.verdict`; `None` for a literal
-    /// the table CHECK wouldn't hold.
-    #[must_use]
-    pub fn from_db(text: &str) -> Option<Self> {
-        match text {
-            crate::cell_review::CELL_REVIEW_VERDICT_ADMIT => Some(Self::Admit),
-            crate::cell_review::CELL_REVIEW_VERDICT_REJECT => Some(Self::Reject),
-            _ => None,
-        }
-    }
-}
-
-/// `cell_review` input — the `pending → admitted | rejected` decision, or
-/// the `admitted → rejected` takedown, bound to the revision the reviewer
-/// read.
-///
-/// Gated on review authority over the governing root (not the contribution,
-/// which the author manages).
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CellReviewInput {
-    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
-    pub cell_id: Uuid,
-    pub verdict: CellReviewVerdict,
-    /// The `revision` the decision is about — required, an integer `≥ 0` (the
-    /// twin's `pipe(number, safe_integer, min_value(0))`). A cell whose
-    /// revision has moved past it is `409 cell_review_stale`: an edit landed
-    /// after the reviewer read it, and the decision would cover content they
-    /// never read.
-    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
-    pub expected_revision: CellRevision,
-    /// The reviewer's reason, recorded on the decision — at most
-    /// `CELL_REVIEW_REASON_LENGTH_MAX` UTF-16 units, trimmed, empty → none
-    /// (the handler applies the bound and the trim).
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
-    pub acting: Option<Uuid>,
-}
-
-/// `cell_policy_set` input — replace a root's contribution policy (`None`
-/// clears it).
-///
-/// Manage-tier on the root: a caller without manage authority (an editor
-/// grant included) gets the 404 mask, as on the other manage verbs.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CellPolicySetInput {
-    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
-    pub cell_id: Uuid,
-    /// The new policy — required on the wire, `null` to clear.
-    #[serde(deserialize_with = "deserialize_required_nullable")]
-    pub policy: Option<CellPolicy>,
-    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
-    pub acting: Option<Uuid>,
 }
 
 /// `cell_clone` input — source must be view-admitted (404 mask otherwise).
@@ -692,55 +459,6 @@ mod tests {
                 parse::<CellListInput>(json!({"review_state": bad})).is_err(),
                 "{bad}"
             );
-        }
-    }
-
-    /// `cell_review` takes the verdict and the revision it reviewed: the
-    /// verdict is `admit` or `reject`, `expected_revision` a required wire
-    /// integer `≥ 0` within the safe-integer range, and `reason` an optional
-    /// string.
-    #[test]
-    fn review_input_requires_a_verdict_and_a_non_negative_revision() {
-        use super::{CellReviewInput, CellReviewVerdict};
-        let cell_id = "3f8a1c2e-1234-4abc-9def-0123456789ab";
-        for (verdict, expected) in [
-            ("admit", CellReviewVerdict::Admit),
-            ("reject", CellReviewVerdict::Reject),
-        ] {
-            let input: CellReviewInput =
-                parse(json!({"cell_id": cell_id, "verdict": verdict, "expected_revision": 3}))
-                    .unwrap();
-            assert_eq!(input.verdict, expected);
-            assert_eq!(input.verdict.as_str(), verdict);
-            assert_eq!(CellReviewVerdict::from_db(verdict), Some(expected));
-            assert_eq!(input.expected_revision.get(), 3);
-            assert_eq!(input.reason, None);
-        }
-        let zero: CellReviewInput = parse(json!({
-            "cell_id": cell_id, "verdict": "admit", "expected_revision": 0.0, "reason": "ok"
-        }))
-        .unwrap();
-        assert_eq!(zero.expected_revision.get(), 0);
-        let max: CellReviewInput = parse(json!({
-            "cell_id": cell_id, "verdict": "reject", "expected_revision": super::CELL_REVISION_MAX
-        }))
-        .unwrap();
-        assert_eq!(max.expected_revision.get(), super::CELL_REVISION_MAX);
-        assert_eq!(zero.reason.as_deref(), Some("ok"));
-        for bad in [
-            json!({"cell_id": cell_id, "verdict": "admit"}),
-            json!({"cell_id": cell_id, "verdict": "admitted", "expected_revision": 0}),
-            json!({"cell_id": cell_id, "verdict": "approved", "expected_revision": 0}),
-            json!({"cell_id": cell_id, "review_state": "admit", "expected_revision": 0}),
-            json!({"cell_id": cell_id, "verdict": "admit", "expected_revision": -1}),
-            json!({"cell_id": cell_id, "verdict": "admit", "expected_revision": 1.5}),
-            json!({"cell_id": cell_id, "verdict": "admit", "expected_revision": "1"}),
-            json!({"cell_id": cell_id, "verdict": "admit", "expected_revision": null}),
-            json!({"cell_id": cell_id, "verdict": "admit", "expected_revision": 0, "reason": 1}),
-            json!({"cell_id": cell_id, "verdict": "admit",
-                   "expected_revision": i64::from(super::CELL_REVISION_MAX) + 1}),
-        ] {
-            assert!(parse::<CellReviewInput>(bad.clone()).is_err(), "{bad}");
         }
     }
 

@@ -295,13 +295,11 @@ pub fn role_snapshot_refused_input(
 /// Writes the `role_snapshot_refused` row on the pool
 /// ([`role_snapshot_refused_input`]) and answers 403 `role_revoked`
 /// ([`RoleSnapshotError::into_jsonrpc`]), for the action dispatcher's
-/// pre-commit reconfirm and the review verbs' per-site re-read
-/// (`reconfirm_review_authority` in `fuz_cell_actions`). A REST route's twin,
+/// pre-commit reconfirm and a handler's own re-read. A REST route's twin,
 /// answering a `Response`, is
 /// [`crate::route_helpers::reconfirm_route_role_snapshot`].
 /// `revoked_grant_ids` is empty when the authority held no grant that ended:
-/// it went with the caller's account or actor, or with the root of an owner's
-/// review. Twin of the TS `role_revoked_refusal`, whose dispatcher writes the
+/// it went with the caller's account or actor. Twin of the TS `role_revoked_refusal`, whose dispatcher writes the
 /// row — so a TS handler that swallows the refusal records none, where this
 /// one has already written it.
 #[must_use]

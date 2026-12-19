@@ -126,20 +126,6 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
             "limit and offset in a caller-chosen order",
         ),
     ),
-    (
-        "cell_proposal_list",
-        entry(
-            ListPagingShape::Offset,
-            "limit and offset over a cell or root",
-        ),
-    ),
-    (
-        "cell_review_list",
-        entry(
-            ListPagingShape::Offset,
-            "limit and offset over a cell's decisions",
-        ),
-    ),
     ("invite_list", entry(ListPagingShape::Cursor, "")),
     (
         "role_grant_offer_list",

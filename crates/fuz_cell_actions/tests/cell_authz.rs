@@ -45,22 +45,15 @@
 //!   and role-shaped, after the manage gate (a non-manager keeps the 404).
 //! - **The steward arm.** A non-admin root owner reads a pending contribution
 //!   under their root through `cell_get` (with `can_edit` / `can_grant`
-//!   false) and the `cell_list` queue, and reviews it; the author still
-//!   hears `cell_review_forbidden`, a stranger the 404. The arm stops at
-//!   those surfaces: `cell_clone` of the contribution and a create under it
+//!   false) and the `cell_list` queue; a stranger gets the 404. The arm
+//!   stops at those surfaces: `cell_clone` of the contribution and a create under it
 //!   are the 404 a stranger gets.
-//! - **`cell_review` transitions carry their from-state.** Admission moves
-//!   only a pending contribution, rejection a pending or admitted one (the
-//!   takedown); any other transition is `400 cell_not_pending` and leaves the
-//!   cell as it was. No decision touches visibility; each answers the
-//!   `decision` it recorded.
 //! - **The steward is the governing root's manager.** A nested pending
-//!   comment under another author's admitted post is read and reviewed by
-//!   the root's owner, not the post's author. An author-narrowed admitted
-//!   contribution isn't stewarded for reads, yet its root owner's review
-//!   authority takes it down; an author's self-flip to public is inert,
-//!   and the arm closes on `cell_get`, `cell_list`, and `cell_review` once
-//!   the root is tombstoned.
+//!   comment under another author's admitted post is read by the root's
+//!   owner, not the post's author. An author-narrowed admitted contribution
+//!   isn't stewarded for reads; an author's self-flip to public is inert,
+//!   and the arm closes on `cell_get` and `cell_list` once the root is
+//!   tombstoned.
 //! - **A new fact ref needs possession.** A non-admin `cell_create`,
 //!   `cell_update`, or `cell_clone` whose `data` introduces a ref its acting
 //!   actor holds no `fact_holder` row for is `403 cell_ref_not_held`, the same
@@ -69,16 +62,6 @@
 //!   carries (each row of a clone, shallow or deep) stay admitted; a global
 //!   admin is not gated; a hash inside prose is not a ref; and a database
 //!   without the fact chain refuses a new ref the same way.
-//! - **A root's policy is the manager's, and opaque.** A non-null policy write
-//!   — at a root's `cell_create` or through `cell_policy_set` — is
-//!   `cell_policy_unsupported` with no authorizer mounted or one keeping the
-//!   default `validate_policy`, and the mounted one's refusal otherwise;
-//!   clearing needs no authorizer. `cell_policy_set` 404-masks a caller who
-//!   doesn't manage the root, an editor-grant holder as a stranger, and
-//!   answers `cell_policy_root_only` on a contribution (as `cell_create` does for a
-//!   policy beside a `parent_id`); the authorizer reads the column, so an
-//!   editor rewriting the root's `data.policy` changes nothing, and each set is
-//!   audited with the new and the previous policy. A clone is born without one.
 //! - **The grant authorizer sees only managers.** A mounted
 //!   `CellGrantCreateAuthorize` runs after the manage, review and role
 //!   gates — a non-manager's 404 and an unknown role's 400 never reach it — for
@@ -130,11 +113,10 @@ use fuz_cell::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
 };
 use fuz_cell_actions::{
-    CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellContributionAuthorize,
-    CellContributionAuthorizeInput, CellContributionVerdict, CellDataValidator,
-    CellGrantCreateAuthorize, CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize,
-    CellGrantRevokeAuthorizeInput, CellSpecSetOptions, ERROR_CELL_POLICY_INVALID,
-    build_cell_spec_set,
+    CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellCreateAuthorize,
+    CellCreateAuthorizeInput, CellCreateVerdict, CellDataValidator, CellGrantCreateAuthorize,
+    CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize, CellGrantRevokeAuthorizeInput,
+    CellSpecSetOptions, build_cell_spec_set,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_fact::{FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_delete};
@@ -166,23 +148,21 @@ const DB_WITH_FACTS: TestingDbOptions<'static> = TestingDbOptions {
 /// admin-only (the global grant), every other parentless create is open.
 struct SpaceRootsAdminOnly;
 
-impl CellContributionAuthorize for SpaceRootsAdminOnly {
+impl CellCreateAuthorize for SpaceRootsAdminOnly {
     fn authorize<'a>(
         &'a self,
         auth: &'a RequestActorContext,
-        input: &'a CellContributionAuthorizeInput,
+        input: &'a CellCreateAuthorizeInput,
         _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<CellContributionVerdict, JsonrpcError>> {
+    ) -> BoxFuture<'a, Result<CellCreateVerdict, JsonrpcError>> {
         let deny = input.root_id.is_none()
             && input.kind.as_deref() == Some("space")
             && !auth.has_scoped_role(ROLE_ADMIN, None);
         Box::pin(async move {
             Ok(if deny {
-                CellContributionVerdict::Deny
+                CellCreateVerdict::Deny
             } else {
-                CellContributionVerdict::Allow {
-                    review_required: false,
-                }
+                CellCreateVerdict::Allow
             })
         })
     }
@@ -195,19 +175,15 @@ struct CountingAllow {
     calls: AtomicUsize,
 }
 
-impl CellContributionAuthorize for CountingAllow {
+impl CellCreateAuthorize for CountingAllow {
     fn authorize<'a>(
         &'a self,
         _auth: &'a RequestActorContext,
-        _input: &'a CellContributionAuthorizeInput,
+        _input: &'a CellCreateAuthorizeInput,
         _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<CellContributionVerdict, JsonrpcError>> {
+    ) -> BoxFuture<'a, Result<CellCreateVerdict, JsonrpcError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
-            Ok(CellContributionVerdict::Allow {
-                review_required: false,
-            })
-        })
+        Box::pin(async { Ok(CellCreateVerdict::Allow) })
     }
 }
 
@@ -217,22 +193,22 @@ fn options(pool: &Pool) -> PerformActionOptions {
 
 fn options_with(
     pool: &Pool,
-    authorizer: Option<Arc<dyn CellContributionAuthorize>>,
+    authorizer: Option<Arc<dyn CellCreateAuthorize>>,
 ) -> PerformActionOptions {
     options_full(pool, authorizer, None)
 }
 
 fn options_full(
     pool: &Pool,
-    authorize_contribution: Option<Arc<dyn CellContributionAuthorize>>,
+    create_authorizer: Option<Arc<dyn CellCreateAuthorize>>,
     grant_create_authorizer: Option<Arc<dyn CellGrantCreateAuthorize>>,
 ) -> PerformActionOptions {
-    options_all(pool, authorize_contribution, grant_create_authorizer, None)
+    options_all(pool, create_authorizer, grant_create_authorizer, None)
 }
 
 fn options_all(
     pool: &Pool,
-    authorize_contribution: Option<Arc<dyn CellContributionAuthorize>>,
+    create_authorizer: Option<Arc<dyn CellCreateAuthorize>>,
     grant_create_authorizer: Option<Arc<dyn CellGrantCreateAuthorize>>,
     grant_revoke_authorizer: Option<Arc<dyn CellGrantRevokeAuthorize>>,
 ) -> PerformActionOptions {
@@ -241,7 +217,7 @@ fn options_all(
         CellSpecSetOptions {
             roles: test_roles(),
             validator: None,
-            authorize_contribution,
+            create_authorizer,
             grant_create_authorizer,
             grant_revoke_authorizer,
         },
@@ -905,7 +881,7 @@ async fn create_under_a_deleted_root_is_not_found_without_an_authorizer() {
 async fn create_under_a_deleted_root_never_reaches_the_authorizer() {
     let pool = DB.open().await;
     let authorizer = Arc::new(CountingAllow::default());
-    let mounted: Arc<dyn CellContributionAuthorize> = Arc::<CountingAllow>::clone(&authorizer);
+    let mounted: Arc<dyn CellCreateAuthorize> = Arc::<CountingAllow>::clone(&authorizer);
     let options = options_with(&pool, Some(mounted));
     let (member, _) = seed(&pool, "member").await;
     let post = seed_post_under_deleted_space(&options, &member).await;
@@ -938,22 +914,18 @@ struct RecordingAllow {
     seen: Mutex<Vec<(Option<String>, Option<String>)>>,
 }
 
-impl CellContributionAuthorize for RecordingAllow {
+impl CellCreateAuthorize for RecordingAllow {
     fn authorize<'a>(
         &'a self,
         _auth: &'a RequestActorContext,
-        input: &'a CellContributionAuthorizeInput,
+        input: &'a CellCreateAuthorizeInput,
         _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<CellContributionVerdict, JsonrpcError>> {
+    ) -> BoxFuture<'a, Result<CellCreateVerdict, JsonrpcError>> {
         self.seen
             .lock()
             .unwrap()
             .push((input.kind.clone(), input.parent_kind.clone()));
-        Box::pin(async {
-            Ok(CellContributionVerdict::Allow {
-                review_required: false,
-            })
-        })
+        Box::pin(async { Ok(CellCreateVerdict::Allow) })
     }
 }
 
@@ -972,13 +944,13 @@ async fn the_hooks_see_the_cell_and_parent_kinds() {
         })
     };
     let authorizer = Arc::new(RecordingAllow::default());
-    let mounted: Arc<dyn CellContributionAuthorize> = Arc::<RecordingAllow>::clone(&authorizer);
+    let mounted: Arc<dyn CellCreateAuthorize> = Arc::<RecordingAllow>::clone(&authorizer);
     let options = options_from(
         &pool,
         CellSpecSetOptions {
             roles: test_roles(),
             validator: Some(validator),
-            authorize_contribution: Some(mounted),
+            create_authorizer: Some(mounted),
             grant_create_authorizer: None,
             grant_revoke_authorizer: None,
         },
@@ -1093,7 +1065,7 @@ async fn seed_contribution(
 }
 
 /// An editor grant minted while a contribution was admitted stops admitting
-/// once the root owner rejects it — on every write verb, since each echoes or
+/// once it is rejected — on every write verb, since each echoes or
 /// reveals the row it touches (`cell_update` returns the full cell).
 #[tokio::test]
 async fn editor_grant_on_a_rejected_contribution_stops_admitting_writes() {
@@ -1136,15 +1108,7 @@ async fn editor_grant_on_a_rejected_contribution_stops_admitting_writes() {
         )
         .await,
     );
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_review",
-            json!({"cell_id": post, "verdict": "reject", "expected_revision": 0}),
-            &root_owner,
-        )
-        .await,
-    );
+    set_review_state(&pool, post, Some("rejected")).await;
     let masked = (404, "cell_not_found".to_owned());
     let writes = [
         ("cell_get", json!({"id": post})),
@@ -1381,7 +1345,7 @@ async fn the_root_owner_stewards_a_pending_contribution() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (root_owner, root_owner_actor) = seed(&pool, "root_owner").await;
-    let (author, author_actor) = seed(&pool, "author").await;
+    let (_, author_actor) = seed(&pool, "author").await;
     let (stranger, _) = seed(&pool, "stranger").await;
     let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
     let post = {
@@ -1452,32 +1416,9 @@ async fn the_root_owner_stewards_a_pending_contribution() {
         "create under"
     );
 
-    // cell_review: the author is refused at the root check, a stranger is
-    // masked, the steward reaches the root check and passes it.
-    let review = |account| {
-        run(
-            &options,
-            "cell_review",
-            json!({"cell_id": post, "verdict": "admit", "expected_revision": 0}),
-            account,
-        )
-    };
-    assert_eq!(
-        refusal(&review(&author).await),
-        (403, "cell_review_forbidden".to_owned())
-    );
-    assert_eq!(
-        refusal(&review(&stranger).await),
-        (404, "cell_not_found".to_owned())
-    );
     // admitted, the private post leaves the steward arm (pending or rejected
-    // only), so the answer omits the cell the steward no longer reads
-    let admitted = assert_rpc_ok(review(&root_owner).await);
-    assert_eq!(
-        admitted,
-        json!({}),
-        "the answer holds no cell the steward no longer reads"
-    );
+    // only)
+    set_review_state(&pool, post, Some("admitted")).await;
     let after = run(&options, "cell_get", json!({"id": post}), &root_owner).await;
     assert_eq!(refusal(&after), (404, "cell_not_found".to_owned()));
 }
@@ -1541,148 +1482,6 @@ async fn steward_arm_reaches_a_nested_contribution_through_the_root() {
         (404, "cell_not_found".to_owned()),
         "the parent's author is not the steward"
     );
-    let reviewed = run(
-        &options,
-        "cell_review",
-        json!({"cell_id": comment, "verdict": "admit", "expected_revision": 0}),
-        &root_owner,
-    )
-    .await;
-    assert_eq!(status_of(&reviewed), 200, "the root owner reviews it");
-}
-
-/// `cell_review` transitions carry their from-state. A root owner granted a
-/// view of a private contribution that was never pending — admitted at birth,
-/// as a policy without review stamps it — is refused 400
-/// `cell_not_pending` on admission, and the cell is left as it was. An
-/// admitted contribution is not admitted again but is taken down by a
-/// rejection; a rejected or unmarked one moves neither way. No decision
-/// touches visibility.
-#[tokio::test]
-async fn cell_review_transitions_carry_their_from_state() {
-    let pool = DB.open().await;
-    let options = options(&pool);
-    let (root_owner, root_owner_actor) = seed(&pool, "root_owner").await;
-    let (author, author_actor) = seed(&pool, "author").await;
-    let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
-    let not_pending = (400, "cell_not_pending".to_owned());
-    let review = |cell: Uuid, verdict: &'static str| {
-        let options = &options;
-        let root_owner = &root_owner;
-        async move {
-            run(
-                options,
-                "cell_review",
-                json!({"cell_id": cell, "verdict": verdict, "expected_revision": 0}),
-                root_owner,
-            )
-            .await
-        }
-    };
-    let read_cell = |cell: Uuid| {
-        let options = &options;
-        let author = &author;
-        async move {
-            assert_rpc_ok(run(options, "cell_get", json!({"id": cell}), author).await)["cell"]
-                .clone()
-        }
-    };
-
-    // a private admitted contribution its author shares with the root owner,
-    // who then "admits" it
-    let shared = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Private,
-        Some("admitted"),
-        author_actor,
-    )
-    .await;
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_grant_create",
-            json!({"cell_id": shared, "level": "viewer",
-                   "principal": {"kind": "actor", "actor_id": root_owner_actor}}),
-            &author,
-        )
-        .await,
-    );
-    assert_eq!(refusal(&review(shared, "admit").await), not_pending);
-    let after = read_cell(shared).await;
-    assert_eq!(after["visibility"], json!("private"));
-    assert_eq!(after["review_state"], json!("admitted"));
-
-    // no marker at all: neither way
-    let unmarked = seed_contribution(&pool, root, CellVisibility::Public, None, author_actor).await;
-    for decision in ["admit", "reject"] {
-        assert_eq!(
-            refusal(&review(unmarked, decision).await),
-            not_pending,
-            "unmarked, {decision}"
-        );
-    }
-    assert_eq!(read_cell(unmarked).await["review_state"], Value::Null);
-
-    // admitted: not admitted again, but taken down; then rejected is final.
-    // Public, so the root owner still reads it once admitted (an admitted
-    // private contribution leaves the steward arm, as a narrowed one does).
-    let pending = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Public,
-        Some("pending"),
-        author_actor,
-    )
-    .await;
-    let admitted = assert_rpc_ok(review(pending, "admit").await);
-    assert_eq!(
-        admitted["cell"]["visibility"],
-        json!("public"),
-        "admission keeps visibility"
-    );
-    assert_eq!(
-        refusal(&review(pending, "admit").await),
-        not_pending,
-        "admit twice"
-    );
-    let taken_down = assert_rpc_ok(review(pending, "reject").await);
-    assert_eq!(taken_down["cell"]["review_state"], json!("rejected"));
-    assert_eq!(
-        taken_down["cell"]["visibility"],
-        json!("public"),
-        "visibility untouched"
-    );
-    for decision in ["admit", "reject"] {
-        assert_eq!(
-            refusal(&review(pending, decision).await),
-            not_pending,
-            "taken down, {decision}"
-        );
-    }
-
-    // rejected from pending: final either way
-    let rejected = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Public,
-        Some("pending"),
-        author_actor,
-    )
-    .await;
-    assert_rpc_ok(review(rejected, "reject").await);
-    for decision in ["admit", "reject"] {
-        assert_eq!(
-            refusal(&review(rejected, decision).await),
-            not_pending,
-            "rejected, {decision}"
-        );
-    }
-    let after = read_cell(rejected).await;
-    assert_eq!(after["review_state"], json!("rejected"));
-    assert_eq!(after["visibility"], json!("public"));
-
-    assert_eq!(read_cell(shared).await["visibility"], json!("private"));
 }
 
 /// An author-narrowed admitted contribution isn't stewarded; an author's
@@ -1699,8 +1498,7 @@ async fn steward_edges_and_tombstoned_root() {
     let (stranger, _) = seed(&pool, "stranger").await;
     let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
     // The author narrowing an admitted contribution: not stewarded for
-    // reads, but the root owner's review authority reaches it — the takedown
-    // works, while the author is still refused and a stranger masked.
+    // reads.
     let narrowed = seed_contribution(
         &pool,
         root,
@@ -1711,25 +1509,6 @@ async fn steward_edges_and_tombstoned_root() {
     .await;
     let read = run(&options, "cell_get", json!({"id": narrowed}), &root_owner).await;
     assert_eq!(status_of(&read), 404, "narrowed admitted is not stewarded");
-    let takedown = |account| {
-        run(
-            &options,
-            "cell_review",
-            json!({"cell_id": narrowed, "verdict": "reject", "expected_revision": 0}),
-            account,
-        )
-    };
-    assert_eq!(
-        refusal(&takedown(&author).await),
-        (403, "cell_review_forbidden".to_owned())
-    );
-    assert_eq!(
-        refusal(&takedown(&stranger).await),
-        (404, "cell_not_found".to_owned())
-    );
-    let taken_down = assert_rpc_ok(takedown(&root_owner).await);
-    assert_eq!(taken_down["cell"]["review_state"], json!("rejected"));
-    assert_eq!(taken_down["cell"]["visibility"], json!("private"));
     // The author setting their own pending contribution public is inert.
     let pending = seed_contribution(
         &pool,
@@ -1787,14 +1566,6 @@ async fn steward_edges_and_tombstoned_root() {
         listed["cells"].as_array().unwrap().is_empty(),
         "tombstoned root: list"
     );
-    let m = run(
-        &options,
-        "cell_review",
-        json!({"cell_id": pending, "verdict": "admit", "expected_revision": 0}),
-        &root_owner,
-    )
-    .await;
-    assert_eq!(status_of(&m), 404, "tombstoned root: review");
 }
 
 // -- possession-gated ref admission --
@@ -2507,384 +2278,6 @@ async fn ref_refusal_answers_after_the_masks_and_the_create_policy() {
         refusal(&r),
         (403, "cell_create_forbidden".to_owned()),
         "policy before admission"
-    );
-}
-
-// -- Root policy -------------------------------------------------------------
-
-/// A directory policy reading the root's `policy` column: a contribution is
-/// admitted when `root_policy[kind]` exists, born pending when that entry's
-/// `review_required` is true. It accepts a policy whose entries are all
-/// objects and refuses any other with `cell_policy_invalid`.
-struct ReadsRootPolicy;
-
-impl CellContributionAuthorize for ReadsRootPolicy {
-    fn authorize<'a>(
-        &'a self,
-        _auth: &'a RequestActorContext,
-        input: &'a CellContributionAuthorizeInput,
-        _db: &'a ActionDb<'a>,
-    ) -> BoxFuture<'a, Result<CellContributionVerdict, JsonrpcError>> {
-        let verdict = if input.root_id.is_none() {
-            CellContributionVerdict::Allow {
-                review_required: false,
-            }
-        } else {
-            let kind = input.kind.as_deref().unwrap_or_default();
-            input.root_policy.as_ref().and_then(|p| p.get(kind)).map_or(
-                CellContributionVerdict::Deny,
-                |rule| CellContributionVerdict::Allow {
-                    review_required: rule
-                        .get("review_required")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                },
-            )
-        };
-        Box::pin(async move { Ok(verdict) })
-    }
-
-    fn validate_policy(&self, policy: &Value) -> Result<(), JsonrpcError> {
-        if policy
-            .as_object()
-            .is_some_and(|rules| rules.values().all(Value::is_object))
-        {
-            Ok(())
-        } else {
-            Err(fuz_http::invalid_params(
-                "invalid policy",
-                Some(ERROR_CELL_POLICY_INVALID),
-            ))
-        }
-    }
-}
-
-/// The `cell_policy_set` audit rows' metadata, oldest first.
-async fn policy_set_audit_metadata(pool: &Pool) -> Vec<Value> {
-    pool.get()
-        .await
-        .unwrap()
-        .query(
-            "SELECT metadata::text FROM audit_log WHERE event_type = 'cell_policy_set' ORDER BY seq",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| serde_json::from_str(&row.get::<_, String>(0)).unwrap())
-        .collect()
-}
-
-/// A non-null policy write needs an authorizer that accepts it: none mounted,
-/// or one keeping the default `validate_policy`, refuses it
-/// `cell_policy_unsupported`; the mounted validator's own refusal answers
-/// otherwise. Clearing a policy needs no authorizer.
-#[tokio::test]
-async fn policy_writes_need_an_authorizer_that_accepts_them() {
-    let pool = DB.open().await;
-    let (owner, owner_actor) = seed(&pool, "owner").await;
-    let root = seed_cell(&pool, "forum", CellVisibility::Public, owner_actor).await;
-    let policy = json!({"post": {"review_required": true}});
-    let unsupported = (400, "cell_policy_unsupported".to_owned());
-
-    for (label, options) in [
-        ("no authorizer", options_with(&pool, None)),
-        ("default validate_policy", options(&pool)),
-    ] {
-        let created = run(
-            &options,
-            "cell_create",
-            json!({"kind": "forum", "data": {}, "policy": policy}),
-            &owner,
-        )
-        .await;
-        assert_eq!(refusal(&created), unsupported, "{label}: create");
-        let set = run(
-            &options,
-            "cell_policy_set",
-            json!({"cell_id": root, "policy": policy}),
-            &owner,
-        )
-        .await;
-        assert_eq!(refusal(&set), unsupported, "{label}: set");
-        let cleared = assert_rpc_ok(
-            run(
-                &options,
-                "cell_policy_set",
-                json!({"cell_id": root, "policy": null}),
-                &owner,
-            )
-            .await,
-        );
-        assert_eq!(cleared["cell"]["policy"], Value::Null, "{label}: clear");
-        // An explicit null on create is no policy.
-        assert_rpc_ok(
-            run(
-                &options,
-                "cell_create",
-                json!({"kind": "forum", "data": {}, "policy": null}),
-                &owner,
-            )
-            .await,
-        );
-    }
-    assert_eq!(count_cells(&pool).await, 3, "no refused create wrote a row");
-
-    let options = options_with(&pool, Some(Arc::new(ReadsRootPolicy)));
-    for bad in [json!({"post": true}), json!({"post": [1]})] {
-        let created = run(
-            &options,
-            "cell_create",
-            json!({"kind": "forum", "data": {}, "policy": bad}),
-            &owner,
-        )
-        .await;
-        assert_eq!(
-            refusal(&created),
-            (400, ERROR_CELL_POLICY_INVALID.to_owned()),
-            "{bad}"
-        );
-    }
-    // A non-object is the schema's refusal, before any handler check.
-    for bad in [json!([]), json!("post"), json!(1)] {
-        match run(
-            &options,
-            "cell_policy_set",
-            json!({"cell_id": root, "policy": bad}),
-            &owner,
-        )
-        .await
-        {
-            Err(error) => {
-                let status = fuz_http::error_code_to_http_status(error.code);
-                assert_eq!(status.as_u16(), 400, "{bad}");
-                assert!(error.data.is_none(), "{bad}: {error:?}");
-            }
-            Ok(_) => panic!("{bad}: a non-object policy was stored"),
-        }
-    }
-    // `policy` is required on `cell_policy_set` (`null` clears; absent is no answer).
-    match run(
-        &options,
-        "cell_policy_set",
-        json!({"cell_id": root}),
-        &owner,
-    )
-    .await
-    {
-        Err(error) => {
-            let status = fuz_http::error_code_to_http_status(error.code);
-            assert_eq!(status.as_u16(), 400);
-        }
-        Ok(_) => panic!("an absent policy was read as a clear"),
-    }
-    let created = assert_rpc_ok(
-        run(
-            &options,
-            "cell_create",
-            json!({"kind": "forum", "data": {}, "policy": policy}),
-            &owner,
-        )
-        .await,
-    );
-    assert_eq!(
-        created["cell"]["policy"], policy,
-        "the accepted policy is stored"
-    );
-}
-
-/// `cell_policy_set` is manage-tier and root-only, and the policy is the
-/// column — an editor rewriting the root's `data.policy` loosens nothing.
-#[tokio::test]
-async fn the_root_policy_is_the_managers_alone() {
-    let pool = DB.open().await;
-    let options = options_with(&pool, Some(Arc::new(ReadsRootPolicy)));
-    let (owner, owner_actor) = seed(&pool, "owner").await;
-    let (editor, editor_actor) = seed(&pool, "editor").await;
-    let (stranger, _) = seed(&pool, "stranger").await;
-    let (author, _) = seed(&pool, "author").await;
-    let reviewed = json!({"post": {"review_required": true}});
-    let root = assert_rpc_ok(
-        run(
-            &options,
-            "cell_create",
-            json!({"kind": "forum", "data": {}, "visibility": "public", "policy": reviewed}),
-            &owner,
-        )
-        .await,
-    )["cell"]["id"]
-        .as_str()
-        .unwrap()
-        .parse::<Uuid>()
-        .unwrap();
-    let hidden_root = seed_cell(&pool, "forum", CellVisibility::Private, owner_actor).await;
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_grant_create",
-            json!({
-                "cell_id": root,
-                "level": "editor",
-                "principal": {"kind": "actor", "actor_id": editor_actor},
-            }),
-            &owner,
-        )
-        .await,
-    );
-
-    // The editor edits the root's content but not its policy.
-    let open = json!({"post": {"review_required": false}});
-    let refused = run(
-        &options,
-        "cell_policy_set",
-        json!({"cell_id": root, "policy": open}),
-        &editor,
-    )
-    .await;
-    assert_eq!(refusal(&refused), (404, "cell_not_found".to_owned()));
-    let edited = assert_rpc_ok(
-        run(
-            &options,
-            "cell_update",
-            json!({"cell_id": root, "data": {"policy": open}}),
-            &editor,
-        )
-        .await,
-    );
-    assert_eq!(
-        edited["cell"]["policy"], reviewed,
-        "a data write leaves the policy"
-    );
-    // A contribution still reads the column: born pending.
-    let post = assert_rpc_ok(
-        run(
-            &options,
-            "cell_create",
-            json!({"kind": "post", "data": {}, "parent_id": root}),
-            &author,
-        )
-        .await,
-    );
-    assert_eq!(
-        post["cell"]["review_state"], "pending",
-        "the policy the authorizer reads is the column, not `data.policy`"
-    );
-    let post_id = post["cell"]["id"].as_str().unwrap().to_owned();
-
-    // A stranger who can't view the root gets the mask.
-    let masked = run(
-        &options,
-        "cell_policy_set",
-        json!({"cell_id": hidden_root, "policy": open}),
-        &stranger,
-    )
-    .await;
-    assert_eq!(refusal(&masked), (404, "cell_not_found".to_owned()));
-
-    // Root-only, on the verb and at create.
-    let on_contribution = run(
-        &options,
-        "cell_policy_set",
-        json!({"cell_id": post_id, "policy": open}),
-        &author,
-    )
-    .await;
-    assert_eq!(
-        refusal(&on_contribution),
-        (400, "cell_policy_root_only".to_owned())
-    );
-    let beside_parent = run(
-        &options,
-        "cell_create",
-        json!({"kind": "post", "data": {}, "parent_id": root, "policy": open}),
-        &author,
-    )
-    .await;
-    assert_eq!(
-        refusal(&beside_parent),
-        (400, "cell_policy_root_only".to_owned())
-    );
-    assert!(
-        policy_set_audit_metadata(&pool).await.is_empty(),
-        "no refused set is audited"
-    );
-
-    // The owner sets it; the row and the audit agree.
-    let set = assert_rpc_ok(
-        run(
-            &options,
-            "cell_policy_set",
-            json!({"cell_id": root, "policy": open}),
-            &owner,
-        )
-        .await,
-    );
-    assert_eq!(set["cell"]["policy"], open);
-    let live = assert_rpc_ok(
-        run(
-            &options,
-            "cell_create",
-            json!({"kind": "post", "data": {}, "parent_id": root}),
-            &author,
-        )
-        .await,
-    );
-    assert_eq!(
-        live["cell"]["review_state"], "admitted",
-        "the new policy governs"
-    );
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_policy_set",
-            json!({"cell_id": root, "policy": null}),
-            &owner,
-        )
-        .await,
-    );
-    assert_eq!(
-        policy_set_audit_metadata(&pool).await,
-        vec![
-            json!({"cell_id": root, "policy": open, "previous_policy": reviewed}),
-            json!({"cell_id": root, "policy": null, "previous_policy": open}),
-        ]
-    );
-    let denied = run(
-        &options,
-        "cell_create",
-        json!({"kind": "post", "data": {}, "parent_id": root}),
-        &author,
-    )
-    .await;
-    assert_eq!(
-        refusal(&denied),
-        (403, "cell_create_forbidden".to_owned()),
-        "a cleared policy admits nothing under this authorizer"
-    );
-
-    // A clone of a root with a policy is born without one.
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_policy_set",
-            json!({"cell_id": root, "policy": reviewed}),
-            &owner,
-        )
-        .await,
-    );
-    let clone = assert_rpc_ok(
-        run(
-            &options,
-            "cell_clone",
-            json!({"source_id": root}),
-            &stranger,
-        )
-        .await,
-    );
-    assert_eq!(
-        clone["cell"]["policy"],
-        Value::Null,
-        "a clone has no policy"
     );
 }
 

@@ -34,14 +34,8 @@
 //! in-tx with the mutation. Mirrors the TS `cell_item_actions.ts`.
 //!
 //! An item list is its parent's content: an `insert`, a `move`, and a
-//! `delete` that removes an item move the parent's `revision` — or, on an
-//! `admitted` parent whose write needs review (`cell_edit_needs_review`), are
-//! staged in the caller's proposal instead (the parent untouched; the answer
-//! carries `proposal` in place of `item`, a staged delete `deleted: false`),
-//! the audit row naming the `proposal_id`. So an author can't hang unreviewed
-//! content under an admitted post.
-
-use std::sync::Arc;
+//! `delete` that removes an item move the parent's `revision`, under the
+//! parent's row lock.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
@@ -55,12 +49,10 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, CellContributionAuthorize,
-    ContentWrite, begin_content_write, bump_cell_revision, emit_cell_audit, map_cell_error,
-    require_editable_cell, require_viewable_cell, require_viewable_cell_optional_auth,
-    validate_list_limit,
+    CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, bump_cell_revision,
+    emit_cell_audit, lock_editable_cell, map_cell_error, require_editable_cell,
+    require_viewable_cell, require_viewable_cell_optional_auth, validate_list_limit,
 };
-use crate::cell_proposal_action_specs::{proposal_to_value, stage_proposal_op, with_proposal_id};
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_item_queries::{
     query_cell_item_delete, query_cell_item_insert, query_cell_item_list_for_child,
@@ -69,9 +61,6 @@ use fuz_cell::cell_item_queries::{
 use fuz_cell::cell_item_schema::{
     CellItemDeleteInput, CellItemInsertInput, CellItemListInput, CellItemMoveInput, CellItemRow,
     is_valid_position,
-};
-use fuz_cell::cell_proposal_schema::{
-    CellProposalItemDeleteOp, CellProposalItemInsertOp, CellProposalItemMoveOp, CellProposalOp,
 };
 use fuz_cell::error::CellError;
 
@@ -130,7 +119,6 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: CellItemInsertInput,
-    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
     require_editable_cell(client, auth, input.parent_id).await?;
@@ -141,32 +129,9 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
         "position": input.position,
         "child_id": input.child_id,
     });
-    // The item list is the parent's content: written directly (moving the
-    // parent's revision), or staged for review on an admitted parent — so a
-    // gated author can't hang new content under an admitted post unreviewed.
-    if let ContentWrite::Stage(parent) =
-        begin_content_write(client, &ctx.db, auth, input.parent_id, None, authorizer).await?
-    {
-        let proposal = stage_proposal_op(
-            client,
-            auth,
-            &parent,
-            CellProposalOp::CellItemInsert(CellProposalItemInsertOp {
-                position: input.position,
-                child_id: input.child_id,
-            }),
-        )
-        .await?;
-        emit_cell_audit(
-            ctx,
-            client,
-            auth,
-            AuditEventType::CellItemInsert,
-            with_proposal_id(metadata, &proposal),
-        )
-        .await?;
-        return Ok(json!({ "proposal": proposal_to_value(&proposal)? }));
-    }
+    // The item list is the parent's content: written under its row lock,
+    // moving its revision.
+    lock_editable_cell(client, auth, input.parent_id).await?;
     let row = query_cell_item_insert(client, input.parent_id, &input.position, input.child_id)
         .await
         .map_err(map_item_write_error)?;
@@ -180,7 +145,6 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: CellItemMoveInput,
-    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
     validate_position(&input.new_position)?;
@@ -190,31 +154,7 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
         "position_old": input.position,
         "position_new": input.new_position,
     });
-    if let ContentWrite::Stage(parent) =
-        begin_content_write(client, &ctx.db, auth, input.parent_id, None, authorizer).await?
-    {
-        // The slot rules (a visible occupant at `position`, a free
-        // `new_position`) are the apply's, against the cell as it is then.
-        let proposal = stage_proposal_op(
-            client,
-            auth,
-            &parent,
-            CellProposalOp::CellItemMove(CellProposalItemMoveOp {
-                position: input.position,
-                new_position: input.new_position,
-            }),
-        )
-        .await?;
-        emit_cell_audit(
-            ctx,
-            client,
-            auth,
-            AuditEventType::CellItemMove,
-            with_proposal_id(metadata, &proposal),
-        )
-        .await?;
-        return Ok(json!({ "proposal": proposal_to_value(&proposal)? }));
-    }
+    lock_editable_cell(client, auth, input.parent_id).await?;
     // Only a slot forward `cell_item_list` shows the caller moves; a hidden
     // or soft-deleted child's slot answers as an empty one.
     let row = query_cell_item_move(
@@ -244,39 +184,10 @@ async fn handle_item_delete<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: CellItemDeleteInput,
-    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
     require_editable_cell(client, auth, input.parent_id).await?;
-    if let ContentWrite::Stage(parent) =
-        begin_content_write(client, &ctx.db, auth, input.parent_id, None, authorizer).await?
-    {
-        // staged as asked: whether a row is there is the replay's question
-        let position = input.position.clone();
-        let proposal = stage_proposal_op(
-            client,
-            auth,
-            &parent,
-            CellProposalOp::CellItemDelete(CellProposalItemDeleteOp {
-                position: input.position,
-            }),
-        )
-        .await?;
-        emit_cell_audit(
-            ctx,
-            client,
-            auth,
-            AuditEventType::CellItemDelete,
-            with_proposal_id(
-                json!({ "parent_id": input.parent_id, "position": position }),
-                &proposal,
-            ),
-        )
-        .await?;
-        return Ok(
-            json!({ "ok": true, "deleted": false, "proposal": proposal_to_value(&proposal)? }),
-        );
-    }
+    lock_editable_cell(client, auth, input.parent_id).await?;
     let deleted = query_cell_item_delete(client, input.parent_id, &input.position)
         .await
         .map_err(|e| map_cell_error(e, false))?;
@@ -369,29 +280,19 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
 /// Concatenated into the cell spec set by `build_cell_spec_set`. `insert` /
 /// `move` / `delete` carry side effects and require an authenticated actor;
 /// `list` is a public read (the view predicate filters each page in SQL).
-/// `authorizer` is the [`CellContributionAuthorize`] the cell set mounts — an
-/// item write is a content write on its parent, so it decides whether the
-/// write on an admitted parent is staged for review.
 #[must_use]
-pub fn build_cell_item_spec_set(
-    authorizer: Option<&Arc<dyn CellContributionAuthorize>>,
-) -> Vec<ActionSpec> {
+pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
     vec![
         ActionSpec::with_side_effects(
             "cell_item_insert",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let authorizer = authorizer.cloned();
                 action_handler(move |params, ctx| {
-                    let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemInsertInput = parse_strict_params(params)?;
                         let auth = ctx.auth.require_actor()?;
-                        fuz_db::action_db_call_ctx!(
-                            ctx,
-                            handle_item_insert(auth, input, authorizer.as_ref())
-                        )
+                        fuz_db::action_db_call_ctx!(ctx, handle_item_insert(auth, input))
                     })
                 })
             },
@@ -403,16 +304,11 @@ pub fn build_cell_item_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let authorizer = authorizer.cloned();
                 action_handler(move |params, ctx| {
-                    let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemMoveInput = parse_strict_params(params)?;
                         let auth = ctx.auth.require_actor()?;
-                        fuz_db::action_db_call_ctx!(
-                            ctx,
-                            handle_item_move(auth, input, authorizer.as_ref())
-                        )
+                        fuz_db::action_db_call_ctx!(ctx, handle_item_move(auth, input))
                     })
                 })
             },
@@ -424,16 +320,11 @@ pub fn build_cell_item_spec_set(
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
-                let authorizer = authorizer.cloned();
                 action_handler(move |params, ctx| {
-                    let authorizer = authorizer.clone();
                     Box::pin(async move {
                         let input: CellItemDeleteInput = parse_strict_params(params)?;
                         let auth = ctx.auth.require_actor()?;
-                        fuz_db::action_db_call_ctx!(
-                            ctx,
-                            handle_item_delete(auth, input, authorizer.as_ref())
-                        )
+                        fuz_db::action_db_call_ctx!(ctx, handle_item_delete(auth, input))
                     })
                 })
             },

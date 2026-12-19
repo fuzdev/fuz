@@ -65,7 +65,7 @@ use crate::cell_action_specs::ERROR_CELL_REF_NOT_HELD;
 /// on `cell_clone` a source deleted and swept mid-clone is left open.
 ///
 /// Runs as the last gate before the row is written: after the 404 masks, the
-/// per-kind validator, and the contribution authorizer.
+/// per-kind validator, and the create authorizer.
 pub async fn require_new_refs_held<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,

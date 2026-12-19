@@ -33,17 +33,7 @@
 //! Each form is written once here, over the same literal constants; every
 //! fragment and query composes them rather than restating the rule.
 //!
-//! **Review outcome** — [`cell_review_outcome`]: the spine's default rule
-//! over a target's decisions (a contribution's create review, or one
-//! proposal), the latest verdict deciding. `cell.review_state` caches a
-//! contribution's outcome; a proposal's outcome applies (`admitted`), closes
-//! (`rejected`), or keeps it open (`pending`). A consumer replaces the rule
-//! with `CellContributionAuthorize::review_outcome` (`fuz_cell_actions`).
-//!
 //! Twin of `fuz_app`'s `db/cell_review.ts`.
-
-use crate::cell_review_schema::CellReviewDecisionRow;
-use crate::cell_schema::{CellReviewState, CellReviewVerdict};
 
 /// `cell.review_state` for a gated contribution awaiting a decision.
 pub const CELL_REVIEW_PENDING: &str = "pending";
@@ -89,42 +79,6 @@ pub fn cell_review_is_stewardable_sql(alias: &str) -> String {
     format!("{alias}.review_state IN ('{CELL_REVIEW_PENDING}', '{CELL_REVIEW_REJECTED}')")
 }
 
-/// `cell_review_decision.verdict` for an admission.
-pub const CELL_REVIEW_VERDICT_ADMIT: &str = "admit";
-
-/// `cell_review_decision.verdict` for a rejection.
-pub const CELL_REVIEW_VERDICT_REJECT: &str = "reject";
-
-/// The spine's default review outcome over a target's `decisions`, oldest
-/// first: the latest verdict decides — `admit` → `admitted`, `reject` →
-/// `rejected` — and no decision leaves the target `pending`.
-///
-/// One reviewer's word is enough by default; a consumer needing more (two
-/// admits, a quorum) overrides `CellContributionAuthorize::review_outcome`.
-#[must_use]
-pub fn cell_review_outcome(decisions: &[CellReviewDecisionRow]) -> CellReviewState {
-    match decisions.last().map(|d| d.verdict) {
-        None => CellReviewState::Pending,
-        Some(CellReviewVerdict::Admit) => CellReviewState::Admitted,
-        Some(CellReviewVerdict::Reject) => CellReviewState::Rejected,
-    }
-}
-
-/// Whether `cell_review` may decide a contribution marked `current` with
-/// `verdict`.
-///
-/// Any verdict on a `pending` one, and a `reject` on an `admitted` one (the
-/// reviewer's takedown). A rejected or unreviewed cell is never decided, and
-/// nothing admitted is admitted again.
-#[must_use]
-pub fn cell_review_is_decidable(current: Option<&str>, verdict: CellReviewVerdict) -> bool {
-    match current {
-        Some(CELL_REVIEW_PENDING) => true,
-        Some(CELL_REVIEW_ADMITTED) => verdict == CellReviewVerdict::Reject,
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -166,38 +120,6 @@ mod tests {
         assert_eq!(
             cell_review_is_stewardable_sql("c"),
             "c.review_state IN ('pending', 'rejected')"
-        );
-    }
-
-    /// The default outcome: no decision is `pending`, else the latest verdict
-    /// decides — an admit after a reject admits, a reject after an admit
-    /// rejects (the takedown).
-    #[test]
-    fn the_default_outcome_is_the_latest_verdict() {
-        use crate::cell_review_schema::CellReviewDecisionRow;
-        use crate::cell_schema::{CellReviewState, CellReviewVerdict};
-        let decision = |verdict| CellReviewDecisionRow {
-            id: uuid::Uuid::nil(),
-            cell_id: uuid::Uuid::nil(),
-            proposal_id: None,
-            decided_by: uuid::Uuid::nil(),
-            verdict,
-            reason: None,
-            decided_revision: 0,
-            created_at: String::new(),
-        };
-        let (admit, reject) = (
-            decision(CellReviewVerdict::Admit),
-            decision(CellReviewVerdict::Reject),
-        );
-        assert_eq!(super::cell_review_outcome(&[]), CellReviewState::Pending);
-        assert_eq!(
-            super::cell_review_outcome(&[reject.clone(), admit.clone()]),
-            CellReviewState::Admitted
-        );
-        assert_eq!(
-            super::cell_review_outcome(&[admit, reject]),
-            CellReviewState::Rejected
         );
     }
 }

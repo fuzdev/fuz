@@ -814,8 +814,7 @@ rules a change must keep:
   refuses a pending global one `role_grant_offer_not_authorized`. A direct
   query call is unchecked. `RoleRegistry::moderator_roles` lists the
   `ScopeAuthority::Moderator` roles, precomputed at build, for
-  `fuz_cell`'s `root_reviewer_sql`, which the one cell read and the review
-  queues embed.
+  `fuz_cell`'s `root_reviewer_sql`, which the one cell read embeds.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
 - `AuditEventType` is the spine-wide closed registry (auth and cell events);
@@ -1082,60 +1081,26 @@ child's slot answers as an empty one), while item and field deletes and
 nothing). A deleted root has no reviewers. The steward arm (`cell_steward_sql`) is a separate reviewer
 read arm over it, never part of the level, consulted only at the surfaces its
 rustdoc names; `query_cell_for_viewer_with_review` answers it beside the level,
-and `query_cell_list` and `query_cell_proposal_list` embed the same texts.
+and `query_cell_list` embeds the same texts.
 `fuz_cell` ⊥ `fuz_actions` **(audited)**, so a serving-only consumer gates on
 the one read without the verbs.
 
 `fuz_cell_actions` is the RPC verb set (`build_cell_spec_set`, its seams on
 `CellSpecSetOptions`): the core, ACL, field, item, and audit verbs. Its error
 mapping mirrors TS, every write emits its audit event in-tx, and
-`CellContributionAuthorize` covers every cell `cell_clone` writes too. A clone
+`CellCreateAuthorize` covers every cell `cell_clone` writes too. A clone
 is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
-**Review is a record over content revisions**: `revision` moves once per
-applied content write (a `cell_update` touching more than `visibility`, a
-field write on the cell, an item write under it, an admitted proposal's whole
-replay); `cell_review` names the `expected_revision` it read (`409
-cell_review_stale` past it) and writes an append-only `cell_review_decision`,
-the cell's `review_state` caching the outcome over its decisions at the
-current revision (by default the latest verdict;
-`CellContributionAuthorize::review_outcome` overrides it — a rule counts
-distinct accounts, at the current revision).
-A content write on an `admitted` cell that `cell_edit_needs_review` flags
-(admin, root owner, or no authorizer → no; else the authorizer with
-`op: Edit`) never touches the cell: it is staged into its author's one open
-`cell_proposal` (a `visibility` in the same `cell_update` applies at once),
-which the root's reviewer admits (only while the author still edits the cell;
-the ops replayed as the author under the cell's row lock, one revision bump,
-any failing op rolling it all back) or rejects, and its author may withdraw.
-`cell_review` and the proposal verbs share one root-authority check that
-reaches any contribution under a root the caller manages or moderates; a
-moderator manages nothing and decides nothing its own account authored (`403
-cell_review_own_contribution`, before any lock). Before writing, `cell_review`
-and `cell_proposal_review` judge that authority again under locks
-(`reconfirm_review_authority`: the root's scope lock shared, holding no row,
-then the caller's account `FOR SHARE`, then a fresh read), so a teardown of
-the root or a removal of the caller in flight — which the dispatcher's
-role snapshot reconfirm, holding only grants, misses — refuses 403
-`role_revoked` through `fuz_auth::refuse_role_snapshot`. Read paths keep
-the steward rule, and a review verb returns no cell its caller can't view or steward (a
-takedown leaves the cell `rejected`, which the steward rule then reads, as
-any rejected contribution). Reviewers are pseudonymous to the cell's owner and authors: a
-marker write never stamps `updated_by`, and `decided_by` and a review audit
-row's `actor_id` are `null` to anyone but the root's reviewers and a global
-admin. Review never touches `visibility`: the marker alone hides a
-contribution. A root's
-contribution `policy` is a manage-tier column, opaque to the spine: the
-contribution authorizer reads it (`root_policy`) and accepts each write of it
-(`validate_policy`, which refuses by default — and with no authorizer every
-policy is refused `cell_policy_unsupported`); it is set at a root's
-`cell_create` and changed only by `cell_policy_set`, never through `data`,
-which an editor grant can write. A `CellGrantCreateAuthorize` narrows a
+`revision` moves once per applied content write (a `cell_update` touching
+more than `visibility`, a field write on the cell, an item write under it),
+each under the cell's row lock. A `CellCreateAuthorize` allows or denies a
+create (and every cell a clone writes) from the kind, the parent's kind and
+the governing root; it never reads a policy. A `CellGrantCreateAuthorize` narrows a
 manager's `cell_grant_create` after the spine's own gates; a
 `CellGrantRevokeAuthorize` widens `cell_grant_revoke` to a scope's steward,
 asked only for a non-manager, non-grantee caller revoking a role-shaped grant
 with a scope (a refusal keeps the 404 mask; an allowed revoke audits
 `steward: true`, and its delete matches the level the hook saw). The authorize
-hooks — `CellContributionAuthorize`, `CellGrantCreateAuthorize`,
+hooks — `CellCreateAuthorize`, `CellGrantCreateAuthorize`,
 `CellGrantRevokeAuthorize`, and `fuz_auth`'s `OfferCreateAuthorize` — get the
 request's `ActionDb`, the request transaction, as each gated verb has side
 effects, and must only read through it; nothing enforces that

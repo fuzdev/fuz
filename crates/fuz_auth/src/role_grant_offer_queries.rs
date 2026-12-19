@@ -527,11 +527,7 @@ pub fn scope_advisory_lock_key(scope_id: Uuid) -> (i32, i32) {
 /// [`query_role_grant_offer_create`] first thing, [`query_accept_offer`] after
 /// its unlocked head read, before any row, and the `role_grant_offer_create`
 /// and `role_grant_assign` handlers before the consumer's
-/// [`crate::OfferCreateAuthorize`] runs. The review verbs (`cell_review`,
-/// `cell_proposal_review`) take their governing root's lock shared before
-/// they re-read their authority (`fuz_cell_actions`'s
-/// `reconfirm_review_authority`), so a teardown of the root and a review take
-/// turns. A write that reads its scope after the lock sees a teardown that
+/// [`crate::OfferCreateAuthorize`] runs. A write that reads its scope after the lock sees a teardown that
 /// committed first, and one holding
 /// the lock makes a teardown wait and then end what it wrote. Writers take
 /// turns with a teardown only, not with each other. Re-entrant: a second take
@@ -734,16 +730,11 @@ pub async fn query_role_grant_offer_create(
 ///
 /// Its actor and account, both live, and the actor's active grants — the
 /// [`RequestActorContext`] an [`OfferGrantorCheck`] judges a pending offer's
-/// grantor against, and the one the review verbs judge their own caller by
-/// again (`fuz_cell_actions`'s `reconfirm_review_authority`). `None` when the
-/// actor or its account is gone or tombstoned (a removed actor confers
-/// nothing).
+/// grantor against. `None` when the actor or its account is gone or tombstoned
+/// (a removed actor confers nothing).
 ///
 /// Unlocked reads. A caller that needs them to hold until its commit runs them
-/// under a lock on the actor's account row. The review
-/// verbs run them after
-/// [`crate::account_queries::query_account_lock_live_parties`] has taken the
-/// caller's row `FOR SHARE`, under their root's scope lock shared. The accept
+/// under a lock on the actor's account row. The accept
 /// runs them after
 /// [`crate::account_queries::query_account_lock_for_offer_accept`] has taken
 /// the grantor's account row `FOR SHARE`, and a revoke after its
@@ -758,8 +749,6 @@ pub async fn query_role_grant_offer_create(
 /// scope's lock exclusive instead of the account row: an accept at that scope
 /// holds the lock shared, and the teardown supersedes every pending offer at
 /// its scope, so it ends the offers its revokes would leave unauthorized.
-/// A proposal apply reads its author's authority with them under the cell's
-/// row lock alone (`fuz_cell_actions`'s `require_author_edits`).
 /// Twin of TS `query_actor_authority_context`.
 ///
 /// # Errors

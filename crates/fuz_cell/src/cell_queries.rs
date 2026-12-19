@@ -26,9 +26,7 @@ use crate::cell_access_sql::{
     can_view_cell_sql, cell_access_sql, cell_shared_with_caller_sql, cell_steward_sql,
     root_reviewer_sql,
 };
-use crate::cell_schema::{
-    CellListOrderBy, CellListOrderDir, CellReviewOutcome, CellRow, CellVisibility,
-};
+use crate::cell_schema::{CellListOrderBy, CellListOrderDir, CellRow, CellVisibility};
 use crate::error::CellError;
 
 /// Soft cap on a `cell_list` page (mirrors TS `CELL_LIST_LIMIT_MAX`).
@@ -179,9 +177,9 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
 
 /// Insert a cell, deriving `refs` from `data`.
 ///
-/// Born at `revision = 0`. `policy` is a root's contribution policy (the
-/// table CHECK refuses one on a cell with a parent, or one that isn't a JSON
-/// object). `updated_by` is left NULL (meaningful only after a real edit). `path`
+/// Born at `revision = 0`. `review_state` and `policy` are written by no
+/// verb (each passes `None`); a test seeds them here (the table CHECK refuses
+/// a `policy` on a cell with a parent, or one that isn't a JSON object). `updated_by` is left NULL (meaningful only after a real edit). `path`
 /// collisions surface as the `tokio_postgres` unique-violation error for
 /// the handler to translate.
 ///
@@ -340,8 +338,8 @@ fn decode_access(row: &tokio_postgres::Row) -> Result<CellAccess, CellError> {
 /// miss, so each costs this one query. The caller is a request context,
 /// never a bare [`CellViewer`], so a gate can't read as
 /// [`CellViewer::Unrestricted`], which would be the manager of everything. A
-/// caller other than the requester (a proposal's author, a context read
-/// afresh) passes its own context.
+/// caller other than the requester (a context read afresh) passes its own
+/// context.
 ///
 /// Under a row lock, read the level with this as a second statement after the
 /// lock, never as a column of the locking `SELECT`: at READ COMMITTED a lock
@@ -625,16 +623,12 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
 
 /// Lock a live cell's row for a content write and read it under the lock.
 ///
-/// What a content verb decides on (`review_state`, `revision`): a direct
-/// write, or a staged proposal. Returns `None` when no live row matched.
+/// Returns `None` when no live row matched.
 ///
-/// `FOR NO KEY UPDATE`, the strength of the write's own `UPDATE`: a
-/// `cell_review` decision and a concurrent content write take turns on it, so
-/// a decision never covers content it didn't read and a write never lands
-/// unreviewed on a cell admitted under it; the `FOR KEY SHARE` a `cell_field`
-/// / `cell_item` insert takes on the cells it references is left unblocked.
-/// The first lock a content write takes on the cell row; a proposal row comes
-/// after it. Twin of `fuz_app`'s `query_cell_lock_for_write`.
+/// `FOR NO KEY UPDATE`, the strength of the write's own `UPDATE`: two content
+/// writes to one cell take turns on it, while the `FOR KEY SHARE` a
+/// `cell_field` / `cell_item` insert takes on the cells it references is left
+/// unblocked. The first lock a content write takes on the cell row. Twin of `fuz_app`'s `query_cell_lock_for_write`.
 ///
 /// # Errors
 ///
@@ -663,9 +657,7 @@ pub async fn query_cell_lock_for_write<C: GenericClient + ?Sized>(
 /// `query_cell_update` does when its patch carries none.
 ///
 /// A patch carrying `data` or `path` is a content write: `revision` moves on
-/// by one in the same statement, unless `bump_revision` is `false` (a
-/// proposal's replay, which moves it once for the whole apply through
-/// [`query_cell_bump_revision`]). A visibility-only (or empty) patch moves no
+/// by one in the same statement. A visibility-only (or empty) patch moves no
 /// revision.
 ///
 /// # Errors
@@ -678,7 +670,6 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     visibility: Option<CellVisibility>,
     path: Option<Option<&str>>,
     updated_by: Option<Option<Uuid>>,
-    bump_revision: bool,
 ) -> Result<Option<CellRow>, CellError> {
     let data_provided = data.is_some();
     let refs = data.and_then(extract_refs);
@@ -689,7 +680,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     let updated_by = updated_by.flatten();
     let visibility_provided = visibility.is_some();
     let visibility = visibility.map(CellVisibility::as_str);
-    let bump = bump_revision && (data_provided || path_provided);
+    let bump = data_provided || path_provided;
     let sql = format!(
         "UPDATE cell SET
            data       = CASE WHEN $2::bool THEN $3::text::jsonb ELSE data END,
@@ -726,13 +717,10 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
 
 /// Move a live cell's `revision` on by one.
 ///
-/// A content write made through a sibling table (a `cell_field` row whose source is the cell, a `cell_item`
-/// row whose parent is), or a proposal's whole replay. A direct sibling
-/// write passes `updated_by: None` and stamps neither `updated_at` nor
-/// `updated_by` (the cell's own columns didn't change); a proposal's apply
-/// passes its author, stamping `updated_by` and `updated_at` whatever its
-/// ops touched. Returns the new revision, `None` when no live cell has the
-/// id.
+/// A content write made through a sibling table (a `cell_field` row whose
+/// source is the cell, a `cell_item` row whose parent is). Stamps neither
+/// `updated_at` nor `updated_by`: the cell's own columns didn't change.
+/// Returns the new revision, `None` when no live cell has the id.
 ///
 /// # Errors
 ///
@@ -740,152 +728,16 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
 pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
     client: &C,
     id: Uuid,
-    updated_by: Option<Uuid>,
 ) -> Result<Option<i32>, CellError> {
-    let row =
-        match updated_by {
-            None => {
-                client
-                    .query_opt(
-                        "UPDATE cell SET revision = revision + 1
-                     WHERE id = $1 AND deleted_at IS NULL
-                     RETURNING revision",
-                        &[&id],
-                    )
-                    .await?
-            }
-            Some(updated_by) => client
-                .query_opt(
-                    "UPDATE cell SET revision = revision + 1, updated_by = $2, updated_at = NOW()
-                     WHERE id = $1 AND deleted_at IS NULL
-                     RETURNING revision",
-                    &[&id, &updated_by],
-                )
-                .await?,
-        };
-    Ok(row.map(|row| row.get(0)))
-}
-
-/// Write a contribution's `review_state`.
-///
-/// The review outcome `cell_review` computed over its decisions. `updated_at`
-/// is stamped, `updated_by` is not (below); `visibility` is untouched (the marker alone hides a contribution).
-/// Returns `None` when no live row at `expected_revision` in an allowed
-/// from-state matched: `pending`, or `admitted` when the outcome is
-/// `rejected`, as the TS twin's WHERE binds the write to the content the
-/// decision was made on.
-///
-/// The caller holds the row's lock ([`query_cell_lock_for_write`]) and has
-/// checked the transition ([`crate::cell_review::cell_review_is_decidable`])
-/// and the revision reviewed against the locked row; the WHERE holds both
-/// again, so a direct caller can't move `rejected` back to `admitted` or
-/// write over a newer revision. `review_state` is
-/// **not** writable through [`query_cell_update`] — gating it on this
-/// dedicated query, behind the handler's authority check over the governing
-/// root, is what stops an author admitting their own pending cell.
-///
-/// `updated_by` is left as it was: the marker is not content, and stamping
-/// the reviewer there would name them to every reader of the cell.
-///
-/// # Errors
-///
-/// [`CellError`] on driver / decode failure.
-pub async fn query_cell_set_review_state<C: GenericClient + ?Sized>(
-    client: &C,
-    id: Uuid,
-    review_state: CellReviewOutcome,
-    expected_revision: i32,
-) -> Result<Option<CellRow>, CellError> {
-    let sql = format!(
-        "UPDATE cell SET review_state = $2, updated_at = NOW()
-         WHERE id = $1 AND deleted_at IS NULL
-           AND revision = $3
-           AND (review_state = '{pending}'
-             OR ($2::text = '{rejected}' AND review_state = '{admitted}'))
-         RETURNING {cols}",
-        pending = crate::cell_review::CELL_REVIEW_PENDING,
-        rejected = crate::cell_review::CELL_REVIEW_REJECTED,
-        admitted = crate::cell_review::CELL_REVIEW_ADMITTED,
-        cols = cell_columns("cell"),
-    );
     let row = client
-        .query_opt(&sql, &[&id, &review_state.as_str(), &expected_revision])
+        .query_opt(
+            "UPDATE cell SET revision = revision + 1
+             WHERE id = $1 AND deleted_at IS NULL
+             RETURNING revision",
+            &[&id],
+        )
         .await?;
-    row.as_ref().map(decode_row).transpose()
-}
-
-/// What [`query_cell_set_policy`] answers: the updated root and the policy it
-/// replaced. Twin of `fuz_app`'s `CellSetPolicyResult`.
-#[derive(Debug, Clone)]
-pub struct CellSetPolicyResult {
-    pub cell: CellRow,
-    /// The root's `policy` as the `UPDATE` found it, under the row lock it
-    /// writes with.
-    pub previous_policy: Option<Value>,
-}
-
-/// Replace a root's contribution `policy` (the `cell_policy_set` verb's
-/// write); `None` clears it.
-///
-/// The `WHERE` carries `parent_id IS NULL`, so only a root ever takes a
-/// policy, the table CHECK's rule restated where the write is. `updated_at` /
-/// `updated_by` are stamped. Returns `None` when no active root matched (a
-/// raced delete).
-///
-/// The replaced policy is read by the statement that writes, from a
-/// `FOR UPDATE` subquery: a concurrent set waits on that row lock and then
-/// reads the committed value, so the audit's `previous_policy` is the value
-/// this write replaced, never one a racing set already overwrote.
-///
-/// `policy` is **not** writable through [`query_cell_update`] — `data` writes
-/// gate on edit authority, which an editor grant carries, and the policy is
-/// what decides who may contribute under the root, so it changes only through
-/// this dedicated query behind the handler's manage-tier check.
-///
-/// # Errors
-///
-/// [`CellError`] on driver / decode failure.
-pub async fn query_cell_set_policy<C: GenericClient + ?Sized>(
-    client: &C,
-    id: Uuid,
-    policy: Option<&Value>,
-    updated_by: Option<Uuid>,
-) -> Result<Option<CellSetPolicyResult>, CellError> {
-    let policy_text = policy.map(Value::to_string);
-    let sql = format!(
-        "UPDATE cell SET
-           policy = $2::text::jsonb,
-           updated_by = $3,
-           updated_at = NOW()
-         FROM (
-           SELECT p.id, p.policy AS previous_policy FROM cell p
-           WHERE p.id = $1 AND p.deleted_at IS NULL AND p.parent_id IS NULL
-           FOR UPDATE
-         ) prev
-         WHERE cell.id = prev.id
-         RETURNING {cols}, prev.previous_policy::text",
-        cols = cell_columns("cell"),
-    );
-    let Some(row) = client
-        .query_opt(&sql, &[&id, &policy_text, &updated_by])
-        .await?
-    else {
-        return Ok(None);
-    };
-    let cell = decode_row(&row)?;
-    // after the projection's columns and its appended `grant_count`
-    let previous_text: Option<String> = row.get(CELL_COLUMNS.len() + 1);
-    let previous_policy = previous_text
-        .map(|text| serde_json::from_str(&text))
-        .transpose()
-        .map_err(|source| CellError::DecodeJson {
-            column: "previous_policy",
-            source,
-        })?;
-    Ok(Some(CellSetPolicyResult {
-        cell,
-        previous_policy,
-    }))
+    Ok(row.map(|row| row.get(0)))
 }
 
 /// Soft-delete a cell. Returns `true` when an active row was tombstoned,

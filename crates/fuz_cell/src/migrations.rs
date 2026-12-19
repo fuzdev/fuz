@@ -54,8 +54,9 @@ pub const CELL_MIGRATIONS: MigrationNamespace =
 /// The cell chain's columns registry.
 ///
 /// The tables [`CELL_MIGRATIONS`] creates, each mapped to its
-/// `*_COLUMNS` const. No exemptions — every cell-chain table has row-shaped
-/// reads. Composed by `tests/columns.rs` registries via
+/// `*_COLUMNS` const. `cell_proposal` and `cell_review_decision` are exempt:
+/// nothing reads them since the review verbs went, and they go with the
+/// review columns. Composed by `tests/columns.rs` registries via
 /// `fuz_db::column_projection_mismatches_merged`.
 pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnProjections {
     projections: &[
@@ -63,16 +64,8 @@ pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
         ("cell_grant", &crate::cell_grant_queries::CELL_GRANT_COLUMNS),
         ("cell_field", &crate::cell_field_queries::CELL_FIELD_COLUMNS),
         ("cell_item", &crate::cell_item_queries::CELL_ITEM_COLUMNS),
-        (
-            "cell_proposal",
-            &crate::cell_proposal_queries::CELL_PROPOSAL_COLUMNS,
-        ),
-        (
-            "cell_review_decision",
-            &crate::cell_review_queries::CELL_REVIEW_DECISION_COLUMNS,
-        ),
     ],
-    exempt: &[],
+    exempt: &["cell_proposal", "cell_review_decision"],
 };
 
 /// Every table [`CELL_MIGRATIONS`] creates, children first.

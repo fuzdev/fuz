@@ -34,14 +34,11 @@ use fuz_cell::cell_access_sql::{
 };
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
-use fuz_cell::cell_proposal_queries::{
-    CellProposalListParams, CellProposalOpen, query_cell_proposal_list, query_cell_proposal_open,
-};
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer_with_review,
     query_cell_list,
 };
-use fuz_cell::{CellAccess, CellProposalState, CellScopeExists, CellVisibility};
+use fuz_cell::{CellAccess, CellScopeExists, CellVisibility};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -757,149 +754,4 @@ async fn the_review_record_checks_refuse_malformed_rows() {
         .execute(&proposal("0", "0", "[]"), &[&cell, &root, &owner])
         .await
         .expect("an empty op list writes");
-}
-
-/// `query_cell_proposal_list` lists another actor's proposal only to a
-/// reviewer of its root: its manager, or a moderator, "an active grant of a
-/// role with `scope_authority: 'moderator'` scoped to the root". A role with
-/// no scope authority held at the root, `member` or a scoped `admin` row,
-/// lists none; the moderator role held there is the control. Mirrors the TS
-/// `src/test/db/cell_proposal_queries.list.db.test.ts`.
-#[tokio::test]
-async fn proposal_list_needs_a_moderator_role_at_the_root() {
-    let pool = fresh_db().await;
-    let client = pool.get().await.expect("pool.get");
-    let root_owner = seed_actor(&pool, "pl_root_owner").await;
-    let author = seed_actor(&pool, "pl_author").await;
-    let caller = seed_actor(&pool, "pl_caller").await;
-    let root = create_in_tree(&client, root_owner, "forum", None, None).await;
-    let contribution = create_in_tree(
-        &client,
-        author,
-        "post",
-        Some((root, root)),
-        Some("admitted"),
-    )
-    .await;
-    let proposal = query_cell_proposal_open(
-        &client,
-        CellProposalOpen {
-            cell_id: contribution,
-            root_id: root,
-            created_by: author,
-            base_revision: 0,
-            op: &json!({}),
-        },
-    )
-    .await
-    .expect("open proposal");
-    let moderator_roles = [MODERATOR_ROLE.to_owned()];
-    for (role, want) in [
-        (ROLE, vec![]),
-        (fuz_auth::ROLE_ADMIN, vec![]),
-        (MODERATOR_ROLE, vec![proposal.id]),
-    ] {
-        let ctx = ctx_with(caller, &[(role, Some(root))]);
-        let listed: Vec<Uuid> = query_cell_proposal_list(
-            &client,
-            &CellProposalListParams {
-                viewer: CellViewer::new(Some(&ctx)),
-                moderator_roles: &moderator_roles,
-                cell_id: None,
-                root_id: None,
-                state: CellProposalState::Open,
-                limit: 100,
-                offset: 0,
-            },
-        )
-        .await
-        .expect("list")
-        .iter()
-        .map(|p| p.id)
-        .collect();
-        assert_eq!(listed, want, "{role} at the root");
-    }
-}
-
-/// `query_cell_proposal_list`'s `cell_id` and `root_id` filters each narrow to
-/// their own column: proposals on two cells under each of two roots, listed
-/// to a global admin (who sees every one), filtered by a cell answer that
-/// cell's proposal alone and by a root that root's two. A filter bound to the
-/// other's placeholder answers nothing, so a swap of the two shows here.
-#[tokio::test]
-async fn proposal_list_filters_by_cell_and_by_root() {
-    let pool = fresh_db().await;
-    let client = pool.get().await.expect("pool.get");
-    let root_owner = seed_actor(&pool, "pf_root_owner").await;
-    let author = seed_actor(&pool, "pf_author").await;
-    let admin = seed_actor(&pool, "pf_admin").await;
-    let admin_ctx = ctx_with(admin, &[(fuz_auth::ROLE_ADMIN, None)]);
-    let mut by_root: Vec<(Uuid, Vec<(Uuid, Uuid)>)> = Vec::new();
-    for _ in 0..2 {
-        let root = create_in_tree(&client, root_owner, "forum", None, None).await;
-        let mut proposals = Vec::new();
-        for _ in 0..2 {
-            let cell = create_in_tree(
-                &client,
-                author,
-                "post",
-                Some((root, root)),
-                Some("admitted"),
-            )
-            .await;
-            let proposal = query_cell_proposal_open(
-                &client,
-                CellProposalOpen {
-                    cell_id: cell,
-                    root_id: root,
-                    created_by: author,
-                    base_revision: 0,
-                    op: &json!({}),
-                },
-            )
-            .await
-            .expect("open proposal");
-            proposals.push((cell, proposal.id));
-        }
-        by_root.push((root, proposals));
-    }
-    let list = async |cell_id: Option<Uuid>, root_id: Option<Uuid>| -> HashSet<Uuid> {
-        query_cell_proposal_list(
-            &client,
-            &CellProposalListParams {
-                viewer: CellViewer::new(Some(&admin_ctx)),
-                moderator_roles: &[],
-                cell_id,
-                root_id,
-                state: CellProposalState::Open,
-                limit: 100,
-                offset: 0,
-            },
-        )
-        .await
-        .expect("list")
-        .iter()
-        .map(|p| p.id)
-        .collect()
-    };
-    assert_eq!(list(None, None).await.len(), 4, "the control: every one");
-    for (root, proposals) in &by_root {
-        assert_eq!(
-            list(None, Some(*root)).await,
-            proposals.iter().map(|(_, p)| *p).collect::<HashSet<_>>(),
-            "by root"
-        );
-        for (cell, proposal) in proposals {
-            assert_eq!(
-                list(Some(*cell), None).await,
-                HashSet::from([*proposal]),
-                "by cell"
-            );
-            assert_eq!(
-                list(Some(*cell), Some(*root)).await,
-                HashSet::from([*proposal]),
-                "by cell and its root"
-            );
-        }
-    }
 }
