@@ -333,40 +333,17 @@ async fn require_cell_access<C: deadpool_postgres::GenericClient + ?Sized>(
     }
 }
 
-/// Load the cell at `cell_id` and gate the caller on edit
-/// ([`CellAccess::Edit`] or [`CellAccess::Manage`]), 404-masking a miss and a
-/// denial alike, in one query. Returns the loaded row and the level.
-///
-/// The write tier: `cell_update`, the `source` a `cell_field_set` /
-/// `cell_field_delete` writes, and the `parent` every `cell_item_*` mutation
-/// writes; `cell_delete` is the manage tier ([`require_manageable_cell`]).
-/// Denial is [`cell_not_found`] rather than a 403 because a 403 confirms the
-/// row exists — a caller with no authority could otherwise walk ids and read a
-/// private cell's existence off the difference between the two answers, so
-/// miss and deny carry one wire shape (the IDOR mask), as on the TS twin.
-///
-/// The row and level come back so a caller that needs them — `cell_update`'s
-/// visibility check — doesn't re-read; a caller that wants only the gate
-/// drops them.
-pub(crate) async fn require_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
-    client: &C,
-    auth: &RequestActorContext,
-    cell_id: Uuid,
-) -> Result<CellForViewer, JsonrpcError> {
-    require_cell_access(client, Some(auth), cell_id, CellAccess::edits).await
-}
-
 /// Load the cell at `cell_id` and gate an authenticated caller on view (a
 /// level above [`CellAccess::None`]), 404-masking a miss and a denial alike,
 /// in one query. Returns the loaded row and the level.
 ///
 /// The read tier of the paths that already hold an actor: `cell_create`'s
-/// parent, `cell_clone`'s source, and the far
-/// endpoint a write links to (`cell_field_set`'s `target`,
-/// `cell_item_insert`'s `child`). That endpoint check is what keeps a link
-/// from being an existence oracle — without it a caller could point a field at
-/// any id and read the answer off whether the write succeeded. The denial
-/// carries the same mask, for the reason [`require_editable_cell`] gives.
+/// parent and `cell_clone`'s source. The far end a write links to is checked
+/// under the write's lock instead ([`require_link_end_viewable`]). Denial is
+/// [`cell_not_found`] rather than a 403 because a 403 confirms the row exists
+/// — a caller with no authority could otherwise walk ids and read a private
+/// cell's existence off the difference between the two answers, so miss and
+/// deny carry one wire shape (the IDOR mask), as on the TS twin.
 ///
 /// [`require_viewable_cell_optional_auth`] is this gate for the public reads,
 /// which admit an unauthenticated caller.
@@ -390,7 +367,7 @@ pub(crate) async fn require_viewable_cell<C: deadpool_postgres::GenericClient + 
 /// (its visibility predicate lives in the query).
 ///
 /// A missing id and a hidden one cost the same one query. The mask is
-/// [`require_editable_cell`]'s, and it carries the most weight here — these
+/// [`require_viewable_cell`]'s, and it carries the most weight here — these
 /// are the reads an anonymous prober can reach.
 pub(crate) async fn require_viewable_cell_optional_auth<
     C: deadpool_postgres::GenericClient + ?Sized,
@@ -422,23 +399,25 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
     .await
 }
 
-/// Lock the cell a write targets and gate the caller on edit again: the cell
-/// row under [`query_cell_lock_for_write`] (a cell deleted since its gate is
-/// the 404 mask), then the caller's level read again after the lock (a grant
-/// revoked since the unlocked gate is the same 404 mask). Returns the locked
-/// row and the level read under the lock, which every later decision of the
-/// write reads.
+/// Gate the caller on edit of the cell a write targets, then lock it and gate
+/// again: what every content write (`cell_update`, a field or item write) runs
+/// before it decides anything else. Returns the locked row and the level read
+/// under the lock, which every later decision of the write reads.
 ///
-/// Called after the verb's edit gate and its own input checks; the lock is
-/// the write's first on the cell row, so two writes to one cell take turns
-/// there.
+/// First the caller's level on an unlocked read
+/// ([`query_cell_access_for_viewer`], the level alone), refused as
+/// [`cell_not_found`] on a miss and on a level below edit, so a refused caller
+/// takes no lock. Then the row under [`query_cell_lock_for_write`], so two
+/// writes to one cell take turns between their decisions and their writes (a
+/// cell deleted since the first read is the same 404). Then the level again.
+/// Every 404 is the one a miss answers: a 403 would confirm the row exists,
+/// so a caller with no authority could walk ids and read a private cell's
+/// existence off the difference (the IDOR mask), as on the TS twin.
 ///
-/// The level is a second statement after the lock
-/// ([`query_cell_access_for_viewer`], the level alone, since the lock
-/// already returned the row), never a column of the locking `SELECT`: at
-/// READ COMMITTED a lock that waited re-reads only the row it locked, while a
-/// subquery on `cell_grant` keeps the statement's first snapshot, so a grant
-/// revoked during the wait would still admit.
+/// The level under the lock is a second statement after it, never a column of
+/// the locking `SELECT`: at READ COMMITTED a lock that waited re-reads only the
+/// row it locked, while a subquery on `cell_grant` keeps the statement's first
+/// snapshot, so a grant revoked during the wait would still admit.
 ///
 /// A grant change locks the row too ([`lock_cell_for_grant_change`]), so one
 /// that starts after the level read waits for the write's commit.
@@ -447,6 +426,12 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
     auth: &RequestActorContext,
     cell_id: Uuid,
 ) -> Result<CellForViewer, JsonrpcError> {
+    let gate = query_cell_access_for_viewer(client, Some(auth), cell_id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    if !gate.is_some_and(CellAccess::edits) {
+        return Err(cell_not_found());
+    }
     let cell = query_cell_lock_for_write(client, cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?
@@ -456,6 +441,36 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
         .map_err(|e| map_cell_error(e, false))?;
     match access {
         Some(access) if access.edits() => Ok(CellForViewer { cell, access }),
+        _ => Err(cell_not_found()),
+    }
+}
+
+/// Gate the caller on view of the far end a write links to
+/// (`cell_field_set`'s `target`, `cell_item_insert`'s `child`), after the
+/// write locked its own cell ([`lock_editable_cell`]). Without it a link would
+/// be an existence oracle: a caller could point a field at any id and read the
+/// answer off whether the write succeeded. A miss and a denial answer the same
+/// [`cell_not_found`].
+///
+/// The level alone ([`query_cell_access_for_viewer`]), read after the lock so
+/// a grant revoked, a cell made private, or a cell deleted while the write
+/// waited refuses the link. A residual remains: the far end isn't locked, so a
+/// change to it that commits between this read and the write's commit still
+/// lands after a link that answered. Closing it would take the far end's row
+/// `FOR SHARE` here, grant changes taking `FOR NO KEY UPDATE` rather than
+/// `FOR SHARE` so they conflict with it, and the two cells locked in id order,
+/// which would serialize every edit that links a popular target. Twin of the
+/// TS `require_link_end_viewable`.
+pub(crate) async fn require_link_end_viewable<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    cell_id: Uuid,
+) -> Result<(), JsonrpcError> {
+    let access = query_cell_access_for_viewer(client, Some(auth), cell_id)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    match access {
+        Some(access) if access != CellAccess::None => Ok(()),
         _ => Err(cell_not_found()),
     }
 }
@@ -879,15 +894,17 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
             Some(ERROR_CELL_PATH_ADMIN_ONLY),
         ));
     }
+    // Gate on edit, lock the cell, and read the caller's level again under the
+    // lock, so a grant revoked while the write waited refuses it (the 404
+    // mask). Every check below reads the locked row and that level.
     let CellForViewer {
-        cell: existing,
+        cell: locked,
         access,
-    } = require_editable_cell(client, auth, input.cell_id).await?;
+    } = lock_editable_cell(client, auth, input.cell_id).await?;
     // Visibility writes are manage-tier only — gated on an actual change so
-    // a client round-tripping the unchanged value isn't rejected. Checked here
-    // so a refused caller takes no lock, and again under it below.
+    // a client round-tripping the unchanged value isn't rejected.
     if let Some(new_visibility) = input.visibility
-        && new_visibility != existing.visibility
+        && new_visibility != locked.visibility
         && access != CellAccess::Manage
     {
         return Err(fuz_http::forbidden(
@@ -898,34 +915,19 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
     // Input-shape checks run AFTER the authz gates (the can_edit 404 IDOR mask
     // fires first, so an unauthorized caller can't tell a malformed update from
     // a missing cell): a `kind` inside `data` is rejected (kind is the immutable
-    // top-level column), then the per-kind data validator.
+    // top-level column), then the per-kind data validator against the locked
+    // row's kind.
     let data = input.data.as_ref().map(CellData::as_value);
     if let Some(data) = data {
         reject_kind_in_data(data)?;
     }
     if let (Some(validate), Some(data)) = (validator, data) {
-        validate(existing.kind.as_deref(), data)?;
+        validate(locked.kind.as_deref(), data)?;
     }
     // A path *value* (not a clear-to-null) is the only thing that can hit
     // the unique index.
     let path_value_write = matches!(input.path, Some(Some(_)));
     let path_arg = input.path.as_ref().map(Option::as_deref);
-    // Every patch locks the cell and reads the caller's level again under the
-    // lock, so a grant revoked while the write waited refuses it (the 404
-    // mask), and the visibility check reads that level.
-    let CellForViewer {
-        cell: locked,
-        access,
-    } = lock_editable_cell(client, auth, input.cell_id).await?;
-    if let Some(new_visibility) = input.visibility
-        && new_visibility != locked.visibility
-        && access != CellAccess::Manage
-    {
-        return Err(fuz_http::forbidden(
-            "cell.visibility is manage-tier only",
-            Some(ERROR_CELL_VISIBILITY_MANAGE_ONLY),
-        ));
-    }
     // Possession-gated ref admission against the locked row's refs: refs the
     // cell already carries stay, whoever introduced them.
     if let Some(data) = data {

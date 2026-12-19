@@ -20,10 +20,10 @@
 //!   whose source is viewable.
 //!
 //! All paths 404-mask on cell-miss / tier-denial — every cell gate here is
-//! one of `cell_action_specs`' shared tier helpers
-//! (`require_editable_cell` / `require_viewable_cell` /
-//! `require_viewable_cell_optional_auth`), each masking a miss and its own
-//! tier's denial alike. `set` / `delete` emit `cell_field_set` /
+//! one of `cell_action_specs`' shared helpers (`lock_editable_cell`, the
+//! edit gate and the row lock; `require_link_end_viewable`, a link's far end
+//! read under that lock; `require_viewable_cell_optional_auth`), each masking
+//! a miss and its own tier's denial alike. `set` / `delete` emit `cell_field_set` /
 //! `cell_field_delete` audit events in-tx with the mutation. Mirrors the TS
 //! `cell_field_actions.ts`.
 //!
@@ -42,8 +42,8 @@ use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
     CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, bump_cell_revision,
-    emit_cell_audit, lock_editable_cell, map_cell_error, require_editable_cell,
-    require_viewable_cell, require_viewable_cell_optional_auth, validate_list_limit,
+    emit_cell_audit, lock_editable_cell, map_cell_error, require_link_end_viewable,
+    require_viewable_cell_optional_auth, validate_list_limit,
 };
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_field_queries::{
@@ -90,16 +90,15 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     input: CellFieldSetInput,
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
-    // Source must be editable.
-    require_editable_cell(client, auth, input.source_id).await?;
-    // Target must be view-admitted — otherwise a caller could probe for the
-    // existence of private cells by pointing a field at them.
-    require_viewable_cell(client, auth, input.target_id).await?;
+    // A field is the source's content: the source gated on edit and written
+    // under its row lock, moving its revision.
+    lock_editable_cell(client, auth, input.source_id).await?;
+    // Target must be view-admitted, read under the source's lock — otherwise a
+    // caller could probe for the existence of private cells by pointing a
+    // field at them.
+    require_link_end_viewable(client, auth, input.target_id).await?;
     let metadata =
         json!({ "source_id": input.source_id, "name": input.name, "target_id": input.target_id });
-    // A field is the source's content: written under its row lock, moving its
-    // revision.
-    lock_editable_cell(client, auth, input.source_id).await?;
     let row = query_cell_field_set(client, input.source_id, &input.name, input.target_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
@@ -115,7 +114,6 @@ async fn handle_field_delete<C: GenericClient + ?Sized>(
     input: CellFieldDeleteInput,
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
-    require_editable_cell(client, auth, input.source_id).await?;
     lock_editable_cell(client, auth, input.source_id).await?;
     let deleted = query_cell_field_delete(client, input.source_id, &input.name)
         .await

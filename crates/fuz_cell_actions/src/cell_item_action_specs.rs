@@ -26,10 +26,10 @@
 //!   parent is viewable.
 //!
 //! All paths 404-mask on cell-miss / tier-denial — every cell gate here is
-//! one of `cell_action_specs`' shared tier helpers
-//! (`require_editable_cell` / `require_viewable_cell` /
-//! `require_viewable_cell_optional_auth`), each masking a miss and its own
-//! tier's denial alike. `insert` / `move` / `delete` emit
+//! one of `cell_action_specs`' shared helpers (`lock_editable_cell`, the
+//! edit gate and the row lock; `require_link_end_viewable`, a link's far end
+//! read under that lock; `require_viewable_cell_optional_auth`), each masking
+//! a miss and its own tier's denial alike. `insert` / `move` / `delete` emit
 //! `cell_item_insert` / `cell_item_move` / `cell_item_delete` audit events
 //! in-tx with the mutation. Mirrors the TS `cell_item_actions.ts`.
 //!
@@ -50,8 +50,8 @@ use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
     CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, bump_cell_revision,
-    emit_cell_audit, lock_editable_cell, map_cell_error, require_editable_cell,
-    require_viewable_cell, require_viewable_cell_optional_auth, validate_list_limit,
+    emit_cell_audit, lock_editable_cell, map_cell_error, require_link_end_viewable,
+    require_viewable_cell_optional_auth, validate_list_limit,
 };
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_item_queries::{
@@ -121,17 +121,17 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
     input: CellItemInsertInput,
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
-    require_editable_cell(client, auth, input.parent_id).await?;
-    // Child must be view-admitted — otherwise insert leaks existence.
-    require_viewable_cell(client, auth, input.child_id).await?;
+    // The item list is the parent's content: the parent gated on edit and
+    // written under its row lock, moving its revision.
+    lock_editable_cell(client, auth, input.parent_id).await?;
+    // Child must be view-admitted, read under the parent's lock — otherwise
+    // insert leaks existence.
+    require_link_end_viewable(client, auth, input.child_id).await?;
     let metadata = json!({
         "parent_id": input.parent_id,
         "position": input.position,
         "child_id": input.child_id,
     });
-    // The item list is the parent's content: written under its row lock,
-    // moving its revision.
-    lock_editable_cell(client, auth, input.parent_id).await?;
     let row = query_cell_item_insert(client, input.parent_id, &input.position, input.child_id)
         .await
         .map_err(map_item_write_error)?;
@@ -148,13 +148,12 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
     validate_position(&input.new_position)?;
-    require_editable_cell(client, auth, input.parent_id).await?;
+    lock_editable_cell(client, auth, input.parent_id).await?;
     let metadata = json!({
         "parent_id": input.parent_id,
         "position_old": input.position,
         "position_new": input.new_position,
     });
-    lock_editable_cell(client, auth, input.parent_id).await?;
     // Only a slot forward `cell_item_list` shows the caller moves; a hidden
     // or soft-deleted child's slot answers as an empty one.
     let row = query_cell_item_move(
@@ -186,7 +185,6 @@ async fn handle_item_delete<C: GenericClient + ?Sized>(
     input: CellItemDeleteInput,
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
-    require_editable_cell(client, auth, input.parent_id).await?;
     lock_editable_cell(client, auth, input.parent_id).await?;
     let deleted = query_cell_item_delete(client, input.parent_id, &input.position)
         .await
