@@ -33,7 +33,7 @@ pub use endpoint::{DEFAULT_REGISTRY, Registry};
 pub use name::{InvalidPackageName, MAX_CACHE_STEM, MAX_PACKAGE_NAME_LEN, PackageName};
 pub use online::OnlineMetadata;
 pub use packument::{
-    ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, Deprecation, Dist, Doctype, MAX_ABBREVIATED_SIZE,
+    ACCEPT_ABBREVIATED, ACCEPT_FULL, Deprecation, Dist, Doctype, MAX_ABBREVIATED_SIZE,
     MAX_FULL_SIZE, MAX_VERSION_DOCUMENT_SIZE, Packument, PublishTimes, RegistrySignature,
     VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp, parse_timestamp,
     publish_times,

@@ -45,6 +45,7 @@
 //! root manifest, `"fuz"` policy block, and lock preference, and the
 //! rendering of a refused run.
 
+mod bin_normalize;
 mod classify;
 mod drift;
 mod entry;
@@ -64,6 +65,7 @@ mod verify;
 
 // Every type that appears in an exported signature is itself exported — a
 // `pub` item in a private module is otherwise unnameable to a consumer.
+pub use bin_normalize::{registry_bins, root_bins};
 pub use classify::{EntryDisposition, Refusal, RefuseReason, classify};
 pub use drift::{DriftReport, drift_against, drift_check};
 pub use entry::{DepFlags, LinkEntry, RegistryEntry, parse_bins, retained};
@@ -82,9 +84,9 @@ pub use prune::reachable_set;
 #[cfg(any(test, feature = "test_fixtures"))]
 pub use registry::FixtureMetadata;
 pub use registry::{
-    ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, CacheLookup, CachedPackument, DEFAULT_REGISTRY,
-    Deprecation, Dist, Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM,
-    MAX_FULL_SIZE, MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MAX_VERSION_DOCUMENT_SIZE, MetadataCache,
+    ACCEPT_ABBREVIATED, ACCEPT_FULL, CacheLookup, CachedPackument, DEFAULT_REGISTRY, Deprecation,
+    Dist, Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM, MAX_FULL_SIZE,
+    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MAX_VERSION_DOCUMENT_SIZE, MetadataCache,
     MetadataSession, NPM_REGISTRY_KEYS, OfflineMetadata, OnlineMetadata, PackageName, Packument,
     PackumentSource, PublishTimes, Registry, RegistryKey, RegistrySignature,
     VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp, parse_timestamp,

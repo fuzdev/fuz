@@ -24,7 +24,8 @@
 //!
 //! The field types follow what the registry serves, not what npm's docs
 //! promise — measured over a large sample of real packuments: `bin` is a map or a
-//! single path, `deprecated` a string or (rarely) a bool, `engines` an object,
+//! single path (kept raw, as npm's normalization reads any shape),
+//! `deprecated` a string or (rarely) a bool, `engines` an object,
 //! array, or string (kept as raw JSON: fuzi checks no engines), and `libc` can
 //! hold a `null` element. An abbreviated document carries no `libc` at all
 //! (none seen); only the full one does.
@@ -32,6 +33,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
+use fuz_package::Json;
 use serde::{Deserialize, Deserializer};
 
 use super::name::PackageName;
@@ -156,9 +158,12 @@ pub struct VersionMeta {
     /// resolver reads them for the root only).
     #[serde(default)]
     pub dev_dependencies: BTreeMap<String, String>,
-    /// The executables the package ships.
+    /// The executables the package ships, as served (a map, a path, an
+    /// array of paths, or another shape npm drops), object members in
+    /// document order: npm's normalization reads that order
+    /// (`registry_bins`).
     #[serde(default)]
-    pub bin: Option<Bin>,
+    pub bin: Option<Json>,
     /// The operating systems it supports (npm's `os`, `!`-negations included).
     #[serde(default)]
     pub os: Vec<String>,
@@ -214,17 +219,6 @@ impl Deprecation {
             Self::Flag => "",
         }
     }
-}
-
-/// A version's `bin`: a map of command → path, or a single path whose command
-/// is the package's unscoped name.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub enum Bin {
-    /// `{ "cmd": "path" }`.
-    Map(BTreeMap<String, String>),
-    /// `"path"`.
-    Single(String),
 }
 
 /// A version's `dist`.
@@ -660,7 +654,7 @@ mod tests {
             "optionalDependencies":{"o":"1"},"dependencies":{"d":"^2"},"#;
         let p = Packument::from_json(doc(fields).as_bytes(), &name("a")).unwrap();
         let v = &p.versions["1.0.0"];
-        assert_eq!(v.bin, Some(Bin::Single("./cli.js".into())));
+        assert_eq!(v.bin, Some(Json::String("./cli.js".into())));
         assert_eq!(v.deprecated, Some(Deprecation::Flag));
         assert_eq!(v.libc, vec![None, Some("glibc".into())]);
         assert!(v.has_install_script);
@@ -678,7 +672,10 @@ mod tests {
         let v = &p.versions["1.0.0"];
         assert_eq!(
             v.bin,
-            Some(Bin::Map(BTreeMap::from([("x".into(), "b.js".into())])))
+            Some(Json::Object(vec![(
+                "x".into(),
+                Json::String("b.js".into())
+            )]))
         );
         assert!(v.deprecated.is_none());
         // npm's truthiness: an empty message is not deprecated, a message is.

@@ -844,6 +844,83 @@ async fn bundled_names_are_no_registry_edges() {
     }
 }
 
+// --- bins --------------------------------------------------------------------
+
+/// A fresh pick's `bin` is npm's normalized form, so `fuzi.lock`, the
+/// projection, and the `.bin` link carry `bin/tsc`, never `./bin/tsc`; a
+/// version kept from `package-lock.json` keeps the entry's `bin` as
+/// written, as npm does.
+#[tokio::test]
+async fn a_fresh_picks_bins_are_normalized_and_a_kept_entrys_are_not() {
+    let doc = Doc::new("typescript")
+        .signed(
+            "5.9.3",
+            json!({"bin": {"tsc": "./bin/tsc", "@x/tsserver": "bin\\tsserver"}}),
+        )
+        .latest("5.9.3");
+    let manifest = deps(json!({"typescript": "^5.0.0"}));
+    let resolution = resolved(&manifest, std::slice::from_ref(&doc)).await;
+    let bins = |resolution: &NpmResolution| -> Vec<(String, String)> {
+        instance(resolution, "typescript@5.9.3")
+            .manifest
+            .bins
+            .iter()
+            .map(|(c, t)| (c.as_str().to_string(), t.as_str().to_string()))
+            .collect()
+    };
+    assert_eq!(
+        bins(&resolution),
+        [
+            ("tsc".to_string(), "bin/tsc".to_string()),
+            ("tsserver".to_string(), "bin/tsserver".to_string())
+        ]
+    );
+    let (_, tsc) = instance(&resolution, "typescript@5.9.3")
+        .manifest
+        .bins
+        .first_key_value()
+        .unwrap();
+    assert_eq!(
+        tsc.bin_link_text(&fuz_package::InstallPath::new("node_modules/typescript")),
+        "../typescript/bin/tsc"
+    );
+
+    let real = &signed_data()["typescript"]["versions"]["5.9.3"];
+    let dir = project(&manifest);
+    with_lock(
+        dir.path(),
+        &json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"dependencies": {"typescript": "^5.0.0"}},
+                "node_modules/typescript": {
+                    "version": "5.9.3", "resolved": real["tarball"], "integrity": real["integrity"],
+                    "bin": {"tsc": "./bin/tsc"}
+                }
+            }
+        }),
+    );
+    let kept = run_with(dir.path(), &registry(&[doc]), true).await.unwrap();
+    assert_eq!(bins(&kept), [("tsc".to_string(), "./bin/tsc".to_string())]);
+}
+
+/// An array `bin` with an element that isn't a string fails npm's
+/// install; fuzi reads the version as malformed.
+#[tokio::test]
+async fn an_array_bin_with_a_non_string_element_is_malformed() {
+    let doc = Doc::new("typescript")
+        .signed("5.9.3", json!({"bin": ["bin/tsc", 3]}))
+        .latest("5.9.3");
+    let err = run(&deps(json!({"typescript": "^5.0.0"})), &registry(&[doc]))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bin[1] is not a string (a number)"),
+        "{err}"
+    );
+}
+
 fn rolldown() -> Doc {
     Doc::new("@rolldown/binding-linux-x64-gnu")
         .signed(

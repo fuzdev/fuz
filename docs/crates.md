@@ -1615,7 +1615,11 @@ until `fuzp` exists)**.
   `NpmMetadata`, the `MetadataSource` over a `MetadataSession` (versions from
   the abbreviated document; a manifest read in arborist's load order, one
   edge per name, `peerDependenciesMeta` marking optional peers, dev
-  dependencies ignored, bundled names left out and recorded in `NpmExtra`;
+  dependencies ignored, bundled names left out and recorded in `NpmExtra`,
+  `bin` normalized as npm normalizes a manifest it picks (`registry_bins`:
+  `./bin/x.js` is `bin/x.js`, so the lock, the projection and the `.bin`
+  link agree; a `package-lock.json` entry's `bin` is kept as written, as
+  npm keeps it);
   `libc` from the version's own document, read only for a version with `os`
   or `cpu` and held to the abbreviated document's integrity, or from the
   full document's entry when the registry refuses the version's own; the

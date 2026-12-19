@@ -26,14 +26,14 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use fuz_package::{
-    DepClass, Dependency, DependencyMaps, InstallPath, Manifest, PlatformAxes, Spec, Strictness,
-    libc_tokens, parse_cpu_axis, parse_libc_axis, parse_os_axis,
+    DepClass, Dependency, DependencyMaps, Manifest, PlatformAxes, Spec, Strictness, libc_tokens,
+    parse_bin_pair, parse_cpu_axis, parse_libc_axis, parse_os_axis,
 };
 
 use crate::FuziError;
-use crate::entry::parse_bins;
+use crate::bin_normalize::registry_bins;
 use crate::integrity::{Integrity, IntegrityParse};
-use crate::registry::{Bin, PackageName, VersionMeta};
+use crate::registry::{PackageName, VersionMeta};
 use crate::semver::{NpmRange, NpmSemver, NpmSpec, RangeError};
 
 use super::metadata::{NpmExtra, kept_raw};
@@ -212,7 +212,9 @@ pub fn platform_axes(
 ///
 /// [`FuziError::PackumentMalformed`] when the version has no sha512
 /// integrity, a tarball URL the resolved-URL policy refuses, a malformed
-/// platform token, or a `bin` that isn't one.
+/// platform token, an array `bin` with an element that isn't a string, or a
+/// normalized bin pair the engine refuses (a control or invisible
+/// character).
 pub fn registry_manifest(
     name: &PackageName,
     meta: &VersionMeta,
@@ -247,19 +249,13 @@ pub fn registry_manifest(
     // A `null` anywhere makes the whole list match no detected libc, as the
     // lock side reads it.
     let platform = platform_axes(&meta.os, &meta.cpu, &libc_tokens(libc)).map_err(malformed)?;
-    let bin = meta.bin.as_ref().map(|bin| match bin {
-        Bin::Map(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                .collect(),
-        ),
-        Bin::Single(path) => Value::String(path.clone()),
-    });
-    let bins = parse_bins(
-        bin.as_ref(),
-        &InstallPath::new(format!("node_modules/{name}")),
-    )
-    .map_err(malformed)?;
+    // npm normalizes a picked manifest's `bin` (`bin_normalize`), so the
+    // lock, the projection, and the `.bin` link all carry its form.
+    let mut bins = BTreeMap::new();
+    for (command, target) in registry_bins(name.as_str(), meta.bin.as_ref()).map_err(&malformed)? {
+        let (command, target) = parse_bin_pair(&command, &target).map_err(&malformed)?;
+        bins.insert(command, target);
+    }
     Ok(Manifest {
         deps,
         platform,
