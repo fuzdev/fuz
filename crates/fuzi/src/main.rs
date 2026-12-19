@@ -537,8 +537,12 @@ fn error_json(e: &FuziError) -> Value {
     };
     match e {
         // Nothing beneath the envelope: a usage or lockfile error's message is
-        // its whole payload, and the unit variants' kind is the whole fact.
-        FuziError::Usage { .. } | FuziError::Lockfile { .. } | FuziError::UnsupportedCpu(_) => {}
+        // its whole payload (a `fuzi.lock` refusal's too: kind `lockfile`),
+        // and the unit variants' kind is the whole fact.
+        FuziError::Usage { .. }
+        | FuziError::Lockfile { .. }
+        | FuziError::FuziLock(_)
+        | FuziError::UnsupportedCpu(_) => {}
         FuziError::MissingInput { file, dir } => {
             put("file", json!(file.file_name()));
             put("dir", json!(dir.to_string_lossy()));
@@ -1228,6 +1232,10 @@ mod tests {
                 FuziError::Lockfile {
                     message: "m".into(),
                 },
+                json!({}),
+            ),
+            (
+                FuziError::FuziLock(fuz_package::LockReadError::NoVersion { tool: "fuzi" }),
                 json!({}),
             ),
             (

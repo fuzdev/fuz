@@ -147,9 +147,11 @@ pub struct VersionMeta {
     /// Peer dependencies: name → range.
     #[serde(default)]
     pub peer_dependencies: BTreeMap<String, String>,
-    /// Per-peer flags (`optional`).
+    /// Per-peer flags, as served (raw: a lock writes it back as it is, and
+    /// a peer is optional by JS truthiness of `.optional`, as arborist reads
+    /// it).
     #[serde(default)]
-    pub peer_dependencies_meta: BTreeMap<String, PeerDependencyMeta>,
+    pub peer_dependencies_meta: Option<serde_json::Value>,
     /// Development dependencies (the abbreviated document carries them; a
     /// resolver reads them for the root only).
     #[serde(default)]
@@ -170,11 +172,11 @@ pub struct VersionMeta {
     /// `engines`, as served (an object, array, or string; fuzi checks none).
     #[serde(default)]
     pub engines: Option<serde_json::Value>,
-    /// The deprecation message: `Some("")` for a bare `true`, `None` when not
-    /// deprecated — npm's truthiness (`!mani.deprecated` in
+    /// The deprecation as served: a message or a bare `true`, `None` when
+    /// not deprecated — npm's truthiness (`!mani.deprecated` in
     /// npm-pick-manifest): absent, `false`, `null`, and the empty string.
     #[serde(default, deserialize_with = "deprecation")]
-    pub deprecated: Option<String>,
+    pub deprecated: Option<Deprecation>,
     /// Whether the package declares an install script (fuzi never runs one).
     #[serde(default)]
     pub has_install_script: bool,
@@ -194,12 +196,24 @@ pub struct VersionMeta {
     pub dist: Dist,
 }
 
-/// One peer dependency's flags.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-pub struct PeerDependencyMeta {
-    /// A peer the package works without.
-    #[serde(default)]
-    pub optional: bool,
+/// A version's deprecation, as its manifest writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deprecation {
+    /// A message (never empty: an empty one is no deprecation).
+    Message(String),
+    /// A bare `true`.
+    Flag,
+}
+
+impl Deprecation {
+    /// The message: empty for a bare `true`.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Message(message) => message,
+            Self::Flag => "",
+        }
+    }
 }
 
 /// A version's `bin`: a map of command → path, or a single path whose command
@@ -242,7 +256,9 @@ pub struct RegistrySignature {
 }
 
 /// `deprecated` as a string, or a bool (`true` with no message), or `null`.
-fn deprecation<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+fn deprecation<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Deprecation>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Raw {
@@ -252,8 +268,8 @@ fn deprecation<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
     Ok(match Option::<Raw>::deserialize(deserializer)? {
         // An empty message is falsy in JS: not deprecated.
         Some(Raw::Message(message)) if message.is_empty() => None,
-        Some(Raw::Message(message)) => Some(message),
-        Some(Raw::Flag(true)) => Some(String::new()),
+        Some(Raw::Message(message)) => Some(Deprecation::Message(message)),
+        Some(Raw::Flag(true)) => Some(Deprecation::Flag),
         Some(Raw::Flag(false)) | None => None,
     })
 }
@@ -620,6 +636,22 @@ mod tests {
         assert_eq!(p.versions["4.2.19"].dist.signatures.len(), 1);
     }
 
+    /// `peerDependenciesMeta` is kept raw: any shape parses, and the
+    /// resolver reads it by JS truthiness.
+    #[test]
+    fn peer_dependencies_meta_parses_in_any_shape() {
+        for (field, want) in [
+            (r#""peerDependenciesMeta":null,"#, None),
+            (
+                r#""peerDependenciesMeta":{"p":{"optional":"yes"}},"#,
+                Some(serde_json::json!({"p": {"optional": "yes"}})),
+            ),
+        ] {
+            let p = Packument::from_json(doc(field).as_bytes(), &name("a")).unwrap();
+            assert_eq!(p.versions["1.0.0"].peer_dependencies_meta, want, "{field}");
+        }
+    }
+
     #[test]
     fn the_wire_shapes_the_registry_serves() {
         let fields = r#""bin":"./cli.js","deprecated":true,"engines":["node >=0.6"],
@@ -629,10 +661,13 @@ mod tests {
         let p = Packument::from_json(doc(fields).as_bytes(), &name("a")).unwrap();
         let v = &p.versions["1.0.0"];
         assert_eq!(v.bin, Some(Bin::Single("./cli.js".into())));
-        assert_eq!(v.deprecated.as_deref(), Some(""));
+        assert_eq!(v.deprecated, Some(Deprecation::Flag));
         assert_eq!(v.libc, vec![None, Some("glibc".into())]);
         assert!(v.has_install_script);
-        assert!(v.peer_dependencies_meta["p"].optional);
+        assert_eq!(
+            v.peer_dependencies_meta,
+            Some(serde_json::json!({"p": {"optional": true, "other": 1}}))
+        );
         assert_eq!(v.dependencies["d"], "^2");
         assert_eq!(v.optional_dependencies["o"], "1");
         let p = Packument::from_json(
@@ -650,14 +685,13 @@ mod tests {
         for (field, deprecated) in [
             (r#""deprecated":"","#, None),
             (r#""deprecated":null,"#, None),
-            (r#""deprecated":"use b","#, Some("use b")),
+            (
+                r#""deprecated":"use b","#,
+                Some(Deprecation::Message("use b".into())),
+            ),
         ] {
             let p = Packument::from_json(doc(field).as_bytes(), &name("a")).unwrap();
-            assert_eq!(
-                p.versions["1.0.0"].deprecated.as_deref(),
-                deprecated,
-                "{field}"
-            );
+            assert_eq!(p.versions["1.0.0"].deprecated, deprecated, "{field}");
         }
     }
 

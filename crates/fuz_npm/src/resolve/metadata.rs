@@ -22,27 +22,38 @@
 //! - **Verification** is the registry signature check, with the publish
 //!   time from the full document when the run already holds it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use fuz_crypto::ContentHash;
 use fuz_package::{
-    MetadataSource, NamePattern, PublishedVersion, ReleaseAge, Unusable, VersionList,
+    DependencyMaps, MetadataSource, NamePattern, PublishedVersion, ReleaseAge, Unusable,
+    VersionList,
 };
 
 use crate::integrity::{Integrity, IntegrityParse};
 use crate::registry::{
-    Doctype, MetadataSession, PackageName, PackumentSource, VERSION_INTEGRITY_DIFFERS, VersionMeta,
-    verify_registry_signatures,
+    Deprecation, Doctype, MetadataSession, PackageName, PackumentSource, VERSION_INTEGRITY_DIFFERS,
+    VersionMeta, verify_registry_signatures,
 };
 use crate::semver::{NpmSemver, NpmVersion};
 use crate::{FuziError, MetadataMissCause};
 
+use super::fuzi_lock::BundledChild;
 use super::manifest::{NpmManifest, registry_manifest};
 
 /// What an npm version carries that the resolver core never reads, for the
 /// lock and the installer.
+///
+/// Everything `fuzi.lock` writes of a version beyond its edges is here as
+/// the manifest declared it, so a lock written from a kept version (a
+/// [`LockedManifest::Held`](fuz_package::LockedManifest::Held) read from the
+/// lock) has the same bytes as one written from a fresh pick: the declared
+/// maps with their raw `peerDependenciesMeta`, the raw platform arrays, the
+/// raw deprecation and `engines`, and the bundled children. The writer never
+/// re-derives them from the parsed edges or axes, which are lossy (one edge
+/// per name, `["any"]` read as no filter).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NpmExtra {
     /// The tarball's sha512 integrity.
@@ -55,9 +66,47 @@ pub struct NpmExtra {
     /// empty when it bundles nothing. Bundled names are no registry edges,
     /// and only an install that would place such a package refuses it.
     pub bundled: Vec<String>,
-    /// The deprecation message (`Some("")` for a bare `true`), for the
-    /// deprecated-pick note: the registry's, or a lock entry's.
-    pub deprecated: Option<String>,
+    /// The deprecation, as declared, for the lock and the deprecated-pick
+    /// note: the registry's, or a lock entry's.
+    pub deprecated: Option<Deprecation>,
+    /// `engines`, raw; `None` when JS-falsy or `{}` (npm's
+    /// `metaFieldFromPkg` rule).
+    pub engines: Option<serde_json::Value>,
+    /// The declared dependency maps (`dev_dependencies` empty), npm's
+    /// `optionalDedupe` applied: a name in `optional_dependencies` is not in
+    /// `dependencies`.
+    pub declared: DependencyMaps,
+    /// `peerDependenciesMeta`, raw; `None` when JS-falsy or `{}`.
+    pub peer_dependencies_meta: Option<serde_json::Value>,
+    /// The `os` tokens, as declared.
+    pub os: Vec<String>,
+    /// The `cpu` tokens, as declared.
+    pub cpu: Vec<String>,
+    /// The `libc` tokens, as declared: a `null` element is kept (the
+    /// platform axes read the list as the one token `null`, which no
+    /// detected libc matches).
+    pub libc: Vec<Option<String>>,
+    /// The packages its tarball carries (`inBundle` children), by path
+    /// under it (`node_modules/…`). Filled from a lock only: reading them
+    /// from the tarball is planned.
+    pub bundled_children: BTreeMap<String, BundledChild>,
+}
+
+/// A raw manifest field as npm's lock keeps it: `None` when JS-falsy or an
+/// empty object or array (`metaFieldFromPkg`: `Object.keys(val).length`).
+#[must_use]
+pub fn kept_raw(value: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    value
+        .filter(|v| match v {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+            Value::String(s) => !s.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(map) => !map.is_empty(),
+        })
+        .cloned()
 }
 
 /// A cooldown exemption's key: an exact package name, or every name in a

@@ -76,15 +76,21 @@ type Fingerprint<M> = (Vec<(Nm<M>, Vec<(Ver<M>, bool)>)>, Vec<Nm<M>>);
 /// manifest, and the names left to re-select) or [`MAX_RESOLVE_ROUNDS`]
 /// refuses as [`ResolveRefusal::Unsettled`]. Once settled, instances the
 /// root no longer reaches (a cycle keeping itself alive) are dropped and
-/// their edges retracted, and the rounds resume if that changed anything.
+/// their edges retracted, and the rounds resume if that changed anything;
+/// an optional peer's edge reaches nothing here, since it binds only to a
+/// name something else requires.
 /// Metadata reads run concurrently and apply in name order, so the output
 /// doesn't depend on their timing.
 ///
 /// **Prefer locked.** A name not in `unlock` keeps the highest preferred
 /// version that satisfies its requirements (with its optional peers'
 /// ranges when one does), or per allowed slot the highest preferred version
-/// in each slot, with no version listing or cooldown; it costs a manifest
-/// read only when the preference carries none. A kept version is verified
+/// in each slot (each requirement in the slot its lock edge took, while
+/// that slot answers it: `routes`), with no version listing or cooldown;
+/// it costs a manifest read only when the preference carries none. An
+/// optional dependency no kept version satisfies lists the name, and once
+/// it is dropped for no published version the kept versions answer the
+/// rest. A kept version is verified
 /// only when the lock left its manifest unanchored, and one the lock
 /// anchors by hash is held to it. So a name whose lock still answers is
 /// never listed.
@@ -664,7 +670,10 @@ impl<'a, M: MetadataSource> Run<'a, M> {
         )
     }
 
-    /// Everything the root reaches through the current edges.
+    /// Everything the root reaches through the current edges. An optional
+    /// peer's edge names its name but reaches no instance: it binds only to
+    /// a name something else requires, so an instance that only optional
+    /// peers reach (a cycle hanging off one) is kept alive by nothing.
     fn reach(&self) -> Reach<M> {
         let mut reach = Reach {
             instances: BTreeSet::new(),
@@ -677,6 +686,9 @@ impl<'a, M: MetadataSource> Run<'a, M> {
             };
             for (name, class) in &state.contributions {
                 reach.names.insert(name.clone());
+                if *class == DepClass::OptionalPeer {
+                    continue;
+                }
                 let target = self
                     .names
                     .get(name)
@@ -975,22 +987,26 @@ async fn evaluate<M: MetadataSource>(
             .extend(spec_refusal::<M>(name, &key.0, key.1, spec));
     }
 
-    let locked = (!ctx.input.unlock.contains(name))
+    let locked: Option<Vec<&Ver<M>>> = (!ctx.input.unlock.contains(name))
         .then(|| ctx.input.preference.get(name))
-        .flatten();
-    if let Some(locked) = locked {
-        let versions: Vec<&Ver<M>> = {
+        .flatten()
+        .map(|locked| {
             let mut v: Vec<&Ver<M>> = locked.iter().map(|l| &l.version).collect();
             v.sort_by(|a, b| b.cmp(a));
             v.dedup();
             v
-        };
-        if let Some(choice) =
-            locked_choice::<M>(&versions, &hard, &soft, ctx.input.policy.slots(name))
-        {
-            finish_choice(ctx, name, &mut ev, choice, &soft, None).await;
-            return ev;
-        }
+        });
+    if let Some(versions) = &locked
+        && let Some(choice) = locked_choice::<M>(
+            versions,
+            &hard,
+            &soft,
+            ctx.input.policy.slots(name),
+            ctx.input.routes.get(name),
+        )
+    {
+        finish_choice(ctx, name, &mut ev, choice, &soft, None).await;
+        return ev;
     }
 
     let candidates = if let Some(c) = ctx.versions.get(name) {
@@ -1011,7 +1027,7 @@ async fn evaluate<M: MetadataSource>(
 
     let mut active = Vec::new();
     let mut unsatisfiable = false;
-    for (key, range) in hard {
+    for &(key, range) in &hard {
         if candidates.satisfiable(range) {
             active.push((key, range));
         } else if key.1 == DepClass::Optional {
@@ -1054,6 +1070,21 @@ async fn evaluate<M: MetadataSource>(
         }
         return ev;
     }
+    // An optional dependency no published version satisfies is dropped
+    // above: the locked versions may answer the rest.
+    if active.len() < hard.len()
+        && let Some(versions) = &locked
+        && let Some(choice) = locked_choice::<M>(
+            versions,
+            &active,
+            &soft,
+            ctx.input.policy.slots(name),
+            ctx.input.routes.get(name),
+        )
+    {
+        finish_choice(ctx, name, &mut ev, choice, &soft, Some(&candidates)).await;
+        return ev;
+    }
     if let Some(choice) = select(ctx, name, &candidates, &active, &soft, &mut ev).await {
         finish_choice(ctx, name, &mut ev, choice, &soft, Some(&candidates)).await;
     }
@@ -1063,12 +1094,16 @@ async fn evaluate<M: MetadataSource>(
 /// The preference's selection, when the locked versions answer every
 /// requirement: no listing and no cooldown. A required peer
 /// the one locked pick misses leaves the choice to the fresh path, which
-/// can tell a conflict from a peer another slot would satisfy.
+/// can tell a conflict from a peer another slot would satisfy. Under an
+/// allowance, a requirement goes to the slot the lock's edge took
+/// (`routes`) while a kept version there satisfies it, else to the slot of
+/// the highest kept version that does.
 fn locked_choice<'a, M: MetadataSource>(
     versions: &[&Ver<M>],
     hard: &[Ranged<'a, M>],
     soft: &[Ranged<'a, M>],
     slots: Option<&[SlotOf<M>]>,
+    routes: Option<&BTreeMap<Req<M>, SlotOf<M>>>,
 ) -> Option<Choice<'a, M>> {
     let all =
         |v: &Ver<M>, ranges: &[Ranged<'_, M>]| ranges.iter().all(|(_, r)| <Sc<M>>::satisfies(r, v));
@@ -1086,10 +1121,22 @@ fn locked_choice<'a, M: MetadataSource>(
         .partition(|(k, _)| k.1 == DepClass::Peer);
     let mut groups: BTreeMap<&SlotOf<M>, Vec<Ranged<'a, M>>> = BTreeMap::new();
     for (key, range) in non_peer {
-        let v = versions
-            .iter()
-            .find(|v| <Sc<M>>::satisfies(range, v) && slots.iter().any(|s| s.contains(v)))?;
-        let slot = slots.iter().find(|s| s.contains(v))?;
+        let routed = routes
+            .and_then(|routes| routes.get(&key.0))
+            .and_then(|route| slots.iter().find(|s| *s == route))
+            .filter(|slot| {
+                versions
+                    .iter()
+                    .any(|v| slot.contains(v) && <Sc<M>>::satisfies(range, v))
+            });
+        let slot = if let Some(slot) = routed {
+            slot
+        } else {
+            let v = versions
+                .iter()
+                .find(|v| <Sc<M>>::satisfies(range, v) && slots.iter().any(|s| s.contains(v)))?;
+            slots.iter().find(|s| s.contains(v))?
+        };
         groups.entry(slot).or_default().push((key, range));
     }
     let mut choice = Choice {

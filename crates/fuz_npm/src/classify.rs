@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fuz_package::{
-    Containment, InstallPath, KeyRefusal, LinkTarget, LinkTargetParse, Omit, Platform,
+    Containment, InstallPath, KeyRefusal, LinkTarget, LinkTargetParse, Omit, Platform, libc_tokens,
     parse_cpu_axis, parse_libc_axis, parse_os_axis, validate_nm_key,
 };
 use fuz_sys::text::escape_untrusted;
@@ -546,7 +546,8 @@ fn classify_one(
     // 7. Platform tokens.
     let os = parse_os_axis(&entry.os).map_err(RefuseReason::MalformedPlatformToken)?;
     let cpu = parse_cpu_axis(&entry.cpu).map_err(RefuseReason::MalformedPlatformToken)?;
-    let libc = parse_libc_axis(&entry.libc).map_err(RefuseReason::MalformedPlatformToken)?;
+    let libc =
+        parse_libc_axis(&libc_tokens(&entry.libc)).map_err(RefuseReason::MalformedPlatformToken)?;
 
     // Bins start empty; they are parsed + validated only on the Install branch
     // below, so a malformed bin on an entry fuzi would NOT link (omitted, or an
@@ -662,7 +663,8 @@ fn classify_link(
     // entry's do), rather than reading as a silent mismatch.
     let os = parse_os_axis(&target_entry.os).map_err(RefuseReason::MalformedPlatformToken)?;
     let cpu = parse_cpu_axis(&target_entry.cpu).map_err(RefuseReason::MalformedPlatformToken)?;
-    let libc = parse_libc_axis(&target_entry.libc).map_err(RefuseReason::MalformedPlatformToken)?;
+    let libc = parse_libc_axis(&libc_tokens(&target_entry.libc))
+        .map_err(RefuseReason::MalformedPlatformToken)?;
 
     // npm puts the dependency-reason flags on the target entry; the link entry
     // carries none (refused above if it did).

@@ -48,6 +48,7 @@ use crate::lockfile::raw::{RawLockfile, RawPackageEntry};
 use fuz_package::InstallPath;
 use fuz_package::Omit;
 use fuz_package::Platform;
+use fuz_package::libc_tokens;
 
 /// Compute the clean install set: every `node_modules/…` key reachable from the
 /// root through followed edges that is also platform-compatible with `host`.
@@ -102,7 +103,7 @@ impl<'a> Walk<'a> {
                 .map(|(key, entry)| {
                     (
                         key.as_str(),
-                        host.accepts_raw(&entry.os, &entry.cpu, &entry.libc),
+                        host.accepts_raw(&entry.os, &entry.cpu, &libc_tokens(&entry.libc)),
                     )
                 })
                 .collect(),

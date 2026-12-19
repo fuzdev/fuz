@@ -45,7 +45,6 @@ pub struct RawLockfile {
 pub const KNOWN_INERT_ENTRY_FIELDS: &[&str] = &[
     "acceptDependencies",
     "bundleDependencies",
-    "engines",
     "funding",
     "hasShrinkwrap",
     "license",
@@ -55,7 +54,7 @@ pub const KNOWN_INERT_ENTRY_FIELDS: &[&str] = &[
 /// One `packages`-map entry, every field optional.
 ///
 /// Field presence plus the map KEY drive classification; this struct does no
-/// interpretation. Metadata fields (`license`, `engines`, …) are intentionally
+/// interpretation. Metadata fields (`license`, `funding`, …) are intentionally
 /// not modeled. Do **not** add `#[serde(deny_unknown_fields)]` — real lockfiles
 /// carry metadata fuzi has no business failing on.
 /// `version` is carried through for `fuzi verify`, and `name` for the link-target
@@ -116,15 +115,16 @@ pub struct RawPackageEntry {
     #[serde(default, deserialize_with = "platform_axis")]
     pub cpu: Vec<String>,
     /// `libc` allowlist/denylist tokens (`glibc` / `musl`; string or array, as
-    /// `os`). A list holding a `null` anywhere (npm writes `"libc": [null]`
-    /// when a package's own `libc` held one) reads as the one token `null`,
-    /// which no detected libc matches, as the registry side reads it:
-    /// `npm-install-checks` never accepts such a list, so on a host whose
-    /// libc is detected an optional entry is skipped and a required one
-    /// refuses as a platform mismatch. A host with no detected libc applies
-    /// no libc filter, this token included.
+    /// `os`), as written: npm writes `"libc": [null]` when a package's own
+    /// `libc` held one, and a `null` element is kept.
+    /// `fuz_package::libc_tokens` is how the list reads: one holding a `null`
+    /// anywhere is the one token `null`, which no detected libc matches, as
+    /// the registry side reads it: `npm-install-checks` never accepts such a
+    /// list, so on a host whose libc is detected an optional entry is skipped
+    /// and a required one refuses as a platform mismatch. A host with no
+    /// detected libc applies no libc filter, this token included.
     #[serde(default, deserialize_with = "libc_axis")]
-    pub libc: Vec<String>,
+    pub libc: Vec<Option<String>>,
     /// Present-as-`true` or absent — never literal `false` in the fuz projects'
     /// own lockfiles.
     #[serde(default)]
@@ -174,13 +174,18 @@ pub struct RawPackageEntry {
     /// would read every optional peer as required); raw, since a lenient
     /// reader takes whatever shape it holds.
     pub peer_dependencies_meta: Option<Value>,
+    /// `engines`, as written: what the version declares it runs on. Read by
+    /// the resolver's preference, so a version kept from this lock writes
+    /// the `engines` a fresh pick would into `fuzi.lock`; the installer
+    /// reads none of it.
+    pub engines: Option<Value>,
     /// The **names** of fields not matched above, so [`unknown_entry_fields`] can
     /// tell inert metadata from an unreviewed npm field.
     ///
     /// Values are [`IgnoredAny`](serde::de::IgnoredAny) — a ZST — on purpose: the
     /// capture exists to be *reported*, and nothing ever reads a value. Holding
     /// them as `Value` would keep a parsed copy of arbitrary lockfile content
-    /// (`engines`, `funding`, `workspaces`, …) alive for the whole install —
+    /// (`funding`, `license`, `workspaces`, …) alive for the whole install —
     /// memory spent on untrusted input fuzi has no use for.
     ///
     /// Measured on a 394-entry lockfile (peak RSS, `--dry-run`, min of 7): no
@@ -200,11 +205,6 @@ pub struct RawPackageEntry {
     pub unknown: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
-/// What a `libc` list holding a `null` reads as, whole: no host's libc, so
-/// the entry is placed on no host that has a detected libc rather than on
-/// every host.
-pub const NULL_PLATFORM_TOKEN: &str = "null";
-
 /// `deprecated` as npm's truthiness reads it (`!mani.deprecated`): a
 /// non-empty message, or `Some("")` for `true`; anything else is `None`.
 ///
@@ -222,15 +222,6 @@ where
     })
 }
 
-/// A `libc` list that held a `null`, as it reads: `npm-install-checks`'
-/// `checkList` throws on the `null` (after a positive match too) or
-/// returns false first on a matching negation, so no token beside it
-/// counts.
-#[must_use]
-pub fn null_libc() -> Vec<String> {
-    vec![NULL_PLATFORM_TOKEN.to_string()]
-}
-
 /// Deserialize a platform axis (`os` / `cpu` / `libc`) the way
 /// `npm-install-checks` reads one: an array of tokens, or a single token as a
 /// bare string (`checkList` wraps a string in a one-element list). `null`
@@ -245,18 +236,19 @@ fn platform_axis<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    deserializer.deserialize_any(AxisVisitor {
+    let tokens = deserializer.deserialize_any(AxisVisitor {
         null_elements: false,
-    })
+    })?;
+    Ok(tokens.into_iter().flatten().collect())
 }
 
-/// [`platform_axis`] for `libc`, where a list holding a `null` reads as
-/// [`NULL_PLATFORM_TOKEN`] alone.
+/// [`platform_axis`] for `libc`, where a list may hold a `null`, kept as
+/// written (`fuz_package::libc_tokens` reads it).
 ///
 /// # Errors
 ///
 /// As [`platform_axis`], but for a `null` element.
-fn libc_axis<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+fn libc_axis<'de, D>(deserializer: D) -> Result<Vec<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -265,39 +257,32 @@ where
     })
 }
 
-/// The axis reader; `null_elements` reads a list holding a `null` as
-/// [`NULL_PLATFORM_TOKEN`] alone instead of refusing it.
+/// The axis reader; `null_elements` keeps a `null` element (`None`)
+/// instead of refusing it.
 struct AxisVisitor {
     null_elements: bool,
 }
 
 impl<'de> serde::de::Visitor<'de> for AxisVisitor {
-    type Value = Vec<String>;
+    type Value = Vec<Option<String>>;
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a platform token string or an array of them")
     }
 
     fn visit_str<E: serde::de::Error>(self, token: &str) -> Result<Self::Value, E> {
-        Ok(vec![token.to_string()])
+        Ok(vec![Some(token.to_string())])
     }
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut tokens = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         if self.null_elements {
-            let mut null = false;
             while let Some(token) = seq.next_element::<Option<String>>()? {
-                match token {
-                    Some(token) => tokens.push(token),
-                    None => null = true,
-                }
-            }
-            if null {
-                return Ok(null_libc());
+                tokens.push(token);
             }
         } else {
             while let Some(token) = seq.next_element::<String>()? {
-                tokens.push(token);
+                tokens.push(Some(token));
             }
         }
         Ok(tokens)
@@ -335,6 +320,7 @@ pub fn unknown_entry_fields(raw: &RawLockfile) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fuz_package::libc_tokens;
     use serde_json::json;
 
     fn lockfile(value: Value) -> RawLockfile {
@@ -426,16 +412,24 @@ mod tests {
 
     #[test]
     fn a_libc_list_holding_a_null_reads_as_the_one_null_token() {
-        for libc in [
-            json!([null]),
-            json!([null, "glibc"]),
-            json!(["glibc", null]),
+        for (libc, kept) in [
+            (json!([null]), vec![None]),
+            (
+                json!([null, "glibc"]),
+                vec![None, Some("glibc".to_string())],
+            ),
+            (
+                json!(["glibc", null]),
+                vec![Some("glibc".to_string()), None],
+            ),
         ] {
             let raw = lockfile(json!({
                 "lockfileVersion": 3,
                 "packages": {"node_modules/a": {"libc": libc}}
             }));
-            assert_eq!(raw.packages["node_modules/a"].libc, vec!["null"], "{libc}");
+            let entry = &raw.packages["node_modules/a"];
+            assert_eq!(entry.libc, kept, "{libc}");
+            assert_eq!(libc_tokens(&entry.libc), vec!["null"], "{libc}");
         }
         // Only `libc`, the one axis a null has been seen in (the registry
         // side's rule too).
@@ -479,6 +473,8 @@ mod tests {
         // and its deprecation.
         assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"peerDependenciesMeta"));
         assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"deprecated"));
+        // Carried into `fuzi.lock` from a kept version.
+        assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"engines"));
     }
 
     #[test]

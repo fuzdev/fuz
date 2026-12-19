@@ -3,12 +3,22 @@
 //!
 //! ```text
 //! cargo run -p fuz_npm --example resolve -- <dir> --cache <dir> --now <time> \
-//!     [--offline] [--policy <json>] [--prefer-lock] --json
+//!     [--offline] [--policy <json>] [--prefer-lock | --prefer-fuzi-lock <path>] \
+//!     [--write-lock <path>] --json
 //! ```
 //!
 //! - The project at `<dir>` is read through `read_resolve_input`, with
 //!   `--policy` in place of its `"fuz"` block and, with `--prefer-lock`,
 //!   `package-lock.json` as the preference (else none).
+//! - `--prefer-fuzi-lock` reads a `fuzi.lock` as the preference instead
+//!   (every instance kept with the lock's manifest). A lock its reader
+//!   refuses ends the run with its error; one that contradicts itself
+//!   (`derive_graph`) or that `package.json` drifted from (`check_stale`)
+//!   is drift: its text goes to stderr and the resolve repairs it.
+//! - `--write-lock` writes the settled graph's `fuzi.lock` to `<path>`,
+//!   then holds it to itself: it must read back to the same lock and the
+//!   same bytes, and its derived graph must be the resolution's. A
+//!   failure prints the difference and exits 70.
 //! - The metadata cache is `--cache` (never `~/.fuz`): online, the
 //!   registry revalidated through it; `--offline`, the cache alone.
 //! - `--now` (RFC 3339 in UTC, `2026-12-18T12:00:00Z`) is the time the
@@ -37,15 +47,16 @@ use std::time::SystemTime;
 
 use argh::FromArgs;
 use fuz_npm::{
-    Doctype, EX_USAGE, FuziError, MetadataCache, NpmExtra, NpmMetadata, NpmRefusal, NpmResolution,
-    NpmResolveInput, NpmSemver, NpmVersion, OfflineMetadata, OnlineMetadata, PackageName,
-    Packument, PackumentSource, Registry, Unresolvable, VersionDocument, format_timestamp,
-    parse_timestamp, read_resolve_input, resolve_input,
+    Deprecation, Doctype, EX_USAGE, FuziError, FuziLock, MetadataCache, NpmExtra, NpmMetadata,
+    NpmRefusal, NpmResolution, NpmResolveInput, NpmSemver, NpmVersion, OfflineMetadata,
+    OnlineMetadata, PackageName, Packument, PackumentSource, Registry, Unresolvable,
+    VersionDocument, format_timestamp, fuzi_lock_root, parse_timestamp, prefer_fuzi_lock,
+    read_resolve_input, read_root_manifest, resolve_input, write_fuzi_lock,
 };
 use fuz_package::{
     Absence, DepClass, DropReason, Dropped, EdgeMap, EdgeTarget, HeldBack, InstanceId, Libc,
     Origin, PlatformToken, Requirer, ResolveNote, ResolveRefusal, ResolvedEdge, Spec, Strictness,
-    check_invariants,
+    check_invariants, check_stale, derive_graph, graph_differences,
 };
 use fuz_sys::text::{escape_untrusted, needs_escape};
 use serde_json::{Map, Value, json};
@@ -80,6 +91,14 @@ struct Args {
     #[argh(switch)]
     prefer_lock: bool,
 
+    /// prefer the versions a fuzi.lock holds (dev-only)
+    #[argh(option)]
+    prefer_fuzi_lock: Option<PathBuf>,
+
+    /// write the settled graph's fuzi.lock here (dev-only)
+    #[argh(option)]
+    write_lock: Option<PathBuf>,
+
     /// print the result as JSON
     #[argh(switch)]
     json: bool,
@@ -105,10 +124,21 @@ fn main() -> ExitCode {
             return ExitCode::from(EX_USAGE);
         }
     };
+    if args.prefer_lock && args.prefer_fuzi_lock.is_some() {
+        eprintln!("error: --prefer-lock and --prefer-fuzi-lock are one or the other");
+        return ExitCode::from(EX_USAGE);
+    }
     let (outcome, fetches) = run(&args, now, policy.as_ref());
     let (document, code) = match outcome {
         Ok((input, resolution)) => match check_invariants(&input, &resolution) {
-            Ok(()) => (resolution_json(&resolution), 0),
+            Ok(()) => match args
+                .write_lock
+                .as_deref()
+                .map(|path| write_lock(path, &args.dir, &input, &resolution))
+            {
+                Some(Err(problem)) => (problem, EX_SOFTWARE),
+                None | Some(Ok(())) => (resolution_json(&resolution), 0),
+            },
             Err(violations) => (
                 json!({
                     "status": "invariant_violation",
@@ -159,10 +189,16 @@ fn run(
     now: SystemTime,
     policy: Option<&Value>,
 ) -> (Result<(NpmResolveInput, NpmResolution), FuziError>, Value) {
-    let input = match read_resolve_input(&args.dir, args.prefer_lock, policy, now) {
+    let mut input = match read_resolve_input(&args.dir, args.prefer_lock, policy, now) {
         Ok(input) => input,
         Err(e) => return (Err(e), Value::Null),
     };
+    if let Some(path) = &args.prefer_fuzi_lock {
+        match read_fuzi_lock(path, &args.dir, &input) {
+            Ok(lock) => prefer_fuzi_lock(&mut input, &lock),
+            Err(e) => return (Err(e), Value::Null),
+        }
+    }
     let cache = MetadataCache::at(args.cache.clone());
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -199,6 +235,70 @@ fn run(
         let fetches = metadata.session().source().report();
         (result.map(|r| (input, r)), fetches)
     }
+}
+
+/// Read the `fuzi.lock` at `path`: a refusal is the run's error; drift
+/// (a graph that contradicts itself, or a `package.json` that moved) goes
+/// to stderr, and the resolve with the lock as its preference repairs it.
+fn read_fuzi_lock(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    input: &NpmResolveInput,
+) -> Result<FuziLock, FuziError> {
+    let bytes = std::fs::read(path).map_err(|source| fuz_package::PackageError::Io {
+        what: "read fuzi.lock",
+        source,
+    })?;
+    let lock = FuziLock::read(&bytes)?;
+    if let Err(drift) = derive_graph(&lock) {
+        eprintln!("{drift}");
+    }
+    let manifest = read_root_manifest(dir)?;
+    if let Err(stale) = check_stale(&lock, &fuzi_lock_root(&manifest), &input.policy) {
+        eprintln!("{stale}");
+    }
+    Ok(lock)
+}
+
+/// Write the settled graph's `fuzi.lock` to `path` and hold it to itself:
+/// it reads back to the same lock and bytes, and derives the resolution's
+/// graph. `Err` is the problem as the run's JSON document.
+fn write_lock(
+    path: &std::path::Path,
+    dir: &std::path::Path,
+    input: &NpmResolveInput,
+    resolution: &NpmResolution,
+) -> Result<(), Value> {
+    let problem = |what: &str, detail: Vec<String>| {
+        json!({
+            "status": "lock_violation",
+            "what": what,
+            "detail": detail.iter().map(|d| escape_untrusted(d)).collect::<Vec<_>>(),
+        })
+    };
+    let manifest =
+        read_root_manifest(dir).map_err(|e| problem("package.json", vec![e.to_string()]))?;
+    let lock = write_fuzi_lock(resolution, &manifest, &input.policy)
+        .map_err(|e| problem("write", vec![e.to_string()]))?;
+    let bytes = lock.to_bytes();
+    std::fs::write(path, &bytes).map_err(|e| problem("write", vec![e.to_string()]))?;
+    let read = FuziLock::read(&bytes).map_err(|e| problem("read back", vec![e.to_string()]))?;
+    if read != lock || read.to_bytes() != bytes {
+        return Err(problem(
+            "read back",
+            vec!["the lock read back differs".into()],
+        ));
+    }
+    let derived =
+        derive_graph(&read).map_err(|drift| problem("derive", vec![drift.to_string()]))?;
+    let differences = graph_differences(resolution, &derived);
+    if !differences.is_empty() {
+        return Err(problem("derive", differences));
+    }
+    if let Err(stale) = check_stale(&read, &fuzi_lock_root(&manifest), &input.policy) {
+        return Err(problem("stale", vec![stale.to_string()]));
+    }
+    Ok(())
 }
 
 /// A source that counts what it is asked, which asks went past the cache,
@@ -493,7 +593,10 @@ fn extra_json(extra: &NpmExtra, out: &mut Map<String, Value>) {
     out.insert("resolved".into(), json!(extra.resolved));
     out.insert("has_install_script".into(), json!(extra.has_install_script));
     out.insert("bundled".into(), json!(extra.bundled));
-    out.insert("deprecated".into(), json!(extra.deprecated));
+    out.insert(
+        "deprecated".into(),
+        json!(extra.deprecated.as_ref().map(Deprecation::message)),
+    );
 }
 
 fn held_json(held: &[HeldBack<NpmSemver>]) -> Value {

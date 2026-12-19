@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use fuz_package::{
-    BinCommand, BinTarget, Cpu, InstallPath, Libc, LinkTarget, Omit, Os, PlatformToken, insert_bin,
-    json_shape, parse_bin_map,
+    BinCommand, BinTarget, Cpu, InstallPath, Libc, LinkTarget, Omit, Os, PlatformToken, json_shape,
+    parse_bin_map, parse_bin_pair,
 };
 use serde_json::Value;
 
@@ -153,7 +153,7 @@ pub struct LinkEntry {
 /// cause. An **absent** or explicitly `null` `bin` stays an honest absence (no
 /// bins declared) — that is a package with no binaries, not a malformed one.
 ///
-/// Each pair is held to the engine's rules ([`insert_bin`]): a path-bearing
+/// Each pair is held to the engine's rules ([`parse_bin_pair`]): a path-bearing
 /// command or an escaping/absolute target is something **npm never emits** (an
 /// attack or a corrupt lockfile), so it is a refuse-loud `Err` here, not a
 /// silent skip. The `.bin`-surface analog of the
@@ -170,9 +170,8 @@ pub fn parse_bins(
     match bin {
         Some(Value::Object(map)) => parse_bin_map(map),
         Some(Value::String(target)) => {
-            let mut out = BTreeMap::new();
-            insert_bin(&mut out, unscoped_name(path.package_portion()), target)?;
-            Ok(out)
+            let (command, target) = parse_bin_pair(unscoped_name(path.package_portion()), target)?;
+            Ok(BTreeMap::from([(command, target)]))
         }
         // Absent or explicitly null — the package declares no binaries.
         None | Some(Value::Null) => Ok(BTreeMap::new()),

@@ -12,6 +12,9 @@
 //!   does not model.
 //! - `policy` — the `"fuz"` block, read into the engine's `Policy`.
 //! - `preference` — `package-lock.json`'s entries as the preference.
+//! - `fuzi_lock` — `fuzi.lock`: npm's arm of the engine's lock
+//!   ([`NpmLock`]), the graph → lock writer, and the lock as the
+//!   preference.
 //! - `render` — [`Unresolvable`]: the approved texts, the `--json` shape,
 //!   and the exit code of a refused resolve.
 //!
@@ -19,6 +22,7 @@
 //! source over the registry or the cache alone, resolve. It prints
 //! nothing; the notes stay data.
 
+mod fuzi_lock;
 mod manifest;
 mod metadata;
 mod policy;
@@ -28,14 +32,18 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+pub use fuzi_lock::{
+    BundledChild, FuziLock, NpmLock, NpmLockEntry, NpmLockRoot, fuzi_lock_root, prefer_fuzi_lock,
+    write_fuzi_lock,
+};
 pub use manifest::{NpmDependency, NpmManifest};
-pub use metadata::{NpmExtra, NpmMetadata, NpmNamePattern};
+pub use metadata::{NpmExtra, NpmMetadata, NpmNamePattern, kept_raw};
 pub use policy::{NpmPolicy, PolicyDetail, PolicyIssue, read_policy};
 pub use preference::{NpmPreference, lock_preference};
 pub use project::{UNMODELED_FIELDS, read_root_manifest, root_dependencies};
 pub use render::{NpmRefusal, NpmRefused, RefusalKind, RefusalWire, Unresolvable};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -107,6 +115,7 @@ pub fn read_resolve_input(
         root,
         policy,
         preference,
+        routes: BTreeMap::new(),
         unlock: BTreeSet::new(),
         now,
     })

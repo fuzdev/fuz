@@ -417,6 +417,11 @@ pub enum FuziError {
         copies: Vec<LockIntegrityCopy>,
     },
 
+    /// `fuzi.lock` refused by its reader: conflict markers, no JSON, a
+    /// version this fuzi doesn't read, or a schema error. Never repaired.
+    #[error(transparent)]
+    FuziLock(#[from] fuz_package::LockReadError),
+
     /// A version's metadata carries no registry signature at all.
     #[error(
         "{}@{} carries no registry signature",
@@ -628,6 +633,7 @@ impl FuziError {
             // `VerifyFailed` joins the class too: a tree that diverges from the
             // lock is well-formed-but-wrong state.
             Self::Lockfile { .. }
+            | Self::FuziLock(_)
             | Self::Drift { .. }
             | Self::Refused { .. }
             | Self::VerifyFailed { .. }
@@ -674,7 +680,7 @@ impl FuziError {
         match self {
             Self::Usage { .. } => "usage",
             Self::MissingInput { .. } => "missing_input",
-            Self::Lockfile { .. } => "lockfile",
+            Self::Lockfile { .. } | Self::FuziLock(_) => "lockfile",
             Self::Drift { .. } => "drift",
             Self::Refused { .. } => "refused",
             Self::HttpClient { .. } => "http_client",
@@ -1219,6 +1225,11 @@ mod tests {
                 FuziError::Lockfile {
                     message: "x".into(),
                 },
+                65,
+                "lockfile",
+            ),
+            (
+                FuziError::FuziLock(fuz_package::LockReadError::NotObject { tool: "fuzi" }),
                 65,
                 "lockfile",
             ),

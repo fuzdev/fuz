@@ -37,6 +37,7 @@ fn input(root: Vec<Dependency<ToyScheme, String>>) -> Input {
         root,
         policy: Policy::none(),
         preference: BTreeMap::new(),
+        routes: BTreeMap::new(),
         unlock: BTreeSet::new(),
         now: now(),
     }
@@ -223,6 +224,42 @@ async fn a_self_sustaining_cycle_left_behind_is_swept() {
     // The cycle was selected on the way (it kept itself alive).
     assert_eq!(registry.calls("d").versions, 1);
     assert_eq!(registry.calls("c").verify, 0);
+}
+
+/// An optional peer's edge keeps nothing alive: it binds only to a name
+/// something else requires, so a cycle left behind that only an optional
+/// peer reaches is swept, and the peer is never required.
+#[tokio::test]
+async fn a_cycle_only_an_optional_peer_reaches_is_swept() {
+    let registry = FixtureRegistry::new()
+        .publish("x", "1.0.0", rel())
+        .publish("x", "1.1.0", rel().dep(DepClass::Prod, "c", "^1.0.0"))
+        .publish("c", "1.0.0", rel().dep(DepClass::Prod, "d", "^1.0.0"))
+        .publish("d", "1.0.0", rel().dep(DepClass::Prod, "c", "^1.0.0"))
+        .publish(
+            "q",
+            "1.0.0",
+            rel()
+                .dep(DepClass::Prod, "p", "^1.0.0")
+                .dep(DepClass::OptionalPeer, "c", "^1.0.0"),
+        )
+        .publish("p", "1.0.0", rel().dep(DepClass::Prod, "x", "1.0.0"));
+    let resolution = resolved(
+        &registry,
+        &input(vec![prod("x", "^1.0.0"), prod("q", "^1.0.0")]),
+    )
+    .await;
+    assert_eq!(picked(&resolution), ["p@1.0.0", "q@1.0.0", "x@1.0.0"]);
+    assert!(matches!(
+        target(
+            instance_edges(&resolution, "q@1.0.0"),
+            DepClass::OptionalPeer,
+            "c"
+        ),
+        EdgeTarget::Absent(Absence::NotRequired)
+    ));
+    // The cycle was selected on the way.
+    assert_eq!(registry.calls("d").versions, 1);
 }
 
 #[tokio::test]
@@ -726,6 +763,90 @@ async fn locked_versions_are_kept_per_slot() {
     assert_eq!(
         (origin("3.1.0"), origin("11.0.0")),
         (Origin::New, Origin::Locked)
+    );
+}
+
+/// An optional dependency no published version satisfies is dropped after
+/// a listing, and the kept version still answers the rest: it stays, with
+/// no manifest read, rather than being re-selected afresh.
+#[tokio::test]
+async fn a_kept_version_survives_an_optional_dropped_for_no_version() {
+    let registry = FixtureRegistry::new()
+        .publish("m", "1.0.0", rel())
+        .publish("m", "1.1.0", rel())
+        .publish("q", "1.0.0", rel().dep(DepClass::Optional, "m", "^9.0.0"));
+    let mut input = input(vec![prod("m", "^1.0.0"), prod("q", "^1.0.0")]);
+    input.preference = locked(&registry, &[("m", "1.0.0"), ("q", "1.0.0")]);
+    let resolution = resolved(&registry, &input).await;
+    assert_eq!(picked(&resolution), ["m@1.0.0", "q@1.0.0"]);
+    assert!(matches!(
+        target(
+            instance_edges(&resolution, "q@1.0.0"),
+            DepClass::Optional,
+            "m"
+        ),
+        EdgeTarget::Absent(Absence::Dropped(DropReason::NoVersion { .. }))
+    ));
+    assert_eq!(registry.calls("m").versions, 1);
+    assert_eq!(registry.calls("m").manifest, 0);
+}
+
+/// A requirement two kept slots both answer goes where the lock's edge
+/// went (the routes), not to the highest kept version: the lock wrote the
+/// slot because a fresh pick routed it there by what the lock doesn't hold.
+#[tokio::test]
+async fn a_kept_edge_two_slots_answer_keeps_its_routed_slot() {
+    let registry = two_lines().publish("q", "1.0.0", rel().dep(DepClass::Prod, "m", ">=3.0.0"));
+    let mut input = with_policy(
+        input(vec![
+            prod("m", "^3.0.0"),
+            prod("p", "^1.0.0"),
+            prod("q", "^1.0.0"),
+        ]),
+        &[("m", &["3", "11"])],
+        0,
+        &[],
+    );
+    input.preference = locked(
+        &registry,
+        &[
+            ("m", "3.0.0"),
+            ("m", "11.0.0"),
+            ("p", "1.0.0"),
+            ("q", "1.0.0"),
+        ],
+    );
+    let q = Requirer::Instance(InstanceId {
+        name: "q".to_string(),
+        version: tv("1.0.0"),
+    });
+    let q_target = |resolution: &Output| {
+        target(instance_edges(resolution, "q@1.0.0"), DepClass::Prod, "m").clone()
+    };
+    // No route: the highest kept version that satisfies.
+    let resolution = resolved(&registry, &input).await;
+    assert!(
+        matches!(q_target(&resolution), EdgeTarget::Instance(id) if id.version == tv("11.0.0"))
+    );
+    // Routed to slot 3: kept there.
+    input.routes = BTreeMap::from([(
+        "m".to_string(),
+        BTreeMap::from([(
+            q.clone(),
+            Slot::Line(crate::test_support::ToyLine::Major(3)),
+        )]),
+    )]);
+    let resolution = resolved(&registry, &input).await;
+    assert!(matches!(q_target(&resolution), EdgeTarget::Instance(id) if id.version == tv("3.0.0")));
+    assert_eq!(registry.total_calls().total(), 0);
+    // A route whose slot no longer answers the range is ignored.
+    input.routes = BTreeMap::from([(
+        "m".to_string(),
+        BTreeMap::from([(q, Slot::Line(crate::test_support::ToyLine::Major(7)))]),
+    )]);
+    let resolution = resolved(&registry, &input).await;
+    assert!(
+        matches!(q_target(&resolution), EdgeTarget::Instance(id) if id.version == tv("11.0.0"))
     );
 }
 

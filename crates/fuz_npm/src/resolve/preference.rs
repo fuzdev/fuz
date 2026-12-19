@@ -38,18 +38,20 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fuz_package::{LockedManifest, LockedVersion, Manifest, Preference};
+use fuz_package::{
+    DependencyMaps, LockedManifest, LockedVersion, Manifest, Preference, libc_tokens,
+};
 
 use crate::FuziError;
 use crate::entry::parse_bins;
 use crate::integrity::{Integrity, IntegrityParse};
 use crate::lock_copies::{check_copies_agree, registry_copy};
 use crate::lockfile::raw::{RawLockfile, RawPackageEntry};
-use crate::registry::PackageName;
+use crate::registry::{Deprecation, PackageName};
 use crate::semver::{NpmSemver, NpmVersion};
 
-use super::manifest::{edges, load_order, meta_marks_optional, platform_axes, text_specs};
-use super::metadata::NpmExtra;
+use super::manifest::{declared_edges, platform_axes};
+use super::metadata::{NpmExtra, kept_raw};
 
 /// A preference as npm's types spell it.
 pub type NpmPreference = Preference<NpmSemver, PackageName, NpmExtra>;
@@ -126,19 +128,22 @@ fn locked_entry(
         }
         (_, None) => return Some((name, version, LockedManifest::Unanchored)),
     };
-    let empty = BTreeMap::new();
-    let meta = entry.peer_dependencies_meta.as_ref();
-    let deps = edges(
-        load_order(
-            text_specs(entry.peer_dependencies.as_ref().unwrap_or(&empty)),
-            |n| meta_marks_optional(meta, n),
-            text_specs(entry.dependencies.as_ref().unwrap_or(&empty)),
-            text_specs(entry.optional_dependencies.as_ref().unwrap_or(&empty)),
-            Vec::new(),
-        ),
-        &[],
-    );
-    let platform = platform_axes(&entry.os, &entry.cpu, &entry.libc).ok()?;
+    let optional = entry.optional_dependencies.clone().unwrap_or_default();
+    let declared = DependencyMaps {
+        dependencies: entry
+            .dependencies
+            .iter()
+            .flatten()
+            .filter(|(name, _)| !optional.contains_key(*name))
+            .map(|(name, spec)| (name.clone(), spec.clone()))
+            .collect(),
+        optional_dependencies: optional,
+        peer_dependencies: entry.peer_dependencies.clone().unwrap_or_default(),
+        dev_dependencies: BTreeMap::new(),
+    };
+    let peer_dependencies_meta = kept_raw(entry.peer_dependencies_meta.as_ref());
+    let deps = declared_edges(&declared, peer_dependencies_meta.as_ref(), &[]);
+    let platform = platform_axes(&entry.os, &entry.cpu, &libc_tokens(&entry.libc)).ok()?;
     let bins = parse_bins(entry.bin.as_ref(), &path).ok()?;
     Some((
         name,
@@ -152,7 +157,20 @@ fn locked_entry(
                 resolved,
                 has_install_script: entry.has_install_script,
                 bundled: Vec::new(),
-                deprecated: entry.deprecated.clone(),
+                deprecated: entry.deprecated.as_ref().map(|message| {
+                    if message.is_empty() {
+                        Deprecation::Flag
+                    } else {
+                        Deprecation::Message(message.clone())
+                    }
+                }),
+                engines: kept_raw(entry.engines.as_ref()),
+                declared,
+                peer_dependencies_meta,
+                os: entry.os.clone(),
+                cpu: entry.cpu.clone(),
+                libc: entry.libc.clone(),
+                bundled_children: BTreeMap::new(),
             },
         })),
     ))

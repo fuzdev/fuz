@@ -26,18 +26,17 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use fuz_package::{
-    DepClass, Dependency, InstallPath, Manifest, PlatformAxes, Spec, Strictness, parse_cpu_axis,
-    parse_libc_axis, parse_os_axis,
+    DepClass, Dependency, DependencyMaps, InstallPath, Manifest, PlatformAxes, Spec, Strictness,
+    libc_tokens, parse_cpu_axis, parse_libc_axis, parse_os_axis,
 };
 
 use crate::FuziError;
 use crate::entry::parse_bins;
 use crate::integrity::{Integrity, IntegrityParse};
-use crate::lockfile::raw::null_libc;
 use crate::registry::{Bin, PackageName, VersionMeta};
 use crate::semver::{NpmRange, NpmSemver, NpmSpec, RangeError};
 
-use super::metadata::NpmExtra;
+use super::metadata::{NpmExtra, kept_raw};
 
 /// A dependency as npm's types spell it.
 pub type NpmDependency = Dependency<NpmSemver, PackageName>;
@@ -231,28 +230,23 @@ pub fn registry_manifest(
         .map_err(|reason| malformed(reason.why()))?
         .to_string();
     let bundled = meta.bundled_names();
-    let deps = edges(
-        load_order(
-            text_specs(&meta.peer_dependencies),
-            |n| {
-                meta.peer_dependencies_meta
-                    .get(n)
-                    .is_some_and(|m| m.optional)
-            },
-            text_specs(&meta.dependencies),
-            text_specs(&meta.optional_dependencies),
-            Vec::new(),
-        ),
-        &bundled,
-    );
+    let optional = &meta.optional_dependencies;
+    let declared = DependencyMaps {
+        dependencies: meta
+            .dependencies
+            .iter()
+            .filter(|(name, _)| !optional.contains_key(*name))
+            .map(|(name, spec)| (name.clone(), spec.clone()))
+            .collect(),
+        optional_dependencies: optional.clone(),
+        peer_dependencies: meta.peer_dependencies.clone(),
+        dev_dependencies: BTreeMap::new(),
+    };
+    let peer_dependencies_meta = kept_raw(meta.peer_dependencies_meta.as_ref());
+    let deps = declared_edges(&declared, peer_dependencies_meta.as_ref(), &bundled);
     // A `null` anywhere makes the whole list match no detected libc, as the
     // lock side reads it.
-    let libc: Vec<String> = if libc.iter().any(Option::is_none) {
-        null_libc()
-    } else {
-        libc.iter().flatten().cloned().collect()
-    };
-    let platform = platform_axes(&meta.os, &meta.cpu, &libc).map_err(malformed)?;
+    let platform = platform_axes(&meta.os, &meta.cpu, &libc_tokens(libc)).map_err(malformed)?;
     let bin = meta.bin.as_ref().map(|bin| match bin {
         Bin::Map(map) => Value::Object(
             map.iter()
@@ -276,6 +270,34 @@ pub fn registry_manifest(
             has_install_script: meta.has_install_script,
             bundled,
             deprecated: meta.deprecated.clone(),
+            engines: kept_raw(meta.engines.as_ref()),
+            declared,
+            peer_dependencies_meta,
+            os: meta.os.clone(),
+            cpu: meta.cpu.clone(),
+            libc: libc.to_vec(),
+            bundled_children: BTreeMap::new(),
         },
     })
+}
+
+/// The edges of declared maps (the module doc's load order: peers by
+/// `peer_meta`, then `dependencies`, `optional_dependencies`, and
+/// `dev_dependencies`, a later map's edge replacing an earlier one's), less
+/// the `bundled` names.
+pub fn declared_edges(
+    maps: &DependencyMaps,
+    peer_meta: Option<&Value>,
+    bundled: &[String],
+) -> Vec<NpmDependency> {
+    edges(
+        load_order(
+            text_specs(&maps.peer_dependencies),
+            |n| meta_marks_optional(peer_meta, n),
+            text_specs(&maps.dependencies),
+            text_specs(&maps.optional_dependencies),
+            text_specs(&maps.dev_dependencies),
+        ),
+        bundled,
+    )
 }

@@ -82,21 +82,22 @@ pub use prune::reachable_set;
 #[cfg(any(test, feature = "test_fixtures"))]
 pub use registry::FixtureMetadata;
 pub use registry::{
-    ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, CacheLookup, CachedPackument, DEFAULT_REGISTRY, Dist,
-    Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM, MAX_FULL_SIZE,
-    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MAX_VERSION_DOCUMENT_SIZE, MetadataCache,
+    ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, CacheLookup, CachedPackument, DEFAULT_REGISTRY,
+    Deprecation, Dist, Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM,
+    MAX_FULL_SIZE, MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MAX_VERSION_DOCUMENT_SIZE, MetadataCache,
     MetadataSession, NPM_REGISTRY_KEYS, OfflineMetadata, OnlineMetadata, PackageName, Packument,
-    PackumentSource, PeerDependencyMeta, PublishTimes, Registry, RegistryKey, RegistrySignature,
+    PackumentSource, PublishTimes, Registry, RegistryKey, RegistrySignature,
     VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp, parse_timestamp,
     publish_times, verify_registry_signatures,
 };
 pub use registry_http::ClientInitError;
 pub use resolve::{
-    NpmDependency, NpmExtra, NpmManifest, NpmMetadata, NpmNamePattern, NpmPolicy, NpmPreference,
-    NpmRefusal, NpmRefused, NpmResolution, NpmResolveInput, PolicyDetail, PolicyIssue, RefusalKind,
-    RefusalWire, ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable, lock_preference,
-    read_policy, read_resolve_input, read_root_manifest, resolve_input, resolve_project,
-    root_dependencies,
+    BundledChild, FuziLock, NpmDependency, NpmExtra, NpmLock, NpmLockEntry, NpmLockRoot,
+    NpmManifest, NpmMetadata, NpmNamePattern, NpmPolicy, NpmPreference, NpmRefusal, NpmRefused,
+    NpmResolution, NpmResolveInput, PolicyDetail, PolicyIssue, RefusalKind, RefusalWire,
+    ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable, fuzi_lock_root, kept_raw,
+    lock_preference, prefer_fuzi_lock, read_policy, read_resolve_input, read_root_manifest,
+    resolve_input, resolve_project, root_dependencies, write_fuzi_lock,
 };
 pub use semver::{
     MAX_RANGE_LENGTH, MAX_SAFE_COMPONENT, NpmRange, NpmSemver, NpmSpec, NpmVersion, PrereleaseId,

@@ -314,6 +314,13 @@ impl<S: VersionScheme, N, X> LockedManifest<S, N, X> {
 /// for a name with allowed slots).
 pub type Preference<S, N, X> = BTreeMap<N, Vec<LockedVersion<S, N, X>>>;
 
+/// The previous lock's slot per edge, for names with several instances.
+///
+/// Name → requirer → the slot its edge took. One edge, so one slot, per
+/// requirer per name is assumed (a requirer's classes for one name fold
+/// into one edge); a second is not representable.
+pub type Routes<S, N> = BTreeMap<N, BTreeMap<Requirer<S, N>, super::scheme::Slot<S>>>;
+
 /// What a resolve reads besides the source.
 #[derive(Debug, Clone)]
 pub struct ResolveInput<S: VersionScheme, N, X, P> {
@@ -323,6 +330,14 @@ pub struct ResolveInput<S: VersionScheme, N, X, P> {
     pub policy: Policy<S, N, P>,
     /// The previous lock's versions.
     pub preference: Preference<S, N, X>,
+    /// The previous lock's slot per edge to a name with several instances.
+    /// Keeping the lock's versions sends each such requirement back to its
+    /// slot while that slot's kept version satisfies it, so an edge two
+    /// slots could answer keeps the target the lock gave it: a fresh
+    /// selection routes it by the candidate order, which reads what a
+    /// lock doesn't hold (deprecation, the promoted version). Empty for a
+    /// lock with no slots (`package-lock.json`).
+    pub routes: Routes<S, N>,
     /// Names whose preference is ignored: re-selected from the source.
     pub unlock: BTreeSet<N>,
     /// The time the cooldown counts back from.

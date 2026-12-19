@@ -59,6 +59,7 @@ mod install_state;
 mod interrupt;
 mod key;
 mod link;
+mod lock;
 mod materialize;
 mod plan;
 mod platform;
@@ -75,8 +76,8 @@ mod text;
 pub use cache::{CacheError, CacheProbe, MAX_NPM_TARBALL_SIZE, NpmCache};
 pub use clean::{CleanReport, SkippedArtifact, clean};
 pub use entry::{
-    BinCommand, BinTarget, Containment, InstallPath, LinkTarget, LinkTargetParse, insert_bin,
-    json_shape, package_portion_of, parse_bin_map,
+    BinCommand, BinTarget, Containment, InstallPath, LinkTarget, LinkTargetParse, json_shape,
+    package_portion_of, parse_bin_map, parse_bin_pair,
 };
 pub use error::{
     CorruptCacheItem, FetchFailure, IntegrityMismatchItem, LinkTargetProblem,
@@ -103,10 +104,17 @@ pub use key::{KeyRefusal, validate_nm_key};
 pub use link::{
     MAX_LINK_PACKAGE_JSON, check_link_target, check_link_targets, linked_bin_is_linkable,
 };
+pub use lock::{
+    DepField, DependencyMaps, Fields, GraphDrift, Json, JsonOut, LOCK_VERSION, Lock, LockArm,
+    LockEntry, LockKey, LockPath, LockReadError, LockResolution, LockRoot, LockViolation,
+    NoPattern, OutsideSlots, Stale, StaleLine, check_stale, derive_graph, entry_manifest,
+    graph_differences, invalid, lock_escapes, lock_from_resolution, prefer_lock,
+};
 pub use materialize::materialize;
 pub use plan::{FetchInfo, InstallPlan, LinkPlacement, PackagePlacement};
 pub use platform::{
-    Cpu, Libc, Os, Platform, PlatformToken, parse_cpu_axis, parse_libc_axis, parse_os_axis,
+    Cpu, Libc, NULL_PLATFORM_TOKEN, Os, Platform, PlatformToken, libc_tokens, parse_cpu_axis,
+    parse_libc_axis, parse_os_axis,
 };
 pub use report::{FetchOutcome, InstallReport};
 pub use resolve::{
@@ -117,8 +125,8 @@ pub use resolve::{
     NamePattern, Origin, PlatformAxes, Policy, PolicyInvalid, PolicyOf, PolicyProblem, Preference,
     PreferenceOf, PublishedVersion, RangeNeed, RangeOf, Refused, ReleaseAge, Requirement, Requirer,
     Resolution, ResolutionOf, ResolveError, ResolveErrorOf, ResolveInput, ResolveInputOf,
-    ResolveNote, ResolveRefusal, ResolvedEdge, Slot, Spec, Strictness, Unusable, UnusableVersion,
-    VersionList, VersionOf, VersionScheme, check_invariants, resolve,
+    ResolveNote, ResolveRefusal, ResolvedEdge, Routes, Slot, Spec, Strictness, Unusable,
+    UnusableVersion, VersionList, VersionOf, VersionScheme, check_invariants, resolve,
 };
 pub use staging::{StagingDir, StagingTree, check_node_modules_target};
 pub use text::is_package_name_char;

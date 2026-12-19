@@ -22,12 +22,14 @@ use fuz_package::{
 
 use super::*;
 use crate::registry::VERSION_INTEGRITY_DIFFERS;
-use crate::registry::{Packument, PackumentSource, VersionDocument};
+use crate::registry::{Deprecation, Packument, PackumentSource, VersionDocument};
 use crate::semver::NpmVersion;
 use crate::{
     Doctype, FixtureMetadata, LockIntegrityCopy, MetadataCache, MetadataSession, OfflineMetadata,
     Registry, parse_lockfile, parse_timestamp,
 };
+
+mod lock;
 
 const SIGNED: &str = include_str!("testdata/signed_versions.json");
 
@@ -368,9 +370,8 @@ async fn deprecated_and_above_latest_picks_leave_notes() {
         instance(&resolution, "typescript@5.9.3")
             .manifest
             .extra
-            .deprecated
-            .as_deref(),
-        Some("")
+            .deprecated,
+        Some(Deprecation::Flag)
     );
 }
 
@@ -1203,7 +1204,58 @@ fn a_held_pin_carries_the_entrys_deprecation() {
         else {
             panic!("a held pin");
         };
-        assert_eq!(manifest.extra.deprecated.as_deref(), want, "{deprecated}");
+        assert_eq!(
+            manifest.extra.deprecated.as_ref().map(Deprecation::message),
+            want,
+            "{deprecated}"
+        );
+    }
+}
+
+/// A held pin carries the lock entry's `engines` and raw `libc`, so a
+/// version kept from `package-lock.json` writes into `fuzi.lock` what a
+/// fresh pick of it would.
+#[test]
+fn a_held_pin_carries_the_entrys_engines_and_libc() {
+    let real = &signed_data()["minimatch"]["versions"]["10.2.5"];
+    for (engines, libc, want_engines, want_libc) in [
+        (
+            json!({"node": "20 || >=22"}),
+            json!(["glibc", null]),
+            Some(json!({"node": "20 || >=22"})),
+            vec![Some("glibc".to_string()), None],
+        ),
+        (
+            json!({}),
+            json!("musl"),
+            None,
+            vec![Some("musl".to_string())],
+        ),
+        (json!([]), json!([null]), None, vec![None]),
+    ] {
+        let raw = parse_lockfile(
+            &json!({
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/minimatch": {
+                        "version": "10.2.5", "resolved": real["tarball"],
+                        "integrity": real["integrity"], "engines": engines,
+                        "os": ["linux"], "libc": libc
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let preference = lock_preference(&raw).unwrap();
+        let LockedManifest::Held(manifest) =
+            &preference[&PackageName::parse("minimatch").unwrap()][0].manifest
+        else {
+            panic!("a held pin");
+        };
+        assert_eq!(manifest.extra.engines, want_engines, "{engines}");
+        assert_eq!(manifest.extra.libc, want_libc, "{libc}");
     }
 }
 

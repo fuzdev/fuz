@@ -37,7 +37,7 @@ pub use invariant::{InvariantViolation, check_invariants};
 pub use model::{
     Absence, DepClass, Dependency, DropReason, EdgeMap, EdgeTarget, Instance, InstanceId,
     LockedManifest, LockedVersion, Manifest, Origin, PlatformAxes, Preference, Requirement,
-    Requirer, Resolution, ResolveInput, ResolvedEdge, Spec, Strictness,
+    Requirer, Resolution, ResolveInput, ResolvedEdge, Routes, Spec, Strictness,
 };
 pub use outcome::{
     AllowanceBlock, Changing, Dropped, HeldBack, RangeNeed, Refused, ResolveError, ResolveNote,

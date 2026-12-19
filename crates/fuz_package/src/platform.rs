@@ -417,6 +417,27 @@ pub fn parse_libc_axis(raw: &[String]) -> Result<Vec<PlatformToken<Libc>>, Strin
     parse_axis(raw, |s| Libc::from_npm(s).unwrap_or(Libc::Unrecognized))
 }
 
+/// What a `libc` list holding a `null` reads as, whole: no host's libc, so
+/// the entry is placed on no host that has a detected libc rather than on
+/// every host.
+pub const NULL_PLATFORM_TOKEN: &str = "null";
+
+/// A declared `libc` list as it reads.
+///
+/// One that held a `null` is the one token [`NULL_PLATFORM_TOKEN`], since
+/// `npm-install-checks`' `checkList` throws on the `null` (after a positive
+/// match too) or returns false first on a matching negation, so no token
+/// beside it counts. The one rule for every reader of a declared list
+/// (`package-lock.json`, the registry, a tool's lock).
+#[must_use]
+pub fn libc_tokens(libc: &[Option<String>]) -> Vec<String> {
+    if libc.iter().any(Option::is_none) {
+        vec![NULL_PLATFORM_TOKEN.to_string()]
+    } else {
+        libc.iter().flatten().cloned().collect()
+    }
+}
+
 /// One axis. Empty `declared` means no filter (matches everything).
 ///
 /// npm-exact semantics: `(no positives OR host ∈ positives) AND host ∉ negatives`.

@@ -230,6 +230,26 @@ impl FixtureMetadata {
             .unwrap_or_default()
     }
 
+    /// How many calls of any kind the fixture answered: documents,
+    /// refetches, and per-version documents, over every name.
+    #[must_use]
+    pub fn total_calls(&self) -> usize {
+        let documents: usize = self
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|(calls, refetches)| calls + refetches)
+            .sum();
+        let versions: usize = self
+            .version_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .sum();
+        documents + versions
+    }
+
     /// How many per-version document calls `name` got.
     #[must_use]
     pub fn version_calls(&self, name: &str) -> usize {

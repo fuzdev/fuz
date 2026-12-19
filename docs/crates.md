@@ -1371,13 +1371,33 @@ or `url` **(audited)**.
 
 - **No code path runs package code** (no lifecycle scripts, no compilation); a
   seccomp no-exec filter is deferred (./deferred_security.md).
-- **No lockfile schema.** The plan, the CAS (`<algo>-<hex>/package.tgz`), and
-  the fetch key on a bare `fuz_crypto::ContentHash`, and every check hashes
-  with the key's own algorithm; which digests a lock may name is the
-  reader's rule. The plan's vocabulary — `InstallPath`, `LinkTarget`,
-  `BinCommand` / `BinTarget` and the `bin` map parse (`parse_bin_map`,
-  `insert_bin`), `Omit`, the platform tokens — is the engine's; a
-  lockfile's entry shapes are its reader's.
+- The plan, the CAS (`<algo>-<hex>/package.tgz`), and the fetch key on a
+  bare `fuz_crypto::ContentHash`, and every check hashes with the key's own
+  algorithm; which digests a lock may name is the reader's rule. The plan's
+  vocabulary — `InstallPath`, `LinkTarget`, `BinCommand` / `BinTarget` and
+  the `bin` parse (`parse_bin_map`, and `parse_bin_pair` for one pair, its
+  caller picking the duplicate rule), `Omit`, the platform tokens — is the
+  engine's; a foreign lockfile's entry shapes are its reader's.
+- **The lock** (`lock`): the generic schema of a tool's own lock (the
+  envelope, `name@version` keys, `source`, the dependency maps, `slots`,
+  the platform axes, `bin`), with an ecosystem's fields behind a `LockArm`
+  (fuzi's is `fuz_npm`'s `NpmLock`). The writer is deterministic: sorted
+  keys, a fixed layout, empty fields left out, invisible and bidi
+  characters written as `\uXXXX` (`lock_escapes`, the `fuz_sys`
+  unprintable set less C0, which JSON escapes already). The reader takes
+  the version key first, refuses unknown keys, duplicate keys at any depth,
+  merge-conflict markers and a BOM, and every refusal is a `LockReadError`
+  naming the path it stopped at. `derive_graph` reads the graph back
+  without the source — each edge from the entry's declared spec and its
+  `slots` — and holds it to `check_invariants` plus the lock's own rules
+  (a slot per edge to a name with several instances, matching exactly one,
+  no stray slots, a required peer bound to one instance); its violations are
+  data (`GraphDrift`), separate from schema refusals. `check_stale` compares
+  the lock's root with the project's manifest and allowances (never the
+  cooldown). `prefer_lock` makes a lock the resolver's preference: every
+  instance kept with the lock's manifest, and each edge to a name with
+  several instances routed to the slot the lock gave it
+  (`ResolveInput::routes`).
 - The `node_modules` key gate (`validate_nm_key`) is the engine's: a reader
   runs it on every entry it places, and the staging entry points again on every
   plan key; a refusal is a `KeyRefusal` the reader maps into its own type.
@@ -1437,7 +1457,9 @@ or `url` **(audited)**.
   the round's start; refusals and source errors count only for what the
   settled graph reaches; metadata reads run concurrently and apply in name
   order, so the output is independent of their timing. A name whose locked
-  version still satisfies is never listed. Refusals and notes are data with
+  version still satisfies is never listed. An optional peer's edge keeps
+  nothing alive: the settled graph drops an instance only optional peers
+  reach. Refusals and notes are data with
   no `Display`, the bridge's to render; one refused run carries the
   whole paste-ready allowance block. `check_invariants` holds a settled graph
   to its input without the source: one edge per declared dependency (by
@@ -1569,7 +1591,28 @@ until `fuzp` exists)**.
   `resolve_project` is the entry point; `read_resolve_input` and
   `resolve_input` split it for a caller with its own source, as the
   `resolve` example does: the resolution gate's fuzi side
-  (`scripts/fuzi-resolve-gate/README.md`), never shipped.
+  (`scripts/fuzi-resolve-gate/README.md`), never shipped. Its
+  `--write-lock` writes a `fuzi.lock` and checks it reads back to the same
+  bytes and graph; `--prefer-fuzi-lock` resolves with one as the
+  preference.
+- **`fuzi.lock`** (`NpmLock`, not yet wired to a verb): npm's arm of the
+  engine's lock. Its entry fields are `resolved` (held to the resolved-URL
+  policy), `integrity` (one canonical sha512 through `Integrity`; a lone
+  sha256 or blake3 refuses), `has_install_script`, `engines`, `deprecated`,
+  `peer_dependencies_meta` (as the registry wrote it, kept when JS reads it
+  as truthy and not empty), and `bundle_dependencies` with `bundled` (each
+  child under a `node_modules/` key); the root adds
+  `peer_dependencies_meta`.
+  `write_fuzi_lock` writes one from a resolution and the project's
+  manifest, `prefer_fuzi_lock` makes one the resolver's preference (every
+  instance `Held`), and a read refusal is `FuziError::FuziLock` (kind
+  `lockfile`, 65). `NpmExtra` carries what the lock writes beyond the
+  graph: the declared maps, `deprecated` (`Deprecation`: a message or a
+  bare flag), `engines`, the raw `peerDependenciesMeta`, the platform axes
+  as declared (`libc` keeping a `null` element, written raw as npm writes
+  it), and bundled children; a version kept from `package-lock.json`
+  carries the entry's `engines` and `libc` too, so it writes what a fresh
+  pick would.
 - The metadata cache reads an entry's header first: the request is
   conditional on its `ETag`, and the body is read and checked only after a
   `304` or offline, so a `200` replaces a corrupt body without reading it;

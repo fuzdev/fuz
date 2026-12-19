@@ -413,10 +413,10 @@ impl BinTarget {
 /// Parse + validate a `bin` map (`{command: target}`) into typed pairs — the
 /// form a lockfile writes a package's bins in.
 ///
-/// Every target must be a string, and every pair passes [`insert_bin`]; any
-/// failure refuses the whole map rather than keeping the good half, since a
-/// half-wired `.bin` reads as a successful install. A lockfile reader owns its
-/// format's other shapes (npm's bare-string `bin`, an absent field).
+/// Every target must be a string, and every pair passes [`parse_bin_pair`];
+/// any failure refuses the whole map rather than keeping the good half, since
+/// a half-wired `.bin` reads as a successful install. A lockfile reader owns
+/// its format's other shapes (npm's bare-string `bin`, an absent field).
 ///
 /// # Errors
 ///
@@ -432,7 +432,8 @@ pub fn parse_bin_map(
                 json_shape(target)
             ));
         };
-        insert_bin(&mut out, cmd, t)?;
+        let (command, target) = parse_bin_pair(cmd, t)?;
+        out.insert(command, target);
     }
     Ok(out)
 }
@@ -453,22 +454,19 @@ pub const fn json_shape(value: &serde_json::Value) -> &'static str {
     }
 }
 
-/// Validate one `command → target` pair into the typed map, or `Err` with a
-/// teaching detail naming the offending value.
+/// Validate one `command → target` pair, or `Err` with a teaching detail
+/// naming the offending value.
 ///
-/// Validating where the lockfile is read means the map it fills is proven
-/// safe — every [`BinCommand`] / [`BinTarget`] is constructed, never raw — so
-/// materialization receives only chmod/symlink-safe components.
+/// Validating where the lockfile is read means every [`BinCommand`] /
+/// [`BinTarget`] is constructed, never raw, so materialization receives only
+/// chmod/symlink-safe components. A pair, not a map insert: each caller picks
+/// its own rule for a command that appears twice.
 ///
 /// # Errors
 ///
 /// A command that escapes `.bin` or a target that escapes the package, or
 /// either carrying a control or invisible character.
-pub fn insert_bin(
-    out: &mut BTreeMap<BinCommand, BinTarget>,
-    cmd: &str,
-    target: &str,
-) -> Result<(), String> {
+pub fn parse_bin_pair(cmd: &str, target: &str) -> Result<(BinCommand, BinTarget), String> {
     // One reason per refusal: a control or invisible character is named as
     // such, everything else is the escape it would be.
     let why = |raw: &str, escapes: &str| {
@@ -483,8 +481,7 @@ pub fn insert_bin(
         .ok_or_else(|| format!("command {} ({cmd})", why(cmd, "escapes .bin")))?;
     let bin_target = BinTarget::parse(target)
         .ok_or_else(|| format!("target {} ({target})", why(target, "escapes the package")))?;
-    out.insert(command, bin_target);
-    Ok(())
+    Ok((command, bin_target))
 }
 
 #[cfg(test)]
@@ -761,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bins_object_form() {
+    fn parse_bin_map_object_form() {
         let bins = bin_map(&serde_json::json!({"esbuild": "bin/esbuild"})).unwrap();
         assert_eq!(
             bins.get(&BinCommand::parse("esbuild").unwrap())
@@ -772,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bins_non_string_target_refused() {
+    fn parse_bin_map_non_string_target_refused() {
         // npm emits only `{cmd: "path"}` or `"path"`. A non-string target is the
         // same "npm never emits this" signal as an escaping one — and skipping it
         // silently would ship a tree whose `.bin/<cmd>` never appears, surfacing
@@ -783,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bins_mixed_object_refuses_rather_than_keeping_the_good_half() {
+    fn parse_bin_map_mixed_object_refuses_rather_than_keeping_the_good_half() {
         // A half-valid bin map is a corrupt bin map: linking the string entries
         // and dropping the rest would produce a partially-wired `.bin` that looks
         // like a successful install.
@@ -791,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bins_escaping_command_refused() {
+    fn parse_bin_map_escaping_command_refused() {
         let err = bin_map(&serde_json::json!({"../evil": "ok"})).unwrap_err();
         assert!(err.contains("command escapes .bin"), "{err}");
     }
@@ -806,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_bins_escaping_target_refused() {
+    fn parse_bin_map_escaping_target_refused() {
         let err = bin_map(&serde_json::json!({"x": "../../etc/passwd"})).unwrap_err();
         assert!(err.contains("target escapes the package"), "{err}");
     }
