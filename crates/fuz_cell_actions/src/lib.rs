@@ -103,8 +103,7 @@ pub use cell_field_action_specs::{
 pub use cell_grant_action_specs::{
     CellGrantCreateAuthorize, CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize,
     CellGrantRevokeAuthorizeInput, ERROR_CELL_GRANT_NOT_AUTHORIZED, ERROR_CELL_GRANT_NOT_FOUND,
-    ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER, ERROR_CELL_GRANT_UNADMITTED,
-    ERROR_CELL_GRANT_UNKNOWN_ROLE, build_cell_grant_spec_set,
+    ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER, ERROR_CELL_GRANT_UNKNOWN_ROLE, build_cell_grant_spec_set,
 };
 pub use cell_item_action_specs::{
     ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD, ERROR_CELL_ITEM_POSITION_TAKEN,

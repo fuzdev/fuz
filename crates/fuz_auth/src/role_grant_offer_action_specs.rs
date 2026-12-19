@@ -154,8 +154,7 @@ pub const ERROR_ROLE_GRANT_BUILTIN_SCOPED: &str = "role_grant_builtin_scoped";
 ///
 /// The kind is one no registry declares, or one the role's
 /// [`RoleSpec::applicable_scope_kinds`](crate::RoleSpec::applicable_scope_kinds)
-/// doesn't list (any kind, for a global-only role), or the global scope for a
-/// role with a [`RoleSpec::scope_authority`](crate::RoleSpec::scope_authority).
+/// doesn't list (any kind, for a global-only role).
 ///
 /// A `-32602` (400), refused before any read by `role_grant_offer_create` and
 /// `role_grant_assign` ([`RoleRegistry::scope_kind_applies`]); a pending offer

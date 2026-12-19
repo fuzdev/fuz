@@ -1,8 +1,7 @@
 //! Cell subsystem migration namespace.
 //!
 //! Ships [`CELL_MIGRATIONS`] (`"fuz_cell"`) — the `cell` content primitive +
-//! `cell_grant` / `cell_field` / `cell_item` siblings and the review tables
-//! `cell_proposal` / `cell_review_decision` — which consumers
+//! `cell_grant` / `cell_field` / `cell_item` siblings — which consumers
 //! splice into [`fuz_db::run_migrations`] after [`fuz_auth::AUTH_MIGRATIONS`]
 //! (`cell` FKs into `actor`, so `AUTH_MIGRATIONS` must precede it in the
 //! runner's namespace slice).
@@ -26,9 +25,8 @@ use fuz_db::{Migration, MigrationNamespace};
 pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 
 /// Initial DDL: the `cell` content primitive + the `cell_grant` /
-/// `cell_field` / `cell_item` sibling tables + the `cell_proposal` /
-/// `cell_review_decision` review tables + the `cell_visibility` enum, byte-identical with the TS backend's DDL for schema-snapshot
-/// parity.
+/// `cell_field` / `cell_item` sibling tables + the `cell_visibility` enum,
+/// byte-identical with the TS backend's DDL for schema-snapshot parity.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
 
 /// Flat ordered migration list. Pre-stable: `full_cell_schema` is rewritten
@@ -54,9 +52,7 @@ pub const CELL_MIGRATIONS: MigrationNamespace =
 /// The cell chain's columns registry.
 ///
 /// The tables [`CELL_MIGRATIONS`] creates, each mapped to its
-/// `*_COLUMNS` const. `cell_proposal` and `cell_review_decision` are exempt:
-/// nothing reads them since the review verbs went, and they go with the
-/// review columns. Composed by `tests/columns.rs` registries via
+/// `*_COLUMNS` const. Composed by `tests/columns.rs` registries via
 /// `fuz_db::column_projection_mismatches_merged`.
 pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnProjections {
     projections: &[
@@ -65,7 +61,7 @@ pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
         ("cell_field", &crate::cell_field_queries::CELL_FIELD_COLUMNS),
         ("cell_item", &crate::cell_item_queries::CELL_ITEM_COLUMNS),
     ],
-    exempt: &["cell_proposal", "cell_review_decision"],
+    exempt: &[],
 };
 
 /// Every table [`CELL_MIGRATIONS`] creates, children first.
@@ -73,14 +69,7 @@ pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
 /// What a `testing_*` server's `_testing_reset` splices ahead of its own
 /// tables (`fuz_testing::truncate_reset_state`), so a table the chain adds is
 /// emptied between tests everywhere. Twin of `fuz_app`'s `CELL_DROP_TABLES` (`db/cell_ddl.ts`).
-pub const CELL_DROP_TABLES: &[&str] = &[
-    "cell_review_decision",
-    "cell_proposal",
-    "cell_field",
-    "cell_item",
-    "cell_grant",
-    "cell",
-];
+pub const CELL_DROP_TABLES: &[&str] = &["cell_field", "cell_item", "cell_grant", "cell"];
 
 #[cfg(test)]
 mod tests {

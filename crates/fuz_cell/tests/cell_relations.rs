@@ -50,8 +50,6 @@ async fn seed_cell(pool: &Pool, owner: Uuid) -> Uuid {
         None,
         None,
         None,
-        None,
-        None,
         Some(owner),
     )
     .await

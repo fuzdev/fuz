@@ -806,15 +806,6 @@ rules a change must keep:
   grants of every dependent role in the same transaction, each audited with
   the anchor as `cause_id` and reason `role_grant_revoked_with`. Never on a
   self-service disable, a scoped anchor, or a direct query call.
-- **A scope authority is scoped-only** (`RoleSpec::scope_authority`): the
-  registry refuses one on a role listing no scope kind, at a kind that isn't
-  cell-backed (`ScopeExists::cell_kind`), or with the self-service grant path;
-  `role_grant_offer_create` and `role_grant_assign` refuse a global grant or
-  offer of the role `role_grant_scope_kind_not_applicable`, and an accept
-  refuses a pending global one `role_grant_offer_not_authorized`. A direct
-  query call is unchecked. `RoleRegistry::moderator_roles` lists the
-  `ScopeAuthority::Moderator` roles, precomputed at build, for
-  `fuz_cell`'s `root_reviewer_sql`, which the one cell read embeds.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
 - `AuditEventType` is the spine-wide closed registry (auth and cell events);
@@ -1058,13 +1049,10 @@ keep:
 The cell layer, split like the fact layer. `fuz_cell` is storage and authz: DDL
 byte-identical with the TS twin, the query modules, and the cell rule in one
 form, SQL. `cell_access_sql` holds its fragments (the view predicate, the
-caller's `CellAccess` level, who reviews a root, the steward arm, the
-`shared_with` rule), byte-held to fuz_app's renders by
+caller's `CellAccess` level, the `shared_with` rule), byte-held to fuz_app's renders by
 `src/cell_access_fragments.sql`. The level: view = global admin ‖ owner ‖
-scope-matched grant ‖ public (the public and `viewer` grant arms only while
-`review_state` is unset or `admitted`, an `editor` grant while it is anything
-but `rejected`); edit = global admin ‖ owner ‖ such an `editor` grant on an
-owned cell; manage = global admin ‖ owner (a scoped `admin` row bypasses
+scope-matched grant ‖ public; edit = global admin ‖ owner ‖ such an `editor`
+grant on an owned cell; manage = global admin ‖ owner (a scoped `admin` row bypasses
 nothing). `query_cell_for_viewer` reads a cell with the caller's level in one
 statement, and every cell gate decides on it (a missing id and a hidden one
 answer the same 404); under a row lock the level is a second statement after
@@ -1075,13 +1063,6 @@ reflects the raw relation. Slot verbs act by slot: `cell_item_move`
 reaches only the slots forward `cell_item_list` shows (a hidden or soft-deleted
 child's slot answers as an empty one), while item and field deletes and
 `cell_item_position_taken` reveal occupancy, never the child.
-`root_reviewer_sql` answers how a caller reviews under a live root: `Manager`
-(a global admin or its owner) or `Moderator` (an active grant of one of
-`RoleRegistry::moderator_roles` scoped to its id; a global grant row counts for
-nothing). A deleted root has no reviewers. The steward arm (`cell_steward_sql`) is a separate reviewer
-read arm over it, never part of the level, consulted only at the surfaces its
-rustdoc names; `query_cell_for_viewer_with_review` answers it beside the level,
-and `query_cell_list` embeds the same texts.
 `fuz_cell` ⊥ `fuz_actions` **(audited)**, so a serving-only consumer gates on
 the one read without the verbs.
 
@@ -1140,8 +1121,8 @@ and the fact store's own tables refused).
   addresses.
 
 `fuz_fact_serving` is its **sole authz'd reader**: the cell-gated route
-(authz on the `(cell, hash)` edge through the one cell read: view, or the
-steward arm over `FactServingRouteState::roles`) and the admin-only
+(authz on the `(cell, hash)` edge through the one cell read: view) and the
+admin-only
 bare route, byte-for-byte with the TS twin. `XAccelConfig` makes un-validated
 X-Accel unconstructible: it parses the nginx config and refuses any facts
 location that isn't a server-level `location ^~ … { internal; }` carrying the

@@ -8,7 +8,7 @@
 //! lists apply the same predicate in SQL — see `cell_access_sql.rs`, which
 //! also holds this read to the one read over its matrix). This pins its own
 //! shape: the soft-deleted / absent → not-viewable collapse, duplicates, and
-//! the arms by caller and review marker, each expectation written out.
+//! the arms by caller, each expectation written out.
 //!
 //! `fuz_cell_actions`' verb-layer use of this filter (the `cell_get` bundle
 //! drop) stays exercised by `fuz_app`'s cross-backend `cell_relations` suite
@@ -69,8 +69,6 @@ async fn seed_cell(pool: &Pool, visibility: CellVisibility, owner: Option<Uuid>)
         &json!({}),
         Some("note"),
         Some(visibility),
-        None,
-        None,
         None,
         None,
         None,
@@ -212,62 +210,4 @@ async fn mixed_set_returns_only_the_viewable_subset_and_dedups() {
     assert!(visible.contains(&public));
     assert!(!visible.contains(&private));
     assert_eq!(visible.len(), 1);
-}
-
-#[tokio::test]
-async fn review_gates_the_public_and_grant_arms() {
-    // A pending public target and a rejected granted one admit only their
-    // owner — the filter runs the view rule, review admission included.
-    let pool = fresh_db().await;
-    let owner = seed_caller(&pool, "owner", &[]).await;
-    let grantee = seed_caller(&pool, "grantee", &[]).await;
-    let seed_reviewed = async |visibility, review_state| {
-        let client = pool.get().await.unwrap();
-        query_cell_create(
-            &client,
-            &json!({}),
-            Some("note"),
-            Some(visibility),
-            None,
-            None,
-            None,
-            Some(review_state),
-            None,
-            Some(owner.actor.id),
-        )
-        .await
-        .expect("create reviewed cell")
-        .id
-    };
-    let pending_public = seed_reviewed(CellVisibility::Public, "pending").await;
-    let rejected_granted = seed_reviewed(CellVisibility::Private, "rejected").await;
-    {
-        let client = pool.get().await.unwrap();
-        query_cell_grant_create(
-            &client,
-            rejected_granted,
-            CellGrantLevel::Viewer,
-            &CellGrantPrincipalInput::Actor {
-                actor_id: grantee.actor.id,
-            },
-            Some(owner.actor.id),
-        )
-        .await
-        .expect("grant");
-    }
-    let ids = [pending_public, rejected_granted];
-    let client = pool.get().await.unwrap();
-    let anon = query_cell_visible_ids(&client, None, &ids).await.unwrap();
-    assert!(anon.is_empty(), "anon sees neither");
-    let granted = query_cell_visible_ids(&client, Some(&grantee), &ids)
-        .await
-        .unwrap();
-    assert!(
-        granted.is_empty(),
-        "the grant admits nothing while rejected"
-    );
-    let own = query_cell_visible_ids(&client, Some(&owner), &ids)
-        .await
-        .unwrap();
-    assert_eq!(own.len(), 2, "the owner sees both");
 }

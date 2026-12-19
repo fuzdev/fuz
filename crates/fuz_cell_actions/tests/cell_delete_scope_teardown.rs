@@ -105,8 +105,6 @@ async fn seed_cell(
         None,
         parent_id,
         parent_id,
-        None,
-        None,
         Some(owner_actor),
     )
     .await

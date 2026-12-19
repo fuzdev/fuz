@@ -111,8 +111,6 @@ async fn race_delete_across_grant(scope_registered: bool) -> i64 {
         None,
         None,
         None,
-        None,
-        None,
         Some(owner_actor),
     )
     .await

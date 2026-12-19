@@ -21,12 +21,6 @@
 //! threaded into `build_cell_spec_set` — an unregistered role is rejected
 //! at create (fail loud) rather than producing an inert grant row.
 //!
-//! A cell whose `review_state` doesn't admit an audience (pending, rejected, or
-//! an unknown marker) refuses every grant — `403`
-//! [`ERROR_CELL_GRANT_UNADMITTED`], right after the manage gate, no admin
-//! exemption — since the read predicate wouldn't honor a `viewer` grant until
-//! admission.
-//!
 //! An actor-shaped grant names a live actor: a missing or tombstoned one, or
 //! one whose account is soft-deleted, is `404` `actor not found` with no
 //! `data`, after the manage and role gates and before the consumer's and the
@@ -73,7 +67,6 @@ use fuz_cell::cell_grant_schema::{
     CellGrantRevokeInput, CellGrantRow,
 };
 use fuz_cell::cell_queries::{CellForViewer, query_cell_for_viewer};
-use fuz_cell::cell_review::cell_review_admits_audience;
 
 // -- Error reasons (mirror TS `cell_grant_action_specs.ts`) -----------------
 
@@ -85,10 +78,6 @@ pub const ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER: &str = "cell_grant_principal_is_o
 /// `cell_grant_create` role-shaped principal names a role that isn't in the
 /// closed role registry. Fail loud rather than create an inert grant.
 pub const ERROR_CELL_GRANT_UNKNOWN_ROLE: &str = "cell_grant_unknown_role";
-/// `cell_grant_create` on a cell whose `review_state` doesn't admit an audience
-/// (pending, rejected, or an unknown marker) — a grant would extend an
-/// audience the cell doesn't have yet.
-pub const ERROR_CELL_GRANT_UNADMITTED: &str = "cell_grant_unadmitted";
 /// The mounted [`CellGrantCreateAuthorize`] refused a manager's
 /// `cell_grant_create`. A **403** `forbidden`, answered only to a caller who
 /// manages the cell (everyone else gets the 404 mask before the hook runs).
@@ -114,7 +103,7 @@ pub struct CellGrantCreateAuthorizeInput {
 /// `CellGrantCreateAuthorize`.
 ///
 /// Asked after the spine's own gates — the manage tier (a non-manager gets the
-/// 404 mask and never reaches it), the review admission, and the role
+/// 404 mask and never reaches it) and the role
 /// registry or the live-actor check — and before the owner check and the write, for a new grant and a
 /// level change alike. `Ok(false)` refuses with **403**
 /// [`ERROR_CELL_GRANT_NOT_AUTHORIZED`] and writes neither the grant nor an
@@ -259,18 +248,6 @@ async fn handle_grant_create<C: GenericClient + ?Sized>(
     let cell = require_manageable_cell(client, auth, input.cell_id)
         .await?
         .cell;
-    // A grant extends a cell's audience, and a contribution whose review
-    // doesn't admit one (pending, rejected, or an unknown marker) has none
-    // past its author and admins — the view rule's grant arm wouldn't admit
-    // on it — so refuse the grant rather than mint a row that would wake up on
-    // admission. After the manage gate, so a non-manager keeps the 404 mask;
-    // no admin exemption.
-    if !cell_review_admits_audience(cell.review_state.as_deref()) {
-        return Err(fuz_http::forbidden(
-            "cell_grant_create requires an unreviewed or admitted cell",
-            Some(ERROR_CELL_GRANT_UNADMITTED),
-        ));
-    }
     // Fail loud on a role-shaped principal naming an unregistered role — a
     // grant for a role no one can hold would be silently inert. Checked after
     // the manage-tier 404 (a non-manager gets the mask, not a role-registry
@@ -424,9 +401,9 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
         return Err(grant_not_found());
     };
     // Recompute admit state against the remaining grants, read after the
-    // delete. Always true for a manager's revoke; a self-closer or a steward
-    // may have admitted through nothing else, so the recompute is uniform
-    // shape — the view rule decides, never the steward arm.
+    // delete. Always true for a manager's revoke; a self-closer or a scope's
+    // steward may have been admitted through nothing else, so the recompute
+    // is uniform shape — the view rule decides.
     let after = query_cell_for_viewer(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;

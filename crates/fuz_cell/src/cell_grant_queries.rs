@@ -184,9 +184,7 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
 /// actor-shaped grant on its actor, or a role-shaped grant matching one of
 /// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any),
 /// the predicate [`cell_grant_admits_caller_sql`] —
-/// whatever their level or the cell's review state, so a `viewer` grant on a
-/// pending cell is returned though it admits nothing; its admin flag is not
-/// consulted. Feeds `cell_list`'s `cell_grants` map on the `shared_with: 'me'`
+/// whatever their level; its admin flag is not consulted. Feeds `cell_list`'s `cell_grants` map on the `shared_with: 'me'`
 /// path so the UI can label each shared cell with the caller's own grants.
 /// Twin of the TS
 /// `query_cell_grants_for_caller_in_cells`.

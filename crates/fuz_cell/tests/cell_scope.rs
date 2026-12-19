@@ -25,8 +25,6 @@ async fn a_live_cell_of_the_kind_is_a_scope() {
         None,
         None,
         None,
-        None,
-        None,
     )
     .await
     .expect("create")
@@ -40,27 +38,14 @@ async fn a_live_cell_of_the_kind_is_a_scope() {
         None,
         None,
         None,
-        None,
-        None,
     )
     .await
     .expect("create")
     .id;
-    let unkinded = query_cell_create(
-        &client,
-        &json!({}),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("create")
-    .id;
+    let unkinded = query_cell_create(&client, &json!({}), None, None, None, None, None, None)
+        .await
+        .expect("create")
+        .id;
     let exists = CellScopeExists::new("space");
     let db = ActionDb::Pool(&client);
     let check = |id: Uuid| exists.exists(id, &db);

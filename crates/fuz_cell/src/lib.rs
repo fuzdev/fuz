@@ -39,12 +39,10 @@
 //! `cell_grant` / `cell_field` / `cell_item` siblings), CRUD + relation +
 //! audit queries, the caller's [`CellAccess`] level (view: admin ‖ owner ‖
 //! public ‖ grant-admit [scope-matched]; edit: admin ‖ owner ‖ an `editor`
-//! grant on an owned cell; manage: admin ‖ owner), the review marker the read
-//! rule still reads, the rule's SQL forms ([`cell_access_sql`]:
-//! the view predicate the relation lists, `cell_list`, and `cell_clone` apply
-//! before their limit, the level, who reviews a root, and the steward arm),
-//! the one read every cell gate decides on
-//! ([`cell_queries::query_cell_for_viewer`] and its review form), and
+//! grant on an owned cell; manage: admin ‖ owner), the rule's SQL forms
+//! ([`cell_access_sql`]: the view predicate the relation lists, `cell_list`,
+//! and `cell_clone` apply before their limit, and the level), the one read
+//! every cell gate decides on ([`cell_queries::query_cell_for_viewer`]), and
 //! [`cell_queries::query_cell_visible_ids`] (the strict relation-read filter
 //! the `cell_get` bundle composes). The RPC verbs
 //! that build on these live in `fuz_cell_actions`.
@@ -59,23 +57,19 @@ pub mod cell_grant_schema;
 pub mod cell_item_queries;
 pub mod cell_item_schema;
 pub mod cell_queries;
-pub mod cell_review;
 pub mod cell_schema;
 pub mod cell_scope;
 pub mod error;
 pub mod migrations;
 
-pub use cell_access_sql::{CellAccess, CellViewer, RootReviewer};
+pub use cell_access_sql::{CellAccess, CellViewer};
 pub use cell_audit_schema::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditEventRow,
 };
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
 pub use cell_item_schema::CellItemRow;
-pub use cell_review::{
-    CELL_REVIEW_ADMITTED, CELL_REVIEW_PENDING, CELL_REVIEW_REJECTED, cell_review_admits_audience,
-};
-pub use cell_schema::{CellData, CellDataError, CellReviewState, CellRow, CellVisibility};
+pub use cell_schema::{CellData, CellDataError, CellRow, CellVisibility};
 pub use cell_scope::CellScopeExists;
 pub use error::CellError;
 pub use migrations::{

@@ -106,7 +106,6 @@ fn state_with_daemon_token(
         },
         facts_dir: PathBuf::from("/nonexistent-facts-dir"),
         x_accel,
-        roles: Arc::new(fuz_auth::RoleRegistry::default()),
     }
 }
 
@@ -1044,8 +1043,7 @@ async fn cell_fact_internal_failures_answer_the_flat_500_body() {
     // each arm that drifted.
     let mut mismatches: Vec<String> = Vec::new();
 
-    // The cell read: the row, the caller's level and the steward arm, in one
-    // statement.
+    // The cell read: the row and the caller's level, in one statement.
     {
         let pool = DB.open().await;
         let hash = hash_of(b"cell-read-fails");
@@ -1332,159 +1330,5 @@ async fn cell_fact_failed_caller_reads_answer_the_flat_500_body() {
         mismatches.is_empty(),
         "arms not answering the flat 500:\n{}",
         mismatches.join("\n")
-    );
-}
-
-// -- Review: the read gate and the steward arm --------------------------
-
-/// Seed a contribution under `root` with the given visibility and review,
-/// referencing `refs`. Returns the cell id.
-async fn seed_contribution(
-    pool: &Pool,
-    root: Uuid,
-    visibility: &str,
-    review_state: &str,
-    refs: &[&str],
-    created_by: Uuid,
-) -> Uuid {
-    let refs_vec: Vec<String> = refs.iter().map(|s| (*s).to_owned()).collect();
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(
-            "INSERT INTO cell (data, visibility, refs, parent_id, root_id, review_state, created_by)
-             VALUES ('{}'::jsonb, $1::text::cell_visibility, $2::text[], $3, $3, $4, $5) RETURNING id",
-            &[&visibility, &refs_vec, &root, &review_state, &created_by],
-        )
-        .await
-        .unwrap()
-        .get(0)
-}
-
-#[tokio::test]
-async fn cell_fact_pending_contribution_serves_its_steward_only() {
-    // A pending contribution flipped public reaches no audience — anonymous and
-    // a stranger 404 — while the governing root's (non-admin) owner reads its
-    // fact through the steward arm, and the author through the owner arm.
-    let pool = DB.open().await;
-    let keyring = keyring();
-    let hash = hash_of(b"pending-bytes");
-    let (root_owner_account, root_owner) = seed_account_actor(&pool, "root_owner").await;
-    let (author_account, author) = seed_account_actor(&pool, "author").await;
-    let (stranger_account, _) = seed_account_actor(&pool, "stranger").await;
-    seed_embedded_fact(&pool, &hash, b"pending-bytes", "text/plain").await;
-    let root = seed_cell(&pool, "public", &[], Some(root_owner)).await;
-    let post = seed_contribution(
-        &pool,
-        root,
-        "public",
-        "pending",
-        &[&hash.to_prefixed()],
-        author,
-    )
-    .await;
-    let root_owner_cookie = mint_session_cookie(&pool, &keyring, root_owner_account).await;
-    let author_cookie = mint_session_cookie(&pool, &keyring, author_account).await;
-    let stranger_cookie = mint_session_cookie(&pool, &keyring, stranger_account).await;
-    let router = cell_fact_router(state(pool.clone(), keyring, None));
-    let uri = format!("/api/cells/{post}/facts/{}", hash.to_prefixed());
-
-    let status = |cookie: Option<&str>| {
-        let router = router.clone();
-        let uri = uri.clone();
-        let cookie = cookie.map(str::to_owned);
-        async move { get(router, &uri, cookie.as_deref()).await.status() }
-    };
-    assert_eq!(status(None).await, StatusCode::NOT_FOUND, "anonymous");
-    assert_eq!(
-        status(Some(&stranger_cookie)).await,
-        StatusCode::NOT_FOUND,
-        "stranger"
-    );
-    assert_eq!(status(Some(&author_cookie)).await, StatusCode::OK, "author");
-    assert_eq!(
-        status(Some(&root_owner_cookie)).await,
-        StatusCode::OK,
-        "steward"
-    );
-
-    // A tombstoned root stewards nothing.
-    pool.get()
-        .await
-        .unwrap()
-        .execute("UPDATE cell SET deleted_at = NOW() WHERE id = $1", &[&root])
-        .await
-        .unwrap();
-    assert_eq!(
-        status(Some(&root_owner_cookie)).await,
-        StatusCode::NOT_FOUND,
-        "steward of a deleted root"
-    );
-}
-
-#[tokio::test]
-async fn cell_fact_pending_contribution_serves_its_moderator() {
-    // A moderator of the governing root — an active grant of a
-    // `ScopeAuthority::Moderator` role scoped to it, read through the state's
-    // `roles` — reads a pending post's fact through the steward arm; a
-    // moderator of another root does not, and neither does the same grant under
-    // a registry that names no moderator role.
-    let pool = DB.open().await;
-    let keyring = keyring();
-    let hash = hash_of(b"moderated-bytes");
-    let (_, root_owner) = seed_account_actor(&pool, "root_owner").await;
-    let (_, author) = seed_account_actor(&pool, "author").await;
-    let (moderator_account, moderator) = seed_account_actor(&pool, "moderator").await;
-    let (elsewhere_account, elsewhere) = seed_account_actor(&pool, "elsewhere").await;
-    seed_embedded_fact(&pool, &hash, b"moderated-bytes", "text/plain").await;
-    let root = seed_cell(&pool, "public", &[], Some(root_owner)).await;
-    let other_root = seed_cell(&pool, "public", &[], Some(root_owner)).await;
-    let post = seed_contribution(
-        &pool,
-        root,
-        "private",
-        "pending",
-        &[&hash.to_prefixed()],
-        author,
-    )
-    .await;
-    grant_scoped_role(&pool, moderator, "moderator", "space", root).await;
-    grant_scoped_role(&pool, elsewhere, "moderator", "space", other_root).await;
-    let roles = fuz_auth::RoleRegistry::with_scope_kinds(
-        vec![
-            fuz_auth::RoleSpec::new("moderator", vec![fuz_auth::GrantPath::Admin])
-                .applicable_scope_kinds(["space"])
-                .scope_authority(fuz_auth::ScopeAuthority::Moderator),
-        ],
-        fuz_auth::ScopeKindRegistry::new(vec![fuz_auth::ScopeKindSpec::new(
-            "space",
-            fuz_cell::CellScopeExists::new("forum"),
-        )])
-        .expect("valid kinds"),
-    )
-    .expect("valid registry");
-    let moderator_cookie = mint_session_cookie(&pool, &keyring, moderator_account).await;
-    let elsewhere_cookie = mint_session_cookie(&pool, &keyring, elsewhere_account).await;
-    let uri = format!("/api/cells/{post}/facts/{}", hash.to_prefixed());
-
-    let router = cell_fact_router(FactServingRouteState {
-        roles: Arc::new(roles),
-        ..state(pool.clone(), Arc::clone(&keyring), None)
-    });
-    let served = get(router.clone(), &uri, Some(&moderator_cookie)).await;
-    assert_eq!(served.status(), StatusCode::OK, "moderator");
-    assert_eq!(body_string(served).await, "moderated-bytes");
-    assert_eq!(
-        get(router, &uri, Some(&elsewhere_cookie)).await.status(),
-        StatusCode::NOT_FOUND,
-        "another root's moderator"
-    );
-
-    let no_moderators = cell_fact_router(state(pool.clone(), keyring, None));
-    assert_eq!(
-        get(no_moderators, &uri, Some(&moderator_cookie))
-            .await
-            .status(),
-        StatusCode::NOT_FOUND,
-        "a registry naming no moderator role"
     );
 }

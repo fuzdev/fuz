@@ -38,17 +38,6 @@ pub enum GrantPath {
     Bootstrap,
 }
 
-/// The authority a grant of a role confers over the scope it is granted at
-/// ([`RoleSpec::scope_authority`]).
-///
-/// Mirrors the TS `RoleSpec.scope_authority` string union.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ScopeAuthority {
-    /// Review authority over the cells under the root the grant names. TS
-    /// `'moderator'`.
-    Moderator,
-}
-
 /// The `revoked_reason`, audit `reason` and notification `reason` of a grant
 /// revoked because its role's [`RoleSpec::revoked_with`] anchor was revoked.
 /// Mirrors TS `ROLE_GRANT_REVOKED_WITH_REASON`.
@@ -62,11 +51,10 @@ pub const ROLE_GRANT_REVOKED_WITH_REASON: &str = "role_grant_revoked_with";
 pub const ROLE_GRANT_SCOPE_DESTROYED_REASON: &str = "scope_destroyed";
 
 /// One role's metadata: its name, the surfaces it may be conferred through,
-/// the scope kinds it applies at, the role it is revoked with, and the
-/// authority it confers over its scope.
+/// the scope kinds it applies at, and the role it is revoked with.
 ///
 /// The right-sized Rust port of TS `RoleSpec` — `name`, `grant_paths`,
-/// `applicable_scope_kinds`, `revoked_with` and `scope_authority`; the inert
+/// `applicable_scope_kinds` and `revoked_with`; the inert
 /// `required_credential_types` is omitted.
 #[derive(Debug, Clone)]
 pub struct RoleSpec {
@@ -101,20 +89,6 @@ pub struct RoleSpec {
     /// (no chains) — [`RoleRegistry::new`] refuses otherwise. Set with
     /// [`RoleSpec::revoked_with`]. Mirrors TS `RoleSpec.revoked_with`.
     pub revoked_with: Option<String>,
-    /// The authority a grant of this role confers over the scope it is
-    /// granted at ([`ScopeAuthority`]).
-    ///
-    /// A scope authority is meaningful only at a scope, so the role is
-    /// scoped-only: the grant verbs refuse a global grant or offer of it
-    /// `role_grant_scope_kind_not_applicable`
-    /// ([`RoleRegistry::scope_kind_applies`]), and
-    /// [`RoleRegistry::with_scope_kinds`] refuses it unless the role lists at
-    /// least one scope kind, every one cell-backed
-    /// ([`ScopeExists::cell_kind`](crate::ScopeExists::cell_kind)), and
-    /// declares no [`GrantPath::SelfService`] (a self-service grant is
-    /// global). Set with [`RoleSpec::scope_authority`]. Mirrors TS
-    /// `RoleSpec.scope_authority`.
-    pub scope_authority: Option<ScopeAuthority>,
 }
 
 impl RoleSpec {
@@ -126,7 +100,6 @@ impl RoleSpec {
             grant_paths,
             applicable_scope_kinds: Vec::new(),
             revoked_with: None,
-            scope_authority: None,
         }
     }
 
@@ -146,14 +119,6 @@ impl RoleSpec {
     #[must_use]
     pub fn revoked_with(mut self, anchor: impl Into<String>) -> Self {
         self.revoked_with = Some(anchor.into());
-        self
-    }
-
-    /// Declare the authority this role confers over its scope
-    /// ([`RoleSpec::scope_authority`] the field).
-    #[must_use]
-    pub const fn scope_authority(mut self, authority: ScopeAuthority) -> Self {
-        self.scope_authority = Some(authority);
         self
     }
 }
@@ -211,29 +176,6 @@ pub enum RoleRegistryError {
         /// The unregistered kind.
         kind: String,
     },
-    /// A role's [`RoleSpec::scope_authority`] is set but it lists no
-    /// [`RoleSpec::applicable_scope_kinds`] — it could be granted nowhere.
-    #[error("role \"{0}\" declares scope_authority but lists no applicable_scope_kinds")]
-    ScopeAuthorityWithoutScopeKind(String),
-    /// A role with a [`RoleSpec::scope_authority`] lists a kind whose scopes
-    /// aren't cells ([`ScopeExists::cell_kind`](crate::ScopeExists::cell_kind)
-    /// `None`).
-    #[error(
-        "role \"{role}\" declares scope_authority at applicable_scope_kinds=\"{kind}\", which is not a cell-backed scope kind"
-    )]
-    ScopeAuthorityAtNonCellKind {
-        /// The declaring role.
-        role: String,
-        /// The kind that is not cell-backed.
-        kind: String,
-    },
-    /// A role with a [`RoleSpec::scope_authority`] declares
-    /// [`GrantPath::SelfService`], whose grants are global, which a scope
-    /// authority never is.
-    #[error(
-        "role \"{0}\" declares scope_authority and the self_service grant path, whose grants are global"
-    )]
-    ScopeAuthoritySelfService(String),
 }
 
 /// The app's role vocabulary: the builtins (`keeper`, `admin`) plus any
@@ -243,9 +185,7 @@ pub enum RoleRegistryError {
 /// [`is_admin_grantable`](RoleRegistry::is_admin_grantable) gates the
 /// offer/revoke paths and `role_grant_assign`;
 /// [`list_admin_grantable`](RoleRegistry::list_admin_grantable) feeds the
-/// `/admin` "+role" UI via `admin_account_list.grantable_roles`, less the
-/// roles that may not be granted globally (a [`RoleSpec::scope_authority`]),
-/// since that control offers globally. The default registry (builtins only)
+/// `/admin` "+role" UI via `admin_account_list.grantable_roles`. The default registry (builtins only)
 /// admits exactly today's `["admin"]`, so behaviour is byte-identical when a
 /// consumer supplies nothing.
 ///
@@ -254,9 +194,6 @@ pub enum RoleRegistryError {
 pub struct RoleRegistry {
     specs: HashMap<String, RoleSpec>,
     scope_kinds: ScopeKindRegistry,
-    /// The roles declaring [`ScopeAuthority::Moderator`], sorted — computed
-    /// once at build, read per review check ([`Self::moderator_roles`]).
-    moderator_roles: Vec<String>,
 }
 
 impl Default for RoleRegistry {
@@ -274,7 +211,6 @@ impl Default for RoleRegistry {
         Self {
             specs,
             scope_kinds: ScopeKindRegistry::default(),
-            moderator_roles: Vec::new(),
         }
     }
 }
@@ -287,12 +223,6 @@ impl RoleRegistry {
     /// collides with a builtin, no two app roles share a name, and each
     /// [`RoleSpec::revoked_with`] names a registered role (a builtin included)
     /// other than the role itself that declares none of its own.
-    ///
-    /// A role with a [`RoleSpec::scope_authority`] always fails here —
-    /// [`RoleRegistryError::UnregisteredScopeKind`] on the kinds it lists,
-    /// [`RoleRegistryError::ScopeAuthorityWithoutScopeKind`] when it lists
-    /// none — so it is built by [`Self::with_scope_kinds`]. Builtins declare no
-    /// scope authority, and a consumer role can't be a builtin.
     ///
     /// No scope kinds: every role is global-only, and a role listing one is
     /// refused ([`RoleRegistryError::UnregisteredScopeKind`]) — a registry with
@@ -314,12 +244,7 @@ impl RoleRegistry {
     /// # Errors
     /// As [`Self::new`],
     /// [`RoleRegistryError::UnregisteredScopeKind`] on a role listing a kind
-    /// `scope_kinds` doesn't hold, and, for a role with a
-    /// [`RoleSpec::scope_authority`],
-    /// [`RoleRegistryError::ScopeAuthorityWithoutScopeKind`],
-    /// [`RoleRegistryError::ScopeAuthorityAtNonCellKind`] on any listed kind
-    /// that isn't cell-backed, or
-    /// [`RoleRegistryError::ScopeAuthoritySelfService`].
+    /// `scope_kinds` doesn't hold.
     pub fn with_scope_kinds(
         consumer_roles: Vec<RoleSpec>,
         scope_kinds: ScopeKindRegistry,
@@ -356,9 +281,6 @@ impl RoleRegistry {
                     kind: kind.clone(),
                 });
             }
-            if spec.scope_authority.is_some() {
-                registry.check_scope_authority(&spec)?;
-            }
             registry.specs.insert(spec.name.clone(), spec);
         }
         for spec in declared.iter().filter_map(|name| registry.specs.get(name)) {
@@ -381,42 +303,7 @@ impl RoleRegistry {
                 });
             }
         }
-        let mut moderator_roles: Vec<String> = registry
-            .specs
-            .values()
-            .filter(|spec| spec.scope_authority == Some(ScopeAuthority::Moderator))
-            .map(|spec| spec.name.clone())
-            .collect();
-        moderator_roles.sort();
-        registry.moderator_roles = moderator_roles;
         Ok(registry)
-    }
-
-    /// A scope authority is held at a cell, so its role must be grantable only
-    /// at cell-backed kinds, and never globally. Runs after the
-    /// `applicable_scope_kinds` membership check, so every kind is registered.
-    fn check_scope_authority(&self, spec: &RoleSpec) -> Result<(), RoleRegistryError> {
-        if spec.applicable_scope_kinds.is_empty() {
-            return Err(RoleRegistryError::ScopeAuthorityWithoutScopeKind(
-                spec.name.clone(),
-            ));
-        }
-        if let Some(kind) = spec
-            .applicable_scope_kinds
-            .iter()
-            .find(|kind| self.scope_kinds.cell_kind_of(kind).is_none())
-        {
-            return Err(RoleRegistryError::ScopeAuthorityAtNonCellKind {
-                role: spec.name.clone(),
-                kind: kind.clone(),
-            });
-        }
-        if spec.grant_paths.contains(&GrantPath::SelfService) {
-            return Err(RoleRegistryError::ScopeAuthoritySelfService(
-                spec.name.clone(),
-            ));
-        }
-        Ok(())
     }
 
     /// The roles that declare `anchor` as their [`RoleSpec::revoked_with`],
@@ -446,8 +333,7 @@ impl RoleRegistry {
     }
 
     /// Every admin-grantable role name, sorted (deterministic — `HashMap`
-    /// iteration order is not). Feeds `admin_account_list.grantable_roles`,
-    /// which keeps those [`Self::scope_kind_applies`] admits globally.
+    /// iteration order is not). Feeds `admin_account_list.grantable_roles`.
     #[must_use]
     pub fn list_admin_grantable(&self) -> Vec<String> {
         let mut out: Vec<String> = self
@@ -473,16 +359,6 @@ impl RoleRegistry {
     #[must_use]
     pub fn spec(&self, role: &str) -> Option<&RoleSpec> {
         self.specs.get(role)
-    }
-
-    /// The roles declaring [`ScopeAuthority::Moderator`], sorted — the roles
-    /// whose active grant at a root makes its holder a moderator of the cells
-    /// under it (`fuz_cell`'s `root_reviewer_sql`, which the one cell read
-    /// and the review queues embed). Empty for the default registry. Mirrors TS
-    /// `RoleRegistry.moderator_roles`.
-    #[must_use]
-    pub fn moderator_roles(&self) -> &[String] {
-        &self.moderator_roles
     }
 
     /// The scope kinds the roles apply at — empty for a registry built by

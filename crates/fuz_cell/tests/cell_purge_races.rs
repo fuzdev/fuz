@@ -64,8 +64,6 @@ async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
         None,
         None,
         None,
-        None,
-        None,
         Some(owner),
     )
     .await
@@ -158,8 +156,6 @@ async fn a_cell_grant_by_a_purged_granter_is_written() {
         &client,
         &json!({}),
         Some("note"),
-        None,
-        None,
         None,
         None,
         None,

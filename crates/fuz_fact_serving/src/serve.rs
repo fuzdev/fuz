@@ -5,11 +5,8 @@
 //!
 //! - `GET /api/cells/{cell_id}/facts/{hash}` — the **per-reference read**. The
 //!   request names the referencing cell; authz is scoped to that one edge:
-//!   `(the caller views the cell OR the steward arm) AND cell.refs includes
-//!   hash`, read in one query (`fuz_cell`'s `query_cell_for_viewer_with_review`)
-//!   — the steward arm being a reviewer of the governing root (its manager, or
-//!   a moderator of it, by [`FactServingRouteState::roles`]) reading a pending
-//!   or rejected contribution (`fuz_cell::cell_access_sql::cell_steward_sql`). This is the
+//!   `the caller views the cell AND cell.refs includes hash`, the cell read
+//!   in one query (`fuz_cell`'s `query_cell_for_viewer`). This is the
 //!   path non-admin callers use, and the only path for confidential content.
 //! - `GET /api/facts/{hash}` — the **bare-hash read**, admin-only.
 //!
@@ -60,8 +57,7 @@
 //! the TS `build_public_request_context`:
 //!
 //! - **unauthenticated** → `None` (anonymous): admitted only by a
-//!   `visibility = 'public'` cell whose `review_state` admits an audience
-//!   (unreviewed or `admitted`).
+//!   `visibility = 'public'` cell.
 //! - **single-actor account** → resolve that actor + its `role_grants`.
 //! - **multi-actor account** → `None` (anonymous): a public route has no
 //!   `acting` slot to disambiguate, so a multi-actor caller is treated as
@@ -181,7 +177,6 @@
 )]
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -191,9 +186,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use deadpool_postgres::GenericClient;
 use fuz_auth::route_helpers::require_acting_actor;
-use fuz_auth::{AuthGate, ROLE_ADMIN, RoleRegistry, parse_acting_query};
+use fuz_auth::{AuthGate, ROLE_ADMIN, parse_acting_query};
 use fuz_cell::CellAccess;
-use fuz_cell::cell_queries::query_cell_for_viewer_with_review;
+use fuz_cell::cell_queries::query_cell_for_viewer;
 use fuz_crypto::ContentHash;
 use fuz_fact::{fact_disk_join, parse_fact_file_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
@@ -223,13 +218,6 @@ pub struct FactServingRouteState {
     /// its nginx location is `internal;` and carries the fact hardening headers,
     /// so enabling X-Accel here structurally requires the fail-loud boot check.
     pub x_accel: Option<crate::nginx::XAccelConfig>,
-    /// The mounting's role registry — the instance
-    /// `fuz_cell_actions::CellSpecSetOptions::roles` takes. The cell-scoped
-    /// route's steward arm reads its moderator roles
-    /// ([`RoleRegistry::moderator_roles`]): a moderator of the governing root
-    /// reads a pending or rejected contribution's facts. Mirrors the TS
-    /// `CreateServeCellFactRouteSpecOptions.roles`.
-    pub roles: Arc<RoleRegistry>,
 }
 
 impl std::fmt::Debug for FactServingRouteState {
@@ -331,24 +319,15 @@ async fn cell_fact_handler(
     // Per-reference view check — scoped to *this* cell only. It runs before the
     // edge check, so a cell the caller can't view does the same work, and
     // answers the same 404 as a missing or soft-deleted one, whether or not it
-    // references the hash — the edge stays unobservable to a non-viewer. A
-    // reviewer of the governing root (its manager or a moderator) also reads a
-    // pending or rejected contribution's facts (the steward arm).
-    let read = match query_cell_for_viewer_with_review(
-        &client,
-        req_ctx.as_ref(),
-        cell_id,
-        state.roles.moderator_roles(),
-    )
-    .await
-    {
+    // references the hash — the edge stays unobservable to a non-viewer.
+    let read = match query_cell_for_viewer(&client, req_ctx.as_ref(), cell_id).await {
         Ok(read) => read,
         Err(e) => {
             return fuz_http::internal_error_response_with_source("cell_fact: cell read", &e);
         }
     };
     let cell = match read {
-        Some(read) if read.access != CellAccess::None || read.steward => read.cell,
+        Some(read) if read.access != CellAccess::None => read.cell,
         // 404 (not 403) so an unviewable cell→fact edge doesn't leak.
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -660,7 +639,6 @@ mod tests {
             gate: fuz_testing::testing_auth_gate(fuz_testing::unreachable_pool()),
             facts_dir: PathBuf::from("/nonexistent-facts-dir"),
             x_accel: None,
-            roles: std::sync::Arc::new(fuz_auth::RoleRegistry::default()),
         }
     }
 

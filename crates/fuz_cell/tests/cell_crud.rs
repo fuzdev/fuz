@@ -4,9 +4,7 @@
 //! `::text`/`::jsonb` round-trip, the `to_char` timestamp projection, the
 //! `CASE WHEN provided` partial update (including tri-state `path` clear),
 //! soft-delete freeing the partial-unique `path`, the duplicate-`path`
-//! unique violation, the first-cut `cell_list` visibility predicate, the
-//! root-only, object-only `policy` column, and the review-state write's
-//! revision and from-state guard.
+//! unique violation, and the first-cut `cell_list` visibility predicate.
 
 mod common;
 
@@ -33,8 +31,6 @@ async fn create_then_get_round_trips_wire_shape() {
         Some("doc"),
         Some(CellVisibility::Public),
         Some("docs/intro"),
-        None,
-        None,
         None,
         None,
         Some(actor),
@@ -86,8 +82,6 @@ async fn update_partial_keeps_then_clears_path() {
         Some("note"),
         None,
         Some("notes/a"),
-        None,
-        None,
         None,
         None,
         Some(actor),
@@ -182,8 +176,6 @@ async fn soft_delete_hides_row_and_is_idempotent() {
         None,
         None,
         None,
-        None,
-        None,
         Some(actor),
     )
     .await
@@ -224,8 +216,6 @@ async fn path_reuse_allowed_after_soft_delete() {
         Some("shared/path"),
         None,
         None,
-        None,
-        None,
         Some(actor),
     )
     .await
@@ -241,8 +231,6 @@ async fn path_reuse_allowed_after_soft_delete() {
         Some("y"),
         None,
         Some("shared/path"),
-        None,
-        None,
         None,
         None,
         Some(actor),
@@ -267,8 +255,6 @@ async fn duplicate_active_path_is_unique_violation() {
         Some("taken"),
         None,
         None,
-        None,
-        None,
         Some(actor),
     )
     .await
@@ -280,8 +266,6 @@ async fn duplicate_active_path_is_unique_violation() {
         Some("y"),
         None,
         Some("taken"),
-        None,
-        None,
         None,
         None,
         Some(actor),
@@ -314,8 +298,6 @@ async fn list_visibility_predicate_filters_by_viewer() {
         None,
         None,
         None,
-        None,
-        None,
         Some(owner),
     )
     .await
@@ -325,8 +307,6 @@ async fn list_visibility_predicate_filters_by_viewer() {
         &json!({}),
         Some("open"),
         Some(CellVisibility::Public),
-        None,
-        None,
         None,
         None,
         None,
@@ -429,8 +409,6 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
                 Some(&format!("bulk/{i}")),
                 None,
                 None,
-                None,
-                None,
                 Some(owner),
             )
             .await
@@ -443,8 +421,6 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
         &json!({}),
         Some("other"),
         Some(CellVisibility::Private),
-        None,
-        None,
         None,
         None,
         None,
@@ -510,82 +486,4 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
         .expect("list after delete");
     assert_eq!(after.len(), total - 1);
     assert!(!after.iter().any(|c| c.id == created[0].id));
-}
-
-/// `policy` round-trips on a root, the table CHECK holds it to roots and to
-/// JSON objects, and `query_cell_update` never touches it.
-#[tokio::test]
-async fn policy_is_a_roots_json_object() {
-    let pool = fresh_db().await;
-    let client = pool.get().await.expect("pool.get");
-    let actor = seed_actor(&pool, "owner").await;
-    let policy = json!({"post": {"review_required": true}});
-
-    let root = query_cell_create(
-        &client,
-        &json!({}),
-        Some("forum"),
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(&policy),
-        Some(actor),
-    )
-    .await
-    .expect("a root takes a policy");
-    assert_eq!(root.policy.as_ref(), Some(&policy));
-    let child = query_cell_create(
-        &client,
-        &json!({}),
-        Some("post"),
-        None,
-        None,
-        Some(root.id),
-        Some(root.id),
-        None,
-        None,
-        Some(actor),
-    )
-    .await
-    .expect("a contribution without a policy");
-    assert_eq!(child.policy, None);
-
-    // The CHECK: no policy beside a parent, and none that isn't an object.
-    for (parent, bad) in [
-        (Some(root.id), policy.clone()),
-        (None, json!([1])),
-        (None, json!("x")),
-        (None, json!([{}])),
-    ] {
-        let refused = query_cell_create(
-            &client,
-            &json!({}),
-            None,
-            None,
-            None,
-            parent,
-            parent,
-            None,
-            Some(&bad),
-            Some(actor),
-        )
-        .await;
-        assert!(refused.is_err(), "{parent:?} {bad}");
-    }
-
-    // A `data` write leaves the column.
-    let updated = query_cell_update(
-        &client,
-        root.id,
-        Some(&json!({"policy": {}})),
-        None,
-        None,
-        Some(Some(actor)),
-    )
-    .await
-    .expect("update")
-    .expect("present");
-    assert_eq!(updated.policy.as_ref(), Some(&policy));
 }

@@ -122,17 +122,10 @@ pub struct CellRow {
     /// queries — `root_id = parent.root_id ?? parent.id`, so a root has
     /// `None`. Set once at create, immutable in v1. Serialized even when null.
     pub root_id: Option<Uuid>,
-    /// Review-lifecycle marker (`pending` / `admitted` / `rejected`); `None`
-    /// = unreviewed. No verb writes it; the read rule still honors a marker
-    /// a row carries. Serialized even when null.
-    pub review_state: Option<String>,
     /// The content version: `0` at birth (a create or a clone), bumped once
     /// by every applied content write — a `cell_update` touching more than
     /// `visibility`, a field write on the cell, an item write under it.
     pub revision: i32,
-    /// A root's contribution policy, an opaque JSON object; roots only (the
-    /// table CHECK). No verb writes it. Serialized even when null.
-    pub policy: Option<Value>,
     pub created_at: String,
     pub updated_at: Option<String>,
     pub deleted_at: Option<String>,
@@ -237,8 +230,8 @@ pub struct CellCreateInput {
     pub path: Option<String>,
     /// Immediate container — the directory the new cell is created in. `None` /
     /// absent = a root (parentless). The handler resolves `root_id` from it and
-    /// gates the create through the parent-aware authorizer; `root_id` /
-    /// `review_state` are handler-derived, never caller input.
+    /// gates the create through the parent-aware authorizer; `root_id` is
+    /// handler-derived, never caller input.
     #[serde(default, deserialize_with = "fuz_http::deserialize_nullish_wire_uuid")]
     pub parent_id: Option<Uuid>,
     /// Acting-actor selector. Read by the dispatcher's authorization phase
@@ -293,35 +286,6 @@ pub struct CellDeleteInput {
     pub acting: Option<Uuid>,
 }
 
-/// A `cell.review_state` marker on the wire — the twin of the TS
-/// `CellReviewState` (`'pending' | 'admitted' | 'rejected'`).
-///
-/// `cell_list`'s `review_state` filter decodes as one, so another value is
-/// `invalid_params` with no reason at decode rather than a filter matching
-/// nothing, as on the twin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CellReviewState {
-    /// [`crate::cell_review::CELL_REVIEW_PENDING`].
-    Pending,
-    /// [`crate::cell_review::CELL_REVIEW_ADMITTED`].
-    Admitted,
-    /// [`crate::cell_review::CELL_REVIEW_REJECTED`].
-    Rejected,
-}
-
-impl CellReviewState {
-    /// The `cell.review_state` literal this marker names.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => crate::cell_review::CELL_REVIEW_PENDING,
-            Self::Admitted => crate::cell_review::CELL_REVIEW_ADMITTED,
-            Self::Rejected => crate::cell_review::CELL_REVIEW_REJECTED,
-        }
-    }
-}
-
 /// `cell_clone` input — source must be view-admitted (404 mask otherwise).
 ///
 /// The clone is owned by the caller; `path` is always nulled (admin-only
@@ -362,14 +326,10 @@ pub struct CellListInput {
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub created_by: Option<Uuid>,
     pub path_prefix: Option<String>,
-    /// Scope to a directory subtree by governing root (the feed + mod-queue
-    /// key — `idx_cell_root`).
+    /// Scope to a directory subtree by governing root (the feed key —
+    /// `idx_cell_root`).
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub root_id: Option<Uuid>,
-    /// Filter by review lifecycle marker (`pending` drives the mod-queue
-    /// via `idx_cell_review_pending`). A [`CellReviewState`], so another
-    /// value is refused at decode rather than matching nothing.
-    pub review_state: Option<CellReviewState>,
     /// Only `"me"` is valid at the wire (the handler rejects anything else as
     /// `invalid_params`, and an unauthenticated caller outright). It narrows to
     /// cells admitting the caller via a `cell_grant` row, excluding the cells
@@ -431,35 +391,6 @@ mod tests {
         assert_eq!(item.limit, Some(5));
         assert!(serde_json::from_str::<CellFieldListInput>(r#"{"limit":5.5}"#).is_err());
         assert!(serde_json::from_str::<CellItemListInput>(r#"{"limit":5.5}"#).is_err());
-    }
-
-    /// `cell_list`'s `review_state` filter is the twin's `CellReviewState`: the
-    /// three markers decode, and any other value is refused at decode rather
-    /// than filtering to nothing.
-    #[test]
-    fn list_review_state_filter_takes_only_the_markers() {
-        use super::CellReviewState;
-        for (raw, marker) in [
-            ("pending", CellReviewState::Pending),
-            ("admitted", CellReviewState::Admitted),
-            ("rejected", CellReviewState::Rejected),
-        ] {
-            let input: CellListInput = parse(json!({"review_state": raw})).unwrap();
-            assert_eq!(input.review_state, Some(marker));
-            assert_eq!(marker.as_str(), raw);
-        }
-        for bad in [
-            json!(""),
-            json!("bogus"),
-            json!("Pending"),
-            json!("approved"),
-            json!(1),
-        ] {
-            assert!(
-                parse::<CellListInput>(json!({"review_state": bad})).is_err(),
-                "{bad}"
-            );
-        }
     }
 
     /// The spellings `Uuid::parse_str` accepts and the TS `Uuid` refuses.

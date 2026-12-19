@@ -48,15 +48,15 @@ use fuz_cell::cell_field_queries::{query_cell_field_list_for_source, query_cell_
 use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
 use fuz_cell::cell_item_queries::{query_cell_item_insert, query_cell_item_list_for_parent};
 use fuz_cell::cell_queries::{
-    CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForViewer, CellForViewerWithReview,
-    CellListParams, query_cell_bump_revision, query_cell_create, query_cell_data_bytes,
-    query_cell_delete, query_cell_for_viewer, query_cell_for_viewer_with_review, query_cell_get,
-    query_cell_get_by_path, query_cell_list, query_cell_load_many_within,
-    query_cell_lock_for_write, query_cell_update, query_cell_visible_ids,
+    CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForViewer, CellListParams,
+    query_cell_bump_revision, query_cell_create, query_cell_data_bytes, query_cell_delete,
+    query_cell_for_viewer, query_cell_get, query_cell_get_by_path, query_cell_list,
+    query_cell_load_many_within, query_cell_lock_for_write, query_cell_update,
+    query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::{
     CellCloneInput, CellCreateInput, CellData, CellDeleteInput, CellGetInput, CellListInput,
-    CellListOrderBy, CellListOrderDir, CellReviewState, CellRow, CellUpdateInput,
+    CellListOrderBy, CellListOrderDir, CellRow, CellUpdateInput,
 };
 use fuz_cell::error::CellError;
 
@@ -389,8 +389,8 @@ pub(crate) async fn require_viewable_cell<C: deadpool_postgres::GenericClient + 
 /// The public-read call sites of this tier — the four bidirectional
 /// endpoints of `cell_field_list` / `cell_item_list`, whose specs are
 /// `optional_identity`. Not every `optional_identity` read routes here:
-/// `cell_get` reads with the review answers too, for the steward arm and its
-/// `can_edit` / `can_grant` flags, and `cell_list` has no per-id gate at all
+/// `cell_get` reads the level itself, for its `can_edit` / `can_grant` flags,
+/// and `cell_list` has no per-id gate at all
 /// (its visibility predicate lives in the query).
 ///
 /// A missing id and a hidden one cost the same one query. The mask is
@@ -404,21 +404,6 @@ pub(crate) async fn require_viewable_cell_optional_auth<
     cell_id: Uuid,
 ) -> Result<CellForViewer, JsonrpcError> {
     require_cell_access(client, auth, cell_id, |access| access != CellAccess::None).await
-}
-
-/// Whether a caller reads a cell it was read for
-/// ([`query_cell_for_viewer_with_review`]): its view, or, where it has none,
-/// the steward arm — a reviewer of the governing root reading a pending or
-/// rejected contribution.
-///
-/// The read a reviewer reads through: `cell_get`. It is **not** for `cell_clone`'s source, a
-/// contribution's parent, the relation endpoint gates, or the grant paths —
-/// those keep the view rule alone
-/// ([`cell_steward_sql`](fuz_cell::cell_access_sql::cell_steward_sql) says
-/// why), so a later sweep must not route them here. Twin of the TS
-/// `cell_read_admits`.
-pub(crate) fn cell_read_admits(read: &CellForViewerWithReview) -> bool {
-    read.access != CellAccess::None || read.steward
 }
 
 /// Load the cell at `cell_id` and gate the caller on manage
@@ -710,8 +695,6 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
         input.path.as_deref(),
         input.parent_id,
         root_id,
-        None,
-        None,
         Some(auth.actor.id),
     )
     .await
@@ -731,7 +714,6 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     input: CellGetInput,
-    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     // The `path` lookup key takes the same `CellPath` grammar a `path` write
     // does — the twin declares one branded type for both, so an off-grammar
@@ -755,19 +737,16 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
             Some(ERROR_CELL_GET_REQUIRES_ID_OR_PATH),
         ));
     };
-    // One read: the cell, the caller's level on it, and the steward arm. A
-    // miss and a cell the caller neither views nor stewards answer the same
-    // 404, so a private cell's existence doesn't leak; a reviewer of the
-    // governing root reads a pending or rejected contribution here, and
-    // `can_edit` / `can_grant` follow the level alone, so a steward reads
-    // `false` / `false`.
+    // One read: the cell and the caller's level on it. A miss and a cell the
+    // caller can't view answer the same 404, so a private cell's existence
+    // doesn't leak.
     let read = match id {
-        Some(id) => query_cell_for_viewer_with_review(client, auth, id, roles.moderator_roles())
+        Some(id) => query_cell_for_viewer(client, auth, id)
             .await
             .map_err(|e| map_cell_error(e, false))?,
         None => None,
     };
-    let Some(read) = read.filter(cell_read_admits) else {
+    let Some(read) = read.filter(|read| read.access != CellAccess::None) else {
         return Err(cell_not_found());
     };
     let can_edit = access_edits(read.access);
@@ -1002,7 +981,6 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     input: CellListInput,
-    roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
     if let Some(ref_hash) = &input.ref_hash {
         validate_cell_list_ref(ref_hash)?;
@@ -1091,9 +1069,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         created_by: input.created_by,
         path_prefix: input.path_prefix.as_deref(),
         root_id: input.root_id,
-        review_state: input.review_state.map(CellReviewState::as_str),
         viewer,
-        moderator_roles: roles.moderator_roles(),
         shared_with_caller_only,
         order_by: if input.order_by.as_deref() == Some("updated_at") {
             CellListOrderBy::UpdatedAt
@@ -1211,16 +1187,13 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     // carries what the source already serves to this viewer; a patch adding a
     // ref needs the caller to hold it.
     require_new_refs_held(client, auth, source.refs.as_deref(), &data).await?;
-    // A clone is a fresh, unparented cell — the directory-tree and control
-    // columns (`parent_id` / `root_id` / `review_state` / `policy`) are not
-    // inherited from the source.
+    // A clone is a fresh, unparented cell — the directory-tree columns
+    // (`parent_id` / `root_id`) are not inherited from the source.
     query_cell_create(
         client,
         &data,
         source.kind.as_deref(),
         Some(source.visibility),
-        None,
-        None,
         None,
         None,
         None,
@@ -1484,16 +1457,12 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             "cell_get",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
-            {
-                let roles = Arc::clone(&roles);
-                action_handler(move |params, ctx| {
-                    let roles = Arc::clone(&roles);
-                    Box::pin(async move {
-                        let input: CellGetInput = parse_strict_params(params)?;
-                        fuz_db::action_db_call!(ctx, handle_get(ctx.auth.actor(), input, &roles))
-                    })
+            action_handler(move |params, ctx| {
+                Box::pin(async move {
+                    let input: CellGetInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_get(ctx.auth.actor(), input))
                 })
-            },
+            }),
         )
         .with_rate_limit(RateLimitClass::Ip)
         .with_id_access(&[("id", IdAccess::View)]),
@@ -1541,20 +1510,16 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             "cell_list",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
-            {
-                let roles = Arc::clone(&roles);
-                action_handler(move |params, ctx| {
-                    let roles = Arc::clone(&roles);
-                    Box::pin(async move {
-                        // The wire schema is `with_default_fn(..., () => ({}))`, and
-                        // `parse_strict_params` maps absent params (and a direct
-                        // `Value::Null` caller) to `{}`, so this decodes to an
-                        // empty filter.
-                        let input: CellListInput = parse_strict_params(params)?;
-                        fuz_db::action_db_call!(ctx, handle_list(ctx.auth.actor(), input, &roles))
-                    })
+            action_handler(move |params, ctx| {
+                Box::pin(async move {
+                    // The wire schema is `with_default_fn(..., () => ({}))`, and
+                    // `parse_strict_params` maps absent params (and a direct
+                    // `Value::Null` caller) to `{}`, so this decodes to an
+                    // empty filter.
+                    let input: CellListInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_list(ctx.auth.actor(), input))
                 })
-            },
+            }),
         )
         .with_rate_limit(RateLimitClass::Ip)
         // the filters narrow a view-filtered set: `view`, not a kind of their own

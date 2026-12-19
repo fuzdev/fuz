@@ -33,27 +33,6 @@
 //!   so a live parent can sit under a deleted root; a create under it answers
 //!   `cell_not_found` with or without an authorizer mounted, and a mounted one
 //!   is never consulted.
-//! - **Review gates the grant arms past reads.** An editor grant minted
-//!   while a contribution was admitted admits no write once it is rejected —
-//!   `cell_update`, `cell_field_set`, and `cell_item_insert` answer the
-//!   read's 404 — while the author keeps the owner arm; a holder
-//!   leaving a rejected cell hears `still_admitted: false` despite a remaining
-//!   role grant.
-//! - **A grant needs an admitted cell.** `cell_grant_create` on a cell whose
-//!   `review_state` doesn't admit an audience (pending, rejected) is
-//!   `403 cell_grant_unadmitted` for the owner and a global admin alike, actor-
-//!   and role-shaped, after the manage gate (a non-manager keeps the 404).
-//! - **The steward arm.** A non-admin root owner reads a pending contribution
-//!   under their root through `cell_get` (with `can_edit` / `can_grant`
-//!   false) and the `cell_list` queue; a stranger gets the 404. The arm
-//!   stops at those surfaces: `cell_clone` of the contribution and a create under it
-//!   are the 404 a stranger gets.
-//! - **The steward is the governing root's manager.** A nested pending
-//!   comment under another author's admitted post is read by the root's
-//!   owner, not the post's author. An author-narrowed admitted contribution
-//!   isn't stewarded for reads; an author's self-flip to public is inert,
-//!   and the arm closes on `cell_get` and `cell_list` once the root is
-//!   tombstoned.
 //! - **A new fact ref needs possession.** A non-admin `cell_create`,
 //!   `cell_update`, or `cell_clone` whose `data` introduces a ref its acting
 //!   actor holds no `fact_holder` row for is `403 cell_ref_not_held`, the same
@@ -63,8 +42,7 @@
 //!   admin is not gated; a hash inside prose is not a ref; and a database
 //!   without the fact chain refuses a new ref the same way.
 //! - **The grant authorizer sees only managers.** A mounted
-//!   `CellGrantCreateAuthorize` runs after the manage, review and role
-//!   gates — a non-manager's 404 and an unknown role's 400 never reach it — for
+//!   `CellGrantCreateAuthorize` runs after the manage and role gates — a non-manager's 404 and an unknown role's 400 never reach it — for
 //!   a new grant and a level change alike; its refusal is
 //!   `403 cell_grant_not_authorized` with no grant row and no audit row.
 //! - **A grant names a live actor.** An actor-shaped `cell_grant_create` to a
@@ -252,8 +230,6 @@ async fn seed_cell(pool: &Pool, kind: &str, visibility: CellVisibility, created_
         &json!({"label": kind}),
         Some(kind),
         Some(visibility),
-        None,
-        None,
         None,
         None,
         None,
@@ -1025,119 +1001,6 @@ async fn the_hooks_see_the_cell_and_parent_kinds() {
     assert_eq!(take_authorized(), [(s("space"), None), (s("post"), None)]);
 }
 
-/// Set a cell's `review_state` marker directly.
-async fn set_review_state(pool: &Pool, cell_id: Uuid, review_state: Option<&str>) {
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE cell SET review_state = $2::text WHERE id = $1",
-            &[&cell_id, &review_state],
-        )
-        .await
-        .expect("set review_state");
-}
-
-/// Seed a contribution under `root` with an explicit review marker.
-async fn seed_contribution(
-    pool: &Pool,
-    root: Uuid,
-    visibility: CellVisibility,
-    review_state: Option<&str>,
-    author: Uuid,
-) -> Uuid {
-    let client = pool.get().await.unwrap();
-    query_cell_create(
-        &client,
-        &json!({"secret": "contribution body"}),
-        Some("post"),
-        Some(visibility),
-        None,
-        Some(root),
-        Some(root),
-        review_state,
-        None,
-        Some(author),
-    )
-    .await
-    .expect("seed contribution")
-    .id
-}
-
-/// An editor grant minted while a contribution was admitted stops admitting
-/// once it is rejected — on every write verb, since each echoes or
-/// reveals the row it touches (`cell_update` returns the full cell).
-#[tokio::test]
-async fn editor_grant_on_a_rejected_contribution_stops_admitting_writes() {
-    let pool = DB.open().await;
-    let options = options(&pool);
-    let (root_owner, root_owner_actor) = seed(&pool, "root_owner").await;
-    let (author, author_actor) = seed(&pool, "author").await;
-    let (editor, editor_actor) = seed(&pool, "editor").await;
-    let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
-    let post = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Public,
-        Some("admitted"),
-        author_actor,
-    )
-    .await;
-    let other = seed_cell(&pool, "note", CellVisibility::Public, editor_actor).await;
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_grant_create",
-            json!({"cell_id": post, "level": "editor",
-                   "principal": {"kind": "actor", "actor_id": editor_actor}}),
-            &author,
-        )
-        .await,
-    );
-    // control: the grant admits a write while the post is admitted
-    assert_rpc_ok(run(&options, "cell_update", json!({"cell_id": post}), &editor).await);
-    // the root owner holds an editor grant too, so after the rejection the
-    // steward arm reads the row while the grant arm stays shut
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_grant_create",
-            json!({"cell_id": post, "level": "editor",
-                   "principal": {"kind": "actor", "actor_id": root_owner_actor}}),
-            &author,
-        )
-        .await,
-    );
-    set_review_state(&pool, post, Some("rejected")).await;
-    let masked = (404, "cell_not_found".to_owned());
-    let writes = [
-        ("cell_get", json!({"id": post})),
-        ("cell_update", json!({"cell_id": post})),
-        (
-            "cell_field_set",
-            json!({"source_id": post, "name": "link", "target_id": other}),
-        ),
-        (
-            "cell_item_insert",
-            json!({"parent_id": post, "child_id": other, "position": "a0"}),
-        ),
-    ];
-    for (method, params) in writes {
-        let result = run(&options, method, params, &editor).await;
-        assert_eq!(refusal(&result), masked, "{method}");
-    }
-    // a steward's pre-rejection editor grant: `cell_get` admits, `can_edit` is false
-    let stewarded =
-        assert_rpc_ok(run(&options, "cell_get", json!({"id": post}), &root_owner).await);
-    assert_eq!(
-        stewarded["can_edit"],
-        json!(false),
-        "steward with an editor grant"
-    );
-    // the author keeps the owner arm
-    assert_rpc_ok(run(&options, "cell_update", json!({"cell_id": post}), &author).await);
-}
-
 /// A patch that waits on the cell's row lock reads the editor's level after
 /// the lock, so a revoke committed during the wait refuses it — a content
 /// write and a patch with no content alike, since either answers the cell.
@@ -1229,11 +1092,11 @@ async fn cell_revision(pool: &Pool, cell: Uuid) -> i64 {
         .get(0)
 }
 
-/// `cell_grant_revoke`'s `still_admitted` recompute follows `review_state`: a
-/// holder leaving a rejected cell is not still admitted by a remaining role
-/// grant.
+/// `cell_grant_revoke`'s `still_admitted` recompute reads the remaining
+/// grants: a holder revoking their own actor grant stays admitted by a role
+/// grant on the same cell.
 #[tokio::test]
-async fn self_revoke_on_a_rejected_cell_is_not_still_admitted() {
+async fn self_revoke_with_a_remaining_role_grant_is_still_admitted() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -1260,7 +1123,6 @@ async fn self_revoke_on_a_rejected_cell_is_not_still_admitted() {
         )
         .await,
     );
-    set_review_state(&pool, cell, Some("rejected")).await;
     let revoked = assert_rpc_ok(
         run(
             &options,
@@ -1270,157 +1132,7 @@ async fn self_revoke_on_a_rejected_cell_is_not_still_admitted() {
         )
         .await,
     );
-    assert_eq!(revoked["still_admitted"], json!(false));
-}
-
-#[tokio::test]
-async fn grant_create_refuses_an_unapproved_cell_after_the_manage_gate() {
-    let pool = DB.open().await;
-    let options = options(&pool);
-    let (owner, owner_actor) = seed(&pool, "owner").await;
-    let (admin, admin_actor) = seed(&pool, "admin").await;
-    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
-    let (stranger, _) = seed(&pool, "stranger").await;
-    let (_, target) = seed(&pool, "target").await;
-    let post = seed_cell(&pool, "post", CellVisibility::Private, owner_actor).await;
-    let actor_shaped = json!({
-        "cell_id": post,
-        "level": "viewer",
-        "principal": {"kind": "actor", "actor_id": target},
-    });
-    let role_shaped = json!({
-        "cell_id": post,
-        "level": "viewer",
-        "principal": {"kind": "role", "role": ROLE_MEMBER},
-    });
-
-    // (an unknown marker is unrepresentable: the `cell_review_state_known` CHECK)
-    for review_state in ["pending", "rejected"] {
-        set_review_state(&pool, post, Some(review_state)).await;
-        for granter in [&owner, &admin] {
-            for params in [&actor_shaped, &role_shaped] {
-                let refused = run(&options, "cell_grant_create", params.clone(), granter).await;
-                assert_eq!(
-                    refusal(&refused),
-                    (403, "cell_grant_unadmitted".to_owned()),
-                    "{review_state} {}",
-                    granter.username
-                );
-            }
-        }
-        // A non-manager keeps the 404 mask — the refusal comes after it.
-        let masked = run(
-            &options,
-            "cell_grant_create",
-            actor_shaped.clone(),
-            &stranger,
-        )
-        .await;
-        assert_eq!(
-            refusal(&masked),
-            (404, "cell_not_found".to_owned()),
-            "{review_state}"
-        );
-    }
-    let listed = assert_rpc_ok(
-        run(
-            &options,
-            "cell_grant_list",
-            json!({"cell_id": post}),
-            &owner,
-        )
-        .await,
-    );
-    assert_eq!(listed["grants"], json!([]), "no refused grant wrote a row");
-
-    for review_state in [Some("admitted"), None] {
-        set_review_state(&pool, post, review_state).await;
-        assert_rpc_ok(run(&options, "cell_grant_create", actor_shaped.clone(), &owner).await);
-        assert_rpc_ok(run(&options, "cell_grant_create", role_shaped.clone(), &admin).await);
-    }
-}
-
-#[tokio::test]
-async fn the_root_owner_stewards_a_pending_contribution() {
-    let pool = DB.open().await;
-    let options = options(&pool);
-    let (root_owner, root_owner_actor) = seed(&pool, "root_owner").await;
-    let (_, author_actor) = seed(&pool, "author").await;
-    let (stranger, _) = seed(&pool, "stranger").await;
-    let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
-    let post = {
-        let client = pool.get().await.unwrap();
-        query_cell_create(
-            &client,
-            &json!({}),
-            Some("post"),
-            Some(CellVisibility::Private),
-            None,
-            Some(root),
-            Some(root),
-            Some("pending"),
-            None,
-            Some(author_actor),
-        )
-        .await
-        .expect("seed pending post")
-        .id
-    };
-
-    // cell_get: the steward reads it, with the base predicates' flags.
-    let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": post}), &root_owner).await);
-    assert_eq!(got["cell"]["id"], json!(post));
-    assert_eq!(got["can_edit"], json!(false), "a steward does not edit");
-    assert_eq!(got["can_grant"], json!(false), "a steward does not manage");
-    let masked = run(&options, "cell_get", json!({"id": post}), &stranger).await;
-    assert_eq!(refusal(&masked), (404, "cell_not_found".to_owned()));
-
-    // cell_list: the queue under the steward's root.
-    let queue = assert_rpc_ok(
-        run(
-            &options,
-            "cell_list",
-            json!({"root_id": root, "review_state": "pending"}),
-            &root_owner,
-        )
-        .await,
-    );
-    let ids: Vec<&Value> = queue["cells"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| &c["id"])
-        .collect();
-    assert_eq!(ids, vec![&json!(post)], "the steward reads the queue");
-
-    // The arm stops at the reviewer's surfaces: a clone and a contribution
-    // under the pending post are the stranger's 404.
-    let clone = run(
-        &options,
-        "cell_clone",
-        json!({"source_id": post}),
-        &root_owner,
-    )
-    .await;
-    assert_eq!(refusal(&clone), (404, "cell_not_found".to_owned()), "clone");
-    let under = run(
-        &options,
-        "cell_create",
-        json!({"kind": "comment", "data": {}, "parent_id": post}),
-        &root_owner,
-    )
-    .await;
-    assert_eq!(
-        refusal(&under),
-        (404, "cell_not_found".to_owned()),
-        "create under"
-    );
-
-    // admitted, the private post leaves the steward arm (pending or rejected
-    // only)
-    set_review_state(&pool, post, Some("admitted")).await;
-    let after = run(&options, "cell_get", json!({"id": post}), &root_owner).await;
-    assert_eq!(refusal(&after), (404, "cell_not_found".to_owned()));
+    assert_eq!(revoked["still_admitted"], json!(true));
 }
 
 fn status_of(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> u16 {
@@ -1432,143 +1144,6 @@ fn status_of(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> u16 {
         Ok(_) => 200,
     }
 }
-
-/// The steward arm keys on the governing root, not the parent: the root
-/// owner reads a nested pending comment under another author's post, and
-/// the post's author does not.
-#[tokio::test]
-async fn steward_arm_reaches_a_nested_contribution_through_the_root() {
-    let pool = DB.open().await;
-    let options = options(&pool);
-    let (root_owner, root_owner_actor) = seed(&pool, "root_owner").await;
-    let (post_author, post_author_actor) = seed(&pool, "post_author").await;
-    let (_, commenter_actor) = seed(&pool, "commenter").await;
-    let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
-    let post = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Public,
-        Some("admitted"),
-        post_author_actor,
-    )
-    .await;
-    let comment = {
-        let client = pool.get().await.unwrap();
-        query_cell_create(
-            &client,
-            &json!({}),
-            Some("comment"),
-            Some(CellVisibility::Private),
-            None,
-            Some(post),
-            Some(root),
-            Some("pending"),
-            None,
-            Some(commenter_actor),
-        )
-        .await
-        .expect("seed nested comment")
-        .id
-    };
-    let got = run(&options, "cell_get", json!({"id": comment}), &root_owner).await;
-    assert_eq!(
-        status_of(&got),
-        200,
-        "the root owner stewards the nested comment"
-    );
-    let by_parent = run(&options, "cell_get", json!({"id": comment}), &post_author).await;
-    assert_eq!(
-        refusal(&by_parent),
-        (404, "cell_not_found".to_owned()),
-        "the parent's author is not the steward"
-    );
-}
-
-/// An author-narrowed admitted contribution isn't stewarded; an author's
-/// self-flip to public is inert; the steward arm covers the `ids` batch read
-/// and closes on every surface once the root is tombstoned. (An unknown
-/// marker, which once tabled here, is unrepresentable: the
-/// `cell_review_state_known` CHECK refuses it.)
-#[tokio::test]
-async fn steward_edges_and_tombstoned_root() {
-    let pool = DB.open().await;
-    let options = options(&pool);
-    let (root_owner, root_owner_actor) = seed(&pool, "root_owner").await;
-    let (author, author_actor) = seed(&pool, "author").await;
-    let (stranger, _) = seed(&pool, "stranger").await;
-    let root = seed_cell(&pool, "forum", CellVisibility::Public, root_owner_actor).await;
-    // The author narrowing an admitted contribution: not stewarded for
-    // reads.
-    let narrowed = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Private,
-        Some("admitted"),
-        author_actor,
-    )
-    .await;
-    let read = run(&options, "cell_get", json!({"id": narrowed}), &root_owner).await;
-    assert_eq!(status_of(&read), 404, "narrowed admitted is not stewarded");
-    // The author setting their own pending contribution public is inert.
-    let pending = seed_contribution(
-        &pool,
-        root,
-        CellVisibility::Private,
-        Some("pending"),
-        author_actor,
-    )
-    .await;
-    assert_rpc_ok(
-        run(
-            &options,
-            "cell_update",
-            json!({"cell_id": pending, "visibility": "public"}),
-            &author,
-        )
-        .await,
-    );
-    let s = run(&options, "cell_get", json!({"id": pending}), &stranger).await;
-    assert_eq!(status_of(&s), 404, "author-published pending stays hidden");
-    // Steward via the ids batch.
-    let listed = assert_rpc_ok(
-        run(
-            &options,
-            "cell_list",
-            json!({"ids": [pending]}),
-            &root_owner,
-        )
-        .await,
-    );
-    assert_eq!(
-        listed["cells"].as_array().unwrap().len(),
-        1,
-        "steward ids read"
-    );
-    // Tombstone the root: the steward arm closes on every surface.
-    pool.get()
-        .await
-        .unwrap()
-        .execute("UPDATE cell SET deleted_at = now() WHERE id = $1", &[&root])
-        .await
-        .unwrap();
-    let got = run(&options, "cell_get", json!({"id": pending}), &root_owner).await;
-    assert_eq!(status_of(&got), 404, "tombstoned root: get");
-    let listed = assert_rpc_ok(
-        run(
-            &options,
-            "cell_list",
-            json!({"ids": [pending]}),
-            &root_owner,
-        )
-        .await,
-    );
-    assert!(
-        listed["cells"].as_array().unwrap().is_empty(),
-        "tombstoned root: list"
-    );
-}
-
-// -- possession-gated ref admission --
 
 /// Put `bytes` on behalf of `holder` (`None` = a system put); returns the
 /// wire hash.
@@ -1606,8 +1181,6 @@ async fn seed_cell_with_data(
         data,
         Some("note"),
         Some(visibility),
-        None,
-        None,
         None,
         None,
         None,

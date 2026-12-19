@@ -8,8 +8,7 @@
 //!
 //! The relation lists, `cell_list` and the visible-ids read filter in SQL,
 //! before their limit; the verb gates decide on the one read
-//! (`query_cell_for_viewer`). This seeds a matrix — every review marker
-//! (unset, admitted, pending, rejected) × visibility × grant (none,
+//! (`query_cell_for_viewer`). This seeds a matrix — visibility × grant (none,
 //! actor-shaped, role-shaped, each at `viewer` and `editor`) × owner (an
 //! actor, system) — links each cell into all four relation lists, and checks,
 //! for every caller kind (anonymous, owner, actor grant holder, role grant
@@ -23,8 +22,7 @@
 //! and the stated role-scope cases (`src/cell_role_scope_cases.json`, the
 //! table both spines run), each answer written out, run against the SQL forms
 //! (each `query_cell_list` shape, `load_many_within`, a relation list standing
-//! for the rest, `grants_for_caller`) and the one read's level; and
-//! `root_reviewer_sql` read directly on a live and a deleted root.
+//! for the rest, `grants_for_caller`) and the one read's level.
 //! Mirrors the TS `src/test/db/cell_access_sql.db.test.ts`,
 //! `cell_queries.shared_with.db.test.ts` and `cell_access_sql.role_scope.db.test.ts`.
 
@@ -36,9 +34,7 @@ use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::CellAccess;
 use fuz_cell::CellError;
-use fuz_cell::cell_access_sql::{
-    CellViewer, CellViewerSqlParams, caller_role_grants_cte, root_reviewer_sql,
-};
+use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_field_queries::{
     query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
 };
@@ -117,7 +113,7 @@ enum Grant {
     Role,
 }
 
-/// The view matrix: every review marker × visibility × grant (none,
+/// The view matrix: visibility × grant (none,
 /// actor-shaped to `grantee`, role-shaped to `MEMBER_ROLE`, each at `viewer`
 /// and `editor`) × owner (`owner`, system), then a public cell `owner` owns,
 /// returned apart as well, for the caller to tombstone.
@@ -130,7 +126,7 @@ async fn seed_view_matrix(
     owner: &RequestActorContext,
     grantee: &RequestActorContext,
 ) -> (Vec<Uuid>, Uuid) {
-    let create = async |visibility, review_state: Option<&str>, created_by| {
+    let create = async |visibility, created_by| {
         query_cell_create(
             client,
             &json!({}),
@@ -139,8 +135,6 @@ async fn seed_view_matrix(
             None,
             None,
             None,
-            review_state,
-            None,
             created_by,
         )
         .await
@@ -148,46 +142,37 @@ async fn seed_view_matrix(
         .id
     };
     let mut matrix: Vec<Uuid> = Vec::new();
-    // (an unknown marker is unrepresentable: the `cell_review_state_known` CHECK)
-    for review_state in [None, Some("admitted"), Some("pending"), Some("rejected")] {
-        for visibility in [CellVisibility::Public, CellVisibility::Private] {
-            for (grant, level) in [
-                (Grant::None, CellGrantLevel::Viewer),
-                (Grant::Actor, CellGrantLevel::Viewer),
-                (Grant::Role, CellGrantLevel::Viewer),
-                (Grant::Actor, CellGrantLevel::Editor),
-                (Grant::Role, CellGrantLevel::Editor),
-            ] {
-                for created_by in [Some(owner.actor.id), None] {
-                    let cell = create(visibility, review_state, created_by).await;
-                    let principal = match grant {
-                        Grant::None => None,
-                        Grant::Actor => Some(CellGrantPrincipalInput::Actor {
-                            actor_id: grantee.actor.id,
-                        }),
-                        Grant::Role => Some(CellGrantPrincipalInput::Role {
-                            role: MEMBER_ROLE.to_owned(),
-                            scope_id: None,
-                        }),
-                    };
-                    if let Some(principal) = principal {
-                        query_cell_grant_create(
-                            client,
-                            cell,
-                            level,
-                            &principal,
-                            Some(owner.actor.id),
-                        )
+    for visibility in [CellVisibility::Public, CellVisibility::Private] {
+        for (grant, level) in [
+            (Grant::None, CellGrantLevel::Viewer),
+            (Grant::Actor, CellGrantLevel::Viewer),
+            (Grant::Role, CellGrantLevel::Viewer),
+            (Grant::Actor, CellGrantLevel::Editor),
+            (Grant::Role, CellGrantLevel::Editor),
+        ] {
+            for created_by in [Some(owner.actor.id), None] {
+                let cell = create(visibility, created_by).await;
+                let principal = match grant {
+                    Grant::None => None,
+                    Grant::Actor => Some(CellGrantPrincipalInput::Actor {
+                        actor_id: grantee.actor.id,
+                    }),
+                    Grant::Role => Some(CellGrantPrincipalInput::Role {
+                        role: MEMBER_ROLE.to_owned(),
+                        scope_id: None,
+                    }),
+                };
+                if let Some(principal) = principal {
+                    query_cell_grant_create(client, cell, level, &principal, Some(owner.actor.id))
                         .await
                         .expect("grant");
-                    }
-                    matrix.push(cell);
                 }
+                matrix.push(cell);
             }
         }
     }
     // A tombstoned public cell: live for nobody.
-    let tombstoned = create(CellVisibility::Public, None, Some(owner.actor.id)).await;
+    let tombstoned = create(CellVisibility::Public, Some(owner.actor.id)).await;
     matrix.push(tombstoned);
 
     (matrix, tombstoned)
@@ -203,7 +188,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
     let admin = seed_caller(&pool, "admin", &[ROLE_ADMIN]).await;
     let client = pool.get().await.unwrap();
 
-    let create = async |visibility, review_state: Option<&str>, created_by| {
+    let create = async |visibility, created_by| {
         query_cell_create(
             &client,
             &json!({}),
@@ -212,8 +197,6 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
             None,
             None,
             None,
-            review_state,
-            None,
             created_by,
         )
         .await
@@ -221,12 +204,11 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
         .id
     };
 
-    // The hubs every matrix cell links to and from — public, unreviewed,
-    // ownerless, so each caller passes the gate the verbs put on them.
-    let source = create(CellVisibility::Public, None, None).await;
-    let target = create(CellVisibility::Public, None, None).await;
-    let parent = create(CellVisibility::Public, None, None).await;
-    let child = create(CellVisibility::Public, None, None).await;
+    // The hubs every matrix cell links to and from — public, ownerless, so each caller passes the gate the verbs put on them.
+    let source = create(CellVisibility::Public, None).await;
+    let target = create(CellVisibility::Public, None).await;
+    let parent = create(CellVisibility::Public, None).await;
+    let child = create(CellVisibility::Public, None).await;
 
     let (matrix, tombstoned) = seed_view_matrix(&client, &owner, &grantee).await;
 
@@ -314,8 +296,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(reverse_items, expected, "{label}: reverse items");
 
-        // `cell_list` embeds the same predicate; with no governing roots in
-        // the matrix its steward arm admits nothing more.
+        // `cell_list` embeds the same predicate.
         let listed: BTreeSet<Uuid> = query_cell_list(
             &client,
             &CellListParams {
@@ -346,8 +327,6 @@ async fn the_view_filter_runs_before_the_limit() {
             &json!({}),
             Some("note"),
             Some(visibility),
-            None,
-            None,
             None,
             None,
             None,
@@ -439,7 +418,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
     )
     .await;
     let client = pool.get().await.unwrap();
-    let create = async |visibility, review_state: Option<&str>| {
+    let create = async |visibility| {
         query_cell_create(
             &client,
             &json!({}),
@@ -448,18 +427,16 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
             None,
             None,
             None,
-            review_state,
-            None,
             Some(owner.actor.id),
         )
         .await
         .expect("create cell")
         .id
     };
-    let source = create(CellVisibility::Public, None).await;
-    let target = create(CellVisibility::Public, None).await;
-    let parent = create(CellVisibility::Public, None).await;
-    let child = create(CellVisibility::Public, None).await;
+    let source = create(CellVisibility::Public).await;
+    let target = create(CellVisibility::Public).await;
+    let parent = create(CellVisibility::Public).await;
+    let child = create(CellVisibility::Public).await;
 
     let principals: Vec<(CellGrantLevel, CellGrantPrincipalInput)> = vec![
         (
@@ -498,16 +475,14 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
         ),
     ];
     let mut matrix: Vec<Uuid> = Vec::new();
-    for review_state in [None, Some("admitted"), Some("pending")] {
-        // no grant
-        matrix.push(create(CellVisibility::Private, review_state).await);
-        for (level, principal) in &principals {
-            let cell = create(CellVisibility::Private, review_state).await;
-            query_cell_grant_create(&client, cell, *level, principal, Some(owner.actor.id))
-                .await
-                .expect("grant");
-            matrix.push(cell);
-        }
+    // no grant
+    matrix.push(create(CellVisibility::Private).await);
+    for (level, principal) in &principals {
+        let cell = create(CellVisibility::Private).await;
+        query_cell_grant_create(&client, cell, *level, principal, Some(owner.actor.id))
+            .await
+            .expect("grant");
+        matrix.push(cell);
     }
     for (i, cell) in matrix.iter().enumerate() {
         query_cell_field_set(&client, source, &format!("f{i:03}"), *cell)
@@ -614,8 +589,6 @@ async fn no_listing_form_returns_a_deleted_cell() {
             &json!({}),
             Some("note"),
             Some(visibility),
-            None,
-            None,
             None,
             None,
             None,
@@ -812,8 +785,6 @@ async fn shared_with_never_lists_a_cell_the_caller_owns() {
             None,
             None,
             None,
-            None,
-            None,
             Some(created_by),
         )
         .await
@@ -859,26 +830,6 @@ enum ScopeSym {
     T,
 }
 
-/// A contribution's review marker, as the table spells it.
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ScopeReview {
-    Admitted,
-    Pending,
-    Rejected,
-}
-
-impl ScopeReview {
-    /// The marker as the `review_state` column holds it.
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Admitted => "admitted",
-            Self::Pending => "pending",
-            Self::Rejected => "rejected",
-        }
-    }
-}
-
 /// The stated role-scope table. Every key is declared, so a misspelled or
 /// unknown one fails the parse; the ones this reader doesn't take are
 /// named with a leading `_`.
@@ -912,8 +863,7 @@ struct ScopeCaseGrant {
 }
 
 /// One stated case: the caller holds `held`; the private cell another
-/// actor owns carries `grant` and the review marker `review` (`null` is
-/// unreviewed, written out). `names_caller` is whether the grant names the
+/// actor owns carries `grant`. `names_caller` is whether the grant names the
 /// caller (its role, at the held scope or any), `view` whether the cell
 /// reaches the caller, `edit` whether the caller edits it.
 #[derive(Deserialize)]
@@ -922,8 +872,6 @@ struct ScopeCase {
     name: String,
     held: ScopeCaseHeld,
     grant: ScopeCaseGrant,
-    #[serde(deserialize_with = "Option::deserialize")]
-    review: Option<ScopeReview>,
     names_caller: bool,
     view: bool,
     edit: bool,
@@ -932,8 +880,8 @@ struct ScopeCase {
 /// The stated role-scope cases, each answer written out, against every SQL
 /// form: `cell_list` in both shapes, `load_many_within` and a relation list
 /// give the cell exactly when the case gives view; `grants_for_caller` returns
-/// the grant exactly when it names the caller, whatever its level or the
-/// cell's review marker; and the one read answers the level the case gives
+/// the grant exactly when it names the caller, whatever its level; and the
+/// one read answers the level the case gives
 /// (`Edit`, else `View`, else `None`), never `Manage`, and `None` without the
 /// held grant, so the grant decided it. The cases are `src/cell_role_scope_cases.json`, a
 /// byte-identical copy of the table the TS
@@ -964,8 +912,6 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
         None,
         None,
         None,
-        None,
-        None,
     )
     .await
     .expect("hub")
@@ -979,8 +925,6 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
             Some(CellVisibility::Private),
             None,
             None,
-            None,
-            c.review.map(ScopeReview::as_str),
             None,
             Some(owner.actor.id),
         )
@@ -1114,120 +1058,5 @@ fn scoped_caller_ctx(actor_id: Uuid, grants: &[(&str, Option<Uuid>)]) -> Request
                 scope_id: *scope_id,
             })
             .collect(),
-    }
-}
-
-/// `root_reviewer_sql` read directly, each answer written out from the
-/// statement: a live root's reviewers are its manager (a global admin or its
-/// owner) and the holders of a moderator role scoped to it, and a deleted root
-/// has none. Mirrors the TS `src/test/db/cell_access_sql.reviewer.db.test.ts`.
-#[tokio::test]
-async fn root_reviewer_sql_answers_as_stated_on_a_live_and_a_deleted_root() {
-    const MODERATOR: &str = "moderator";
-    let pool = fresh_db().await;
-    let (_, owner) = seed_account_actor(&pool, "reviewer_root_owner").await;
-    let (_, admin) = seed_account_actor(&pool, "reviewer_admin").await;
-    let (_, moderator) = seed_account_actor(&pool, "reviewer_moderator").await;
-    let (_, global_moderator) = seed_account_actor(&pool, "reviewer_global_moderator").await;
-    let (_, stranger) = seed_account_actor(&pool, "reviewer_stranger").await;
-    let client = pool.get().await.unwrap();
-
-    let create_root = async || {
-        query_cell_create(
-            &client,
-            &json!({}),
-            Some("space"),
-            Some(CellVisibility::Public),
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(owner),
-        )
-        .await
-        .unwrap()
-        .id
-    };
-    let live = create_root().await;
-    let deleted = create_root().await;
-    assert!(
-        query_cell_delete(&client, deleted, Some(owner))
-            .await
-            .unwrap()
-    );
-
-    let sql = format!(
-        "WITH {cte} SELECT {reviewer} AS reviewer FROM cell r WHERE r.id = $6",
-        cte = caller_role_grants_cte("$3", "$4"),
-        reviewer = root_reviewer_sql(
-            "r",
-            CellViewerSqlParams {
-                is_admin: "$1",
-                actor_id: "$2",
-            },
-            "$5",
-        ),
-    );
-    let moderator_roles = vec![MODERATOR];
-    let reviewer_of = async |viewer: &CellViewer<'_>, root: Uuid| -> Option<String> {
-        let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
-        let rows = client
-            .query(
-                &sql,
-                &[
-                    is_admin,
-                    actor_id,
-                    roles,
-                    scope_ids,
-                    &moderator_roles,
-                    &root,
-                ],
-            )
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 1, "the reviewer read missed the root");
-        rows[0].get("reviewer")
-    };
-
-    for (root, is_live) in [(live, true), (deleted, false)] {
-        let callers: [(&str, CellViewer<'_>, Option<&str>); 7] = [
-            (
-                "a global admin",
-                CellViewer::for_actor(admin, [(ROLE_ADMIN, None)]),
-                Some("manager"),
-            ),
-            (
-                "the owner",
-                CellViewer::for_actor(owner, []),
-                Some("manager"),
-            ),
-            (
-                "a moderator scoped to the root",
-                CellViewer::for_actor(moderator, [(MODERATOR, Some(root))]),
-                Some("moderator"),
-            ),
-            (
-                "a moderator held globally",
-                CellViewer::for_actor(global_moderator, [(MODERATOR, None)]),
-                None,
-            ),
-            ("a stranger", CellViewer::for_actor(stranger, []), None),
-            ("anonymous", CellViewer::Anonymous, None),
-            (
-                "the unrestricted viewer",
-                CellViewer::Unrestricted,
-                Some("manager"),
-            ),
-        ];
-        for (label, viewer, live_expected) in callers {
-            let expected = if is_live { live_expected } else { None };
-            assert_eq!(
-                reviewer_of(&viewer, root).await.as_deref(),
-                expected,
-                "{} root: {label}",
-                if is_live { "a live" } else { "a deleted" },
-            );
-        }
     }
 }
