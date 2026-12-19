@@ -1457,6 +1457,26 @@ until `fuzp` exists)**.
   published at or after its end (checked only when the full document's
   unsigned `time` is at hand). Every graviola call is gated on its CPU check
   (`unsupported_cpu`, 78), since graviola aborts otherwise.
+- **npm's version and range semantics** (`semver`, not yet wired to a verb;
+  the resolver will be its caller): `NpmVersion` (node-semver's `SemVer`:
+  build metadata outside `Eq`/`Ord`, numbers at most 2^53−1; `line()` is the
+  caret line, a prerelease taking its base's), `NpmRange` (node-semver's
+  `Range`: `as_str` equals `new Range(r).range`, `test` applies its
+  prerelease rule, `max_satisfying` takes the first of equal versions), and
+  `NpmSpec::classify` (npm-package-arg's registry-spec reading: version,
+  range, tag, or not a registry spec). The parse is node-semver's own regex
+  pipeline over its own patterns, run by a small backtracking matcher with
+  JS's matching rules. The grammar is strict; `RangeError`'s named
+  differences (`is_npm_difference`) are refusals on grounds npm does not
+  apply. npm accepts loose-only input (it reads every spec loosely) and a
+  prerelease number above 2^53−1 (as a lossy float); it reads an empty
+  `||` alternative (as `*`), input with a non-ASCII byte, or a range over
+  `MAX_RANGE_LENGTH` (256 bytes), on its other merits. A major, minor, or
+  patch above 2^53−1 (incl. a desugared upper bound) npm refuses too. Its
+  `Display` texts are reason fragments for a caller's message. Packument
+  version keys parse through `NpmVersion` and must be spelled canonically. Held to npm by the
+  `semver_diff` test over a table generated from npm's bundled semver
+  (`scripts/semver-diff/README.md`), regenerated in CI.
 - The `test_fixtures` feature exposes `FixtureMetadata` (the in-memory
   packument source) to a dependent's tests; only a `[dev-dependencies]` edge
   may enable it, and none does yet.

@@ -32,6 +32,14 @@
 # case's non-vacuity — a silently-regressed HTTP listener would leave `redirect`
 # passing on its own, since curl refuses `http://localhost:0/…` pre-connect.
 #
+# `semver-diff` — regenerates `fuz_npm`'s node-semver expected table from the
+# semver and npm-package-arg bundled in a pinned npm and fails on any drift
+# (`git diff --exit-code`), or when that npm's semver is not the version the
+# table records (gen.mjs prints the regeneration command). The table itself is
+# checked by `cargo test` in `check`. Needs no Rust build. npm is installed
+# from the registry at the pinned version: the pinned Node's own bundled npm
+# is an older one (11.21.3 for Node 26.15.1), with a different semver.
+#
 # Layout: `fuz_testing` path-depends on the pglet server in the sibling `pglet`
 # repository (`../pglet/crates/pglet_server`), and Cargo loads it for any build
 # in this workspace. `actions/checkout` can't write outside `$GITHUB_WORKSPACE`,
@@ -218,6 +226,29 @@ jobs:
 
       - name: install.sh mutation gate
         run: scripts/install-test-mutants.sh
+
+  semver-diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      # persist-credentials: false keeps the GITHUB_TOKEN out of .git/config (no step here pushes via git).
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "26.15.1"
+
+      # The oracle: the table records this npm's bundled semver version.
+      - name: Install npm
+        run: npm install --global npm@12.2.1
+
+      - name: node-semver expected table
+        run: |
+          node scripts/semver-diff/gen.mjs
+          git diff --exit-code -- crates/fuz_npm/tests/semver/
 
   db-tests:
     runs-on: ubuntu-latest

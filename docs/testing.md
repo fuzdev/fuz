@@ -29,6 +29,11 @@ manual dispatch:
   (`scripts/fuzi-gate/README.md`).
 - `install-test` — `scripts/install-test.sh` and its mutation gate
   `scripts/install-test-mutants.sh` (`scripts/install-test/README.md`).
+- `semver-diff` — under a pinned npm, `node scripts/semver-diff/gen.mjs`
+  then `git diff --exit-code -- crates/fuz_npm/tests/semver/`: the node-semver
+  expected table `fuz_npm`'s `semver_diff` test reads must regenerate
+  unchanged, from the semver version it records
+  (`scripts/semver-diff/README.md`).
 
 Every job that runs cargo checks this repo out into `fuz/` and fuzdev/pglet
 beside it into `pglet/`: `fuz_testing` path-depends on pglet's server crate,

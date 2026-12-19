@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "fuz npm bridge: package-lock.json reader, entry classification and resolved-URL policy, the npm tarball source, and the npm registry metadata client"
+description = "fuz npm bridge: package-lock.json reader, entry classification and resolved-URL policy, the npm tarball source, the npm registry metadata client, and npm's version and range semantics"
 
 [features]
 # Test-only: `FixtureMetadata`, the in-memory packument source, for a
@@ -27,7 +27,6 @@ rustls.workspace = true
 fuz_home.workspace = true
 flate2.workspace = true
 blake3.workspace = true
-semver.workspace = true
 base64.workspace = true
 graviola.workspace = true
 

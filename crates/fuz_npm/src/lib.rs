@@ -38,6 +38,7 @@ mod prune;
 mod registry;
 mod registry_http;
 mod resolved;
+mod semver;
 mod verify;
 
 // Every type that appears in an exported signature is itself exported — a
@@ -65,6 +66,10 @@ pub use registry::{
     publish_times, verify_registry_signatures,
 };
 pub use registry_http::ClientInitError;
+pub use semver::{
+    MAX_RANGE_LENGTH, MAX_SAFE_COMPONENT, NpmRange, NpmSpec, NpmVersion, PrereleaseId, RangeError,
+    VersionCore, VersionLine,
+};
 pub use verify::{VerifyProblem, VerifyProblemKind, VerifyReport, verify, verify_against};
 
 use std::path::PathBuf;

@@ -34,6 +34,7 @@ use fuz_package::{Integrity, IntegrityParse};
 
 use super::name::PackageName;
 use crate::classify::{RefuseReason, resolved_refusal};
+use crate::semver::NpmVersion;
 
 /// npm's `Accept` for the abbreviated document (pacote's `corgiDoc`).
 pub const ACCEPT_ABBREVIATED: &str =
@@ -254,7 +255,9 @@ impl Packument {
             return Err(format!("`modified` {modified:?} is not a timestamp"));
         }
         for (key, meta) in &self.versions {
-            if semver::Version::parse(key).is_err() {
+            // A version npm reads, spelled canonically (no `v`, no
+            // surrounding whitespace).
+            if NpmVersion::parse(key).map_or(true, |v| v.to_string() != *key) {
                 return Err(format!("version key {key:?} is not a version"));
             }
             if meta.version != *key {
@@ -504,6 +507,21 @@ mod tests {
             "a",
             "not a version",
         );
+        // npm's reading, spelled canonically, with numbers npm reads exactly.
+        for key in [
+            "v1.0.0",
+            " 1.0.0",
+            "9007199254740992.0.0",
+            "1.0.0-9007199254740992",
+        ] {
+            refuse(
+                doc("")
+                    .replace("\"1.0.0\":{", &format!("{key:?}:{{"))
+                    .replace("\"version\":\"1.0.0\"", &format!("\"version\":{key:?}")),
+                "a",
+                "not a version",
+            );
+        }
         refuse(
             doc("").replace("\"version\":\"1.0.0\"", "\"version\":\"1.0.1\""),
             "a",
