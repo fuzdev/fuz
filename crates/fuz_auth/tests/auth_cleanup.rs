@@ -1295,9 +1295,8 @@ async fn the_retention_sweep_reads_the_options_retention() {
 /// A backlog past one pass's cap deletes the cap's worth, and the rest waits
 /// for the next pass.
 #[tokio::test]
-#[ignore = "pglet: a hashed uncorrelated `IN` sub-plan (each batch re-runs it per outer row, so a backlog past the pass cap takes minutes)"]
 async fn a_retention_backlog_past_the_pass_cap_waits_for_the_next_pass() {
-    let pool = fresh_postgres_db().await;
+    let pool = fresh_db().await;
     let cap =
         u64::from(AUDIT_RETENTION_BATCH_SIZE) * u64::from(AUDIT_RETENTION_MAX_BATCHES_PER_PASS);
     let extra: u64 = 5;
