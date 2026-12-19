@@ -1056,7 +1056,8 @@ grant on an owned cell; manage = global admin ‖ owner (a scoped `admin` row by
 nothing). `query_cell_for_viewer` reads a cell with the caller's level in one
 statement, and every cell gate decides on it (a missing id and a hidden one
 answer the same 404); under a row lock the level is a second statement after
-the lock, never a column of the locking `SELECT`. Relation lists keep only
+the lock (`query_cell_access_for_viewer`, the level alone), never a column of
+the locking `SELECT`. Relation lists keep only
 edges whose far end the viewer can see, before `LIMIT`; the `cell_get` bundle
 filters its capped far ends through `query_cell_visible_ids`, so `*_truncated`
 reflects the raw relation. Slot verbs act by slot: `cell_item_move`

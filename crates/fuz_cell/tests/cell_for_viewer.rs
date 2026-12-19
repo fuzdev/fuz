@@ -5,7 +5,9 @@
 //!
 //! These are the cases a comparison could share a mistake on, and the read's
 //! own shape: a missing and a deleted id answer `None`, a hidden one its row
-//! at [`CellAccess::None`]. Mirrors the TS
+//! at [`CellAccess::None`]. Every level read here is also read through
+//! `query_cell_access_for_viewer`, the level alone, which must answer the
+//! same. Mirrors the TS
 //! `src/test/db/cell_queries.for_viewer.db.test.ts`.
 
 #![expect(
@@ -19,7 +21,9 @@ use common::{fresh_db, seed_actor};
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
-use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_for_viewer};
+use fuz_cell::cell_queries::{
+    query_cell_access_for_viewer, query_cell_create, query_cell_delete, query_cell_for_viewer,
+};
 use fuz_cell::{CellAccess, CellVisibility};
 use serde_json::json;
 use uuid::Uuid;
@@ -95,17 +99,23 @@ fn role_principal(role: &str) -> CellGrantPrincipalInput {
     }
 }
 
-/// The caller's level on `id`, asserting the read finds the row.
+/// The caller's level on `id`, asserting the read finds the row and the
+/// level-only read ([`query_cell_access_for_viewer`]) answers the same level.
 async fn access_of(
     client: &deadpool_postgres::Object,
     auth: Option<&RequestActorContext>,
     id: Uuid,
 ) -> CellAccess {
-    query_cell_for_viewer(client, auth, id)
+    let access = query_cell_for_viewer(client, auth, id)
         .await
         .expect("one read")
         .expect("a live cell is read")
-        .access
+        .access;
+    let level_only = query_cell_access_for_viewer(client, auth, id)
+        .await
+        .expect("level-only read");
+    assert_eq!(level_only, Some(access), "the level-only read's level");
+    access
 }
 
 #[tokio::test]
@@ -139,6 +149,21 @@ async fn a_missing_and_a_deleted_id_read_none_a_hidden_one_its_row_at_none() {
         .expect("a hidden cell has a row");
     assert_eq!(found.cell.id, hidden);
     assert_eq!(found.access, CellAccess::None);
+    // the level-only read answers the same: `None` for a miss, the level otherwise
+    let level = async |auth: &RequestActorContext, id| {
+        query_cell_access_for_viewer(&client, Some(auth), id)
+            .await
+            .expect("level-only read")
+    };
+    assert_eq!(level(&viewer, Uuid::new_v4()).await, None, "missing, level");
+    assert_eq!(level(&viewer, deleted).await, None, "deleted, level");
+    assert_eq!(
+        level(&owner_view, deleted).await,
+        None,
+        "owner's deleted, level"
+    );
+    assert_eq!(level(&viewer, hidden).await, Some(CellAccess::None));
+    assert_eq!(level(&owner_view, hidden).await, Some(CellAccess::Manage));
 }
 
 #[tokio::test]

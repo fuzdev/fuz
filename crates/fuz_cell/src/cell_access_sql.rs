@@ -280,6 +280,14 @@ impl CellAccess {
             _ => None,
         }
     }
+
+    /// Whether the level reaches edit: [`Self::Edit`] or [`Self::Manage`],
+    /// what the write gates and `cell_get`'s `can_edit` ask. Twin of TS
+    /// `cell_access_edits`.
+    #[must_use]
+    pub const fn edits(self) -> bool {
+        matches!(self, Self::Edit | Self::Manage)
+    }
 }
 
 /// The caller's [`CellAccess`] on the cell alias `c`, as a SQL text

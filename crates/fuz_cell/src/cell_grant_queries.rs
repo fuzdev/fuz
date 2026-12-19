@@ -139,7 +139,8 @@ pub async fn query_cell_grant_get<C: GenericClient + ?Sized>(
 /// decided on, so a level change landing in between deletes nothing.
 ///
 /// Returning the row lets the caller audit the principal and level it
-/// deleted; `still_admitted` is the one read, run again after the delete.
+/// deleted; `still_admitted` is the caller's level, read again after the
+/// delete ([`crate::cell_queries::query_cell_access_for_viewer`]).
 ///
 /// # Errors
 ///

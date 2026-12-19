@@ -49,10 +49,10 @@ use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
 use fuz_cell::cell_item_queries::{query_cell_item_insert, query_cell_item_list_for_parent};
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForViewer, CellListParams,
-    query_cell_bump_revision, query_cell_create, query_cell_data_bytes, query_cell_delete,
-    query_cell_for_viewer, query_cell_get, query_cell_get_by_path, query_cell_list,
-    query_cell_load_many_within, query_cell_lock_for_write, query_cell_update,
-    query_cell_visible_ids,
+    query_cell_access_for_viewer, query_cell_bump_revision, query_cell_create,
+    query_cell_data_bytes, query_cell_delete, query_cell_for_viewer, query_cell_get,
+    query_cell_get_by_path, query_cell_list, query_cell_load_many_within,
+    query_cell_lock_for_write, query_cell_update, query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::{
     CellCloneInput, CellCreateInput, CellData, CellDeleteInput, CellGetInput, CellListInput,
@@ -311,11 +311,6 @@ pub(crate) fn validate_list_offset(offset: Option<i64>, method: &str) -> Result<
     Ok(())
 }
 
-/// Whether a level reaches edit: `Edit` or `Manage`.
-pub(crate) const fn access_edits(access: CellAccess) -> bool {
-    matches!(access, CellAccess::Edit | CellAccess::Manage)
-}
-
 /// The one read and the gate every tier below shares: the cell at `cell_id`
 /// with the caller's level on it, in one statement
 /// ([`query_cell_for_viewer`]), refused with the same [`cell_not_found`] for
@@ -357,7 +352,7 @@ pub(crate) async fn require_editable_cell<C: deadpool_postgres::GenericClient + 
     auth: &RequestActorContext,
     cell_id: Uuid,
 ) -> Result<CellForViewer, JsonrpcError> {
-    require_cell_access(client, Some(auth), cell_id, access_edits).await
+    require_cell_access(client, Some(auth), cell_id, CellAccess::edits).await
 }
 
 /// Load the cell at `cell_id` and gate an authenticated caller on view (a
@@ -437,11 +432,12 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
 /// the write's first on the cell row, so two writes to one cell take turns
 /// there.
 ///
-/// The level is a second statement after the lock ([`query_cell_for_viewer`]),
-/// never a column of the locking `SELECT`: at READ COMMITTED a lock that
-/// waited re-reads only the row it locked, while a subquery on `cell_grant`
-/// keeps the statement's first snapshot, so a grant revoked during the wait
-/// would still admit.
+/// The level is a second statement after the lock
+/// ([`query_cell_access_for_viewer`], the level alone, since the lock
+/// already returned the row), never a column of the locking `SELECT`: at
+/// READ COMMITTED a lock that waited re-reads only the row it locked, while a
+/// subquery on `cell_grant` keeps the statement's first snapshot, so a grant
+/// revoked during the wait would still admit.
 pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -451,14 +447,11 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
-    let read = query_cell_for_viewer(client, Some(auth), cell.id)
+    let access = query_cell_access_for_viewer(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    match read {
-        Some(read) if access_edits(read.access) => Ok(CellForViewer {
-            cell,
-            access: read.access,
-        }),
+    match access {
+        Some(access) if access.edits() => Ok(CellForViewer { cell, access }),
         _ => Err(cell_not_found()),
     }
 }
@@ -749,7 +742,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     let Some(read) = read.filter(|read| read.access != CellAccess::None) else {
         return Err(cell_not_found());
     };
-    let can_edit = access_edits(read.access);
+    let can_edit = read.access.edits();
     // `can_grant` gates the share UI — managing grants is a manage-tier
     // affordance (admin / owner), so it tracks `Manage` rather than the
     // broader `can_edit`.

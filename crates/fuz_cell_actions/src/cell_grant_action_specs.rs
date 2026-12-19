@@ -66,7 +66,7 @@ use fuz_cell::cell_grant_schema::{
     CellGrantCreateInput, CellGrantLevel, CellGrantListInput, CellGrantPrincipalInput,
     CellGrantRevokeInput, CellGrantRow,
 };
-use fuz_cell::cell_queries::{CellForViewer, query_cell_for_viewer};
+use fuz_cell::cell_queries::{CellForViewer, query_cell_access_for_viewer, query_cell_for_viewer};
 
 // -- Error reasons (mirror TS `cell_grant_action_specs.ts`) -----------------
 
@@ -404,10 +404,10 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     // delete. Always true for a manager's revoke; a self-closer or a scope's
     // steward may have been admitted through nothing else, so the recompute
     // is uniform shape — the view rule decides.
-    let after = query_cell_for_viewer(client, Some(auth), cell.id)
+    let after = query_cell_access_for_viewer(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let still_admitted = after.is_some_and(|after| after.access != CellAccess::None);
+    let still_admitted = after.is_some_and(|after| after != CellAccess::None);
     // Stamp `self: true` on a self-revoke (leave-shared-cell) and
     // `steward: true` on a scope steward's, so the audit trail distinguishes
     // both from a manager revoking someone else's grant.

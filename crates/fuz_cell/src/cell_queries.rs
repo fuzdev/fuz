@@ -244,18 +244,41 @@ const FOR_VIEWER_PARAMS: CellViewerSqlParams<'static> = CellViewerSqlParams {
     actor_id: "$3",
 };
 
+/// The one read's role-grants CTE, which both of its statements open with.
+static FOR_VIEWER_CTE: LazyLock<String> =
+    LazyLock::new(|| format!("WITH {}", caller_role_grants_cte("$4", "$5")));
+
+/// The caller's level (`access`), the column both statements select.
+static FOR_VIEWER_ACCESS: LazyLock<String> =
+    LazyLock::new(|| format!("{} AS access", cell_access_sql("c", FOR_VIEWER_PARAMS)));
+
+/// The one read's source and filter, shared by both statements, so the level
+/// and the live-row rule can't differ between them.
+const FOR_VIEWER_TAIL: &str = "
+         FROM cell c
+         WHERE c.id = $1 AND c.deleted_at IS NULL";
+
 /// The one read's statement, built once: the role-grants CTE, the row, and
 /// the caller's level (`access`).
 static CELL_FOR_VIEWER_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "WITH {cte}
+        "{cte}
          SELECT {cols},
-           {access} AS access
-         FROM cell c
-         WHERE c.id = $1 AND c.deleted_at IS NULL",
-        cte = caller_role_grants_cte("$4", "$5"),
+           {access}{FOR_VIEWER_TAIL}",
+        cte = FOR_VIEWER_CTE.as_str(),
         cols = cell_columns("c"),
-        access = cell_access_sql("c", FOR_VIEWER_PARAMS),
+        access = FOR_VIEWER_ACCESS.as_str(),
+    )
+});
+
+/// [`query_cell_access_for_viewer`]'s statement, built once: the one read's
+/// CTE and filter, projecting the caller's level alone.
+static CELL_ACCESS_FOR_VIEWER_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{cte}
+         SELECT {access}{FOR_VIEWER_TAIL}",
+        cte = FOR_VIEWER_CTE.as_str(),
+        access = FOR_VIEWER_ACCESS.as_str(),
     )
 });
 
@@ -309,6 +332,40 @@ pub async fn query_cell_for_viewer<C: GenericClient + ?Sized>(
         cell: decode_row(&row)?,
         access: decode_access(&row)?,
     }))
+}
+
+/// The caller's [`CellAccess`] on a live cell, without the row.
+///
+/// [`query_cell_for_viewer`]'s statement projecting the level alone, for a
+/// decision that already holds the row or needs none of it (the level read
+/// again after a row lock, the grant revoke's `still_admitted`), so it
+/// doesn't fetch `data`, which can reach the cell's size limit.
+///
+/// `None` for a missing or soft-deleted id, [`CellAccess::None`] for a cell
+/// the caller can't view, as [`query_cell_for_viewer`] answers. The rule
+/// about a row lock there holds here: run this as its own statement after the
+/// lock.
+///
+/// Twin of TS `query_cell_access_for_viewer`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure, an unknown `access` text
+/// included.
+pub async fn query_cell_access_for_viewer<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: Option<&RequestActorContext>,
+    id: Uuid,
+) -> Result<Option<CellAccess>, CellError> {
+    let viewer = CellViewer::new(auth);
+    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let row = client
+        .query_opt(
+            CELL_ACCESS_FOR_VIEWER_SQL.as_str(),
+            &[&id, is_admin, actor_id, roles, scope_ids],
+        )
+        .await?;
+    row.as_ref().map(decode_access).transpose()
 }
 
 /// The subset of `ids` the caller may view, in one query.
