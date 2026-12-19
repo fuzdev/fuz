@@ -18,11 +18,18 @@
 //! of one version disagree on integrity refuses) → `classify` (per-entry
 //! disposition, accumulating refusals rather than failing fast) →
 //! `build_plan` (assemble the
-//! dedup-by-`Integrity` `fetch_set`, the depth-sorted `placements`, and the
+//! dedup-by-content-hash `fetch_set`, the depth-sorted `placements`, and the
 //! sibling `links`). Then the engine's effects: the link-target and
 //! `node_modules` target checks, both before any network and under
 //! `--dry-run` too → the up-to-date check (unless `force`) → the fetch phase
 //! (over [`NpmTarballSource`]) → materialization.
+//!
+//! npm's lock schema is this crate's, not the engine's: the `integrity`
+//! field read down to its sha512 (`Integrity`), the classified registry and
+//! link entries with npm's dependency-reason flags and the omit predicate
+//! over them, and npm's bare-string `bin` (`parse_bins`, over the engine's
+//! `bin` map parse). `build_plan` lowers them into the engine's types, keyed
+//! on a `fuz_crypto::ContentHash`.
 //!
 //! `InstallPlan` is the stable, format-agnostic seam. The planned second
 //! lockfile format, `fuzi.lock`, would plug in as another *producer* of
@@ -40,8 +47,10 @@
 
 mod classify;
 mod drift;
+mod entry;
 mod error;
 mod fetch;
+mod integrity;
 mod lock_copies;
 mod lockfile;
 mod plan;
@@ -57,11 +66,13 @@ mod verify;
 // `pub` item in a private module is otherwise unnameable to a consumer.
 pub use classify::{EntryDisposition, Refusal, RefuseReason, classify};
 pub use drift::{DriftReport, drift_against, drift_check};
+pub use entry::{DepFlags, LinkEntry, RegistryEntry, parse_bins, retained};
 pub use error::{
     EX_NOINPUT, EX_USAGE, FuziError, LockIntegrityCopy, MetadataMissCause, ProjectFile,
     VERIFY_FAILED_NEXT_STEP,
 };
 pub use fetch::NpmTarballSource;
+pub use integrity::{Integrity, IntegrityParse};
 pub use lockfile::{
     KNOWN_INERT_ENTRY_FIELDS, RawLockfile, RawPackageEntry, parse_lockfile, read_lockfile,
     unknown_entry_fields,

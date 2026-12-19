@@ -82,7 +82,7 @@ fn assemble(dispositions: Vec<EntryDisposition>) -> InstallPlan {
     for disposition in dispositions {
         match disposition {
             EntryDisposition::Install(entry) => {
-                let integrity = entry.integrity.clone();
+                let integrity = entry.integrity.into_content_hash();
                 plan.fetch_set
                     .entry(integrity.clone())
                     .or_insert_with(|| FetchInfo {

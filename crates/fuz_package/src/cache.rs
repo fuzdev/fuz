@@ -25,11 +25,9 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use fuz_crypto::{HashAlgo, hash_file};
+use fuz_crypto::{ContentHash, hash_file};
 use fuz_sys::{SECURE_DIR_MODE, fs::fsync_dir, rand::random_hex_suffix};
 use thiserror::Error;
-
-use crate::entry::Integrity;
 
 /// Per-tarball size ceiling fuzi layers on top of `fuz_sys::limits`.
 ///
@@ -107,7 +105,7 @@ impl CacheError {
 /// The on-disk path of the tarball for `integrity` under `npm_dir`
 /// (`<npm>/sha512-<hex>/package.tgz`) — shared by [`NpmCache`] and
 /// [`CacheProbe`], so a probe and the store agree on the layout.
-fn entry_path_in(npm_dir: &Path, integrity: &Integrity) -> PathBuf {
+fn entry_path_in(npm_dir: &Path, integrity: &ContentHash) -> PathBuf {
     npm_dir
         .join(NpmCache::key_dir_name(integrity))
         .join(TARBALL_FILE)
@@ -155,13 +153,13 @@ impl CacheProbe {
 
     /// Whether a tarball is present (the file, not the key dir — an orphan key
     /// dir never reads as a hit).
-    pub fn contains(&self, integrity: &Integrity) -> bool {
+    pub fn contains(&self, integrity: &ContentHash) -> bool {
         self.entry_path(integrity).is_file()
     }
 
     /// The on-disk path of the tarball for `integrity`, as
     /// [`NpmCache::entry_path`] names it.
-    pub(crate) fn entry_path(&self, integrity: &Integrity) -> PathBuf {
+    pub(crate) fn entry_path(&self, integrity: &ContentHash) -> PathBuf {
         entry_path_in(&self.npm_dir, integrity)
     }
 
@@ -172,18 +170,19 @@ impl CacheProbe {
     ///
     /// As [`NpmCache::verify_cached`]: [`CacheError::Corrupt`] on a hash
     /// mismatch, [`CacheError::Io`] if the entry is absent or unreadable.
-    pub fn verify(&self, integrity: &Integrity) -> Result<(), CacheError> {
+    pub fn verify(&self, integrity: &ContentHash) -> Result<(), CacheError> {
         verify_entry_in(&self.npm_dir, integrity)
     }
 }
 
 /// Re-hash the tarball for `integrity` under `npm_dir` against its key — the
 /// one check behind [`NpmCache::verify_cached`] and [`CacheProbe::verify`], so
-/// a dry run's verdict is the real run's.
-fn verify_entry_in(npm_dir: &Path, integrity: &Integrity) -> Result<(), CacheError> {
-    let (computed, _) = hash_file(HashAlgo::Sha512, &entry_path_in(npm_dir, integrity))
+/// a dry run's verdict is the real run's. Hashed with the key's own
+/// algorithm.
+fn verify_entry_in(npm_dir: &Path, integrity: &ContentHash) -> Result<(), CacheError> {
+    let (computed, _) = hash_file(integrity.algo(), &entry_path_in(npm_dir, integrity))
         .map_err(|e| CacheError::io("read cached tarball", e))?;
-    if &computed == integrity.content_hash() {
+    if &computed == integrity {
         Ok(())
     } else {
         Err(CacheError::Corrupt {
@@ -243,20 +242,19 @@ impl NpmCache {
     /// The algo-prefixed key directory name for an integrity, e.g.
     /// `sha512-<hex>`. Self-describing and forward-compatible with future
     /// `blake3-<hex>` keys.
-    fn key_dir_name(integrity: &Integrity) -> String {
-        let hash = integrity.content_hash();
-        format!("{}-{}", hash.algo().as_str(), hash.to_hex())
+    fn key_dir_name(integrity: &ContentHash) -> String {
+        format!("{}-{}", integrity.algo().as_str(), integrity.to_hex())
     }
 
     /// The key directory for an integrity (`<npm>/sha512-<hex>/`).
-    fn key_dir(&self, integrity: &Integrity) -> PathBuf {
+    fn key_dir(&self, integrity: &ContentHash) -> PathBuf {
         self.npm_dir.join(Self::key_dir_name(integrity))
     }
 
     /// The on-disk path of a cached tarball
     /// (`<npm>/sha512-<hex>/package.tgz`), whether or not it exists yet.
     #[must_use]
-    pub fn entry_path(&self, integrity: &Integrity) -> PathBuf {
+    pub fn entry_path(&self, integrity: &ContentHash) -> PathBuf {
         entry_path_in(&self.npm_dir, integrity)
     }
 
@@ -280,7 +278,7 @@ impl NpmCache {
     /// file — keying on the file, not the dir, so an orphan key dir never reads
     /// as a hit).
     #[must_use]
-    pub fn contains(&self, integrity: &Integrity) -> bool {
+    pub fn contains(&self, integrity: &ContentHash) -> bool {
         self.entry_path(integrity).is_file()
     }
 
@@ -295,7 +293,7 @@ impl NpmCache {
     ///
     /// Returns [`CacheError::Corrupt`] on a hash mismatch, or [`CacheError::Io`]
     /// if the entry is absent or unreadable.
-    pub fn verify_cached(&self, integrity: &Integrity) -> Result<(), CacheError> {
+    pub fn verify_cached(&self, integrity: &ContentHash) -> Result<(), CacheError> {
         verify_entry_in(&self.npm_dir, integrity)
     }
 
@@ -317,9 +315,10 @@ impl NpmCache {
     ///
     /// Returns [`CacheError::IntegrityMismatch`] if the bytes do not match, or
     /// [`CacheError::Io`] on a filesystem failure.
-    pub fn commit(&self, temp: &Path, integrity: &Integrity) -> Result<(), CacheError> {
-        // Hash first: an unverified temp must never enter the cache.
-        let hashed = hash_file(HashAlgo::Sha512, temp);
+    pub fn commit(&self, temp: &Path, integrity: &ContentHash) -> Result<(), CacheError> {
+        // Hash first, with the key's algorithm: an unverified temp must never
+        // enter the cache.
+        let hashed = hash_file(integrity.algo(), temp);
         let (computed, _) = match hashed {
             Ok(v) => v,
             Err(e) => {
@@ -327,7 +326,7 @@ impl NpmCache {
                 return Err(CacheError::io("hash downloaded tarball", e));
             }
         };
-        if &computed != integrity.content_hash() {
+        if &computed != integrity {
             let _ = fs::remove_file(temp);
             return Err(CacheError::IntegrityMismatch {
                 expected: integrity.to_sri(),
@@ -346,7 +345,7 @@ impl NpmCache {
 
     /// fsync temp → mkdir key dir → fsync npm dir → atomic rename → fsync key
     /// dir. Assumes the temp's bytes are already verified.
-    fn land_verified(&self, temp: &Path, integrity: &Integrity) -> Result<(), CacheError> {
+    fn land_verified(&self, temp: &Path, integrity: &ContentHash) -> Result<(), CacheError> {
         // fsync the temp's contents before the rename makes it reachable.
         File::open(temp)
             .and_then(|f| f.sync_all())

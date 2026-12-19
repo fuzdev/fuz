@@ -7,6 +7,15 @@
 //! a local cache under `~/.fuz/cache/npm/`, then materializes `node_modules`.
 //! No install/lifecycle scripts, no compilation.
 //!
+//! The plan, the cache, and the fetch key on a bare
+//! [`fuz_crypto::ContentHash`], and each check hashes with the key's own
+//! algorithm; which digests a lockfile may name (npm: one sha512 out of its
+//! multi-token `integrity` field) is the reader's rule. The plan's other
+//! vocabulary — [`InstallPath`], [`LinkTarget`], [`BinCommand`] /
+//! [`BinTarget`] and the `bin` map parse ([`parse_bin_map`]), [`Omit`] — is
+//! the engine's; a lockfile's own entry schema (npm's dependency-reason
+//! flags, its bare-string `bin`) is not.
+//!
 //! The resolver lives here too ([`resolve()`]): generic over a version
 //! scheme and a metadata source a bridge implements, it settles one version
 //! per package (or per allowed slot) from the root's dependencies, the
@@ -66,9 +75,8 @@ mod text;
 pub use cache::{CacheError, CacheProbe, MAX_NPM_TARBALL_SIZE, NpmCache};
 pub use clean::{CleanReport, SkippedArtifact, clean};
 pub use entry::{
-    BinCommand, BinTarget, Containment, DepFlags, InstallPath, Integrity, IntegrityParse,
-    LinkEntry, LinkTarget, LinkTargetParse, RegistryEntry, package_portion_of, parse_bins,
-    retained,
+    BinCommand, BinTarget, Containment, InstallPath, LinkTarget, LinkTargetParse, insert_bin,
+    json_shape, package_portion_of, parse_bin_map,
 };
 pub use error::{
     CorruptCacheItem, FetchFailure, IntegrityMismatchItem, LinkTargetProblem,

@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use fuz_crypto::{HashAlgo, Hasher};
+use fuz_crypto::Hasher;
 use fuz_sys::fs::{add_exec_bit_no_follow, free_space_bytes};
 
 use crate::cache::NpmCache;
@@ -313,11 +313,12 @@ fn extract_concurrency(job_count: usize) -> usize {
 /// Extract one placement's cached tarball into its (pre-allocated) staging
 /// directory, verifying the bytes by **hashing exactly what is extracted**.
 ///
-/// A [`HashingReader`] tees the compressed stream into a sha512 hasher as
-/// `safe_extract` consumes it (one fd, one pass), and the digest is checked
-/// against the integrity key after. This is the materialization-side TOCTOU
-/// close: there is no verify-then-reopen gap (hashing the path, then
-/// re-opening it, would leave a window a same-uid racer could exploit). Bytes land in
+/// A [`HashingReader`] tees the compressed stream into a hasher of the key's
+/// algorithm (sha512 for an npm tarball) as `safe_extract` consumes it (one
+/// fd, one pass), and the digest is checked against the integrity key after.
+/// This is the materialization-side TOCTOU close: there is no
+/// verify-then-reopen gap (hashing the path, then re-opening it, would leave
+/// a window a same-uid racer could exploit). Bytes land in
 /// the *disposable* staging tree before the digest is checked; a mismatch returns
 /// [`PackageError::CacheTampered`] and the [`StagingTree`] cleanup guard discards
 /// everything, so unverified content never reaches the live tree. The digest
@@ -380,7 +381,7 @@ fn extract_verified<R: Read>(
     staging: &StagingDir,
     placement: &PackagePlacement,
 ) -> Result<bool, PackageError> {
-    let mut hasher = Hasher::new(HashAlgo::Sha512);
+    let mut hasher = Hasher::new(placement.integrity.algo());
     let extracted = {
         let mut reader = HashingReader {
             inner: reader,
@@ -406,7 +407,7 @@ fn extract_verified<R: Read>(
         extracted
     };
     let computed = hasher.finalize();
-    if &computed != placement.integrity.content_hash() {
+    if computed != placement.integrity {
         return Err(PackageError::CacheTampered {
             package: placement.path.as_str().to_string(),
         });
@@ -648,12 +649,13 @@ const fn space_verdict(needed: u64, available: u64) -> Result<(), PackageError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entry::{BinCommand, BinTarget, InstallPath, Integrity};
+    use crate::entry::{BinCommand, BinTarget, InstallPath};
     use crate::plan::FetchInfo;
     use crate::test_support::{
         gz, gz_raw_tar, gz_tar, integrity_of, link_workspace, raw_header, reg, test_state,
         tree_listing,
     };
+    use fuz_crypto::ContentHash;
     use std::os::unix::fs::PermissionsExt as _;
     use tempfile::TempDir;
 
@@ -675,7 +677,7 @@ mod tests {
     }
 
     /// Commit `tarball` into a fresh cache and return `(cache, integrity)`.
-    fn cache_with(tarball: &[u8], hold: &TempDir) -> (NpmCache, Integrity) {
+    fn cache_with(tarball: &[u8], hold: &TempDir) -> (NpmCache, ContentHash) {
         let cache = NpmCache::open(hold.path().join("npm")).unwrap();
         let integrity = integrity_of(tarball);
         let temp = cache.temp_path();
@@ -686,7 +688,7 @@ mod tests {
 
     /// Build a placement; every `(cmd, target)` must be a valid bin pair (the
     /// malformed/escaping case is refused upstream at classify, not here).
-    fn placement(path: &str, integrity: Integrity, bins: &[(&str, &str)]) -> PackagePlacement {
+    fn placement(path: &str, integrity: ContentHash, bins: &[(&str, &str)]) -> PackagePlacement {
         PackagePlacement {
             path: InstallPath::new(path),
             version: None,
@@ -698,7 +700,11 @@ mod tests {
         }
     }
 
-    fn plan_of(integrity: &Integrity, url: &str, placements: Vec<PackagePlacement>) -> InstallPlan {
+    fn plan_of(
+        integrity: &ContentHash,
+        url: &str,
+        placements: Vec<PackagePlacement>,
+    ) -> InstallPlan {
         let mut plan = InstallPlan::default();
         plan.fetch_set.insert(
             integrity.clone(),
@@ -708,6 +714,57 @@ mod tests {
         );
         plan.placements = placements;
         plan
+    }
+
+    #[test]
+    fn a_blake3_key_is_committed_verified_and_extracted_under_its_own_algorithm() {
+        // The engine keys on any `ContentHash`, and every check hashes with
+        // the key's own algorithm: the commit, the re-verify (the store's and
+        // the dry run's probe), and the extract-time digest. A sha512
+        // hard-coded back into any one of them fails here.
+        let hold = TempDir::new().unwrap();
+        let project = TempDir::new().unwrap();
+        let tarball = gz_tar(&[reg("package/package.json", 0o644, br#"{"name":"foo"}"#)]);
+        let cache = NpmCache::open(hold.path().join("npm")).unwrap();
+        let blake3 = ContentHash::blake3(&tarball);
+        let sha512 = ContentHash::sha512(&tarball);
+        let commit = |key: &ContentHash| {
+            let temp = cache.temp_path();
+            fs::write(&temp, &tarball).unwrap();
+            cache.commit(&temp, key)
+        };
+
+        // The same bytes under their sha512 key are another entry.
+        commit(&sha512).unwrap();
+        assert!(cache.contains(&sha512));
+        assert!(!cache.contains(&blake3));
+
+        commit(&blake3).unwrap();
+        assert!(cache.contains(&blake3));
+        let entry = cache.entry_path(&blake3);
+        let key_dir = entry.parent().unwrap().file_name().unwrap();
+        assert!(
+            key_dir.to_str().unwrap().starts_with("blake3-"),
+            "{key_dir:?}"
+        );
+        cache.verify_cached(&blake3).unwrap();
+        crate::cache::CacheProbe::at(hold.path().join("npm"))
+            .verify(&blake3)
+            .unwrap();
+
+        let plan = plan_of(
+            &blake3,
+            "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz",
+            vec![placement("node_modules/foo", blake3.clone(), &[])],
+        );
+        let mut report = InstallReport::default();
+        materialize(&plan, &cache, project.path(), &test_state(), &mut report).unwrap();
+        assert!(
+            project
+                .path()
+                .join("node_modules/foo/package.json")
+                .is_file()
+        );
     }
 
     #[test]

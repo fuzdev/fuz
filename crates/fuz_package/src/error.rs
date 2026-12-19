@@ -32,7 +32,7 @@ pub struct FetchFailure {
 pub struct IntegrityMismatchItem {
     /// Human package label (the install path).
     pub package: String,
-    /// The lockfile's expected SRI digest (`sha512-…`).
+    /// The plan key's SRI form (`sha512-…` for an npm lock).
     pub expected: String,
     /// The digest actually computed over the downloaded bytes.
     pub actual: String,

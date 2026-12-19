@@ -38,11 +38,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fuz_package::{
-    Integrity, IntegrityParse, LockedManifest, LockedVersion, Manifest, Preference, parse_bins,
-};
+use fuz_package::{LockedManifest, LockedVersion, Manifest, Preference};
 
 use crate::FuziError;
+use crate::entry::parse_bins;
+use crate::integrity::{Integrity, IntegrityParse};
 use crate::lock_copies::{check_copies_agree, registry_copy};
 use crate::lockfile::raw::{RawLockfile, RawPackageEntry};
 use crate::registry::PackageName;

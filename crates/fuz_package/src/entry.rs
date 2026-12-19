@@ -1,13 +1,11 @@
-//! The classified entry model: install paths, integrity, bins, and the
-//! per-entry shapes a `package-lock.json` entry resolves to. The platform-axis
-//! token type and its parsing live in the `platform` module.
+//! The placement vocabulary a plan is written in: install paths, sibling link
+//! targets, and `.bin` commands and targets — each parsed, never raw, so what
+//! the engine creates is proven safe at construction. A lockfile reader parses
+//! its own entries into these (`fuz_npm` reads `package-lock.json`); the
+//! platform-axis token type and its parsing live in the `platform` module.
 
 use std::collections::BTreeMap;
 
-use fuz_crypto::{ContentHash, HashAlgo, HashError};
-
-use crate::Omit;
-use crate::platform::{Cpu, Libc, Os, PlatformToken};
 use fuz_sys::text::has_unprintable;
 
 /// An install path = a `packages`-map key: `""` (root), `node_modules/foo`,
@@ -170,215 +168,6 @@ pub enum Containment {
     Malformed,
 }
 
-/// The sha512 trust gate for a registry tarball.
-///
-/// npm `integrity` may carry multiple space-separated SRI tokens
-/// (`sha512-… sha256-…`); fuzi parses all, requires ≥1 sha512, keeps that, and
-/// ignores every other algorithm. Wraps `fuz_crypto::ContentHash`; there is no
-/// bespoke SRI parser.
-#[derive(Debug, Clone)]
-pub struct Integrity(ContentHash);
-
-/// Outcome of parsing an `integrity` field.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IntegrityParse {
-    /// A usable sha512 hash was selected.
-    Ok(Integrity),
-    /// Only sha1 token(s) present.
-    Sha1Only,
-    /// Field absent / empty / whitespace-only.
-    Missing,
-    /// A token failed base64 / length validation.
-    Malformed(String),
-}
-
-impl Integrity {
-    /// Parse an npm `integrity` field, selecting the sha512 token.
-    ///
-    /// Splits on whitespace first (npm packs multiple SRI tokens with a
-    /// space), parses each via `ContentHash::parse_sri`, and selects the
-    /// sha512. A `sha1-…` token surfaces as `HashError::UnknownAlgorithm`
-    /// since sha1 is not a `HashAlgo` variant.
-    ///
-    /// Per SRI semantics an *unknown-algorithm* token is ignored rather than
-    /// fatal — the sha512 is the trust gate, so a companion token `fuz_crypto`
-    /// doesn't model must not void an otherwise-good entry. `sha1` is the one
-    /// unknown algorithm tracked, purely so a sha1-*only* field reports the
-    /// precise [`IntegrityParse::Sha1Only`] refusal instead of a vague
-    /// "missing". A *malformed* token (bad base64, wrong digest length) is
-    /// still fatal: that is corrupt data, not an unmodeled algorithm.
-    #[must_use]
-    pub fn parse(raw: Option<&str>) -> IntegrityParse {
-        let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-            return IntegrityParse::Missing;
-        };
-        let mut sha512: Option<ContentHash> = None;
-        let mut saw_sha1 = false;
-        for token in s.split_whitespace() {
-            match ContentHash::parse_sri(token) {
-                Ok(h) if h.algo() == HashAlgo::Sha512 => match &sha512 {
-                    // Two *different* sha512 digests for one tarball is a tamper
-                    // signal npm never emits — refuse rather than silently pick one
-                    // (a duplicate of the same digest is harmless and accepted).
-                    Some(existing) if existing != &h => {
-                        return IntegrityParse::Malformed(
-                            "conflicting sha512 integrity tokens".to_string(),
-                        );
-                    }
-                    _ => sha512 = Some(h),
-                },
-                Ok(_) => {} // sha256 etc. — ignore weaker
-                // An algorithm fuz_crypto doesn't model is ignored (SRI
-                // semantics); `sha1` is remembered only so a sha1-only field
-                // gets the precise refusal.
-                Err(HashError::UnknownAlgorithm(a)) => saw_sha1 |= a == "sha1",
-                Err(e) => return IntegrityParse::Malformed(e.to_string()),
-            }
-        }
-        match (sha512, saw_sha1) {
-            (Some(h), _) => IntegrityParse::Ok(Self(h)),
-            (None, true) => IntegrityParse::Sha1Only,
-            (None, false) => IntegrityParse::Missing,
-        }
-    }
-
-    /// Render for cache key / reporting (`sha512-<base64>`).
-    #[must_use]
-    pub fn to_sri(&self) -> String {
-        self.0.to_sri()
-    }
-
-    /// The underlying hash; the fetch step verifies tarball bytes by `==` against this.
-    #[must_use]
-    pub const fn content_hash(&self) -> &ContentHash {
-        &self.0
-    }
-}
-
-impl PartialEq for Integrity {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl Eq for Integrity {}
-
-impl std::hash::Hash for Integrity {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
-
-// `ContentHash` has no `Ord`. Order by (algorithm, digest bytes) — an arbitrary
-// but stable total order for `BTreeMap<Integrity, _>` keys, allocation-free
-// (unlike an SRI-string compare) and consistent with `ContentHash`'s algo-aware
-// equality.
-impl PartialOrd for Integrity {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Integrity {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        (self.0.algo().as_str(), self.0.as_bytes())
-            .cmp(&(other.0.algo().as_str(), other.0.as_bytes()))
-    }
-}
-
-/// The materialization target — a registry tarball to fetch and place.
-#[derive(Debug, Clone)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the flags mirror npm's per-entry boolean schema (`dev`, `optional`, `devOptional`, `peer`, `hasInstallScript`) and drive `retained_under` directly"
-)]
-pub struct RegistryEntry {
-    /// Where the entry lands in `node_modules`.
-    pub path: InstallPath,
-    /// The locked `version` string (metadata; `fuzi verify` matches it against
-    /// the materialized `package.json`). `None` for the rare entry npm wrote
-    /// without one.
-    pub version: Option<String>,
-    /// `https://…` tarball URL (validated at classify time).
-    pub resolved: String,
-    /// sha512 integrity, already selected.
-    pub integrity: Integrity,
-    /// `os` axis tokens.
-    pub os: Vec<PlatformToken<Os>>,
-    /// `cpu` axis tokens.
-    pub cpu: Vec<PlatformToken<Cpu>>,
-    /// `libc` axis tokens.
-    pub libc: Vec<PlatformToken<Libc>>,
-    /// `hasInstallScript` — reported, never run.
-    pub has_install_script: bool,
-    /// `dev` dependency-reason flag.
-    pub dev: bool,
-    /// `optional` dependency-reason flag.
-    pub optional: bool,
-    /// `devOptional` dependency-reason flag.
-    pub dev_optional: bool,
-    /// `peer` dependency-reason flag.
-    pub peer: bool,
-    /// Validated `command → in-package target` bins, linked into
-    /// `node_modules/.bin` during materialization. Parsed (not raw): a malformed
-    /// or escaping bin was refused at classify time (`RefuseReason::MalformedBin`),
-    /// so every pair here is provably safe to chmod + symlink.
-    pub bins: BTreeMap<BinCommand, BinTarget>,
-}
-
-impl RegistryEntry {
-    /// True iff this entry is kept under the given omit set — the one omit
-    /// predicate, shared with link entries (which take their target's flags).
-    #[must_use]
-    pub fn retained_under(&self, omit: &[Omit]) -> bool {
-        retained(
-            DepFlags {
-                dev: self.dev,
-                optional: self.optional,
-                dev_optional: self.dev_optional,
-                peer: self.peer,
-            },
-            omit,
-        )
-    }
-}
-
-/// An entry's npm dependency-reason flags — the input to [`retained`].
-///
-/// A registry entry carries them itself; a `link: true` entry carries none, and
-/// its flags come from the **target** entry npm writes beside it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the four bools mirror npm's per-entry flag schema 1:1"
-)]
-pub struct DepFlags {
-    /// `dev`.
-    pub dev: bool,
-    /// `optional`.
-    pub optional: bool,
-    /// `devOptional` — survives `--omit dev` and `--omit optional` alone.
-    pub dev_optional: bool,
-    /// `peer`.
-    pub peer: bool,
-}
-
-/// True iff an entry with `flags` is kept under the omit set.
-///
-/// `omitted = (Dev∈O && dev) || (Optional∈O && optional)
-///            || (Dev∈O && Optional∈O && dev_optional) || (Peer∈O && peer)`
-///
-/// The one omit predicate: registry entries reach it through
-/// [`RegistryEntry::retained_under`], links with their target entry's flags.
-pub fn retained(flags: DepFlags, omit: &[Omit]) -> bool {
-    let has = |o: Omit| omit.contains(&o);
-    let omitted = (has(Omit::Dev) && flags.dev)
-        || (has(Omit::Optional) && flags.optional)
-        || (has(Omit::Dev) && has(Omit::Optional) && flags.dev_optional)
-        || (has(Omit::Peer) && flags.peer);
-    !omitted
-}
-
 /// The target of a `link: true` entry — a validated **sibling** directory,
 /// `../<segment>`.
 ///
@@ -534,34 +323,6 @@ impl LinkTarget {
     }
 }
 
-/// A `link: true` entry fuzi places: a symlink at `path` to a sibling directory.
-///
-/// Built only by classify, from the link entry (which npm writes as nothing but
-/// `resolved` + `link`) and its target entry (which carries the package's
-/// `version`, flags, `bin`, and — when it differs from the folder default — `name`).
-#[derive(Debug, Clone)]
-pub struct LinkEntry {
-    /// Where the symlink lands — a depth-1 `node_modules/…` key.
-    pub path: InstallPath,
-    /// The validated sibling target.
-    pub target: LinkTarget,
-    /// The target entry's `name`. `None` when npm omitted it, which it does when
-    /// the name equals npm's default for the target folder (`nameFromFolder`:
-    /// the folder name, `@parent/<folder>` under an `@`-named parent); the
-    /// link-target check resolves that default from the disk. Checked against
-    /// the target's `package.json` before any network work; an alias link key
-    /// may differ from it.
-    pub name: Option<String>,
-    /// The target entry's `version` (a mismatch with the target's
-    /// `package.json` warns; it does not refuse).
-    pub version: Option<String>,
-    /// The target entry's `hasInstallScript` — reported, never run.
-    pub has_install_script: bool,
-    /// Validated bins from the target entry's `bin`, linked through the package
-    /// link without ever touching the target.
-    pub bins: BTreeMap<BinCommand, BinTarget>,
-}
-
 /// A `node_modules/.bin` command name — a validated *plain filename*.
 ///
 /// Parsed, never raw: a `BinCommand` can never contain a path separator, `.`/`..`,
@@ -649,69 +410,38 @@ impl BinTarget {
     }
 }
 
-/// Parse + validate a lockfile `bin` field into typed `command → target` pairs.
+/// Parse + validate a `bin` map (`{command: target}`) into typed pairs — the
+/// form a lockfile writes a package's bins in.
 ///
-/// npm normalizes `bin` to an object (`{cmd: path}`); the bare-string form
-/// (`"bin": "cli.js"`, whose command is the package's *unscoped* name) is handled
-/// defensively for hand-written or odd lockfiles.
-///
-/// Any **other** present shape — a non-string target inside the object, or a
-/// `bin` that is an array/number/bool — is refused, not skipped. npm emits only
-/// the two shapes above, so a third is the same "npm never emits this" signal the
-/// escaping-target check already refuses on; silently dropping it would instead
-/// produce a tree that installs clean and then fails at `vite: command not found`,
-/// with nothing in the install output pointing at the cause. An **absent** or
-/// explicitly `null` `bin` stays an honest absence (no bins declared) — that is a
-/// package with no binaries, not a malformed one.
-///
-/// A path-bearing command or an escaping/absolute target is something **npm never
-/// emits** (an attack or a corrupt lockfile), so it is a refuse-loud `Err` here,
-/// not a silent skip. Validating at classify time means the returned map is
-/// proven safe — every `BinCommand`/`BinTarget` is constructed, never raw — so
-/// materialization receives only chmod/symlink-safe components. The
-/// `.bin`-surface analog of the [`InstallPath::containment`] →
-/// `RefuseReason::MalformedInstallPath` gate.
+/// Every target must be a string, and every pair passes [`insert_bin`]; any
+/// failure refuses the whole map rather than keeping the good half, since a
+/// half-wired `.bin` reads as a successful install. A lockfile reader owns its
+/// format's other shapes (npm's bare-string `bin`, an absent field).
 ///
 /// # Errors
 ///
 /// Returns a teaching detail string naming the offending command or target.
-pub fn parse_bins(
-    bin: Option<&serde_json::Value>,
-    path: &InstallPath,
+pub fn parse_bin_map(
+    map: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<BTreeMap<BinCommand, BinTarget>, String> {
-    use serde_json::Value;
     let mut out = BTreeMap::new();
-    match bin {
-        Some(Value::Object(map)) => {
-            for (cmd, target) in map {
-                let Value::String(t) = target else {
-                    return Err(format!(
-                        "bin target for `{cmd}` is not a string ({})",
-                        json_shape(target)
-                    ));
-                };
-                insert_bin(&mut out, cmd, t)?;
-            }
-        }
-        Some(Value::String(target)) => {
-            insert_bin(&mut out, unscoped_name(path.package_portion()), target)?;
-        }
-        // Absent or explicitly null — the package declares no binaries.
-        None | Some(Value::Null) => {}
-        Some(other) => {
+    for (cmd, target) in map {
+        let serde_json::Value::String(t) = target else {
             return Err(format!(
-                "bin is not an object or string ({})",
-                json_shape(other)
+                "bin target for `{cmd}` is not a string ({})",
+                json_shape(target)
             ));
-        }
+        };
+        insert_bin(&mut out, cmd, t)?;
     }
     Ok(out)
 }
 
-/// The JSON type name of a value, for naming the offending shape in a
-/// [`parse_bins`] refusal (the value itself may be arbitrary lockfile content, so
-/// the error quotes its *shape*, not its bytes).
-const fn json_shape(value: &serde_json::Value) -> &'static str {
+/// The JSON type name of a value, for naming the offending shape in a `bin`
+/// refusal (the value itself may be arbitrary lockfile content, so the error
+/// quotes its *shape*, not its bytes).
+#[must_use]
+pub const fn json_shape(value: &serde_json::Value) -> &'static str {
     use serde_json::Value;
     match value {
         Value::Null => "null",
@@ -725,7 +455,16 @@ const fn json_shape(value: &serde_json::Value) -> &'static str {
 
 /// Validate one `command → target` pair into the typed map, or `Err` with a
 /// teaching detail naming the offending value.
-fn insert_bin(
+///
+/// Validating where the lockfile is read means the map it fills is proven
+/// safe — every [`BinCommand`] / [`BinTarget`] is constructed, never raw — so
+/// materialization receives only chmod/symlink-safe components.
+///
+/// # Errors
+///
+/// A command that escapes `.bin` or a target that escapes the package, or
+/// either carrying a control or invisible character.
+pub fn insert_bin(
     out: &mut BTreeMap<BinCommand, BinTarget>,
     cmd: &str,
     target: &str,
@@ -748,23 +487,9 @@ fn insert_bin(
     Ok(())
 }
 
-/// The unscoped package name: `@scope/foo` → `foo`, `foo` → `foo`.
-fn unscoped_name(portion: &str) -> &str {
-    portion
-        .strip_prefix('@')
-        .and_then(|rest| rest.split_once('/'))
-        .map_or(portion, |(_, name)| name)
-}
-
-// The live classification model is `classify::EntryDisposition` (Install / Link /
-// SkipOptionalMismatch / Omitted / Skip) plus `classify::RefuseReason`. The
-// classify precedence machine maps each entry straight to a disposition, so a
-// separate "what kind of entry" enum would be a redundant parallel model.
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{integrity_of, sha256_sri, sha512_sri};
 
     // --- B: InstallPath ---
 
@@ -945,215 +670,6 @@ mod tests {
         );
     }
 
-    // --- A: Integrity::parse ---
-
-    #[test]
-    fn single_sha512() {
-        let sri = sha512_sri(b"abc");
-        assert!(matches!(
-            Integrity::parse(Some(&sri)),
-            IntegrityParse::Ok(_)
-        ));
-    }
-
-    #[test]
-    fn multi_hash_sha512_first() {
-        let sri = format!("{} {}", sha512_sri(b"abc"), sha256_sri(b"abc"));
-        match Integrity::parse(Some(&sri)) {
-            IntegrityParse::Ok(i) => assert!(i.to_sri().starts_with("sha512-")),
-            other => panic!("expected Ok, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn multi_hash_sha512_last() {
-        let sri = format!("{} {}", sha256_sri(b"abc"), sha512_sri(b"abc"));
-        match Integrity::parse(Some(&sri)) {
-            IntegrityParse::Ok(i) => assert!(i.to_sri().starts_with("sha512-")),
-            other => panic!("expected Ok, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn duplicate_identical_sha512_is_ok() {
-        // The same digest twice is harmless (idempotent), not a conflict.
-        let one = sha512_sri(b"abc");
-        let sri = format!("{one} {one}");
-        assert!(matches!(
-            Integrity::parse(Some(&sri)),
-            IntegrityParse::Ok(_)
-        ));
-    }
-
-    #[test]
-    fn conflicting_sha512_refused() {
-        // Two *different* sha512 digests for one tarball — a tamper signal npm
-        // never emits. Refuse rather than silently pick one.
-        let sri = format!("{} {}", sha512_sri(b"abc"), sha512_sri(b"xyz"));
-        assert!(matches!(
-            Integrity::parse(Some(&sri)),
-            IntegrityParse::Malformed(_)
-        ));
-    }
-
-    #[test]
-    fn sha1_only_refused() {
-        // a sha1 SRI token: 20-byte digest, base64. Build a plausible one.
-        let sri = "sha1-qZk+NkcGgWq6PiVxeFDCbJzQ2J0=";
-        assert_eq!(Integrity::parse(Some(sri)), IntegrityParse::Sha1Only);
-    }
-
-    #[test]
-    fn unknown_algorithm_beside_sha512_is_ignored() {
-        // SRI allows tokens for algorithms a client doesn't model; the sha512 is
-        // the trust gate, so a companion token must not void the entry (refusing
-        // it would fail the whole install as MalformedIntegrity).
-        let sri = format!("{} sha384-{}", sha512_sri(b"abc"), "A".repeat(64));
-        assert!(matches!(
-            Integrity::parse(Some(&sri)),
-            IntegrityParse::Ok(_)
-        ));
-    }
-
-    #[test]
-    fn unknown_algorithm_alone_is_missing_not_malformed() {
-        // No usable digest — but the honest report is "no integrity fuzi can
-        // use", which teaches "regenerate the lockfile", not "malformed".
-        let sri = format!("sha384-{}", "A".repeat(64));
-        assert_eq!(Integrity::parse(Some(&sri)), IntegrityParse::Missing);
-    }
-
-    #[test]
-    fn malformed_sha512_still_refused_beside_a_good_one() {
-        // A *corrupt* token stays fatal — that is bad data, not an unmodeled
-        // algorithm, and silently preferring the good one would hide tampering.
-        let sri = format!("{} sha512-not_base64!!", sha512_sri(b"abc"));
-        assert!(matches!(
-            Integrity::parse(Some(&sri)),
-            IntegrityParse::Malformed(_)
-        ));
-    }
-
-    #[test]
-    fn sha1_with_trailing_space_still_sha1_only() {
-        let sri = "sha1-qZk+NkcGgWq6PiVxeFDCbJzQ2J0= ";
-        assert_eq!(Integrity::parse(Some(sri)), IntegrityParse::Sha1Only);
-    }
-
-    #[test]
-    fn missing_integrity() {
-        assert_eq!(Integrity::parse(None), IntegrityParse::Missing);
-        assert_eq!(Integrity::parse(Some("")), IntegrityParse::Missing);
-        assert_eq!(Integrity::parse(Some("   ")), IntegrityParse::Missing);
-    }
-
-    #[test]
-    fn malformed_base64() {
-        assert!(matches!(
-            Integrity::parse(Some("sha512-not_base64!!")),
-            IntegrityParse::Malformed(_)
-        ));
-    }
-
-    #[test]
-    fn malformed_wrong_length() {
-        // valid base64 but wrong digest length for sha512.
-        assert!(matches!(
-            Integrity::parse(Some("sha512-YWJj")),
-            IntegrityParse::Malformed(_)
-        ));
-    }
-
-    // --- F: retained_under truth table ---
-
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the four bools mirror the dependency-reason flags under test"
-    )]
-    fn entry_with(dev: bool, optional: bool, dev_optional: bool, peer: bool) -> RegistryEntry {
-        RegistryEntry {
-            path: InstallPath::new("node_modules/x"),
-            version: None,
-            resolved: "https://registry.npmjs.org/x/-/x-1.0.0.tgz".to_string(),
-            integrity: integrity_of(b"x"),
-            os: vec![],
-            cpu: vec![],
-            libc: vec![],
-            has_install_script: false,
-            dev,
-            optional,
-            dev_optional,
-            peer,
-            bins: BTreeMap::new(),
-        }
-    }
-
-    const ALL: &[Omit] = &[];
-    const DEV: &[Omit] = &[Omit::Dev];
-    const OPT: &[Omit] = &[Omit::Optional];
-    const DEV_OPT: &[Omit] = &[Omit::Dev, Omit::Optional];
-    const PEER: &[Omit] = &[Omit::Peer];
-
-    #[test]
-    fn truth_table_prod_required() {
-        let e = entry_with(false, false, false, false);
-        assert!(e.retained_under(ALL));
-        assert!(e.retained_under(DEV));
-        assert!(e.retained_under(OPT));
-        assert!(e.retained_under(DEV_OPT));
-        assert!(e.retained_under(PEER));
-    }
-
-    #[test]
-    fn truth_table_dev() {
-        let e = entry_with(true, false, false, false);
-        assert!(e.retained_under(ALL));
-        assert!(!e.retained_under(DEV));
-        assert!(e.retained_under(OPT));
-        assert!(!e.retained_under(DEV_OPT));
-        assert!(e.retained_under(PEER));
-    }
-
-    #[test]
-    fn truth_table_optional() {
-        let e = entry_with(false, true, false, false);
-        assert!(e.retained_under(ALL));
-        assert!(e.retained_under(DEV));
-        assert!(!e.retained_under(OPT));
-        assert!(!e.retained_under(DEV_OPT));
-        assert!(e.retained_under(PEER));
-    }
-
-    #[test]
-    fn truth_table_dev_optional() {
-        let e = entry_with(false, false, true, false);
-        assert!(e.retained_under(ALL));
-        assert!(e.retained_under(DEV)); // survives dev alone
-        assert!(e.retained_under(OPT)); // survives optional alone
-        assert!(!e.retained_under(DEV_OPT)); // only both drop it
-        assert!(e.retained_under(PEER));
-    }
-
-    #[test]
-    fn truth_table_peer() {
-        let e = entry_with(false, false, false, true);
-        assert!(e.retained_under(ALL));
-        assert!(e.retained_under(DEV));
-        assert!(e.retained_under(OPT));
-        assert!(e.retained_under(DEV_OPT));
-        assert!(!e.retained_under(PEER));
-    }
-
-    #[test]
-    fn truth_table_peer_and_dev() {
-        let e = entry_with(true, false, false, true);
-        assert!(e.retained_under(ALL));
-        assert!(!e.retained_under(DEV)); // dropped by dev
-        assert!(e.retained_under(OPT));
-        assert!(!e.retained_under(DEV_OPT));
-        assert!(!e.retained_under(PEER)); // dropped by peer
-    }
-
     // --- bin command / target reification ---
 
     #[test]
@@ -1238,12 +754,15 @@ mod tests {
         );
     }
 
-    // --- parse_bins (classify-time bin validation) ---
+    // --- parse_bin_map (the object form every lockfile's `bin` map takes) ---
+
+    fn bin_map(value: &serde_json::Value) -> Result<BTreeMap<BinCommand, BinTarget>, String> {
+        parse_bin_map(value.as_object().unwrap())
+    }
 
     #[test]
     fn parse_bins_object_form() {
-        let path = InstallPath::new("node_modules/esbuild");
-        let bins = parse_bins(Some(&serde_json::json!({"esbuild": "bin/esbuild"})), &path).unwrap();
+        let bins = bin_map(&serde_json::json!({"esbuild": "bin/esbuild"})).unwrap();
         assert_eq!(
             bins.get(&BinCommand::parse("esbuild").unwrap())
                 .unwrap()
@@ -1253,49 +772,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_bins_string_form_uses_unscoped_name() {
-        let path = InstallPath::new("node_modules/@scope/cli");
-        let bins = parse_bins(Some(&serde_json::json!("dist/run.js")), &path).unwrap();
-        assert_eq!(
-            bins.get(&BinCommand::parse("cli").unwrap())
-                .unwrap()
-                .as_str(),
-            "dist/run.js"
-        );
-    }
-
-    #[test]
-    fn parse_bins_absent_or_null_is_an_honest_absence() {
-        // No `bin` at all, and an explicit null, both mean "this package declares
-        // no binaries" — the one shape that is genuinely an absence rather than a
-        // malformed declaration.
-        let path = InstallPath::new("node_modules/x");
-        assert!(parse_bins(None, &path).unwrap().is_empty());
-        assert!(
-            parse_bins(Some(&serde_json::Value::Null), &path)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn parse_bins_non_string_target_refused() {
         // npm emits only `{cmd: "path"}` or `"path"`. A non-string target is the
         // same "npm never emits this" signal as an escaping one — and skipping it
         // silently would ship a tree whose `.bin/<cmd>` never appears, surfacing
         // much later as `command not found` with nothing pointing back here.
-        let path = InstallPath::new("node_modules/x");
-        let err = parse_bins(Some(&serde_json::json!({"x": 7})), &path).unwrap_err();
+        let err = bin_map(&serde_json::json!({"x": 7})).unwrap_err();
         assert!(err.contains("not a string"), "{err}");
         assert!(err.contains('x'), "must name the offending command: {err}");
-    }
-
-    #[test]
-    fn parse_bins_non_object_non_string_shape_refused() {
-        let path = InstallPath::new("node_modules/x");
-        let err = parse_bins(Some(&serde_json::json!([1, 2])), &path).unwrap_err();
-        assert!(err.contains("not an object or string"), "{err}");
-        assert!(err.contains("an array"), "must name the shape: {err}");
     }
 
     #[test]
@@ -1303,53 +787,28 @@ mod tests {
         // A half-valid bin map is a corrupt bin map: linking the string entries
         // and dropping the rest would produce a partially-wired `.bin` that looks
         // like a successful install.
-        let path = InstallPath::new("node_modules/x");
-        assert!(
-            parse_bins(
-                Some(&serde_json::json!({"good": "cli.js", "bad": 7})),
-                &path,
-            )
-            .is_err()
-        );
+        assert!(bin_map(&serde_json::json!({"good": "cli.js", "bad": 7})).is_err());
     }
 
     #[test]
     fn parse_bins_escaping_command_refused() {
-        let path = InstallPath::new("node_modules/evil");
-        let err = parse_bins(Some(&serde_json::json!({"../evil": "ok"})), &path).unwrap_err();
+        let err = bin_map(&serde_json::json!({"../evil": "ok"})).unwrap_err();
         assert!(err.contains("command escapes .bin"), "{err}");
     }
 
     #[test]
-    fn parse_bins_escaping_target_refused() {
-        let path = InstallPath::new("node_modules/evil");
-        let err =
-            parse_bins(Some(&serde_json::json!({"x": "../../etc/passwd"})), &path).unwrap_err();
-        assert!(err.contains("target escapes the package"), "{err}");
+    fn parse_bin_map_names_a_control_character() {
+        let err = bin_map(&serde_json::json!({"x\u{1b}": "a.js"})).unwrap_err();
+        assert!(
+            err.contains("command has a control or invisible character"),
+            "{err}"
+        );
     }
 
     #[test]
-    fn parse_bins_refuses_control_or_invisible_characters() {
-        // The reviewer's shape: a bin name that clears the screen, forges a
-        // line, and flips direction — it would become a file name in `.bin`.
-        let path = InstallPath::new("node_modules/picocolors");
-        let err = parse_bins(
-            Some(&serde_json::json!({"x\u{1b}[2J\nforged\u{202e}": "picocolors.js"})),
-            &path,
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("command has a control or invisible character"),
-            "{err:?}"
-        );
-        let err =
-            parse_bins(Some(&serde_json::json!({"x": "bin/cli\u{200b}.js"})), &path).unwrap_err();
-        assert!(
-            err.contains("target has a control or invisible character"),
-            "{err:?}"
-        );
-        // The bare-string form's target is held to the same rule.
-        assert!(parse_bins(Some(&serde_json::json!("cli\u{3164}.js")), &path).is_err());
+    fn parse_bins_escaping_target_refused() {
+        let err = bin_map(&serde_json::json!({"x": "../../etc/passwd"})).unwrap_err();
+        assert!(err.contains("target escapes the package"), "{err}");
     }
 
     // --- LinkTarget ---

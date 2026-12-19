@@ -34,10 +34,9 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Deserializer};
 
-use fuz_package::{Integrity, IntegrityParse};
-
 use super::name::PackageName;
 use crate::classify::{RefuseReason, resolved_refusal};
+use crate::integrity::{Integrity, IntegrityParse};
 use crate::semver::NpmVersion;
 
 /// npm's `Accept` for the abbreviated document (pacote's `corgiDoc`).

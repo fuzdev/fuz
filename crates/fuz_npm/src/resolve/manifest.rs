@@ -26,11 +26,13 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use fuz_package::{
-    DepClass, Dependency, InstallPath, Integrity, IntegrityParse, Manifest, PlatformAxes, Spec,
-    Strictness, parse_bins, parse_cpu_axis, parse_libc_axis, parse_os_axis,
+    DepClass, Dependency, InstallPath, Manifest, PlatformAxes, Spec, Strictness, parse_cpu_axis,
+    parse_libc_axis, parse_os_axis,
 };
 
 use crate::FuziError;
+use crate::entry::parse_bins;
+use crate::integrity::{Integrity, IntegrityParse};
 use crate::lockfile::raw::null_libc;
 use crate::registry::{Bin, PackageName, VersionMeta};
 use crate::semver::{NpmRange, NpmSemver, NpmSpec, RangeError};

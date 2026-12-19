@@ -4,12 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::entry::{BinCommand, BinTarget, InstallPath, Integrity, LinkTarget};
+use fuz_crypto::ContentHash;
+
+use crate::entry::{BinCommand, BinTarget, InstallPath, LinkTarget};
 
 /// What to fetch for one unique tarball.
 ///
 /// Just the `resolved` URL: the fetch phase verifies bytes against the
-/// `Integrity` key (not this) and reports skipped scripts from
+/// content-hash key (not this) and reports skipped scripts from
 /// `InstallPlan::skipped_scripts` (keyed by install path), so the per-tarball
 /// `hasInstallScript` bool is dead here.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +28,9 @@ pub struct PackagePlacement {
     pub path: InstallPath,
     /// The locked `version` (used by `fuzi verify`; `None` if the lock omitted it).
     pub version: Option<String>,
-    /// Which unique tarball supplies it (the `fetch_set` key).
-    pub integrity: Integrity,
+    /// Which unique tarball supplies it: its content hash, the `fetch_set`
+    /// and cache key.
+    pub integrity: ContentHash,
     /// Validated `command → in-package target` bins (parsed at classify time, so
     /// every pair is chmod/symlink-safe). Empty when the package ships no binaries.
     pub bins: BTreeMap<BinCommand, BinTarget>,
@@ -63,8 +66,8 @@ pub struct LinkPlacement {
 /// every entry.
 #[derive(Debug, Clone, Default)]
 pub struct InstallPlan {
-    /// Dedup by integrity: fetch each unique tarball once.
-    pub fetch_set: BTreeMap<Integrity, FetchInfo>,
+    /// Dedup by content hash: fetch each unique tarball once.
+    pub fetch_set: BTreeMap<ContentHash, FetchInfo>,
     /// Place many, sorted parent-before-child by `InstallPath::depth` (stable
     /// sort — no topo-sort).
     pub placements: Vec<PackagePlacement>,

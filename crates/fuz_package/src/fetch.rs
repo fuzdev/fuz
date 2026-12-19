@@ -1,4 +1,4 @@
-//! Fetch + verify: turn an [`InstallPlan`]'s dedup-by-`Integrity` `fetch_set`
+//! Fetch + verify: turn an [`InstallPlan`]'s dedup-by-content-hash `fetch_set`
 //! into a populated, verified [`NpmCache`].
 //!
 //! The transport is inverted behind [`TarballSource`] (a lockfile reader's
@@ -14,9 +14,9 @@ use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 use futures::StreamExt as _;
+use fuz_crypto::ContentHash;
 
 use crate::cache::{CacheError, NpmCache};
-use crate::entry::Integrity;
 use crate::error::{
     CorruptCacheItem, FetchFailure, IntegrityMismatchItem, PackageError, io_err, io_from_cache,
 };
@@ -328,11 +328,11 @@ pub async fn run_fetch_phase<S: TarballSource>(
     concurrency: usize,
 ) -> Result<InstallReport, InstallError<S::InitError>> {
     let labels = PackageLabels::new(plan);
-    let label_for = |integrity: &Integrity| labels.label(integrity);
+    let label_for = |integrity: &ContentHash| labels.label(integrity);
 
     let tasks = plan.fetch_set.iter().map(|(integrity, info)| async move {
         let resolution = fetch_one(cache, source, integrity, &info.resolved).await?;
-        Ok::<(&Integrity, TarballResolution), InstallError<S::InitError>>((integrity, resolution))
+        Ok::<(&ContentHash, TarballResolution), InstallError<S::InitError>>((integrity, resolution))
     });
 
     let mut resolutions = futures::stream::iter(tasks).buffer_unordered(concurrency.max(1));
@@ -395,7 +395,7 @@ pub async fn run_fetch_phase<S: TarballSource>(
 /// Indexed once rather than scanned per failure: a run where *every* tarball
 /// fails (a cold `--offline`) would otherwise walk all placements once per
 /// failure.
-pub struct PackageLabels<'a>(BTreeMap<&'a Integrity, &'a str>);
+pub struct PackageLabels<'a>(BTreeMap<&'a ContentHash, &'a str>);
 
 impl<'a> PackageLabels<'a> {
     /// Index `plan`'s placements by integrity.
@@ -412,7 +412,7 @@ impl<'a> PackageLabels<'a> {
     }
 
     /// The label for one tarball.
-    pub fn label(&self, integrity: &Integrity) -> String {
+    pub fn label(&self, integrity: &ContentHash) -> String {
         self.0
             .get(integrity)
             .map_or_else(|| integrity.to_sri(), |path| (*path).to_string())
@@ -551,7 +551,7 @@ enum TarballResolution {
 async fn fetch_one<S: TarballSource>(
     cache: &NpmCache,
     source: Option<&S>,
-    integrity: &Integrity,
+    integrity: &ContentHash,
     resolved: &str,
 ) -> Result<TarballResolution, InstallError<S::InitError>> {
     if cache.contains(integrity) {
@@ -613,7 +613,7 @@ fn as_heal(resolution: TarballResolution) -> TarballResolution {
 async fn fetch_and_commit<S: TarballSource>(
     cache: &NpmCache,
     src: &S,
-    integrity: &Integrity,
+    integrity: &ContentHash,
     resolved: &str,
 ) -> Result<TarballResolution, InstallError<S::InitError>> {
     // The defensive second pass behind the source's own cleanup: removes the
@@ -728,13 +728,13 @@ fn classify_fetch_failure<E: std::error::Error>(
 /// Nothing about the verify changes — same call, same inputs, same position
 /// relative to the rename. `commit` is still *the* verify and an unverified temp
 /// still cannot enter the CAS; only the thread it runs on moves. `NpmCache` is a
-/// `PathBuf` and `Integrity` a digest, so the clones the `'static` closure needs
+/// `PathBuf` and `ContentHash` a digest, so the clones the `'static` closure needs
 /// are cheap next to the hash they enable.
 async fn blocking_cache<T: Send + 'static>(
     cache: &NpmCache,
-    integrity: &Integrity,
+    integrity: &ContentHash,
     what: &'static str,
-    op: impl FnOnce(NpmCache, Integrity) -> T + Send + 'static,
+    op: impl FnOnce(NpmCache, ContentHash) -> T + Send + 'static,
 ) -> Result<T, PackageError> {
     let (cache, integrity) = (cache.clone(), integrity.clone());
     tokio::task::spawn_blocking(move || op(cache, integrity))

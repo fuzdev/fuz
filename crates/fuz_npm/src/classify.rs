@@ -19,12 +19,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fuz_package::{
-    Containment, DepFlags, InstallPath, Integrity, IntegrityParse, KeyRefusal, LinkEntry,
-    LinkTarget, LinkTargetParse, Omit, Platform, RegistryEntry, parse_bins, parse_cpu_axis,
-    parse_libc_axis, parse_os_axis, retained, validate_nm_key,
+    Containment, InstallPath, KeyRefusal, LinkTarget, LinkTargetParse, Omit, Platform,
+    parse_cpu_axis, parse_libc_axis, parse_os_axis, validate_nm_key,
 };
 use fuz_sys::text::escape_untrusted;
 
+use crate::entry::{DepFlags, LinkEntry, RegistryEntry, parse_bins, retained};
+use crate::integrity::{Integrity, IntegrityParse};
 use crate::lockfile::raw::{RawLockfile, RawPackageEntry};
 use crate::resolved::{ResolvedKind, classify_resolved};
 
@@ -572,7 +573,7 @@ fn classify_one(
     }
 
     // 9. Platform match. Only an entry fuzi will actually place is finalized.
-    if host.matches(&registry) {
+    if host.matches_axes(&registry.os, &registry.cpu, &registry.libc) {
         validate_nm_key(path)?;
         // Validate bins last — a malformed/escaping bin (npm never emits one) refuses loud.
         registry.bins = parse_bins(entry.bin.as_ref(), path).map_err(RefuseReason::MalformedBin)?;
@@ -875,7 +876,7 @@ mod tests {
     #[test]
     fn libc_sole_mismatch_required_refused() {
         // os + cpu match the glibc-x64 host; libc is the only mismatching axis —
-        // guards the libc conjunction term in Platform::matches.
+        // guards the libc conjunction term in Platform::matches_axes.
         let err = classify_single(
             "node_modules/musl-only",
             json!({

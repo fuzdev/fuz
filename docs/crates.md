@@ -150,7 +150,9 @@ deps.
   lowercase hex, nothing else — `parse_prefixed` also takes `sha256:` /
   `sha512:`, and the default `Deserialize` the SRI form too. The adapters
   that write bare hex refuse a non-BLAKE3 digest. Every digest form fuz
-  writes or reads: ./release_format.md § Digest formats.
+  writes or reads: ./release_format.md § Digest formats. Equality is
+  constant-time; `Ord` (algorithm, then bytes) is for ordered keys only and
+  is not.
 - `unique_map`: every map in a signed document is read through it, so a
   repeated key refuses the document.
 - The verify-only `sshsig` parser and the `witness` co-signer keys. **A witness
@@ -1369,6 +1371,13 @@ or `url` **(audited)**.
 
 - **No code path runs package code** (no lifecycle scripts, no compilation); a
   seccomp no-exec filter is deferred (./deferred_security.md).
+- **No lockfile schema.** The plan, the CAS (`<algo>-<hex>/package.tgz`), and
+  the fetch key on a bare `fuz_crypto::ContentHash`, and every check hashes
+  with the key's own algorithm; which digests a lock may name is the
+  reader's rule. The plan's vocabulary — `InstallPath`, `LinkTarget`,
+  `BinCommand` / `BinTarget` and the `bin` map parse (`parse_bin_map`,
+  `insert_bin`), `Omit`, the platform tokens — is the engine's; a
+  lockfile's entry shapes are its reader's.
 - The `node_modules` key gate (`validate_nm_key`) is the engine's: a reader
   runs it on every entry it places, and the staging entry points again on every
   plan key; a refusal is a `KeyRefusal` the reader maps into its own type.
@@ -1459,6 +1468,14 @@ Depends on `fuz_package`, never the reverse; sole consumer `fuzi`. `fuz`/`fuzd`
 must not depend on it **(audited)**, nor the planned `fuzp` **(audited, inert
 until `fuzp` exists)**.
 
+- **npm's lock schema is here**: `Integrity` (the multi-token `integrity`
+  field read down to its one sha512; sha1-only, malformed, and two different
+  sha512s refuse), the classified `RegistryEntry` / `LinkEntry`, npm's
+  dependency-reason flags (`DepFlags`) and `retained`, the one omit
+  predicate over them, and `parse_bins` (npm's bare-string `bin` with its
+  unscoped-name default, the object form through the engine's
+  `parse_bin_map`). `build_plan` lowers them to the engine's types,
+  keyed on the sha512's `ContentHash`.
 - Only sibling `link: true` entries (depth 1, `resolved` exactly `../<dir>`)
   are linked; other link shapes are refused. Every placed key passes the
   engine's `validate_nm_key`.

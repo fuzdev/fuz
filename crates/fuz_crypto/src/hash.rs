@@ -313,6 +313,21 @@ impl Hash for ContentHash {
     }
 }
 
+/// A stable total order by (algorithm token, digest bytes), for ordered
+/// collection keys (`BTreeMap<ContentHash, _>`) — consistent with `==`, but
+/// not constant-time: compare digests that must not leak timing with `==`.
+impl PartialOrd for ContentHash {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ContentHash {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.algo.as_str(), &*self.bytes).cmp(&(other.algo.as_str(), &*other.bytes))
+    }
+}
+
 impl fmt::Debug for ContentHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ContentHash({})", self.to_prefixed())
@@ -624,6 +639,24 @@ mod tests {
         let h = ContentHash::blake3(data);
         assert_eq!(h.algo(), HashAlgo::Blake3);
         assert_eq!(h.to_hex(), blake3::hash(data).to_hex().to_string());
+    }
+
+    #[test]
+    fn ord_is_algo_then_bytes_and_agrees_with_eq() {
+        let a = ContentHash::sha512(b"a");
+        let b = ContentHash::sha512(b"b");
+        assert_eq!(a.cmp(&a.clone()), std::cmp::Ordering::Equal);
+        assert_eq!(a.cmp(&b), a.as_bytes().cmp(b.as_bytes()));
+        // The algorithm token orders first: `blake3` < `sha256` < `sha512`.
+        assert!(ContentHash::blake3(b"z") < ContentHash::sha256(b"a"));
+        assert!(ContentHash::sha256(b"z") < ContentHash::sha512(b"a"));
+        // One digest's bytes under two algorithms are two keys.
+        let bytes = ContentHash::sha256(b"x").as_bytes().to_vec();
+        let as_blake3 = ContentHash::from_bytes(HashAlgo::Blake3, bytes).unwrap();
+        assert_ne!(
+            as_blake3.cmp(&ContentHash::sha256(b"x")),
+            std::cmp::Ordering::Equal
+        );
     }
 
     #[test]

@@ -21,7 +21,6 @@ use std::io::Write as _;
 
 use fuz_crypto::ContentHash;
 
-use crate::entry::{Integrity, IntegrityParse};
 use crate::platform::{Cpu, Libc, Os, Platform};
 
 pub use resolve::{
@@ -40,12 +39,10 @@ pub fn sha256_sri(data: &[u8]) -> String {
     ContentHash::sha256(data).to_sri()
 }
 
-/// Build an [`Integrity`] from raw bytes — its sha512 is the cache key.
-pub fn integrity_of(data: &[u8]) -> Integrity {
-    match Integrity::parse(Some(&sha512_sri(data))) {
-        IntegrityParse::Ok(i) => i,
-        other => panic!("expected Ok integrity, got {other:?}"),
-    }
+/// The sha512 [`ContentHash`] of `data` — the plan and cache key a lock's
+/// sha512 integrity names.
+pub fn integrity_of(data: &[u8]) -> ContentHash {
+    ContentHash::sha512(data)
 }
 
 /// The canonical test host: linux / x64 / glibc.
@@ -172,7 +169,7 @@ pub fn link_workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::Pa
 }
 
 /// A plan placing one tarball at `path` with the bytes' integrity + URL.
-pub fn plan_for(path: &str, url: &str, integrity: Integrity) -> crate::plan::InstallPlan {
+pub fn plan_for(path: &str, url: &str, integrity: ContentHash) -> crate::plan::InstallPlan {
     let mut plan = crate::plan::InstallPlan::default();
     plan.fetch_set.insert(
         integrity.clone(),

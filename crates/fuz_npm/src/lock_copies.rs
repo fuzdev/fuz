@@ -31,9 +31,10 @@
 use std::collections::BTreeMap;
 
 use fuz_crypto::ContentHash;
-use fuz_package::{Containment, InstallPath, Integrity, IntegrityParse, validate_nm_key};
+use fuz_package::{Containment, InstallPath, validate_nm_key};
 
 use crate::classify::resolved_refusal;
+use crate::integrity::{Integrity, IntegrityParse};
 use crate::lockfile::raw::{RawLockfile, RawPackageEntry};
 use crate::registry::PackageName;
 use crate::semver::NpmVersion;

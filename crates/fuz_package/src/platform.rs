@@ -6,8 +6,6 @@
 //! runs once — the libc probe (`/usr/bin/ldd`, else the loader) is the only
 //! filesystem IO in plan building besides the lockfile and manifest reads.
 
-use crate::entry::RegistryEntry;
-
 /// An operating-system axis token (npm `os` values + host translation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Os {
@@ -256,23 +254,13 @@ impl Platform {
         )
     }
 
-    /// True iff the host satisfies every declared axis of `entry`.
+    /// True iff the host satisfies every declared axis — the single source of
+    /// axis-match truth. An axis with no tokens imposes no filter.
     ///
-    /// An axis the entry does not declare imposes no filter.
-    #[must_use]
-    pub fn matches(&self, entry: &RegistryEntry) -> bool {
-        self.matches_axes(&entry.os, &entry.cpu, &entry.libc)
-    }
-
-    /// The axis-by-axis core of [`matches`](Self::matches), taking already-parsed
-    /// token slices rather than a whole [`RegistryEntry`].
-    ///
-    /// A registry entry reaches it through [`matches`](Self::matches); a link
-    /// target, which never becomes a `RegistryEntry`, through `classify`'s link
-    /// arm with its parsed `os`/`cpu`/`libc` tokens; and the `prune`
-    /// reachability walk through [`accepts_raw`](Self::accepts_raw), which
-    /// parses an entry's raw tokens first. So the shared predicate lives here
-    /// as the single source of axis-match truth.
+    /// A lockfile reader's registry entry and link target reach it with their
+    /// parsed `os`/`cpu`/`libc` tokens (`fuz_npm`'s classify), and its
+    /// `prune` reachability walk through [`accepts_raw`](Self::accepts_raw),
+    /// which parses an entry's raw tokens first.
     #[must_use]
     pub fn matches_axes(
         &self,
@@ -287,8 +275,9 @@ impl Platform {
     /// this shape?" Used by `fuzi verify` to tell a genuinely off-host optional
     /// (e.g. darwin-only `fsevents` on Linux — no os/cpu match, correctly
     /// absent) apart from a wrong-libc lock (os+cpu match but the libc-matching
-    /// variant is missing — a real failure). The full [`matches`](Self::matches)
-    /// still gates *installation*; this only scopes the verify assertion.
+    /// variant is missing — a real failure). The full
+    /// [`matches_axes`](Self::matches_axes) still gates *installation*; this
+    /// only scopes the verify assertion.
     #[must_use]
     pub fn matches_os_cpu(&self, os: &[PlatformToken<Os>], cpu: &[PlatformToken<Cpu>]) -> bool {
         axis_ok(&self.os, os) && axis_ok(&self.cpu, cpu)

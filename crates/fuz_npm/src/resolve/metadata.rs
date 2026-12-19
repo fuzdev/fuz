@@ -28,10 +28,10 @@ use std::time::SystemTime;
 
 use fuz_crypto::ContentHash;
 use fuz_package::{
-    Integrity, IntegrityParse, MetadataSource, NamePattern, PublishedVersion, ReleaseAge, Unusable,
-    VersionList,
+    MetadataSource, NamePattern, PublishedVersion, ReleaseAge, Unusable, VersionList,
 };
 
+use crate::integrity::{Integrity, IntegrityParse};
 use crate::registry::{
     Doctype, MetadataSession, PackageName, PackumentSource, VERSION_INTEGRITY_DIFFERS, VersionMeta,
     verify_registry_signatures,
