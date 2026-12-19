@@ -2,6 +2,7 @@
 //! against the resolved-URL policy before anything is built on it.
 
 use crate::classify::{RefuseReason, resolved_refusal};
+use crate::semver::NpmVersion;
 
 use super::name::PackageName;
 
@@ -68,6 +69,17 @@ impl Registry {
         format!("{}{}", self.base, name.registry_path())
     }
 
+    /// The URL of `name@version`'s own document: the packument URL, `/`,
+    /// and the version, spelled canonically (a parsed version holds only
+    /// digits, letters, `.`, `-`, and `+`). The scope's `/` stays `%2f` as in
+    /// [`Registry::packument_url`]; that the registry serves a scoped
+    /// package's per-version document at that form is not yet checked
+    /// against the live registry.
+    #[must_use]
+    pub fn version_url(&self, name: &PackageName, version: &NpmVersion) -> String {
+        format!("{}/{version}", self.packument_url(name))
+    }
+
     /// This registry's directory name in the metadata cache: the host, and
     /// `-<port>` when the URL names one.
     #[must_use]
@@ -104,6 +116,13 @@ mod tests {
         assert_eq!(
             prefixed.packument_url(&PackageName::parse("@a/b").unwrap()),
             "https://npm.example.com/npm/@a%2fb"
+        );
+        assert_eq!(
+            registry.version_url(
+                &PackageName::parse("@a/b").unwrap(),
+                &NpmVersion::parse("1.0.0-rc.1").unwrap()
+            ),
+            "https://registry.npmjs.org/@a%2fb/1.0.0-rc.1"
         );
         let ported = Registry::parse("https://npm.example.com:8443/").unwrap();
         assert_eq!(ported.cache_dir_name(), "npm.example.com-8443");

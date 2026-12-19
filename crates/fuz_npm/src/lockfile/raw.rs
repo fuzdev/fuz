@@ -50,7 +50,6 @@ pub const KNOWN_INERT_ENTRY_FIELDS: &[&str] = &[
     "funding",
     "hasShrinkwrap",
     "license",
-    "peerDependenciesMeta",
     "workspaces",
 ];
 
@@ -159,6 +158,11 @@ pub struct RawPackageEntry {
     pub optional_dependencies: Option<BTreeMap<String, String>>,
     /// `peerDependencies` (root entry; drift comparison).
     pub peer_dependencies: Option<BTreeMap<String, String>>,
+    /// `peerDependenciesMeta`, as written: which peers are optional. Read
+    /// by the resolver's preference (a locked manifest built without it
+    /// would read every optional peer as required); raw, since a lenient
+    /// reader takes whatever shape it holds.
+    pub peer_dependencies_meta: Option<Value>,
     /// The **names** of fields not matched above, so [`unknown_entry_fields`] can
     /// tell inert metadata from an unreviewed npm field.
     ///
@@ -376,5 +380,7 @@ mod tests {
             );
         }
         assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"name"));
+        // The resolver reads it, for a locked manifest's optional peers.
+        assert!(!KNOWN_INERT_ENTRY_FIELDS.contains(&"peerDependenciesMeta"));
     }
 }

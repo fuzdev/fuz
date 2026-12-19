@@ -4,9 +4,9 @@
 //! ([`resolve`], whose doc carries the rules), and the invariant check a
 //! settled graph passes ([`check_invariants`]).
 //!
-//! Ecosystem-neutral: `fuz_npm`'s `NpmSemver` implements the scheme for
-//! npm; the npm metadata source, and reading a project's policy from its
-//! own files into a [`Policy`], are planned.
+//! Ecosystem-neutral: `fuz_npm` implements the scheme (`NpmSemver`) and the
+//! source (`NpmMetadata`) for npm, and reads a project's policy from its
+//! `package.json` into a [`Policy`].
 //!
 //! # One version per package
 //!
@@ -47,7 +47,7 @@ pub use policy::{Cooldown, DEFAULT_COOLDOWN_DAYS, Evidence, Policy, PolicyInvali
 pub use scheme::{Slot, VersionScheme};
 pub use source::{
     LineOf, ManifestOf, MetadataSource, NamePattern, PublishedVersion, RangeOf, ReleaseAge,
-    VersionList, VersionOf,
+    Unusable, VersionList, VersionOf,
 };
 
 /// A dependency as the source's types spell it.

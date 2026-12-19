@@ -27,6 +27,14 @@
 //! `InstallPlan`, not behind a reader trait. The heterogeneous lockfile entry
 //! is modeled by `EntryDisposition` alone — there is deliberately no parallel
 //! "kind of entry" enum to keep in sync.
+//!
+//! # The resolver's npm side
+//!
+//! Not yet wired to a verb: `registry` reads npm's metadata, `semver` is
+//! npm's versions and ranges, and `resolve` (`resolve_project`) is the npm
+//! adapter for `fuz_package`'s resolver: the metadata source, the project's
+//! root manifest, `"fuz"` policy block, and lock preference, and the
+//! rendering of a refused run.
 
 mod classify;
 mod drift;
@@ -37,6 +45,7 @@ mod plan;
 mod prune;
 mod registry;
 mod registry_http;
+mod resolve;
 mod resolved;
 mod semver;
 mod verify;
@@ -60,12 +69,20 @@ pub use registry::FixtureMetadata;
 pub use registry::{
     ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, CacheLookup, CachedPackument, DEFAULT_REGISTRY, Dist,
     Doctype, InvalidPackageName, MAX_ABBREVIATED_SIZE, MAX_CACHE_STEM, MAX_FULL_SIZE,
-    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MetadataCache, MetadataSession, NPM_REGISTRY_KEYS,
-    OfflineMetadata, OnlineMetadata, PackageName, Packument, PackumentSource, PeerDependencyMeta,
-    PublishTimes, Registry, RegistryKey, RegistrySignature, VersionMeta, parse_timestamp,
+    MAX_HEADER_LEN, MAX_PACKAGE_NAME_LEN, MAX_VERSION_DOCUMENT_SIZE, MetadataCache,
+    MetadataSession, NPM_REGISTRY_KEYS, OfflineMetadata, OnlineMetadata, PackageName, Packument,
+    PackumentSource, PeerDependencyMeta, PublishTimes, Registry, RegistryKey, RegistrySignature,
+    VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp, parse_timestamp,
     publish_times, verify_registry_signatures,
 };
 pub use registry_http::ClientInitError;
+pub use resolve::{
+    NpmDependency, NpmExtra, NpmManifest, NpmMetadata, NpmNamePattern, NpmPolicy, NpmPreference,
+    NpmRefusal, NpmRefused, NpmResolution, NpmResolveInput, PolicyDetail, PolicyIssue, RefusalKind,
+    RefusalWire, ResolveProjectOptions, UNMODELED_FIELDS, Unresolvable, lock_preference,
+    read_policy, read_resolve_input, read_root_manifest, resolve_input, resolve_project,
+    root_dependencies,
+};
 pub use semver::{
     MAX_RANGE_LENGTH, MAX_SAFE_COMPONENT, NpmRange, NpmSemver, NpmSpec, NpmVersion, PrereleaseId,
     RangeError, VersionCore, VersionLine,

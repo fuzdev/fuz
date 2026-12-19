@@ -5,8 +5,9 @@
 //! - `name` — [`PackageName`], validated before any URL or path is built
 //!   from it.
 //! - `endpoint` — [`Registry`], the base URL, held to the resolved-URL policy.
-//! - `packument` — [`Packument`] and [`VersionMeta`], unknown fields ignored,
-//!   and the release cooldown's data rule ([`publish_times`]).
+//! - `packument` — [`Packument`], [`VersionMeta`], and the per-version
+//!   [`VersionDocument`], unknown fields ignored, and the release cooldown's
+//!   data rule ([`publish_times`]).
 //! - `cache` — [`MetadataCache`] under `~/.fuz/cache/npm-meta/`.
 //! - `online` — [`OnlineMetadata`], the registry over HTTPS through the cache.
 //! - `signatures` — [`verify_registry_signatures`] against the keys fuzi
@@ -15,8 +16,9 @@
 //!   (tests only: the `test_fixtures` feature), and [`MetadataSession`] (the
 //!   memo and the refetch-once rule).
 //!
-//! No resolver, cooldown policy, or lock writing lives here: this is what one
-//! reads.
+//! The resolver's npm source (`NpmMetadata`), the cooldown policy, and lock
+//! writing live elsewhere (`crate::resolve`, and the locks to come): this is
+//! what one reads.
 
 mod cache;
 mod endpoint;
@@ -32,7 +34,8 @@ pub use name::{InvalidPackageName, MAX_CACHE_STEM, MAX_PACKAGE_NAME_LEN, Package
 pub use online::OnlineMetadata;
 pub use packument::{
     ACCEPT_ABBREVIATED, ACCEPT_FULL, Bin, Dist, Doctype, MAX_ABBREVIATED_SIZE, MAX_FULL_SIZE,
-    Packument, PeerDependencyMeta, PublishTimes, RegistrySignature, VersionMeta, parse_timestamp,
+    MAX_VERSION_DOCUMENT_SIZE, Packument, PeerDependencyMeta, PublishTimes, RegistrySignature,
+    VERSION_INTEGRITY_DIFFERS, VersionDocument, VersionMeta, format_timestamp, parse_timestamp,
     publish_times,
 };
 pub use signatures::{NPM_REGISTRY_KEYS, RegistryKey, verify_registry_signatures};

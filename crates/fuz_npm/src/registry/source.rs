@@ -11,6 +11,10 @@
 //! [`MetadataSession::refetch`] by hand. Offline, a refetch is impossible, so
 //! a version missing from the cache is [`FuziError::OfflineMetadataMiss`]
 //! (cause `stale`) rather than a claim about the registry.
+//!
+//! **Per-version documents** ([`PackumentSource::version_document`]) are
+//! immutable once published, so they have no refetch: the session
+//! memoizes each one, and a cached one is never asked for again.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -19,7 +23,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::cache::{CacheLookup, MetadataCache};
 use super::endpoint::Registry;
 use super::name::PackageName;
-use super::packument::{Doctype, Packument};
+use super::online::blocking;
+use super::packument::{Doctype, Packument, VERSION_INTEGRITY_DIFFERS, VersionDocument};
+use crate::semver::NpmVersion;
 use crate::{FuziError, MetadataMissCause};
 
 /// A source of packuments.
@@ -43,6 +49,19 @@ pub trait PackumentSource {
         name: &PackageName,
         doctype: Doctype,
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send;
+
+    /// `name@version`'s own document, held to `integrity` (the package
+    /// document's for the version): the cached one, or fetched once and
+    /// cached (online). Never revalidated. A fetched document whose
+    /// integrity differs is refused and never cached
+    /// ([`FuziError::PackumentMalformed`] with [`VERSION_INTEGRITY_DIFFERS`]);
+    /// a cached one is corrupt, and fetched again (online).
+    fn version_document(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> impl Future<Output = Result<VersionDocument, FuziError>> + Send;
 }
 
 /// Packuments from the metadata cache alone (`--offline`): never a request.
@@ -69,27 +88,28 @@ impl OfflineMetadata {
     }
 }
 
-impl OfflineMetadata {
-    fn lookup(&self, name: &PackageName, doctype: Doctype) -> Result<Packument, FuziError> {
-        let miss = |cause| FuziError::OfflineMetadataMiss {
-            name: name.to_string(),
-            cause,
-        };
-        match self.cache.lookup(&self.registry, name, doctype)? {
-            CacheLookup::Hit(hit) => Ok(hit.packument),
-            CacheLookup::Absent => Err(miss(MetadataMissCause::Absent)),
-            CacheLookup::Corrupt { .. } => Err(miss(MetadataMissCause::Corrupt)),
-        }
+/// A cache lookup's miss as `--offline`'s refusal.
+fn offline_miss<T>(name: &PackageName, lookup: CacheLookup<T>) -> Result<T, FuziError> {
+    let miss = |cause| FuziError::OfflineMetadataMiss {
+        name: name.to_string(),
+        cause,
+    };
+    match lookup {
+        CacheLookup::Hit(hit) => Ok(hit),
+        CacheLookup::Absent => Err(miss(MetadataMissCause::Absent)),
+        CacheLookup::Corrupt { .. } => Err(miss(MetadataMissCause::Corrupt)),
     }
 }
 
 impl PackumentSource for OfflineMetadata {
-    fn packument(
+    async fn packument(
         &self,
         name: &PackageName,
         doctype: Doctype,
-    ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
-        std::future::ready(self.lookup(name, doctype))
+    ) -> Result<Packument, FuziError> {
+        let (cache, registry, owned) = (self.cache.clone(), self.registry.clone(), name.clone());
+        let lookup = blocking(move || cache.lookup(&registry, &owned, doctype)).await??;
+        offline_miss(name, lookup).map(|hit| hit.packument)
     }
 
     fn refetch(
@@ -102,20 +122,42 @@ impl PackumentSource for OfflineMetadata {
             cause: MetadataMissCause::Stale,
         }))
     }
+
+    async fn version_document(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> Result<VersionDocument, FuziError> {
+        let (cache, registry, owned, version, integrity) = (
+            self.cache.clone(),
+            self.registry.clone(),
+            name.clone(),
+            version.clone(),
+            integrity.to_string(),
+        );
+        let lookup =
+            blocking(move || cache.lookup_version(&registry, &owned, &version, &integrity))
+                .await??;
+        offline_miss(name, lookup)
+    }
 }
 
 /// In-memory packuments for tests.
 ///
 /// Each name's documents are JSON bytes, parsed and checked on every call as a
-/// fetched one is. A name with no document is [`FuziError::PackageNotFound`].
-/// Counts the calls it answers. Built only for tests (this crate's, and a
-/// dependent's through the `test_fixtures` feature).
+/// fetched one is. A name with no document is [`FuziError::PackageNotFound`],
+/// a version with no own document [`FuziError::VersionNotFound`]. Counts the
+/// calls it answers. Built only for tests (this crate's, and a dependent's
+/// through the `test_fixtures` feature).
 #[cfg(any(test, feature = "test_fixtures"))]
 #[derive(Debug, Default)]
 pub struct FixtureMetadata {
     documents: HashMap<(String, Doctype), Vec<u8>>,
     refetched: HashMap<(String, Doctype), Vec<u8>>,
-    calls: Mutex<HashMap<String, (usize, usize)>>,
+    version_documents: HashMap<(String, String), Vec<u8>>,
+    calls: Mutex<HashMap<(String, Doctype), (usize, usize)>>,
+    version_calls: Mutex<HashMap<String, usize>>,
 }
 
 #[cfg(any(test, feature = "test_fixtures"))]
@@ -148,15 +190,76 @@ impl FixtureMetadata {
         self
     }
 
-    /// How many `(packument, refetch)` calls `name` got.
+    /// Serve `body` as `name@version`'s own document.
+    #[must_use]
+    pub fn with_version_document(
+        mut self,
+        name: &str,
+        version: &str,
+        body: impl Into<Vec<u8>>,
+    ) -> Self {
+        self.version_documents
+            .insert((name.to_string(), version.to_string()), body.into());
+        self
+    }
+
+    /// How many `(packument, refetch)` calls `name` got, over both documents.
     #[must_use]
     pub fn calls(&self, name: &str) -> (usize, usize) {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        [Doctype::Abbreviated, Doctype::Full]
+            .iter()
+            .filter_map(|&doctype| calls.get(&(name.to_string(), doctype)))
+            .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+    }
+
+    /// How many `(packument, refetch)` calls `name`'s `doctype` document got.
+    #[must_use]
+    pub fn document_calls(&self, name: &str, doctype: Doctype) -> (usize, usize) {
         self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(name.to_string(), doctype))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// How many per-version document calls `name` got.
+    #[must_use]
+    pub fn version_calls(&self, name: &str) -> usize {
+        self.version_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
             .copied()
             .unwrap_or_default()
+    }
+
+    fn answer_version(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> Result<VersionDocument, FuziError> {
+        *self
+            .version_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name.to_string())
+            .or_default() += 1;
+        let body = self
+            .version_documents
+            .get(&(name.to_string(), version.to_string()))
+            .ok_or_else(|| FuziError::VersionNotFound {
+                name: name.to_string(),
+                version: version.to_string(),
+            })?;
+        VersionDocument::from_json(body, name, version, integrity).map_err(|detail| {
+            FuziError::PackumentMalformed {
+                name: name.to_string(),
+                detail,
+            }
+        })
     }
 
     fn answer(
@@ -167,7 +270,7 @@ impl FixtureMetadata {
     ) -> Result<Packument, FuziError> {
         {
             let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-            let count = calls.entry(name.to_string()).or_default();
+            let count = calls.entry((name.to_string(), doctype)).or_default();
             if refetch {
                 count.1 += 1;
             } else {
@@ -206,11 +309,26 @@ impl PackumentSource for FixtureMetadata {
     ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
         std::future::ready(self.answer(name, doctype, true))
     }
+
+    fn version_document(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> impl Future<Output = Result<VersionDocument, FuziError>> + Send {
+        std::future::ready(self.answer_version(name, version, integrity))
+    }
 }
 
-/// One run's view of a [`PackumentSource`]: each document is asked for once
-/// and memoized (`name`, document → `Arc<Packument>`), and of each
+/// One run's view of a [`PackumentSource`], memoizing each document.
+///
+/// Each document is asked for once and memoized (`name`, document →
+/// `Arc<Packument>`; `name@version` → `Arc<VersionDocument>`), and of each
 /// document's successful refetches the run keeps one.
+///
+/// A packument displaced from the memo, or an answer that lost the race to
+/// one already memoized, is dropped after the locks are released: freeing a
+/// large document must not hold other calls up.
 ///
 /// Two concurrent first requests for one document may both reach the
 /// source, and so may two concurrent first refetches of one document (a
@@ -224,6 +342,7 @@ pub struct MetadataSession<S> {
     source: S,
     memo: Mutex<HashMap<(PackageName, Doctype), Arc<Packument>>>,
     refetched: Mutex<HashSet<(PackageName, Doctype)>>,
+    versions: Mutex<HashMap<(PackageName, String), Arc<VersionDocument>>>,
 }
 
 impl<S: PackumentSource + Sync> MetadataSession<S> {
@@ -234,6 +353,7 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
             source,
             memo: Mutex::new(HashMap::new()),
             refetched: Mutex::new(HashSet::new()),
+            versions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -251,24 +371,40 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
             .cloned()
     }
 
+    /// `name`'s `doctype` document if the run already holds it, with no
+    /// call to the source.
+    #[must_use]
+    pub fn held(&self, name: &PackageName, doctype: Doctype) -> Option<Arc<Packument>> {
+        self.memoized(name, doctype)
+    }
+
     /// Memoize `packument`: with `replace` (the run's first successful
     /// refetch) it takes the slot; otherwise only an empty one — the memo's
-    /// answer is the one returned.
+    /// answer is the one returned. The second value is what the memo let go
+    /// of (the displaced document, or the unused answer), for the caller to
+    /// drop once it holds no lock.
     fn remember(
         &self,
         name: &PackageName,
         doctype: Doctype,
         packument: Packument,
         replace: bool,
-    ) -> Arc<Packument> {
+    ) -> (Arc<Packument>, Option<Arc<Packument>>) {
+        use std::collections::hash_map::Entry;
+        let packument = Arc::new(packument);
         let mut memo = self.memo.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (name.clone(), doctype);
         if replace {
-            let packument = Arc::new(packument);
-            memo.insert(key, Arc::clone(&packument));
-            packument
+            let displaced = memo.insert(key, Arc::clone(&packument));
+            (packument, displaced)
         } else {
-            Arc::clone(memo.entry(key).or_insert_with(|| Arc::new(packument)))
+            match memo.entry(key) {
+                Entry::Occupied(held) => (Arc::clone(held.get()), Some(packument)),
+                Entry::Vacant(slot) => {
+                    slot.insert(Arc::clone(&packument));
+                    (packument, None)
+                }
+            }
         }
     }
 
@@ -287,7 +423,9 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
             return Ok(hit);
         }
         let packument = self.source.packument(name, doctype).await?;
-        Ok(self.remember(name, doctype, packument, false))
+        let (packument, unused) = self.remember(name, doctype, packument, false);
+        drop(unused);
+        Ok(packument)
     }
 
     /// Refetch `name`'s `doctype` document unconditionally — until a refetch
@@ -318,14 +456,63 @@ impl<S: PackumentSource + Sync> MetadataSession<S> {
         // landed first keeps its document, and no call sees the document
         // marked refetched while the memo still holds the old one. Lock
         // order is `refetched` then `memo`; nothing takes them the other way.
-        let mut refetched = self
-            .refetched
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let first = !refetched.contains(&key);
-        let packument = self.remember(name, doctype, packument, first);
-        refetched.insert(key);
+        let (packument, displaced) = {
+            let mut refetched = self
+                .refetched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let first = !refetched.contains(&key);
+            let remembered = self.remember(name, doctype, packument, first);
+            refetched.insert(key);
+            remembered
+        };
+        drop(displaced);
         Ok(packument)
+    }
+
+    /// `name@version`'s own document, held to `integrity`: the memo's, or
+    /// the source's (then memoized, or the one that landed first).
+    ///
+    /// # Errors
+    ///
+    /// The source's error; [`FuziError::PackumentMalformed`] when the
+    /// memoized document's integrity is not `integrity`.
+    pub async fn version_document(
+        &self,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> Result<Arc<VersionDocument>, FuziError> {
+        let key = (name.clone(), version.to_string());
+        let held = self
+            .versions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned();
+        if let Some(hit) = held {
+            if hit.meta.dist.integrity.as_deref() != Some(integrity) {
+                return Err(FuziError::PackumentMalformed {
+                    name: name.to_string(),
+                    detail: VERSION_INTEGRITY_DIFFERS.to_string(),
+                });
+            }
+            return Ok(hit);
+        }
+        let document = Arc::new(
+            self.source
+                .version_document(name, version, integrity)
+                .await?,
+        );
+        let kept = Arc::clone(
+            self.versions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(key)
+                .or_insert_with(|| Arc::clone(&document)),
+        );
+        drop(document);
+        Ok(kept)
     }
 
     /// `name`'s `doctype` document, holding `version` — refetched once if
@@ -500,6 +687,15 @@ mod tests {
             }
             self.inner.refetch(name, doctype).await
         }
+
+        fn version_document(
+            &self,
+            name: &PackageName,
+            version: &NpmVersion,
+            integrity: &str,
+        ) -> impl Future<Output = Result<VersionDocument, FuziError>> + Send {
+            self.inner.version_document(name, version, integrity)
+        }
     }
 
     fn yielding(fail_first_refetch: bool) -> MetadataSession<Yielding> {
@@ -569,6 +765,15 @@ mod tests {
         ) -> impl Future<Output = Result<Packument, FuziError>> + Send {
             self.inner.refetch(name, doctype)
         }
+
+        fn version_document(
+            &self,
+            name: &PackageName,
+            version: &NpmVersion,
+            integrity: &str,
+        ) -> impl Future<Output = Result<VersionDocument, FuziError>> + Send {
+            self.inner.version_document(name, version, integrity)
+        }
     }
 
     #[tokio::test]
@@ -630,6 +835,18 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             Ok(Packument::from_json(doc("a", versions).as_bytes(), name).unwrap())
+        }
+
+        fn version_document(
+            &self,
+            name: &PackageName,
+            version: &NpmVersion,
+            _integrity: &str,
+        ) -> impl Future<Output = Result<VersionDocument, FuziError>> + Send {
+            std::future::ready(Err(FuziError::VersionNotFound {
+                name: name.to_string(),
+                version: version.to_string(),
+            }))
         }
     }
 
@@ -696,6 +913,16 @@ mod tests {
         ) -> Result<Packument, FuziError> {
             self.jitter().await;
             self.inner.refetch(name, doctype).await
+        }
+
+        async fn version_document(
+            &self,
+            name: &PackageName,
+            version: &NpmVersion,
+            integrity: &str,
+        ) -> Result<VersionDocument, FuziError> {
+            self.jitter().await;
+            self.inner.version_document(name, version, integrity).await
         }
     }
 

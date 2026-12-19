@@ -1411,8 +1411,9 @@ or `url` **(audited)**.
   implements: `VersionScheme` (versions, ranges, lines, and policy slots; a
   line's order is its versions' order) and `MetadataSource` (a name's
   versions with the promoted one and per-version deprecated and unusable
-  marks, one version's parsed manifest, a per-candidate release age against
-  the cooldown's cutoff, and the trust check on a new selection; RPITIT, not
+  marks (`Unusable`: no integrity, or the artifact refused), one version's
+  parsed manifest, a per-candidate release age against the cooldown's
+  cutoff, and the trust check on a new selection; RPITIT, not
   object-safe, with its own `Error` like `TarballSource`). One version per
   package unless the policy allows slots (`Policy::new` returns every
   allowance with fewer than two slots, overlapping slots, or an unreadable
@@ -1464,10 +1465,10 @@ until `fuzp` exists)**.
   74), never truncated. `verify`'s per-package `package.json` read is the same
   but no-follow.
 - **The registry metadata client** (`registry`, not yet wired to a verb; the
-  resolver will be its caller): `PackageName` (npm's grammar for existing
-  packages, checked before any URL or path is built), the `Packument` model
-  (unknown fields ignored — a third party's wire format — and what fuzi
-  relies on checked at load), the `MetadataCache` under
+  resolver's npm source is its caller): `PackageName` (npm's grammar for
+  existing packages, checked before any URL or path is built), the
+  `Packument` model (unknown fields ignored — a third party's wire format —
+  and what fuzi relies on checked at load), the `MetadataCache` under
   `~/.fuz/cache/npm-meta/<registry-host>/` (one header line + the decoded
   body, blake3-checked on read; no lock, no eviction), and the
   `PackumentSource` trait with `OnlineMetadata` (ETag revalidation, npm's
@@ -1486,7 +1487,7 @@ until `fuzp` exists)**.
   unsigned `time` is at hand). Every graviola call is gated on its CPU check
   (`unsupported_cpu`, 78), since graviola aborts otherwise.
 - **npm's version and range semantics** (`semver`, not yet wired to a verb;
-  the resolver will be its caller): `NpmVersion` (node-semver's `SemVer`:
+  the resolver's npm side is its caller): `NpmVersion` (node-semver's `SemVer`:
   build metadata outside `Eq`/`Ord`, numbers at most 2^53−1; `line()` is the
   caret line, a prerelease taking its base's), `NpmRange` (node-semver's
   `Range`: `as_str` equals `new Range(r).range` and is its equality,
@@ -1510,15 +1511,43 @@ until `fuzp` exists)**.
   version keys parse through `NpmVersion` and must be spelled canonically. Held to npm by the
   `semver_diff` test over a table generated from npm's bundled semver
   (`scripts/semver-diff/README.md`), regenerated in CI.
+- **The resolver's npm side** (`resolve`, not yet wired to a verb):
+  `NpmMetadata`, the `MetadataSource` over a `MetadataSession` (versions from
+  the abbreviated document; a manifest read in arborist's load order, one
+  edge per name, `peerDependenciesMeta` marking optional peers, dev
+  dependencies ignored, bundled names left out and recorded in `NpmExtra`;
+  `libc` from the version's own document, read only for a version with `os`
+  or `cpu` and held to the abbreviated document's integrity, or from the
+  full document's entry when the registry refuses the version's own; the
+  cooldown's ages from `modified` when that predates the cutoff, else from
+  the full document's `time`, a version it lacks having an unknown age;
+  registry signatures checked on new selections only),
+  the root manifest reader (`overrides` and `workspaces` refuse as
+  `unmodeled_field`), the `"fuz"` block (`allow_versions`, `cooldown.days`,
+  `cooldown.exempt`; every unknown key and bad value is `policy_invalid`,
+  one line each), the preference read from `package-lock.json`'s registry
+  entries, and `Unresolvable` (kind `unresolvable`), which renders each
+  refusal and the one combined allowance block. Its exit is 75 when every
+  refusal is a cooldown that waiting fixes, else 65. `resolve_project` is
+  the entry point; `read_resolve_input` and `resolve_input` split it for a
+  caller with its own source.
+- The metadata cache reads an entry's header first: the request is
+  conditional on its `ETag`, and the body is read and checked only after a
+  `304` or offline, so a `200` replaces a corrupt body without reading it;
+  a `304` counts only for an entry still carrying the `ETag` sent. A
+  version's own document is cached beside the package's, immutable (no
+  `ETag`), and only once it matches the package document's integrity.
+  Cache I/O and parsing run on the blocking pool.
 - The `test_fixtures` feature exposes `FixtureMetadata` (the in-memory
-  packument source) to a dependent's tests; only a `[dev-dependencies]` edge
-  may enable it, and none does yet.
+  packument and version-document source) to a dependent's tests; only a
+  `[dev-dependencies]` edge may enable it, and none does yet.
 - **One HTTPS client** (`registry_http`): metadata and tarballs share a
   lazily built client and the status classes (no redirects, timeouts, the
   TLS verdicts); a tarball request still sends no `Accept-Encoding`.
 - `FuziError` holds the reader's own failures (usage, missing input, lockfile,
   drift, refusals, the HTTPS client's build failures, verify, the registry
-  metadata kinds) and wraps `PackageError` transparently, so the exit codes
+  metadata kinds, the resolver's refusals and the project's policy and
+  unmodeled fields) and wraps `PackageError` transparently, so the exit codes
   and `kind`s are one table. A packument fetch failure takes the tarball
   fetch's kinds (`fetch`, `fetch_permanent`, `tls_certificate`). Prints
   nothing.

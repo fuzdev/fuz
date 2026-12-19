@@ -7,8 +7,17 @@
 //!     ├── svelte.abbrev.json                   0600
 //!     ├── svelte.full.json
 //!     ├── @sveltejs%2fkit.abbrev.json
-//!     └── !j!s!o!n!stream.abbrev.json          JSONStream (`name.rs`'s encoding)
+//!     ├── !j!s!o!n!stream.abbrev.json          JSONStream (`name.rs`'s encoding)
+//!     └── fsevents@2.3.3.version.json          one version's own document
 //! ```
+//!
+//! A per-version document's stem is the name's, `@`, and the version under
+//! the same case escape (`1.0.0-!r!c.1`); `@` never appears in a name's
+//! stem past its first byte, and the `.version.json` suffix tells the kinds
+//! apart. A stem whose file name would pass the component limit is stored
+//! as `#` and the blake3 hex of `name@version` instead. A per-version
+//! document is immutable once published, so its entry is never revalidated:
+//! the registry sends it without an `ETag`, and a cached one is used as is.
 //!
 //! An entry is one JSON header line, a newline, and the document body exactly
 //! as the registry served it (after the transfer's gzip is decoded):
@@ -18,6 +27,10 @@
 //! {"name":"svelte","dist-tags":{…},"versions":{…},"modified":"…"}
 //! ```
 //!
+//! - **Header first** online: [`MetadataCache::lookup_header`] reads only
+//!   the header line, for the `ETag` a conditional request sends; the body
+//!   is read, checked, and parsed only when the registry answers `304`
+//!   (or offline), so a `200` never parses a body it replaces.
 //! - **Read** no-follow and bounded (the document's cap plus
 //!   [`MAX_HEADER_LEN`] and the newline), each part held to its own cap. An
 //!   entry is *corrupt* when a part is over its cap, its header doesn't
@@ -50,8 +63,9 @@ use fuz_sys::secure_file::SecureFileError;
 
 use super::endpoint::Registry;
 use super::name::PackageName;
-use super::packument::{Doctype, Packument};
+use super::packument::{Doctype, MAX_VERSION_DOCUMENT_SIZE, Packument, VersionDocument};
 use crate::FuziError;
+use crate::semver::NpmVersion;
 
 /// The header line's cap. An `ETag` and a URL fit in far less.
 pub const MAX_HEADER_LEN: u64 = 64 * 1024;
@@ -66,6 +80,37 @@ pub struct MetadataCache {
     root: PathBuf,
 }
 
+/// Which document an entry holds: a package's two, or one version's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum EntryKind {
+    /// [`Doctype::Abbreviated`].
+    #[serde(rename = "abbrev")]
+    Abbreviated,
+    /// [`Doctype::Full`].
+    #[serde(rename = "full")]
+    Full,
+    /// A per-version document ([`VersionDocument`]).
+    #[serde(rename = "version")]
+    Version,
+}
+
+impl EntryKind {
+    const fn of(doctype: Doctype) -> Self {
+        match doctype {
+            Doctype::Abbreviated => Self::Abbreviated,
+            Doctype::Full => Self::Full,
+        }
+    }
+
+    const fn max_size(self) -> u64 {
+        match self {
+            Self::Abbreviated => Doctype::Abbreviated.max_size(),
+            Self::Full => Doctype::Full.max_size(),
+            Self::Version => MAX_VERSION_DOCUMENT_SIZE,
+        }
+    }
+}
+
 /// An entry's header line. Our own format, so unknown fields are refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +122,7 @@ struct EntryHeader {
     /// The URL the body came from.
     url: String,
     /// Which document the body is.
-    doctype: Doctype,
+    doctype: EntryKind,
     /// The body's length in bytes.
     body_len: u64,
     /// The body's blake3, lowercase hex.
@@ -93,11 +138,15 @@ pub struct CachedPackument {
     pub packument: Packument,
 }
 
-/// What a cache lookup found.
+/// An entry's `ETag` and its body, read and checked but not parsed.
+type RawEntry = (Option<String>, Vec<u8>);
+
+/// What a cache lookup found: a packument's entry ([`CachedPackument`]) or a
+/// per-version document's.
 #[derive(Debug)]
-pub enum CacheLookup {
+pub enum CacheLookup<T = CachedPackument> {
     /// A valid entry.
-    Hit(CachedPackument),
+    Hit(T),
     /// No entry.
     Absent,
     /// An entry that failed a check; `why` says which.
@@ -146,6 +195,87 @@ impl MetadataCache {
             .join(format!("{}.{}.json", name.cache_stem(), doctype.file_tag()))
     }
 
+    /// The entry path for `name@version`'s own document (the module doc's
+    /// encoding). A parsed version holds only digits, letters, `.`, `-`,
+    /// and `+`, so no version reaches outside the host directory.
+    #[must_use]
+    pub fn version_entry_path(
+        &self,
+        registry: &Registry,
+        name: &PackageName,
+        version: &NpmVersion,
+    ) -> PathBuf {
+        let version = version.to_string();
+        let mut stem = name.cache_stem();
+        stem.push('@');
+        for c in version.chars() {
+            if c.is_ascii_uppercase() {
+                stem.push('!');
+                stem.push(c.to_ascii_lowercase());
+            } else {
+                stem.push(c);
+            }
+        }
+        if stem.len() > super::name::MAX_CACHE_STEM {
+            stem = format!(
+                "#{}",
+                blake3::hash(format!("{name}@{version}").as_bytes()).to_hex()
+            );
+        }
+        self.host_dir(registry).join(format!("{stem}.version.json"))
+    }
+
+    /// Read only the header line of `name`'s `doctype` entry: its `ETag`,
+    /// for a conditional request, without reading or checking the body.
+    /// [`CacheLookup::Hit`] says only that the header is ours for this
+    /// document; the body is checked when [`MetadataCache::lookup`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// As [`MetadataCache::lookup`].
+    pub fn lookup_header(
+        &self,
+        registry: &Registry,
+        name: &PackageName,
+        doctype: Doctype,
+    ) -> Result<CacheLookup<Option<String>>, FuziError> {
+        use std::io::{BufRead as _, Read as _};
+        let path = self.entry_path(registry, name, doctype);
+        let corrupt = |why: String| {
+            Ok(CacheLookup::Corrupt {
+                path: path.clone(),
+                why,
+            })
+        };
+        let file = match fuz_sys::secure_file::open_nofollow_regular(&path) {
+            Ok((file, _)) => file,
+            Err(SecureFileError::NotFound(_)) => return Ok(CacheLookup::Absent),
+            Err(e @ (SecureFileError::Symlink(_) | SecureFileError::NotRegularFile(_))) => {
+                return corrupt(e.to_string());
+            }
+            Err(e) => return Err(cache_read_failure(e)),
+        };
+        let mut line = Vec::new();
+        std::io::BufReader::new(file)
+            .take(MAX_HEADER_LEN + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| cache_read_failure(SecureFileError::Io(path.clone(), e)))?;
+        if line.last() != Some(&b'\n') {
+            return corrupt(if line.len() as u64 > MAX_HEADER_LEN {
+                "header line over its cap".into()
+            } else {
+                "no header line".into()
+            });
+        }
+        line.pop();
+        let header =
+            match check_header(&line, &registry.packument_url(name), EntryKind::of(doctype)) {
+                Ok(header) => header,
+                Err(why) => return corrupt(why),
+            };
+        Ok(CacheLookup::Hit(header.etag))
+    }
+
     /// Look `name`'s `doctype` document up.
     ///
     /// # Errors
@@ -160,16 +290,69 @@ impl MetadataCache {
         doctype: Doctype,
     ) -> Result<CacheLookup, FuziError> {
         let path = self.entry_path(registry, name, doctype);
+        let url = registry.packument_url(name);
+        Ok(
+            match Self::read_entry(&path, &url, EntryKind::of(doctype))? {
+                CacheLookup::Hit((etag, body)) => match Packument::from_json(&body, name) {
+                    Ok(packument) => CacheLookup::Hit(CachedPackument { etag, packument }),
+                    Err(why) => CacheLookup::Corrupt {
+                        path,
+                        why: format!("body: {why}"),
+                    },
+                },
+                CacheLookup::Absent => CacheLookup::Absent,
+                CacheLookup::Corrupt { path, why } => CacheLookup::Corrupt { path, why },
+            },
+        )
+    }
+
+    /// Look `name@version`'s own document up, held to `integrity` (the
+    /// package document's): an entry whose integrity differs is corrupt.
+    ///
+    /// # Errors
+    ///
+    /// As [`MetadataCache::lookup`].
+    pub fn lookup_version(
+        &self,
+        registry: &Registry,
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> Result<CacheLookup<VersionDocument>, FuziError> {
+        let path = self.version_entry_path(registry, name, version);
+        let url = registry.version_url(name, version);
+        Ok(match Self::read_entry(&path, &url, EntryKind::Version)? {
+            CacheLookup::Hit((_, body)) => {
+                match VersionDocument::from_json(&body, name, version, integrity) {
+                    Ok(document) => CacheLookup::Hit(document),
+                    Err(why) => CacheLookup::Corrupt {
+                        path,
+                        why: format!("body: {why}"),
+                    },
+                }
+            }
+            CacheLookup::Absent => CacheLookup::Absent,
+            CacheLookup::Corrupt { path, why } => CacheLookup::Corrupt { path, why },
+        })
+    }
+
+    /// Read the entry at `path` whole and check it against `url` and
+    /// `kind`: its `ETag` and its body, unparsed.
+    fn read_entry(
+        path: &Path,
+        url: &str,
+        kind: EntryKind,
+    ) -> Result<CacheLookup<RawEntry>, FuziError> {
         let corrupt = |why: String| {
             Ok(CacheLookup::Corrupt {
-                path: path.clone(),
+                path: path.to_path_buf(),
                 why,
             })
         };
-        let bytes = match fuz_sys::secure_file::load_bounded_file(
-            &path,
+        let mut bytes = match fuz_sys::secure_file::load_bounded_file(
+            path,
             // The header, its newline, and the body.
-            doctype.max_size() + MAX_HEADER_LEN + 1,
+            kind.max_size() + MAX_HEADER_LEN + 1,
         ) {
             Ok(bytes) => bytes,
             Err(SecureFileError::NotFound(_)) => return Ok(CacheLookup::Absent),
@@ -178,13 +361,7 @@ impl MetadataCache {
                 | SecureFileError::NotRegularFile(_)
                 | SecureFileError::FileTooLarge(..)),
             ) => return corrupt(e.to_string()),
-            Err(e) => {
-                return Err(PackageError::Io {
-                    what: "read npm metadata cache entry",
-                    source: std::io::Error::other(e),
-                }
-                .into());
-            }
+            Err(e) => return Err(cache_read_failure(e)),
         };
         let Some(split) = bytes.iter().position(|&b| b == b'\n') else {
             return corrupt("no header line".into());
@@ -192,21 +369,16 @@ impl MetadataCache {
         if split as u64 > MAX_HEADER_LEN {
             return corrupt("header line over its cap".into());
         }
-        let (header, body) = (&bytes[..split], &bytes[split + 1..]);
-        if body.len() as u64 > doctype.max_size() {
+        if (bytes.len() - split - 1) as u64 > kind.max_size() {
             return corrupt("body over the document's cap".into());
         }
-        let header: EntryHeader = match serde_json::from_slice(header) {
+        let header = match check_header(&bytes[..split], url, kind) {
             Ok(header) => header,
-            Err(e) => return corrupt(format!("header: {e}")),
+            Err(why) => return corrupt(why),
         };
-        let url = registry.packument_url(name);
-        if header.url != url || header.doctype != doctype {
-            return corrupt(format!(
-                "header names {} ({:?}), not {url} ({doctype:?})",
-                header.url, header.doctype
-            ));
-        }
+        // The body in place: the header and its newline shifted out.
+        bytes.drain(..=split);
+        let body = bytes;
         if header.body_len != body.len() as u64 {
             return corrupt(format!(
                 "body is {} bytes, header says {}",
@@ -214,16 +386,10 @@ impl MetadataCache {
                 header.body_len
             ));
         }
-        if blake3::hash(body).to_hex().as_str() != header.body_blake3 {
+        if blake3::hash(&body).to_hex().as_str() != header.body_blake3 {
             return corrupt("body blake3 mismatch".into());
         }
-        match Packument::from_json(body, name) {
-            Ok(packument) => Ok(CacheLookup::Hit(CachedPackument {
-                etag: header.etag,
-                packument,
-            })),
-            Err(why) => corrupt(format!("body: {why}")),
-        }
+        Ok(CacheLookup::Hit((header.etag, body)))
     }
 
     /// Store `body` (a checked document) as `name`'s `doctype` entry,
@@ -240,12 +406,54 @@ impl MetadataCache {
         etag: Option<&str>,
         body: &[u8],
     ) -> Result<(), FuziError> {
+        self.store_entry(
+            registry,
+            &self.entry_path(registry, name, doctype),
+            registry.packument_url(name),
+            EntryKind::of(doctype),
+            etag,
+            body,
+        )
+    }
+
+    /// Store `body` (a checked per-version document) as `name@version`'s
+    /// entry, replacing any.
+    ///
+    /// # Errors
+    ///
+    /// As [`MetadataCache::store`].
+    pub fn store_version(
+        &self,
+        registry: &Registry,
+        name: &PackageName,
+        version: &NpmVersion,
+        body: &[u8],
+    ) -> Result<(), FuziError> {
+        self.store_entry(
+            registry,
+            &self.version_entry_path(registry, name, version),
+            registry.version_url(name, version),
+            EntryKind::Version,
+            None,
+            body,
+        )
+    }
+
+    fn store_entry(
+        &self,
+        registry: &Registry,
+        path: &Path,
+        url: String,
+        kind: EntryKind,
+        etag: Option<&str>,
+        body: &[u8],
+    ) -> Result<(), FuziError> {
         let io = |what, source| -> FuziError { PackageError::Io { what, source }.into() };
         let header = EntryHeader {
             etag: etag.map(str::to_owned),
             fetched_at: fuz_sys::rfc3339_now(),
-            url: registry.packument_url(name),
-            doctype,
+            url,
+            doctype: kind,
             body_len: body.len() as u64,
             body_blake3: blake3::hash(body).to_hex().to_string(),
         };
@@ -256,12 +464,8 @@ impl MetadataCache {
         let dir = self.host_dir(registry);
         fuz_sys::fs::create_dir_all_mode(&dir, fuz_sys::SECURE_DIR_MODE)
             .map_err(|e| io("create npm metadata cache dir", e))?;
-        fuz_sys::fs::write_atomic(
-            &self.entry_path(registry, name, doctype),
-            &entry,
-            fuz_sys::SECURE_FILE_MODE,
-        )
-        .map_err(|e| io("write npm metadata cache entry", e))
+        fuz_sys::fs::write_atomic(path, &entry, fuz_sys::SECURE_FILE_MODE)
+            .map_err(|e| io("write npm metadata cache entry", e))
     }
 
     /// Remove `write_atomic` temps a crashed run stranded in `registry`'s
@@ -269,6 +473,27 @@ impl MetadataCache {
     pub fn sweep_stale_temps(&self, registry: &Registry) {
         sweep_temps_at(&self.host_dir(registry), SystemTime::now());
     }
+}
+
+/// Parse a header line and check that it names `url` and `kind`.
+fn check_header(line: &[u8], url: &str, kind: EntryKind) -> Result<EntryHeader, String> {
+    let header: EntryHeader = serde_json::from_slice(line).map_err(|e| format!("header: {e}"))?;
+    if header.url != url || header.doctype != kind {
+        return Err(format!(
+            "header names {} ({:?}), not {url} ({kind:?})",
+            header.url, header.doctype
+        ));
+    }
+    Ok(header)
+}
+
+/// A cache read that failed for a reason other than absence or a check.
+fn cache_read_failure(e: SecureFileError) -> FuziError {
+    PackageError::Io {
+        what: "read npm metadata cache entry",
+        source: std::io::Error::other(e),
+    }
+    .into()
 }
 
 /// [`MetadataCache::sweep_stale_temps`] at a given `now`. An entry never starts
@@ -528,6 +753,128 @@ mod tests {
             CacheLookup::Corrupt { why, .. } => assert!(why.contains("body over"), "{why}"),
             other => panic!("expected corrupt, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_header_reads_without_the_body() {
+        let (_d, cache, registry) = fixture();
+        let n = name("a");
+        assert!(matches!(
+            cache
+                .lookup_header(&registry, &n, Doctype::Abbreviated)
+                .unwrap(),
+            CacheLookup::Absent
+        ));
+        cache
+            .store(
+                &registry,
+                &n,
+                Doctype::Abbreviated,
+                Some("\"e\""),
+                &body("a"),
+            )
+            .unwrap();
+        let path = cache.entry_path(&registry, &n, Doctype::Abbreviated);
+        // A body that fails every check: the header alone still answers.
+        let mut raw = std::fs::read(&path).unwrap();
+        raw.truncate(raw.iter().position(|&b| b == b'\n').unwrap() + 1);
+        raw.extend_from_slice(b"not even json");
+        std::fs::write(&path, &raw).unwrap();
+        let CacheLookup::Hit(etag) = cache
+            .lookup_header(&registry, &n, Doctype::Abbreviated)
+            .unwrap()
+        else {
+            panic!("expected the header");
+        };
+        assert_eq!(etag.as_deref(), Some("\"e\""));
+        assert!(matches!(
+            cache.lookup(&registry, &n, Doctype::Abbreviated).unwrap(),
+            CacheLookup::Corrupt { .. }
+        ));
+        // The other document's header is not this one's.
+        assert!(matches!(
+            cache.lookup_header(&registry, &n, Doctype::Full).unwrap(),
+            CacheLookup::Absent
+        ));
+        std::fs::copy(&path, cache.entry_path(&registry, &n, Doctype::Full)).unwrap();
+        assert!(matches!(
+            cache.lookup_header(&registry, &n, Doctype::Full).unwrap(),
+            CacheLookup::Corrupt { .. }
+        ));
+        // No newline within the cap: corrupt.
+        std::fs::write(
+            &path,
+            vec![b'x'; usize::try_from(MAX_HEADER_LEN).unwrap() + 2],
+        )
+        .unwrap();
+        match cache
+            .lookup_header(&registry, &n, Doctype::Abbreviated)
+            .unwrap()
+        {
+            CacheLookup::Corrupt { why, .. } => assert!(why.contains("over its cap"), "{why}"),
+            other => panic!("expected corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn version_documents_have_entries_of_their_own() {
+        const SHA: &str = "sha512-2YU/U7NOZETqZwyug2CM/tGF361yMEq6XwRvs1pArKGUixpLTbPKUN8oFuDi26Vtzj0QDuullT3NEAuRW4j0FQ==";
+        let v = |text: &str| NpmVersion::parse(text).unwrap();
+        let (_d, cache, registry) = fixture();
+        let n = name("@Scope/Pkg");
+        let rc = v("1.0.0-RC.1");
+        let path = cache.version_entry_path(&registry, &n, &rc);
+        assert!(
+            path.ends_with("registry.npmjs.org/@!scope%2f!pkg@1.0.0-!r!c.1.version.json"),
+            "{path:?}"
+        );
+        let long = v(&("1.0.0-".to_string() + &"a".repeat(200)));
+        let hashed = cache.version_entry_path(&registry, &n, &long);
+        let file = hashed.file_name().unwrap().to_str().unwrap();
+        assert!(
+            file.starts_with('#') && file.ends_with(".version.json"),
+            "{file}"
+        );
+        assert!(file.len() < 255);
+
+        let body = format!(
+            r#"{{"name":"@Scope/Pkg","version":"1.0.0-RC.1","libc":["glibc"],"dist":{{"tarball":"https://registry.npmjs.org/x.tgz","integrity":"{SHA}"}}}}"#
+        );
+        assert!(matches!(
+            cache.lookup_version(&registry, &n, &rc, SHA).unwrap(),
+            CacheLookup::Absent
+        ));
+        cache
+            .store_version(&registry, &n, &rc, body.as_bytes())
+            .unwrap();
+        let CacheLookup::Hit(document) = cache.lookup_version(&registry, &n, &rc, SHA).unwrap()
+        else {
+            panic!("expected a hit");
+        };
+        assert_eq!(document.meta.libc, vec![Some("glibc".to_string())]);
+        let raw = std::fs::read(&path).unwrap();
+        let split = raw.iter().position(|&b| b == b'\n').unwrap();
+        let header: serde_json::Value = serde_json::from_slice(&raw[..split]).unwrap();
+        assert_eq!(header["doctype"], "version");
+        assert_eq!(header["etag"], serde_json::Value::Null);
+        assert_eq!(
+            header["url"],
+            "https://registry.npmjs.org/@Scope%2fPkg/1.0.0-RC.1"
+        );
+        // Held to another integrity, the entry is corrupt.
+        assert!(matches!(
+            cache
+                .lookup_version(&registry, &n, &rc, "sha512-other")
+                .unwrap(),
+            CacheLookup::Corrupt { .. }
+        ));
+        // Another version's entry copied over this one is corrupt.
+        let two = v("2.0.0");
+        std::fs::copy(&path, cache.version_entry_path(&registry, &n, &two)).unwrap();
+        assert!(matches!(
+            cache.lookup_version(&registry, &n, &two, SHA).unwrap(),
+            CacheLookup::Corrupt { .. }
+        ));
     }
 
     #[test]

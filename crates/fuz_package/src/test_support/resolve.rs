@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::resolve::{
     DepClass, Dependency, Manifest, MetadataSource, NamePattern, PlatformAxes, PublishedVersion,
-    ReleaseAge, Slot, Spec, Strictness, VersionList, VersionScheme,
+    ReleaseAge, Slot, Spec, Strictness, Unusable, VersionList, VersionScheme,
 };
 
 /// The toy scheme.
@@ -270,7 +270,7 @@ pub fn toy_bad_name(class: DepClass, raw: &str) -> Dependency<ToyScheme, String>
 pub struct ToyRelease {
     deps: Vec<Dependency<ToyScheme, String>>,
     deprecated: bool,
-    unusable: Option<String>,
+    unusable: Option<Unusable>,
     published: Option<SystemTime>,
 }
 
@@ -317,8 +317,8 @@ impl ToyRelease {
     }
 
     /// Mark it unusable.
-    pub fn unusable(mut self, reason: &str) -> Self {
-        self.unusable = Some(reason.to_string());
+    pub fn unusable(mut self, reason: Unusable) -> Self {
+        self.unusable = Some(reason);
         self
     }
 

@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use super::model::{DepClass, DropReason, InstanceId, Requirement, Requirer, Strictness};
 use super::scheme::{Slot, VersionScheme};
+use super::source::Unusable;
 
 /// A version that matches a range but can't be selected.
 #[derive(Debug, Clone)]
@@ -17,7 +18,7 @@ pub struct UnusableVersion<S: VersionScheme> {
     /// The version.
     pub version: S::Version,
     /// Why, as the source gave it.
-    pub reason: String,
+    pub reason: Unusable,
 }
 
 /// One requirement in a conflict, with the version its range alone would
@@ -81,7 +82,8 @@ pub enum ResolveRefusal<S: VersionScheme, N> {
         name: N,
         /// The requirement.
         requirement: Requirement<S, N>,
-        /// The newest published version, usable or not.
+        /// The newest usable published version (`None` when none is
+        /// usable), so it never names a version `unusable` lists.
         newest: Option<S::Version>,
         /// Versions that match but can't be selected.
         unusable: Vec<UnusableVersion<S>>,
@@ -142,6 +144,9 @@ pub enum ResolveRefusal<S: VersionScheme, N> {
         needs: Vec<RangeNeed<S, N>>,
         /// The slots the policy allows now (empty without an allowance).
         allowed: Vec<Slot<S>>,
+        /// The requirements no slot of `allowed` answers (empty without an
+        /// allowance): what a too-narrow allowance must widen for.
+        unanswered: Vec<Requirement<S, N>>,
         /// The allowance that would accept the graph, ready to paste.
         entry: Vec<Slot<S>>,
     },
@@ -153,6 +158,9 @@ pub enum ResolveRefusal<S: VersionScheme, N> {
         needs: Vec<RangeNeed<S, N>>,
         /// The slots the policy allows now (empty without an allowance).
         allowed: Vec<Slot<S>>,
+        /// The requirements no slot of `allowed` answers (empty without an
+        /// allowance, and for a conflict inside an allowed line).
+        unanswered: Vec<Requirement<S, N>>,
         /// The allowance that would accept the graph, ready to paste: the
         /// exact versions.
         entry: Vec<Slot<S>>,

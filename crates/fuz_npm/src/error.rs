@@ -432,6 +432,28 @@ pub enum FuziError {
         expired: String,
     },
 
+    /// The resolver refused the graph: every refusal, each with its
+    /// approved text, then the one combined allowance block
+    /// ([`Unresolvable`](crate::Unresolvable)'s rendering). Exit 75 when
+    /// every refusal is a cooldown that waiting fixes, else 65.
+    #[error("{0}")]
+    Unresolvable(Box<crate::Unresolvable>),
+
+    /// The `"fuz"` block of `package.json` is invalid: one line per problem.
+    #[error("{}", render_block_lines(.issues))]
+    PolicyInvalid {
+        /// Every problem found.
+        issues: Vec<crate::PolicyIssue>,
+    },
+
+    /// `package.json` declares a field fuzi does not model (`overrides`,
+    /// `workspaces`): one line per field.
+    #[error("{}", render_unmodeled(.fields))]
+    UnmodeledField {
+        /// The fields present, as named in `package.json`.
+        fields: Vec<String>,
+    },
+
     /// A package-engine error — the fetch phase, the cache, the staging tree,
     /// or `node_modules` materialization. Its exit code and kind are the
     /// engine's own.
@@ -494,7 +516,7 @@ impl From<std::convert::Infallible> for FuziError {
 impl FuziError {
     /// Stable process exit code for this error's class (sysexits-style).
     #[must_use]
-    pub const fn exit_code(&self) -> u8 {
+    pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage { .. } => EX_USAGE,
             // EX_DATAERR — well-formed-but-wrong data, none blind-retryable (the
@@ -519,7 +541,12 @@ impl FuziError {
             | Self::RegistrySignatureInvalid { .. }
             | Self::RegistrySignatureMissing { .. }
             | Self::RegistryKeyUnknown { .. }
-            | Self::RegistryKeyExpired { .. } => 65,
+            | Self::RegistryKeyExpired { .. }
+            // The project's own inputs, as fuzi reads them for a resolve.
+            | Self::PolicyInvalid { .. }
+            | Self::UnmodeledField { .. } => 65,
+            // 65, or 75 when waiting out the cooldown fixes every refusal.
+            Self::Unresolvable(u) => u.exit_code(),
             // EX_UNAVAILABLE — what `--offline` can't reach, as the engine's
             // `offline_cache_miss`.
             Self::OfflineMetadataMiss { .. } => 69,
@@ -562,9 +589,35 @@ impl FuziError {
             Self::RegistrySignatureMissing { .. } => "registry_signature_missing",
             Self::RegistryKeyUnknown { .. } => "registry_key_unknown",
             Self::RegistryKeyExpired { .. } => "registry_key_expired",
+            Self::Unresolvable(_) => "unresolvable",
+            Self::PolicyInvalid { .. } => "policy_invalid",
+            Self::UnmodeledField { .. } => "unmodeled_field",
             Self::Package(e) => e.kind(),
         }
     }
+}
+
+/// One rendered line per policy problem.
+fn render_block_lines(issues: &[crate::PolicyIssue]) -> String {
+    issues
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One line per unmodeled field, each its approved text.
+fn render_unmodeled(fields: &[String]) -> String {
+    fields
+        .iter()
+        .map(|field| {
+            format!(
+                "package.json declares \"{}\", which fuzi does not model — remove it, or install with npm",
+                escape_untrusted(field)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Example lines shown per problem kind in the human `fuzi verify` failure

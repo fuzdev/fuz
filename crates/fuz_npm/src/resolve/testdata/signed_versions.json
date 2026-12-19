@@ -1,0 +1,363 @@
+{
+ "@rolldown/binding-linux-x64-gnu": {
+  "time": {
+   "1.5.0": "2026-12-10T11:11:45.981Z",
+   "1.5.1": "2026-12-16T12:43:35.256Z"
+  },
+  "versions": {
+   "1.5.0": {
+    "cpu": [
+     "x64"
+    ],
+    "integrity": "sha512-5XRt2SsptsnJjGxudl25GNGj4+KQsnP3HuBiOnjspqwwwREz0kaYE5G1IbjrGp6KAWI7iV8AnwA73/Xaw5m5nw==",
+    "libc": [
+     "glibc"
+    ],
+    "os": [
+     "linux"
+    ],
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIECPoQd/Q+dO7mnzz3JMcMxu1hkN4lnmYiCqcvnhg4xDAiEAsxWQBM+WYYQ3jgoIjrXmQQ/JwAhv6FZrD7pAqH5kwek="
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQC65Zppzf4NrcGmq3LmeDgWsieGcZdRYBasaiHYeqEcfAIhAI6QxxrHQR6iiduShX2k0Zq11JnOjjbT4l3VqVHHK3Ov"
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.5.0.tgz"
+   },
+   "1.5.1": {
+    "cpu": [
+     "x64"
+    ],
+    "integrity": "sha512-yzBS3zezW2JNz2r7yaMNafe5A6bJ+Tno/ZaKPsNDF6Kocor7Km+Hom+OBOw00FwtwfFT7d0uIlT+7S8yT+D45Q==",
+    "libc": [
+     "glibc"
+    ],
+    "os": [
+     "linux"
+    ],
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQDX3gX0yyyQl1v7hOsT8MgXVCfXi6ClHZdv3EkCZOES8AIhAJOkfbMoVKFRx/w08dX2Tdl5NKz3dulPaKUVZmhUC5cP"
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEQCIG5Co0mI8jvpPxfl3jjGfA9QwKAto0uEUhj+3uS9vLymAiBcC03TT2LDZvFVMLfZG0AI5j56tNQY88Wr472ULbq+Rg=="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.5.1.tgz"
+   }
+  }
+ },
+ "@tailwindcss/oxide-wasm32-wasi": {
+  "time": {
+   "4.3.5": "2026-11-06T15:16:38.139Z"
+  },
+  "versions": {
+   "4.3.5": {
+    "integrity": "sha512-OJhFmlEfdzMr+avACdi40RPtnkW0B6hXyxL/8r+tnEHBWZji36CYRjEXrrvgBmaYsD3oEOBqwYFRKsYvzFe7Bw==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQDtjmAZdhKWRKps34HnYYgck0x8zTrVmST1xa6N7yr6FgIgVhI/BzAVZ4ZmzPbh8A5HQkUQDGgov4zNhv9bbXR4Yo4="
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIGzqcRI3vuBZOm2QCPK4HvarYHGXbk9ocvBFuCmVCMSDAiEA8ccybuwQ9mG+VznLXkcnUdy37tB7hUlSwKC/+E8GtrQ="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/@tailwindcss/oxide-wasm32-wasi/-/oxide-wasm32-wasi-4.3.5.tgz"
+   }
+  }
+ },
+ "@typescript-eslint/typescript-estree": {
+  "time": {},
+  "versions": {
+   "8.76.0": {
+    "integrity": "sha512-EMNEt7arO9LBf2STCerEOuEmw8MPdIt3LDBAbvPM3w4vSrJomCto6p2kZ4QGUvPH8dEV86FyHLeZ5hEJ3Yoj7g==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQDSZRzHcp/CE4Fkqb2gLD15QNw7ttL5cml9k/GqSp+SFQIhAOJwKP5pRT21WZ3j3IxX24WEzkIZ1uQnb/dFcgd7rbo7"
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQCSKpuxXVtbRC3FdlKT/u8CUqFxqcD+2eb5eCI1ZJmKxgIgNi7RpDdi8BipJyPhliE/kLDNIT6S46ZlO1K833oxtWc="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/@typescript-eslint/typescript-estree/-/typescript-estree-8.76.0.tgz"
+   }
+  }
+ },
+ "fsevents": {
+  "time": {
+   "2.3.2": "2021-02-05T14:46:33.925Z",
+   "2.3.3": "2023-08-21T16:24:22.854Z"
+  },
+  "versions": {
+   "2.3.2": {
+    "integrity": "sha512-xiqMQR4xAeHTuB9uWm+fFRcIOgKBMiOBP+eXiyT7jsgVCq1bkVygt00oASowB7EdtpOHaaPgKt812P9ab+DDKA==",
+    "os": [
+     "darwin"
+    ],
+    "signatures": [
+     {
+      "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+      "sig": "MEQCIAmE0tbeuxfeRZFnkiDiyYRgeUlMARR0g+nyMEEu/yw/AiALoIySW1Z/q9ion4b8wWAXwO65q8J7sR9hGnkcbvnRSQ=="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.2.tgz"
+   },
+   "2.3.3": {
+    "integrity": "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==",
+    "os": [
+     "darwin"
+    ],
+    "signatures": [
+     {
+      "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+      "sig": "MEUCIBqKmzRJwFJcSLXc/SdNTdFsUQvsS/tX+pFHr2JkniDbAiEAiTjoxV3W2IK2g8Udbes/ZP46+TtL40PX3IX/bxosfWs="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz"
+   }
+  }
+ },
+ "minimatch": {
+  "time": {
+   "10.2.5": "2026-03-30T18:08:07.247Z",
+   "10.2.6": "2026-07-27T19:00:09.469Z",
+   "3.1.2": "2022-02-15T20:32:43.510Z",
+   "3.1.5": "2026-02-25T17:17:15.626Z",
+   "9.0.9": "2026-02-26T19:32:47.083Z"
+  },
+  "versions": {
+   "10.2.5": {
+    "integrity": "sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIFCok6Bs8XbOM2QJd3MCQAYqbjjdKAllkSiz+wYKIx7mAiEAjSnIUpoOMI6hol3S6rSn+n0IuZOu44W5kTjnbdN6W98="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-10.2.5.tgz"
+   },
+   "10.2.6": {
+    "integrity": "sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQDLegvdEjBRh1U1nDKkfh4BzwQz166O6MJMgYwImofKYAIhAIOZCIrS3n41sqBbTqWzE9xT7zS0ViICJO5QAHrKtEUw"
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQDP7WdDO/71coBXkjGtERJGHnRsczabTsOPQqfMzzwhhQIgeAbHT9TWRID3gwOZwgiDnon8eEFMO9ytSJnU6tD8pic="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-10.2.6.tgz"
+   },
+   "11.0.17": {
+    "integrity": "sha512-SdnhZOAOPrdJXUaAO1pFPHYX7qNmY7hqNPyPvIog8rB9hf4C0cHb0LIM6mAOK1dxZ/A+B3L4NrlfbXoZHkco1Q==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQCLvVNfpjHTKWNJGrp7fgBJDfEYnvqBA7YvgCOcft/G8QIhAMqtkhOvn5mr4upDiTrdA8PHDSxNpRT3lFCJFk6wlcE2"
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.17.tgz"
+   },
+   "11.0.18": {
+    "integrity": "sha512-sL8R+gWZvASkF/qbV/71se5RXpyx5SkNvOZbJUVQX5fHHVnuMKJ5nm3l+pAyr+nlaYuKdRJLikWQDD4w324DvA==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIHT3g4WAmHmUyWQ1FVWxAyo2796dxhn2INaYVsVKX9XPAiEAnjJPSJ0E1zU9Crb2Hhedc0Nql7VggHbbh2OfNop9o8s="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.18.tgz"
+   },
+   "3.1.2": {
+    "integrity": "sha512-J7p63hRiAjw1NDEww1W7i37+ByIrOWO5XQQAzZ3VOcL0PNybwpfmV/N05zFAzwQ9USyEcX6t3UO+K5aqBQOIHw==",
+    "signatures": [
+     {
+      "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+      "sig": "MEUCIQCjRUIUS0JXXl/vaCoh294tvrp6lut12ZaWVv4bh7mmWAIgDLzDZgvoXeXzGPeAuSItCyQASG/Nnk+X7NCGfbFFR9M="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-3.1.2.tgz"
+   },
+   "3.1.5": {
+    "integrity": "sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIFUv1AI0cc0lo/pYgVdoCwBsJmM2xv92FIqah4y9j6vrAiEAmQvXoZr6BIABuug7UdAwwoXj+zqtkZxtf3qvTwgGQWY="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-3.1.5.tgz"
+   },
+   "9.0.9": {
+    "integrity": "sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQD62OLH3Oo/MyvCYUlWHTmDHRkzaYDxf2Pwv7GD3ls0nQIhALkuU0Pg7x/6+Nc1nQIn/ftd8UmMz3SBRSPGHBN17oKo"
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/minimatch/-/minimatch-9.0.9.tgz"
+   }
+  }
+ },
+ "postcss-load-config": {
+  "time": {
+   "6.0.1": "2024-06-02T19:02:03.793Z"
+  },
+  "versions": {
+   "6.0.1": {
+    "integrity": "sha512-oPtTM4oerL+UXmx+93ytZVN82RrlY/wPUV8IeDxFrzIjXOLF1pN+EmKPLbubvKHT2HC20xXsCAH2Z+CKV6Oz/g==",
+    "signatures": [
+     {
+      "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+      "sig": "MEUCIQDhx6EJGL7kL+4dqtvVnhxPL+36NZiWyyrnHvC2nQ4HPAIgBev1Pa3wbILStMkE/EyrNDrH8tTapsFPrp+iw3F9UdM="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/postcss-load-config/-/postcss-load-config-6.0.1.tgz"
+   }
+  }
+ },
+ "typescript": {
+  "time": {
+   "5.9.3": "2025-09-30T21:19:38.784Z",
+   "7.1.0-beta": "2026-10-20T16:45:47.402Z",
+   "7.1.1-rc": "2026-12-04T18:25:58.635Z",
+   "7.1.2": "2026-12-17T21:07:07.951Z"
+  },
+  "versions": {
+   "5.9.3": {
+    "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQC5ifNi1il+zAZC19ov+Q5oSrhOwlpOpghAaAAXYA0RpAIhAKdcZ6pMNZGuprpke8Zi3OPB1zol9c88KVW+apJNVjTy"
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz"
+   },
+   "7.1.0-beta": {
+    "integrity": "sha512-cjWjZAJDsmZzsNC5GwHNlW0YPM65jZa5oR0KyQcYX3KSVIfTvtBq//vewISyatKk4OLi5grZjHhIVE9fdrw1UQ==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQDuLZUygDBzm0LvMnu18mB3sTkRKnT8b4BR3aW2GRk3vQIhANJtrKUauDHG8YYRjKCVNbKzMdm80NDg1BbLr3c3oS8V"
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQDI9e38gqHTPwLjhpb8pyJRHrbjYvjrMMzCJfsPXqGY5QIgI+Kz65tU2W7ljDYMLcY6h144BK5P6rVOK+9CMR5Rmd8="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/typescript/-/typescript-7.1.0-beta.tgz"
+   },
+   "7.1.1-rc": {
+    "integrity": "sha512-8GBeyPI2xalJAR8T1dyYUyU026yDCUXBxPzApVh4lihpeeNZ2Co5IXx3Wzx8PTwzscvKs/w6akFPJHOXAqjVjA==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEQCIBqKq3WbzFgzRkI42hTxc94LtgsXxhfNO7LWBALi+xbjAiBYAmVS5cZ0/FJqaPNzrD0uLZgsXbA8o7DcExJ3MXVA8g=="
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEQCIBXfWYo7K0cqfNZyVpiHZ+jmUqBab7zVmaL8rDxJEOypAiAfvdz9SaTaoMoPR/HoDaF1OL84Rmomk+e74yNKsXYY0w=="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/typescript/-/typescript-7.1.1-rc.tgz"
+   },
+   "7.1.2": {
+    "integrity": "sha512-cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIHnD6oI4WdBUhv8SkPiYoQO8qRn4cZxTrhjbM3SuTXsoAiEA7BxFfI55MWjk4GvQXeD7hCwV4tFYzMf/kcWoIGaJkSw="
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQCkfGI0Z32Ern6dBbbDOoraaAJ0vl5rCaPQnzgSx/BmSAIgfrNn9d4lfbz6lkBQqj7/xig9ip1jOwWBUQkFIDvExzM="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/typescript/-/typescript-7.1.2.tgz"
+   }
+  }
+ },
+ "yaml": {
+  "time": {
+   "1.10.2": "2021-03-13T21:02:56.363Z",
+   "1.10.3": "2026-03-21T10:28:32.082Z",
+   "2.9.0": "2026-05-11T10:16:24.045Z",
+   "2.9.1": "2026-09-11T20:30:10.905Z",
+   "3.0.0-2": "2026-09-11T23:20:31.986Z"
+  },
+  "versions": {
+   "1.10.2": {
+    "integrity": "sha512-r3vXyErRCYJ7wg28yvBY5VSoAF8ZvlcW9/BwUzEtUsjvX/DKs24dIkuwjtuprwJJHsbyUbLApepYTR1BN4uHrg==",
+    "signatures": [
+     {
+      "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+      "sig": "MEQCIARiB1B72AX0dpaxjNVxQyj72VJoz9RC0lByfo2DeJ2jAiAYN5J9l3vH2JTUdSYuhybuSU3m57Ww07CzCK9c4/vkNw=="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/yaml/-/yaml-1.10.2.tgz"
+   },
+   "1.10.3": {
+    "integrity": "sha512-vIYeF1u3CjlhAFekPPAk2h/Kv4T3mAkMox5OymRiJQB0spDP10LHvt+K7G9Ny6NuuMAb25/6n1qyUjAcGNf/AA==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQCPNDleyiJCjBuKvt005wwrvcZfriko25rU8XFpPXs//wIgcCEwKrvs/kEidJjRY5Oo2UARHuFVEkkNfFS6+Vgmzgc="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/yaml/-/yaml-1.10.3.tgz"
+   },
+   "2.9.0": {
+    "integrity": "sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQDvtQ6koh3y3PKwOUKccftRdR3Y2EtMWKyMQnV14y7ExwIgfr1qOitlHCGwrMD+s5phMpLAOsNoR/toe2Yow0/1A3I="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz"
+   },
+   "2.9.1": {
+    "integrity": "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEYCIQCXweoDJonUiEWYTyxwNhwkcM8EXhvt9mDlbSZLSz5y+AIhANjA4bIT0WVdnUVFH8/fMfgste4HrAyiPTXuCIhRWrwO"
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEQCIH44ZynxSWIsGoaau+xjdzwJYPox6tD96SXMBvb2bdD1AiA16ZB3In4BqY1xyaT9TLO1cFCFGDZ8ovTGdN6yzjMcpA=="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz"
+   },
+   "3.0.0-2": {
+    "integrity": "sha512-dLh334ufQYzH6NPEb8DmieCSdb/CwTlWDDbLkuw4yIgdC3oRPCVfWUYrm0WP0blQ/8sJDecic47mY6Flypyzsw==",
+    "signatures": [
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIQC3GkXVrD+C6C9SkAgVDb4NOORxz2OyIlCbKq1TVQ7FxAIgYDcEtD1LszkPw/Vqm/JQTnVU4aOPKZSDLPEGl5ntgaQ="
+     },
+     {
+      "keyid": "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+      "sig": "MEUCIFalRIBtKC+s5NpjnT8KR2gCUST4PVH5mOKw2ulUcc/SAiEA45YoaBeidcr8YjH845cPjGU6KePBLvJPajkMIcO4B4I="
+     }
+    ],
+    "tarball": "https://registry.npmjs.org/yaml/-/yaml-3.0.0-2.tgz"
+   }
+  }
+ }
+}

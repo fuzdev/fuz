@@ -1,0 +1,174 @@
+//! The resolver's npm adapter: the registry as its metadata source, a
+//! project's files as its input, and its refusals as fuzi prints them.
+//!
+//! - `metadata` — [`NpmMetadata`], the engine's `MetadataSource` over a
+//!   run's [`MetadataSession`](crate::MetadataSession): versions, lazily
+//!   built manifests (`libc` from per-version documents), release ages by
+//!   the `modified` shortcut, and the signature check; [`NpmExtra`] and
+//!   [`NpmNamePattern`].
+//! - `manifest` — a version's dependency edges, platform axes, and bins,
+//!   from a registry document or a lock entry, in arborist's load order.
+//! - `project` — the root `package.json`: its edges, and the fields fuzi
+//!   does not model.
+//! - `policy` — the `"fuz"` block, read into the engine's `Policy`.
+//! - `preference` — `package-lock.json`'s entries as the preference.
+//! - `render` — [`Unresolvable`]: the approved texts, the `--json` shape,
+//!   and the exit code of a refused resolve.
+//!
+//! [`resolve_project`] is the one entry: read the project, build the
+//! source over the registry or the cache alone, resolve. It prints
+//! nothing; the notes stay data.
+
+mod manifest;
+mod metadata;
+mod policy;
+mod preference;
+mod project;
+mod render;
+#[cfg(test)]
+mod tests;
+
+pub use manifest::{NpmDependency, NpmManifest};
+pub use metadata::{NpmExtra, NpmMetadata, NpmNamePattern};
+pub use policy::{NpmPolicy, PolicyDetail, PolicyIssue, read_policy};
+pub use preference::{NpmPreference, lock_preference};
+pub use project::{UNMODELED_FIELDS, read_root_manifest, root_dependencies};
+pub use render::{NpmRefusal, NpmRefused, RefusalKind, RefusalWire, Unresolvable};
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use fuz_package::{
+    DEFAULT_RESOLVE_CONCURRENCY, PackageError, Resolution, ResolveError, ResolveInput, resolve,
+};
+
+use crate::FuziError;
+use crate::error::{ProjectFile, read_project_file};
+use crate::lockfile::parse_lockfile;
+use crate::registry::{
+    MetadataCache, OfflineMetadata, OnlineMetadata, PackageName, PackumentSource,
+};
+use crate::semver::NpmSemver;
+
+/// A resolve's input as npm's types spell it.
+pub type NpmResolveInput = ResolveInput<NpmSemver, PackageName, NpmExtra, NpmNamePattern>;
+
+/// A settled graph as npm's types spell it.
+pub type NpmResolution = Resolution<NpmSemver, PackageName, NpmExtra>;
+
+/// What [`resolve_project`] reads, and where.
+#[derive(Debug, Clone)]
+pub struct ResolveProjectOptions {
+    /// The project root holding `package.json` (and `package-lock.json`).
+    pub dir: PathBuf,
+    /// Read only the metadata cache: a miss is `offline_metadata_miss`.
+    pub offline: bool,
+    /// The metadata cache's root; `None` is `~/.fuz/cache/npm-meta/`.
+    pub cache_root: Option<PathBuf>,
+    /// The time the cooldown counts back from.
+    pub now: SystemTime,
+    /// Prefer the versions `package-lock.json` holds (an absent lock is no
+    /// preference).
+    pub prefer_lock: bool,
+    /// A `"fuz"` block to use in place of the one `package.json` holds.
+    pub policy: Option<serde_json::Value>,
+}
+
+/// Read the project's resolve input: the root's edges and policy from
+/// `package.json` (or `policy` in place of its `"fuz"` block), and, with
+/// `prefer_lock`, the preference from `package-lock.json`.
+///
+/// # Errors
+///
+/// `package.json`'s read and parse kinds ([`read_root_manifest`]),
+/// [`FuziError::UnmodeledField`], [`FuziError::PolicyInvalid`], and a
+/// lockfile that exists but can't be read or parsed.
+pub fn read_resolve_input(
+    dir: &Path,
+    prefer_lock: bool,
+    policy: Option<&serde_json::Value>,
+    now: SystemTime,
+) -> Result<NpmResolveInput, FuziError> {
+    let manifest = read_root_manifest(dir)?;
+    let root = root_dependencies(&manifest)?;
+    let policy = read_policy(policy.or_else(|| manifest.get("fuz")))?;
+    let preference = if prefer_lock {
+        match read_project_file(dir, ProjectFile::Lockfile) {
+            Ok(text) => lock_preference(&parse_lockfile(&text)?),
+            Err(FuziError::MissingInput { .. }) => NpmPreference::new(),
+            Err(e) => return Err(e),
+        }
+    } else {
+        NpmPreference::new()
+    };
+    Ok(ResolveInput {
+        root,
+        policy,
+        preference,
+        unlock: BTreeSet::new(),
+        now,
+    })
+}
+
+/// Resolve `input` against `metadata`.
+///
+/// # Errors
+///
+/// The source's error untouched (the first by name the settled graph
+/// reaches, or a verification failure), or [`FuziError::Unresolvable`]
+/// with every refusal.
+pub async fn resolve_input<P: PackumentSource + Sync>(
+    input: &NpmResolveInput,
+    metadata: &NpmMetadata<P>,
+) -> Result<NpmResolution, FuziError> {
+    resolve(metadata, input, DEFAULT_RESOLVE_CONCURRENCY)
+        .await
+        .map_err(|e| match e {
+            ResolveError::Source(e) => e,
+            ResolveError::Refused(refused) => FuziError::Unresolvable(Box::new(Unresolvable {
+                refused: *refused,
+                allowances: input.policy.allowances().clone(),
+                cooldown_days: input.policy.cooldown().days,
+            })),
+        })
+}
+
+/// Read the project in `options.dir` and resolve it: against the registry
+/// through the metadata cache, or (`offline`) the cache alone. Owns a
+/// runtime for the call, as an install does for its fetch phase.
+///
+/// # Errors
+///
+/// [`read_resolve_input`]'s and [`resolve_input`]'s, and the cache
+/// directory's resolution as [`PackageError::Io`].
+pub fn resolve_project(options: &ResolveProjectOptions) -> Result<NpmResolution, FuziError> {
+    let input = read_resolve_input(
+        &options.dir,
+        options.prefer_lock,
+        options.policy.as_ref(),
+        options.now,
+    )?;
+    let cache = match &options.cache_root {
+        Some(root) => MetadataCache::at(root.clone()),
+        None => MetadataCache::open_default()?,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|source| PackageError::Io {
+            what: "start async runtime",
+            source,
+        })?;
+    if options.offline {
+        runtime.block_on(resolve_input(
+            &input,
+            &NpmMetadata::new(OfflineMetadata::new(cache)),
+        ))
+    } else {
+        runtime.block_on(resolve_input(
+            &input,
+            &NpmMetadata::new(OnlineMetadata::new(cache)),
+        ))
+    }
+}

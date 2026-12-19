@@ -112,10 +112,23 @@ pub struct PublishedVersion<S: VersionScheme> {
     /// Marked deprecated by its maintainers: ranked after the versions that
     /// aren't, inside the same side of the promoted version.
     pub deprecated: bool,
-    /// Why the version can be seen but never selected (npm: no sha512
-    /// integrity), as a reason fragment; `None` when usable. Kept so a
-    /// refusal can say a matching version exists but is unusable.
-    pub unusable: Option<String>,
+    /// Why the version can be seen but never selected; `None` when usable.
+    /// Kept so a refusal can say a matching version exists but is unusable.
+    pub unusable: Option<Unusable>,
+}
+
+/// Why a published version can be seen but never selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unusable {
+    /// No integrity the installer can check its artifact against (npm: no
+    /// sha512).
+    NoIntegrity,
+    /// Its artifact's location is refused (npm: a tarball URL the
+    /// resolved-URL policy refuses).
+    ArtifactRefused {
+        /// Why, as a reason fragment.
+        detail: String,
+    },
 }
 
 impl<S: VersionScheme> PublishedVersion<S> {

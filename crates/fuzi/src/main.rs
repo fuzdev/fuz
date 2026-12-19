@@ -609,6 +609,20 @@ fn error_json(e: &FuziError) -> Value {
             put("keyid", json!(keyid));
             put("expired", json!(expired));
         }
+        // A refused resolve: each refusal's kind, package, and text, and
+        // the combined allowance block (name → slots).
+        FuziError::Unresolvable(u) => {
+            put("refusals", to_value(&u.refusals_wire()));
+            put("allowance", to_value(&u.allowance_wire()));
+        }
+        FuziError::PolicyInvalid { issues } => {
+            let items: Vec<Value> = issues
+                .iter()
+                .map(|i| json!({ "path": i.path, "detail": i.detail.to_string() }))
+                .collect();
+            put("problems", Value::Array(items));
+        }
+        FuziError::UnmodeledField { fields } => put("fields", json!(fields)),
         FuziError::Package(p) => match p {
             PackageError::NodeModulesMountPoint
             | PackageError::NodeModulesNotRenameable
@@ -780,6 +794,52 @@ mod tests {
             v["error"]["next_step"],
             json!(fuz_npm::ProjectFile::Lockfile.next_step())
         );
+    }
+
+    #[test]
+    fn error_json_unresolvable_carries_refusals_and_the_allowance() {
+        let name = |n| fuz_npm::PackageName::parse(n).unwrap();
+        let version = |v| fuz_npm::NpmVersion::parse(v).unwrap();
+        let err = FuziError::Unresolvable(Box::new(fuz_npm::Unresolvable {
+            refused: fuz_package::Refused {
+                refusals: vec![fuz_package::ResolveRefusal::Unsettled {
+                    changing: vec![fuz_package::Changing {
+                        name: name("a"),
+                        versions: vec![version("1.0.0"), version("2.0.0")],
+                    }],
+                }],
+                notes: Vec::new(),
+                allowance: std::collections::BTreeMap::new(),
+            },
+            allowances: std::collections::BTreeMap::new(),
+            cooldown_days: 1,
+        }));
+        let v = error_json(&err);
+        assert_envelope(&v, &err);
+        assert_eq!(v["error"]["kind"], json!("unresolvable"));
+        assert_eq!(v["error"]["exit_code"], json!(65));
+        let refusals = v["error"]["refusals"].as_array().expect("refusals array");
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0]["kind"], json!("resolution_unsettled"));
+        assert_eq!(refusals[0]["package"], Value::Null);
+        assert_eq!(refusals[0]["message"], json!(err.to_string()));
+        assert_eq!(v["error"]["allowance"], json!({}));
+    }
+
+    #[test]
+    fn error_json_policy_and_unmodeled_carry_their_items() {
+        let err = fuz_npm::read_policy(Some(&json!({"x": 1}))).unwrap_err();
+        let v = error_json(&err);
+        assert_envelope(&v, &err);
+        assert_eq!(
+            v["error"]["problems"],
+            json!([{"path": "", "detail": "unknown key \"x\""}])
+        );
+        let err = fuz_npm::root_dependencies(&json!({"workspaces": []})).unwrap_err();
+        let v = error_json(&err);
+        assert_envelope(&v, &err);
+        assert_eq!(v["error"]["kind"], json!("unmodeled_field"));
+        assert_eq!(v["error"]["fields"], json!(["workspaces"]));
     }
 
     #[test]

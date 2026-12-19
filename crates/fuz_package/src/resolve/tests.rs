@@ -576,6 +576,7 @@ async fn two_lines_refuse_with_the_allowance_that_accepts_them() {
             name,
             needs,
             allowed,
+            unanswered,
             entry,
         },
     ] = &refused.refusals[..]
@@ -584,6 +585,7 @@ async fn two_lines_refuse_with_the_allowance_that_accepts_them() {
     };
     assert_eq!(name, "m");
     assert!(allowed.is_empty());
+    assert!(unanswered.is_empty());
     assert_eq!(*entry, slots(&["3", "11"]));
     let picks: Vec<String> = needs.iter().map(|n| n.pick.to_string()).collect();
     assert_eq!(picks, ["3.1.0", "11.2.0"]);
@@ -650,10 +652,25 @@ async fn an_allowance_too_narrow_refuses_with_a_widened_entry_of_used_slots() {
         &[],
     );
     let refused = refuse(&registry, &input).await;
-    let [ResolveRefusal::LineConflict { allowed, entry, .. }] = &refused.refusals[..] else {
+    let [
+        ResolveRefusal::LineConflict {
+            allowed,
+            unanswered,
+            entry,
+            ..
+        },
+    ] = &refused.refusals[..]
+    else {
         panic!("{refused:?}");
     };
     assert_eq!(*allowed, slots(&["3", "10"]));
+    // `p`'s `^11` is what no allowed slot answers; the root's `^3` is.
+    let unanswered: Vec<String> = unanswered
+        .iter()
+        .map(|r| format!("{:?} {}", r.requirer, r.range))
+        .collect();
+    assert_eq!(unanswered.len(), 1, "{unanswered:?}");
+    assert!(unanswered[0].contains("\"p\""), "{unanswered:?}");
     // Line 10 answers nothing: the entry leaves it out.
     assert_eq!(*entry, slots(&["3", "11"]));
 }
@@ -752,7 +769,7 @@ async fn a_range_nothing_satisfies_refuses_naming_unusable_matches() {
     let registry = FixtureRegistry::new().publish("a", "1.0.0", rel()).publish(
         "a",
         "3.0.0",
-        rel().unusable("no sha512 integrity"),
+        rel().unusable(Unusable::NoIntegrity),
     );
     let refused = refuse(&registry, &input(vec![prod("a", "^3.0.0")])).await;
     let [
@@ -763,9 +780,37 @@ async fn a_range_nothing_satisfies_refuses_naming_unusable_matches() {
     else {
         panic!("{refused:?}");
     };
-    assert_eq!(*newest, Some(tv("3.0.0")));
+    // The newest usable version, never the unusable one listed beside it.
+    assert_eq!(*newest, Some(tv("1.0.0")));
     assert_eq!(unusable[0].version, tv("3.0.0"));
-    assert_eq!(unusable[0].reason, "no sha512 integrity");
+    assert_eq!(unusable[0].reason, Unusable::NoIntegrity);
+}
+
+#[tokio::test]
+async fn with_no_usable_version_there_is_no_newest() {
+    let registry = FixtureRegistry::new().publish(
+        "a",
+        "3.0.0",
+        rel().unusable(Unusable::ArtifactRefused {
+            detail: "it is refused".into(),
+        }),
+    );
+    let refused = refuse(&registry, &input(vec![prod("a", "^3.0.0")])).await;
+    let [
+        ResolveRefusal::RangeUnsatisfiable {
+            newest, unusable, ..
+        },
+    ] = &refused.refusals[..]
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(*newest, None);
+    assert_eq!(
+        unusable[0].reason,
+        Unusable::ArtifactRefused {
+            detail: "it is refused".into()
+        }
+    );
 }
 
 #[tokio::test]
@@ -1624,7 +1669,7 @@ async fn the_cooldown_moves_the_pick_inside_a_slot() {
 async fn an_unusable_or_unpublished_promoted_version_still_ranks_the_tiers() {
     let registry = FixtureRegistry::new()
         .publish("t", "1.0.0", rel())
-        .publish("t", "1.1.0", rel().unusable("no sha512"))
+        .publish("t", "1.1.0", rel().unusable(Unusable::NoIntegrity))
         .publish("t", "1.2.0", rel())
         .promote("t", "1.1.0");
     let resolution = resolved(&registry, &input(vec![prod("t", "^1.0.0")])).await;

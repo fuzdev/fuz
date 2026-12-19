@@ -18,6 +18,10 @@
 //! entry's `version`, every `dist.integrity` parses, and every timestamp the
 //! release cooldown reads (`modified`, `time.<version>`) is one.
 //!
+//! A third shape is the **per-version** document (`<registry>/<name>/<version>`,
+//! [`VersionDocument`]): one version's manifest as the full document holds
+//! it, `libc` included, which the abbreviated document lacks.
+//!
 //! The field types follow what the registry serves, not what npm's docs
 //! promise — measured over a large sample of real packuments: `bin` is a map or a
 //! single path, `deprecated` a string or (rarely) a bool, `engines` an object,
@@ -51,6 +55,19 @@ pub const MAX_ABBREVIATED_SIZE: u64 = 32 * 1024 * 1024;
 /// The largest full document fuzi reads, decoded: 64 MiB. The largest
 /// measured is ~39 MB (`vite`).
 pub const MAX_FULL_SIZE: u64 = 64 * 1024 * 1024;
+
+/// A field's value when the field is present, `null` included (`Some`);
+/// with `#[serde(default)]`, an absent field stays `None`.
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
+}
+
+/// The largest per-version document fuzi reads, decoded: 4 MiB.
+///
+/// The largest single version measured, over the versions of every full document in a
+/// working npm cache (some 1700 packages), is ~270 KB (`vite` 2.x, which
+/// carries its bundled licenses), so the cap is headroom over that.
+pub const MAX_VERSION_DOCUMENT_SIZE: u64 = 4 * 1024 * 1024;
 
 /// Which of the registry's two documents for a package.
 #[derive(
@@ -155,12 +172,25 @@ pub struct VersionMeta {
     #[serde(default)]
     pub engines: Option<serde_json::Value>,
     /// The deprecation message: `Some("")` for a bare `true`, `None` when not
-    /// deprecated (absent, `false`, or `null`).
+    /// deprecated — npm's truthiness (`!mani.deprecated` in
+    /// npm-pick-manifest): absent, `false`, `null`, and the empty string.
     #[serde(default, deserialize_with = "deprecation")]
     pub deprecated: Option<String>,
     /// Whether the package declares an install script (fuzi never runs one).
     #[serde(default)]
     pub has_install_script: bool,
+    /// The names its tarball carries rather than the registry
+    /// (`bundleDependencies`), as served: an array, `true` (every
+    /// dependency), an object, or `false`. Read through
+    /// [`VersionMeta::bundled_names`].
+    /// `null` is present (`Some(Value::Null)`): npm reads the misspelling
+    /// only when this field is `undefined`, and `null` bundles nothing.
+    #[serde(default, deserialize_with = "present")]
+    pub bundle_dependencies: Option<serde_json::Value>,
+    /// The `bundledDependencies` spelling, read only when
+    /// `bundleDependencies` is absent (npm's normalization).
+    #[serde(default)]
+    pub bundled_dependencies: Option<serde_json::Value>,
     /// Where the tarball is and how it is checked.
     pub dist: Dist,
 }
@@ -221,6 +251,8 @@ fn deprecation<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
         Flag(bool),
     }
     Ok(match Option::<Raw>::deserialize(deserializer)? {
+        // An empty message is falsy in JS: not deprecated.
+        Some(Raw::Message(message)) if message.is_empty() => None,
         Some(Raw::Message(message)) => Some(message),
         Some(Raw::Flag(true)) => Some(String::new()),
         Some(Raw::Flag(false)) | None => None,
@@ -301,6 +333,33 @@ impl Packument {
 }
 
 impl VersionMeta {
+    /// The names this version bundles, as npm normalizes the field before
+    /// resolving (`@npmcli/package-json`'s `bundledDependencies` and
+    /// `bundleDependencies` steps, which pacote runs on every registry
+    /// manifest): `bundleDependencies`, else `bundledDependencies`; an array
+    /// as its string elements, `true` as every `dependencies` name, an
+    /// object as its keys; anything else as none. Sorted and deduplicated.
+    #[must_use]
+    pub fn bundled_names(&self) -> Vec<String> {
+        use serde_json::Value;
+        let field = self
+            .bundle_dependencies
+            .as_ref()
+            .or(self.bundled_dependencies.as_ref());
+        let mut names: Vec<String> = match field {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            Some(Value::Bool(true)) => self.dependencies.keys().cloned().collect(),
+            Some(Value::Object(map)) => map.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// `dist.tarball`, once it passes the same policy a lockfile's `resolved`
     /// does (`https` to a public host). Nothing may fetch a packument's
     /// tarball URL without it.
@@ -312,6 +371,62 @@ impl VersionMeta {
     /// [`Refusal`](crate::Refusal).
     pub fn checked_tarball(&self) -> Result<&str, RefuseReason> {
         resolved_refusal(&self.dist.tarball).map_or(Ok(self.dist.tarball.as_str()), Err)
+    }
+}
+
+/// One version's own document (`<registry>/<name>/<version>`).
+///
+/// The version's manifest, as the full document holds it. fuzi reads it for
+/// `libc`, which only the full shapes carry. Unknown fields are ignored
+/// (module doc).
+#[derive(Debug, Clone, Deserialize)]
+pub struct VersionDocument {
+    /// The package name — checked against the one asked for.
+    pub name: String,
+    /// The version's manifest.
+    #[serde(flatten)]
+    pub meta: VersionMeta,
+}
+
+/// The detail of a per-version document whose integrity disagrees with the
+/// package document's.
+pub const VERSION_INTEGRITY_DIFFERS: &str =
+    "the version document's integrity differs from the package document's";
+
+impl VersionDocument {
+    /// Parse a document fetched (or cached) for `name@version`, and check
+    /// what fuzi relies on: the name and version are the ones asked for, and
+    /// `dist.integrity` is exactly `integrity`, the package document's for
+    /// the version (a document with none differs).
+    ///
+    /// # Errors
+    ///
+    /// The detail for [`FuziError::PackumentMalformed`](crate::FuziError::PackumentMalformed);
+    /// [`VERSION_INTEGRITY_DIFFERS`] when only the integrity is wrong.
+    pub fn from_json(
+        body: &[u8],
+        name: &PackageName,
+        version: &NpmVersion,
+        integrity: &str,
+    ) -> Result<Self, String> {
+        let document: Self = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+        if document.name != name.as_str() {
+            return Err(format!(
+                "the version document names {:?}, not the package asked for",
+                document.name
+            ));
+        }
+        let version = version.to_string();
+        if document.meta.version != version {
+            return Err(format!(
+                "the version document for {version:?} holds version {:?}",
+                document.meta.version
+            ));
+        }
+        if document.meta.dist.integrity.as_deref() != Some(integrity) {
+            return Err(VERSION_INTEGRITY_DIFFERS.to_string());
+        }
+        Ok(document)
     }
 }
 
@@ -385,6 +500,45 @@ pub fn parse_timestamp(text: &str) -> Option<SystemTime> {
     let seconds =
         days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(u64::try_from(seconds).ok()?, nanos))
+}
+
+/// Write `time` as a registry timestamp at second precision
+/// (`YYYY-MM-DDTHH:MM:SSZ`), [`parse_timestamp`]'s inverse for whole seconds.
+/// A time before 1970 writes as the epoch.
+#[must_use]
+pub fn format_timestamp(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
+    let rest = seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// The proleptic Gregorian date of a day count since 1970-01-01 (Howard
+/// Hinnant's `civil_from_days`, [`days_from_civil`]'s inverse).
+const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
 }
 
 /// Days in `month` of `year` (Gregorian).
@@ -493,6 +647,74 @@ mod tests {
             Some(Bin::Map(BTreeMap::from([("x".into(), "b.js".into())])))
         );
         assert!(v.deprecated.is_none());
+        // npm's truthiness: an empty message is not deprecated, a message is.
+        for (field, deprecated) in [
+            (r#""deprecated":"","#, None),
+            (r#""deprecated":null,"#, None),
+            (r#""deprecated":"use b","#, Some("use b")),
+        ] {
+            let p = Packument::from_json(doc(field).as_bytes(), &name("a")).unwrap();
+            assert_eq!(
+                p.versions["1.0.0"].deprecated.as_deref(),
+                deprecated,
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_names_follow_npms_normalization() {
+        let names = |fields: &str| {
+            let p = Packument::from_json(doc(fields).as_bytes(), &name("a")).unwrap();
+            p.versions["1.0.0"].bundled_names()
+        };
+        let deps = r#""dependencies":{"x":"1","y":"2"},"#;
+        assert_eq!(names(r#""bundleDependencies":["y","x",1],"#), ["x", "y"]);
+        assert_eq!(
+            names(&format!(r#"{deps}"bundleDependencies":true,"#)),
+            ["x", "y"]
+        );
+        assert_eq!(names(r#""bundleDependencies":{"z":"1"},"#), ["z"]);
+        assert!(names(r#""bundleDependencies":false,"#).is_empty());
+        assert!(names(&format!(r#"{deps}"bundleDependencies":"x","#)).is_empty());
+        // The misspelling counts only when the right spelling is absent.
+        assert_eq!(names(r#""bundledDependencies":["q"],"#), ["q"]);
+        assert!(names(r#""bundleDependencies":[],"bundledDependencies":["q"],"#).is_empty());
+        // `null` is present for npm: the misspelling is not read.
+        assert!(names(r#""bundleDependencies":null,"bundledDependencies":["q"],"#).is_empty());
+        assert!(names(&format!(r#"{deps}"bundleDependencies":null,"#)).is_empty());
+        assert!(names("").is_empty());
+    }
+
+    #[test]
+    fn a_version_document_is_checked_against_what_was_asked() {
+        let body = format!(
+            r#"{{"name":"a","version":"1.0.0","libc":["glibc"],"readme":"x",
+            "dist":{{"tarball":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"{SHA512}"}}}}"#
+        );
+        let v = |text: &str| NpmVersion::parse(text).unwrap();
+        let d =
+            VersionDocument::from_json(body.as_bytes(), &name("a"), &v("1.0.0"), SHA512).unwrap();
+        assert_eq!(d.meta.libc, vec![Some("glibc".into())]);
+        assert_eq!(d.meta.dist.integrity.as_deref(), Some(SHA512));
+        let refuse = |body: &str, who: &str, version: &str, want: &str| {
+            let err = VersionDocument::from_json(body.as_bytes(), &name(who), &v(version), SHA512)
+                .unwrap_err();
+            assert!(err.contains(want), "{err}");
+        };
+        refuse(&body, "b", "1.0.0", "not the package asked for");
+        refuse(&body, "a", "1.0.1", "holds version");
+        for other in [
+            body.replace(SHA512, "sha512-notbase64!"),
+            body.replace(&format!(r#","integrity":"{SHA512}""#), ""),
+        ] {
+            assert_eq!(
+                VersionDocument::from_json(other.as_bytes(), &name("a"), &v("1.0.0"), SHA512)
+                    .unwrap_err(),
+                VERSION_INTEGRITY_DIFFERS
+            );
+        }
+        refuse("[]", "a", "1.0.0", "expected");
     }
 
     #[test]
@@ -569,6 +791,22 @@ mod tests {
             Some(SystemTime::UNIX_EPOCH + Duration::from_hours(499_224))
         );
         assert_eq!(p.published_at("2.0.0"), None);
+    }
+
+    #[test]
+    fn timestamps_format_back_at_second_precision() {
+        for text in [
+            "1970-01-01T00:00:00Z",
+            "2000-02-29T23:59:59Z",
+            "2026-12-15T08:09:34Z",
+            "2100-03-01T12:00:00Z",
+        ] {
+            assert_eq!(format_timestamp(parse_timestamp(text).unwrap()), text);
+        }
+        assert_eq!(
+            format_timestamp(parse_timestamp("2026-12-15T08:09:34.943Z").unwrap()),
+            "2026-12-15T08:09:34Z"
+        );
     }
 
     #[test]

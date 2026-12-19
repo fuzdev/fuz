@@ -179,7 +179,7 @@ struct Candidates<S: VersionScheme> {
     ordered: Vec<(S::Version, Tier)>,
     /// The versions that can be seen but not selected, newest first.
     unusable: Vec<UnusableVersion<S>>,
-    /// The newest published version, usable or not.
+    /// The newest usable published version.
     newest: Option<S::Version>,
     /// The promoted version.
     promoted: Option<S::Version>,
@@ -210,7 +210,10 @@ impl<S: VersionScheme> Candidates<S> {
         let mut versions = list.versions;
         versions.sort_by(|a, b| b.version.cmp(&a.version));
         versions.dedup_by(|a, b| a.version == b.version);
-        let newest = versions.first().map(|v| v.version.clone());
+        let newest = versions
+            .iter()
+            .find(|v| v.unusable.is_none())
+            .map(|v| v.version.clone());
         let promoted = list.promoted;
         let mut ordered = Vec::new();
         let mut unusable = Vec::new();
@@ -1243,6 +1246,17 @@ async fn select<'a, M: MetadataSource>(
         let allowed_lines: BTreeSet<_> = allowed.iter().map(Slot::line).collect();
         let entry_lines: BTreeSet<_> = entry.iter().map(Slot::line).collect();
         let new_line = entry_lines.len() > 1 && !entry_lines.is_subset(&allowed_lines);
+        // What the allowance as written leaves unanswered, for the bridge's
+        // too-narrow text; nothing without an allowance.
+        let unanswered = if allowed.is_empty() {
+            Vec::new()
+        } else {
+            plan_slots::<M>(candidates, allowed, &non_peer)
+                .err()
+                .map_or_else(Vec::new, |(unassigned, _)| {
+                    unassigned.into_iter().map(requirement::<M>).collect()
+                })
+        };
         ev.state.allowance = Some(entry.clone());
         let allowed = allowed.to_vec();
         ev.state.refusals.push(if new_line {
@@ -1250,6 +1264,7 @@ async fn select<'a, M: MetadataSource>(
                 name: name.clone(),
                 needs,
                 allowed,
+                unanswered,
                 entry,
             }
         } else {
@@ -1257,6 +1272,7 @@ async fn select<'a, M: MetadataSource>(
                 name: name.clone(),
                 needs,
                 allowed,
+                unanswered,
                 entry,
             }
         });
