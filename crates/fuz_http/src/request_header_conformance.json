@@ -551,6 +551,7 @@
 			"upgrade": {
 				"refused": "forbidden_host"
 			},
+			"runtime_refusals": ["repeated_host"],
 			"note": "more than one Host is refused (RFC 9112 section 3.2)"
 		},
 		{
@@ -571,7 +572,8 @@
 			},
 			"upgrade": {
 				"refused": "forbidden_host"
-			}
+			},
+			"runtime_refusals": ["repeated_host"]
 		},
 		{
 			"name": "a session and a foreign Host",
@@ -613,7 +615,7 @@
 			"upgrade": {
 				"refused": "forbidden_host"
 			},
-			"upgrade_runtime_refusal": "empty_host"
+			"runtime_refusals": ["empty_host", "repeated_host"]
 		},
 		{
 			"name": "a session and an empty Host",
@@ -633,7 +635,7 @@
 			"upgrade": {
 				"refused": "forbidden_host"
 			},
-			"upgrade_runtime_refusal": "empty_host",
+			"runtime_refusals": ["empty_host"],
 			"note": "an empty Host names nothing: refused, never read as no Host"
 		},
 		{
@@ -654,7 +656,8 @@
 			},
 			"upgrade": {
 				"refused": "forbidden_host"
-			}
+			},
+			"runtime_refusals": ["repeated_host"]
 		},
 		{
 			"name": "a session and the server's Host twice",
@@ -674,7 +677,8 @@
 			},
 			"upgrade": {
 				"refused": "forbidden_host"
-			}
+			},
+			"runtime_refusals": ["repeated_host"]
 		},
 		{
 			"name": "no request headers",
