@@ -87,9 +87,10 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 # post-quantum group.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
 rustls-graviola = "0.4.6"
-# A direct dependency only for `graviola::util::is_cpu_supported()`, which
-# `rustls-graviola` doesn't re-export: graviola asserts its CPU floor on first
-# use, so `fuz_sys::tls` checks it before installing the provider.
+# A direct dependency for `graviola::util::is_cpu_supported()`, which
+# `rustls-graviola` doesn't re-export (graviola asserts its CPU floor on first
+# use, so `fuz_sys::tls` checks it before installing the provider), and for
+# `fuz_npm`'s verification of npm registry signatures.
 graviola = "0.4.6"
 parking_lot = "0.12"
 # Bounded LRU backing for the in-memory `RateLimiter` (caps tracked keys under
