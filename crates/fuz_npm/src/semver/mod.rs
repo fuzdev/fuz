@@ -25,8 +25,10 @@
 //!
 //! - an empty `||` alternative, also one that is only build metadata: npm
 //!   reads `^1.0.0 ||` as `*`;
-//! - input with a non-ASCII character: npm trims Unicode whitespace, so
-//!   `^1.0.0` followed by a no-break space is `^1.0.0` to it;
+//! - input with a non-ASCII character npm reads: it trims and splits on
+//!   JS whitespace (`^1.0.0` and a no-break space is `^1.0.0`), and its
+//!   loose parse drops a comparator it can't read (`>=1.0.0 é` is
+//!   `>=1.0.0`); `＾1.0.0` it refuses too;
 //! - a range or spec over [`MAX_RANGE_LENGTH`] bytes (node-semver has no
 //!   cap on a range).
 //!
@@ -66,11 +68,62 @@ enum Mode {
     Loose = 1,
 }
 
-/// [`RangeError::NonAscii`] naming the first character outside ASCII.
-fn require_ascii(text: &str) -> Result<(), RangeError> {
-    text.chars()
-        .find(|c| !c.is_ascii())
-        .map_or(Ok(()), |found| Err(RangeError::NonAscii { found }))
+/// Refuses `text` with a character outside ASCII as
+/// [`RangeError::NonAscii`], naming the first that isn't JS whitespace,
+/// else the first.
+///
+/// Whether npm reads it at all is `read`'s answer over an ASCII stand-in
+/// for npm's view: each JS whitespace character outside ASCII as a space
+/// (npm trims, splits and matches `\s` on it), every other one as
+/// [`UNREAD`], which no node-semver pattern matches either. npm reads it
+/// when `read` accepts the stand-in or refuses it with a named difference.
+/// `read` is the calling parser: the stand-in is ASCII, so the parser
+/// re-enters here only to pass.
+fn require_ascii<T>(
+    text: &str,
+    read: impl FnOnce(&str) -> Result<T, RangeError>,
+) -> Result<(), RangeError> {
+    let outside = || text.chars().filter(|c| !c.is_ascii());
+    let Some(found) = outside()
+        .find(|&c| !is_js_space_non_ascii(c))
+        .or_else(|| outside().next())
+    else {
+        return Ok(());
+    };
+    let stand_in: String = text
+        .chars()
+        .map(|c| match c {
+            _ if c.is_ascii() => c,
+            _ if is_js_space_non_ascii(c) => ' ',
+            _ => UNREAD,
+        })
+        .collect();
+    Err(RangeError::NonAscii {
+        found,
+        npm_reads: read(&stand_in).map_or_else(|e| e.is_npm_difference(), |_| true),
+    })
+}
+
+/// A character no node-semver pattern matches, JS's `\s` doesn't, and no
+/// tag may hold, so npm reads it as it reads any other character outside
+/// ASCII that isn't whitespace (the table's `"\u{1}"` case holds it to
+/// npm).
+const UNREAD: char = '\u{1}';
+
+/// A character outside ASCII that JS's `\s` matches (Unicode `Zs`, the
+/// line and paragraph separators, and the BOM).
+const fn is_js_space_non_ascii(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// JS `String.prototype.trim` over ASCII.

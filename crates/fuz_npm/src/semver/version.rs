@@ -96,12 +96,13 @@ impl NpmVersion {
     /// # Errors
     ///
     /// [`RangeError::VersionTooLong`] over node-semver's 256 bytes,
-    /// [`RangeError::NonAscii`], [`RangeError::ComponentTooLarge`] and
+    /// [`RangeError::NonAscii`] (named where npm reads it),
+    /// [`RangeError::ComponentTooLarge`] and
     /// [`RangeError::PrereleaseTooLarge`] for a number above 2^53−1,
     /// [`RangeError::LooseOnly`] for a version npm reads only loosely
     /// (`=1.2.3`, `1.2.3beta`), else [`RangeError::InvalidVersion`].
     pub fn parse(text: &str) -> Result<Self, RangeError> {
-        require_ascii(text)?;
+        require_ascii(text, Self::parse)?;
         Self::parse_mode(text, Mode::Strict).map_err(|e| {
             match Self::parse_mode(text, Mode::Loose) {
                 Ok(v) => RangeError::LooseOnly {
@@ -362,7 +363,10 @@ mod tests {
     fn refusals() {
         assert_eq!(
             NpmVersion::parse("1.2.3\u{a0}"),
-            Err(RangeError::NonAscii { found: '\u{a0}' })
+            Err(RangeError::NonAscii {
+                found: '\u{a0}',
+                npm_reads: true
+            })
         );
         assert_eq!(
             NpmVersion::parse("=1.2.3"),

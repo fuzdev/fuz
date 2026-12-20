@@ -1564,10 +1564,11 @@ until `fuzp` exists)**.
   differences (`is_npm_difference`) are refusals on grounds npm does not
   apply. npm accepts loose-only input (it reads every spec loosely) and a
   prerelease number above 2^53−1 (as a lossy float); it reads an empty
-  `||` alternative (as `*`), input with a non-ASCII character, or a range
-  over `MAX_RANGE_LENGTH` (256 bytes), on its other merits. A major,
-  minor, or patch above 2^53−1 (incl. a desugared upper bound) npm
-  refuses too. Its
+  `||` alternative (as `*`), non-ASCII input it trims or partly drops (JS
+  whitespace, a comparator its loose parse can't read), or a range over
+  `MAX_RANGE_LENGTH` (256 bytes), on its other merits. A major, minor, or
+  patch above 2^53−1 (incl. a desugared upper bound), and other non-ASCII,
+  npm refuses too. Its
   `Display` texts are reason fragments for a caller's message. `NpmSemver`
   is the three as the resolver's `VersionScheme`: a policy slot in line
   form (`3`, `0.30`) is a line, a full version spelled as npm prints it an

@@ -79,6 +79,25 @@ fn named_and_applies(err: &RangeError, input: &str) -> bool {
         }
 }
 
+/// Non-ASCII input is always refused, named exactly where npm reads it;
+/// `tally` counts the read and the refused cases, for non-vacuity.
+fn check_non_ascii<T: std::fmt::Debug>(
+    input: &str,
+    ours: &Result<T, RangeError>,
+    npm_reads: bool,
+    tally: &mut (u32, u32),
+) {
+    assert!(
+        matches!(ours, Err(RangeError::NonAscii { npm_reads: n, .. }) if *n == npm_reads),
+        "{input:?}: {ours:?}, npm reads it: {npm_reads}"
+    );
+    if npm_reads {
+        tally.0 += 1;
+    } else {
+        tally.1 += 1;
+    }
+}
+
 /// node-semver's hex bitset: bit `i % 4` of nibble `i / 4`.
 fn bit(hex: &str, i: usize) -> bool {
     let nibble = u8::from_str_radix(&hex[i / 4..=i / 4], 16).unwrap();
@@ -130,12 +149,18 @@ fn ranges_match_node_semver() {
     let t = table();
     let grid = parse_versions(&t["grid"]);
     let (mut agreed, mut loose_only, mut invalid, mut named) = (0, 0, 0, 0);
+    let mut non_ascii = (0, 0);
     for case in t["ranges"].as_array().unwrap() {
         let input = case["input"].as_str().unwrap();
         let strict = opt_str(case, "strict");
         let ours = NpmRange::parse(input);
+        if !input.is_ascii() {
+            let npm_reads = strict.is_some() || opt_str(case, "loose").is_some();
+            check_non_ascii(input, &ours, npm_reads, &mut non_ascii);
+            continue;
+        }
         // These differences are decided by the input alone: always refused.
-        if !input.is_ascii() || input.len() > MAX_RANGE_LENGTH || has_empty_alternative(input) {
+        if input.len() > MAX_RANGE_LENGTH || has_empty_alternative(input) {
             assert!(
                 ours.as_ref().is_err_and(|e| named_and_applies(e, input)),
                 "{input:?}: {ours:?}"
@@ -194,15 +219,22 @@ fn ranges_match_node_semver() {
         agreed > 1000 && loose_only > 50 && invalid > 50 && named > 10,
         "{agreed} {loose_only} {invalid} {named}"
     );
+    assert!(non_ascii.0 > 0 && non_ascii.1 > 0, "{non_ascii:?}");
 }
 
 #[test]
 fn versions_match_node_semver() {
     let t = table();
     let mut ranked: Vec<(u64, NpmVersion)> = Vec::new();
+    let mut non_ascii = (0, 0);
     for case in t["versions"].as_array().unwrap() {
         let input = case["input"].as_str().unwrap();
         let ours = NpmVersion::parse(input);
+        if !input.is_ascii() {
+            let npm_reads = opt_str(case, "strict").is_some() || opt_str(case, "loose").is_some();
+            check_non_ascii(input, &ours, npm_reads, &mut non_ascii);
+            continue;
+        }
         match (&ours, opt_str(case, "strict")) {
             (Ok(v), Some(expected)) => {
                 assert_eq!(v.core().to_string(), expected, "{input:?}");
@@ -249,16 +281,23 @@ fn versions_match_node_semver() {
         assert_ne!(ours, Ordering::Greater);
     }
     assert!(ranked.len() > 300);
+    assert!(non_ascii.0 > 0 && non_ascii.1 > 0, "{non_ascii:?}");
 }
 
 #[test]
 fn specs_classify_like_npm_package_arg() {
     let t = table();
+    let mut non_ascii = (0, 0);
     for case in t["specs"].as_array().unwrap() {
         let input = case["input"].as_str().unwrap();
         let npa = case["npa"].as_str().unwrap();
         let reading = opt_str(case, "reading");
         let ours = NpmSpec::classify(input);
+        if !input.is_ascii() && !matches!(ours, Ok(NpmSpec::NotRegistry)) {
+            let npm_reads = matches!(npa, "version" | "range" | "tag");
+            check_non_ascii(input, &ours, npm_reads, &mut non_ascii);
+            continue;
+        }
         if let Err(e) = &ours
             && named_and_applies(e, input)
         {
@@ -303,4 +342,5 @@ fn specs_classify_like_npm_package_arg() {
             other => panic!("{input:?}: unmapped npa result {other}"),
         }
     }
+    assert!(non_ascii.0 > 0 && non_ascii.1 > 0, "{non_ascii:?}");
 }

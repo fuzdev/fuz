@@ -33,9 +33,10 @@ In `crates/fuz_npm/tests/semver/`, all checked in:
   non-registry types, its errors) and npm's reading of a version or range.
 
 A refusal on the Rust side passes where npm refuses too, or where it is a
-named difference the input exhibits (non-ASCII, over the length cap, an empty
-`||` alternative, a prerelease number above 2^53−1 npm accepts); see the
-`semver` module's documentation.
+named difference the input exhibits (over the length cap, an empty `||`
+alternative, a prerelease number above 2^53−1 npm accepts); non-ASCII is
+always refused, and named exactly where npm reads it.
+See the `semver` module's documentation.
 
 ## Regenerate
 

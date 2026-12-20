@@ -36,7 +36,8 @@ impl NpmSpec {
     ///
     /// The named differences from npm ([`RangeError::is_npm_difference`]):
     /// a spec npm reads only loosely (`1.2.3beta`, `>=01.0.0`), an empty
-    /// `||` alternative, a non-ASCII character, a
+    /// `||` alternative, a non-ASCII character npm reads (one it trims
+    /// from a tag too), a
     /// prerelease number above 2^53−1, a spec over [`MAX_RANGE_LENGTH`];
     /// and [`RangeError::InvalidSpec`] for one that is no version, range, or
     /// valid tag (npm refuses it too). A spec npm refuses as a version and
@@ -46,13 +47,20 @@ impl NpmSpec {
         if is_not_registry(spec) {
             return Ok(Self::NotRegistry);
         }
+        Self::classify_registry(spec)
+    }
+
+    /// npm-package-arg's `fromRegistry` reading, once routing has kept the
+    /// spec: the non-ASCII stand-in is read here, never routed again (npm
+    /// routes the spec as written, before trimming it).
+    fn classify_registry(spec: &str) -> Result<Self, RangeError> {
         let spec = js_trim(spec);
+        require_ascii(spec, Self::classify_registry)?;
         if spec.len() > MAX_RANGE_LENGTH {
             return Err(RangeError::TooLong {
                 limit: MAX_RANGE_LENGTH,
             });
         }
-        require_ascii(spec)?;
         // `=` and a strict version is that version: the one loose-only
         // version form read here, since its meaning is the strict one's.
         if let Some(version) = spec.strip_prefix('=')

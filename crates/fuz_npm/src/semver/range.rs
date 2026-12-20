@@ -128,18 +128,19 @@ impl NpmRange {
     /// # Errors
     ///
     /// The named differences: [`RangeError::TooLong`] over
-    /// [`MAX_RANGE_LENGTH`], [`RangeError::NonAscii`],
+    /// [`MAX_RANGE_LENGTH`], [`RangeError::NonAscii`] (named where npm
+    /// reads it),
     /// [`RangeError::EmptyAlternative`], [`RangeError::PrereleaseTooLarge`],
     /// and [`RangeError::LooseOnly`] for a range npm reads only loosely;
     /// else the refusal npm makes too: [`RangeError::ComponentTooLarge`] or
     /// [`RangeError::InvalidComparator`].
     pub fn parse(text: &str) -> Result<Self, RangeError> {
+        require_ascii(text, Self::parse)?;
         if text.len() > MAX_RANGE_LENGTH {
             return Err(RangeError::TooLong {
                 limit: MAX_RANGE_LENGTH,
             });
         }
-        require_ascii(text)?;
         let raw = collapse_ws(js_trim(text));
         let parts: Vec<&str> = raw.split("||").collect();
         let re = patterns();
@@ -634,10 +635,34 @@ mod tests {
         );
         assert_eq!(
             NpmRange::parse("^1.0.0\u{a0}"),
-            Err(RangeError::NonAscii { found: '\u{a0}' })
+            Err(RangeError::NonAscii {
+                found: '\u{a0}',
+                npm_reads: true
+            })
+        );
+        // The look-alike is named over the whitespace before it, and npm
+        // reads nothing in the range either.
+        assert_eq!(
+            NpmRange::parse("\u{a0}\u{ff3e}1.0.0"),
+            Err(RangeError::NonAscii {
+                found: '\u{ff3e}',
+                npm_reads: false
+            })
+        );
+        // npm's loose parse drops the comparator it can't read.
+        assert_eq!(
+            NpmRange::parse(">=1.0.0 \u{e9}"),
+            Err(RangeError::NonAscii {
+                found: '\u{e9}',
+                npm_reads: true
+            })
         );
         assert_eq!(
-            RangeError::NonAscii { found: '\u{1f600}' }.to_string(),
+            RangeError::NonAscii {
+                found: '\u{1f600}',
+                npm_reads: false
+            }
+            .to_string(),
             "it contains a non-ASCII character (U+1F600)"
         );
         assert_eq!(

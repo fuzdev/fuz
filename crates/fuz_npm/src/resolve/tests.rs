@@ -2171,7 +2171,7 @@ async fn spec_refusal_texts() {
         ),
         (
             json!("\u{a0}\u{ff3e}1.0.0"),
-            "a: fuzi refuses range \"\\u{a0}\u{ff3e}1.0.0\" (from package.json), which npm may accept: it contains a non-ASCII character (U+00A0) — edit it in package.json",
+            "a: range \"\\u{a0}\u{ff3e}1.0.0\" (from package.json) is not a valid semver range: it contains a non-ASCII character (U+FF3E) — edit it in package.json",
             RefusalKind::RangeInvalid,
         ),
         (

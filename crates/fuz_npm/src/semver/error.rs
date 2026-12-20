@@ -13,9 +13,9 @@ use thiserror::Error;
 /// are refusals on grounds npm does not apply: npm accepts every input
 /// refused as [`RangeError::LooseOnly`] or
 /// [`RangeError::PrereleaseTooLarge`], and reads one refused as
-/// [`RangeError::TooLong`], [`RangeError::NonAscii`], or
-/// [`RangeError::EmptyAlternative`] (the alternative as `*`) on its other
-/// merits (it may still refuse it). Every other variant is a refusal npm
+/// [`RangeError::TooLong`], [`RangeError::NonAscii`] with `npm_reads`,
+/// or [`RangeError::EmptyAlternative`] (the alternative as `*`) on its
+/// other merits (it may still refuse it). Every other refusal is one npm
 /// makes too.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RangeError {
@@ -35,14 +35,19 @@ pub enum RangeError {
         limit: usize,
     },
     /// A character outside ASCII. npm trims JS whitespace (it reads
-    /// `"^1.0.0\u{a0}"` as `^1.0.0`), and its loose parse drops a
-    /// comparator it can't read (`>=1.0.0 é` is `>=1.0.0`); it refuses a
-    /// range left with nothing it reads (`＾1.0.0`).
+    /// `"^1.0.0\u{a0}"` as `^1.0.0`, and `"\u{a0}latest"` as the tag), and
+    /// its loose parse drops a comparator it can't read (`>=1.0.0 é` is
+    /// `>=1.0.0`, silently changing the range); it refuses the rest
+    /// (`＾1.0.0`, `1.2.3\u{200b}`).
     #[error("it contains a non-ASCII character (U+{:04X})", u32::from(*found))]
     NonAscii {
-        /// The first one, named by code point: neither the whitespace npm
-        /// trims nor a look-alike (`＾`) shows as non-ASCII when printed.
+        /// The first that isn't JS whitespace, else the first, named by code
+        /// point: neither the whitespace npm trims nor a look-alike (`＾`)
+        /// shows as non-ASCII when printed.
         found: char,
+        /// Whether npm reads it (a named difference) rather than refusing
+        /// it too.
+        npm_reads: bool,
     },
     /// An `||` alternative with nothing in it. npm reads it as `*`, so
     /// `^1.0.0 ||` accepts every version.
@@ -94,8 +99,10 @@ impl RangeError {
     pub const fn is_npm_difference(&self) -> bool {
         matches!(
             self,
-            Self::TooLong { .. }
-                | Self::NonAscii { .. }
+            Self::NonAscii {
+                npm_reads: true,
+                ..
+            } | Self::TooLong { .. }
                 | Self::EmptyAlternative
                 | Self::PrereleaseTooLarge
                 | Self::LooseOnly { .. }
