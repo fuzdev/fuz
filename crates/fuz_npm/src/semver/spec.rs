@@ -2,9 +2,9 @@
 //! registry for, as npm-package-arg reads it.
 
 use super::error::RangeError;
-use super::js_trim;
 use super::range::{MAX_RANGE_LENGTH, NpmRange};
 use super::version::NpmVersion;
+use super::{js_trim, require_ascii};
 
 /// What a dependency spec asks for.
 #[derive(Debug, Clone)]
@@ -36,7 +36,7 @@ impl NpmSpec {
     ///
     /// The named differences from npm ([`RangeError::is_npm_difference`]):
     /// a spec npm reads only loosely (`1.2.3beta`, `>=01.0.0`), an empty
-    /// `||` alternative, a non-ASCII byte, a
+    /// `||` alternative, a non-ASCII character, a
     /// prerelease number above 2^53−1, a spec over [`MAX_RANGE_LENGTH`];
     /// and [`RangeError::InvalidSpec`] for one that is no version, range, or
     /// valid tag (npm refuses it too). A spec npm refuses as a version and
@@ -52,9 +52,7 @@ impl NpmSpec {
                 limit: MAX_RANGE_LENGTH,
             });
         }
-        if !spec.is_ascii() {
-            return Err(RangeError::NonAscii);
-        }
+        require_ascii(spec)?;
         // `=` and a strict version is that version: the one loose-only
         // version form read here, since its meaning is the strict one's.
         if let Some(version) = spec.strip_prefix('=')

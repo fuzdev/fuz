@@ -72,7 +72,7 @@ fn named_and_applies(err: &RangeError, input: &str) -> bool {
     err.is_npm_difference()
         && match err {
             RangeError::TooLong { limit } => input.len() > *limit,
-            RangeError::NonAscii => !input.is_ascii(),
+            RangeError::NonAscii { .. } => !input.is_ascii(),
             RangeError::EmptyAlternative => has_empty_alternative(input),
             RangeError::PrereleaseTooLarge => has_oversized_number(input),
             _ => false,

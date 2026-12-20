@@ -5,7 +5,7 @@ use thiserror::Error;
 
 /// Why a version, range, or registry spec was refused.
 ///
-/// Each `Display` is a reason fragment ("it contains a non-ASCII byte"), to
+/// Each `Display` is a reason fragment ("it is not a valid version"), to
 /// sit after a caller's own subject line (the package, the spec, who asked
 /// for it); nothing here names the input.
 ///
@@ -34,10 +34,16 @@ pub enum RangeError {
         /// The cap that refused it.
         limit: usize,
     },
-    /// A byte outside ASCII. npm trims Unicode whitespace and would read
-    /// `"^1.0.0\u{a0}"` as `^1.0.0`; other non-ASCII it refuses too.
-    #[error("it contains a non-ASCII byte")]
-    NonAscii,
+    /// A character outside ASCII. npm trims JS whitespace (it reads
+    /// `"^1.0.0\u{a0}"` as `^1.0.0`), and its loose parse drops a
+    /// comparator it can't read (`>=1.0.0 é` is `>=1.0.0`); it refuses a
+    /// range left with nothing it reads (`＾1.0.0`).
+    #[error("it contains a non-ASCII character (U+{:04X})", u32::from(*found))]
+    NonAscii {
+        /// The first one, named by code point: neither the whitespace npm
+        /// trims nor a look-alike (`＾`) shows as non-ASCII when printed.
+        found: char,
+    },
     /// An `||` alternative with nothing in it. npm reads it as `*`, so
     /// `^1.0.0 ||` accepts every version.
     #[error("it has an empty \"||\" alternative, which npm reads as \"*\"")]
@@ -89,7 +95,7 @@ impl RangeError {
         matches!(
             self,
             Self::TooLong { .. }
-                | Self::NonAscii
+                | Self::NonAscii { .. }
                 | Self::EmptyAlternative
                 | Self::PrereleaseTooLarge
                 | Self::LooseOnly { .. }

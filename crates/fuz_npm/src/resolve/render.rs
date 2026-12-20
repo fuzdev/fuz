@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use fuz_package::{
     AllowanceBlock, BoundPeer, DepClass, Exposure, HeldBack, InstanceId, RangeNeed, Refused,
-    Requirement, Requirer, ResolveRefusal, Slot, TopHolder, Unusable,
+    Requirement, Requirer, ResolveRefusal, Slot, Strictness, TopHolder, Unusable,
 };
 use fuz_sys::text::escape_untrusted;
 
@@ -242,14 +242,35 @@ impl Unresolvable {
                 requirer,
                 spec,
                 reason,
+                strictness,
                 ..
-            } => one(format!(
-                "{}: range \"{}\" (from {}) is not a valid semver range: {}",
-                e(name.as_str()),
-                e(spec),
-                requirer_text(requirer),
-                e(reason)
-            )),
+            } => {
+                let name = e(name.as_str());
+                let spec = e(spec);
+                let from = requirer_text(requirer);
+                let reason = e(reason);
+                // Only npm's rules make a range "not a valid semver range";
+                // a stricter refusal is fuzi's own, and npm is the way out.
+                let (head, npm) = match strictness {
+                    Strictness::Shared => (
+                        format!(
+                            "{name}: range \"{spec}\" (from {from}) is not a valid semver range: {reason}"
+                        ),
+                        "",
+                    ),
+                    Strictness::Stricter => (
+                        format!(
+                            "{name}: fuzi refuses range \"{spec}\" (from {from}), which npm may accept: {reason}"
+                        ),
+                        ", or install with npm",
+                    ),
+                };
+                let fix = match requirer {
+                    Requirer::Root => "edit it in package.json".to_owned(),
+                    Requirer::Instance(_) => format!("upgrade {from}{npm}"),
+                };
+                one(format!("{head} — {fix}"))
+            }
             ResolveRefusal::NameInvalid {
                 raw,
                 requirer,

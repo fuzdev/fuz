@@ -15,7 +15,7 @@ use std::fmt;
 use super::error::RangeError;
 use super::re::patterns;
 use super::version::{MAX_SAFE_COMPONENT, NpmVersion};
-use super::{Mode, collapse_ws, js_trim, split_ws};
+use super::{Mode, collapse_ws, js_trim, require_ascii, split_ws};
 
 /// The longest range (or registry spec) fuzi reads, in bytes.
 ///
@@ -139,9 +139,7 @@ impl NpmRange {
                 limit: MAX_RANGE_LENGTH,
             });
         }
-        if !text.is_ascii() {
-            return Err(RangeError::NonAscii);
-        }
+        require_ascii(text)?;
         let raw = collapse_ws(js_trim(text));
         let parts: Vec<&str> = raw.split("||").collect();
         let re = patterns();
@@ -634,7 +632,14 @@ mod tests {
             NpmRange::parse("1 || +b"),
             Err(RangeError::EmptyAlternative)
         );
-        assert_eq!(NpmRange::parse("^1.0.0\u{a0}"), Err(RangeError::NonAscii));
+        assert_eq!(
+            NpmRange::parse("^1.0.0\u{a0}"),
+            Err(RangeError::NonAscii { found: '\u{a0}' })
+        );
+        assert_eq!(
+            RangeError::NonAscii { found: '\u{1f600}' }.to_string(),
+            "it contains a non-ASCII character (U+1F600)"
+        );
         assert_eq!(
             NpmRange::parse(&format!(">={}", "1".repeat(300))),
             Err(RangeError::TooLong {

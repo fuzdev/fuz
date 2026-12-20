@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 
 use super::error::RangeError;
 use super::re::{MAX_LENGTH, patterns};
-use super::{Mode, js_trim};
+use super::{Mode, js_trim, require_ascii};
 
 /// The largest version number npm reads exactly: JS's
 /// `Number.MAX_SAFE_INTEGER`, 2^53−1.
@@ -101,9 +101,7 @@ impl NpmVersion {
     /// [`RangeError::LooseOnly`] for a version npm reads only loosely
     /// (`=1.2.3`, `1.2.3beta`), else [`RangeError::InvalidVersion`].
     pub fn parse(text: &str) -> Result<Self, RangeError> {
-        if !text.is_ascii() {
-            return Err(RangeError::NonAscii);
-        }
+        require_ascii(text)?;
         Self::parse_mode(text, Mode::Strict).map_err(|e| {
             match Self::parse_mode(text, Mode::Loose) {
                 Ok(v) => RangeError::LooseOnly {
@@ -362,7 +360,10 @@ mod tests {
 
     #[test]
     fn refusals() {
-        assert_eq!(NpmVersion::parse("1.2.3\u{a0}"), Err(RangeError::NonAscii));
+        assert_eq!(
+            NpmVersion::parse("1.2.3\u{a0}"),
+            Err(RangeError::NonAscii { found: '\u{a0}' })
+        );
         assert_eq!(
             NpmVersion::parse("=1.2.3"),
             Err(RangeError::LooseOnly {

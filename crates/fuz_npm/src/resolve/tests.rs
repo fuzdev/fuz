@@ -2161,7 +2161,22 @@ async fn spec_refusal_texts() {
         ),
         (
             json!("^1 ||"),
-            "a: range \"^1 ||\" (from package.json) is not a valid semver range: it has an empty \"||\" alternative, which npm reads as \"*\"",
+            "a: fuzi refuses range \"^1 ||\" (from package.json), which npm may accept: it has an empty \"||\" alternative, which npm reads as \"*\" — edit it in package.json",
+            RefusalKind::RangeInvalid,
+        ),
+        (
+            json!("^1.0.0\u{a0}"),
+            "a: fuzi refuses range \"^1.0.0\\u{a0}\" (from package.json), which npm may accept: it contains a non-ASCII character (U+00A0) — edit it in package.json",
+            RefusalKind::RangeInvalid,
+        ),
+        (
+            json!("\u{a0}\u{ff3e}1.0.0"),
+            "a: fuzi refuses range \"\\u{a0}\u{ff3e}1.0.0\" (from package.json), which npm may accept: it contains a non-ASCII character (U+00A0) — edit it in package.json",
+            RefusalKind::RangeInvalid,
+        ),
+        (
+            json!("^1.2.x.y"),
+            "a: range \"^1.2.x.y\" (from package.json) is not a valid semver range: it is not a version, a range, or a valid tag name — edit it in package.json",
             RefusalKind::RangeInvalid,
         ),
         (
@@ -2192,6 +2207,25 @@ async fn spec_refusal_texts() {
     );
     assert_eq!(u.refusals_wire()[0].kind, RefusalKind::NameInvalid);
     assert_eq!(u.refusals_wire()[0].package, None);
+    // A dependency's range names the requirer to upgrade, and npm as the
+    // way out where only fuzi refuses it.
+    for (spec, want) in [
+        (
+            "^1 ||",
+            "c: fuzi refuses range \"^1 ||\" (from b@1.0.0), which npm may accept: it has an empty \"||\" alternative, which npm reads as \"*\" — upgrade b@1.0.0, or install with npm",
+        ),
+        (
+            "^1.2.x.y",
+            "c: range \"^1.2.x.y\" (from b@1.0.0) is not a valid semver range: it is not a version, a range, or a valid tag name — upgrade b@1.0.0",
+        ),
+    ] {
+        let b = Doc::new("b")
+            .unsigned("1.0.0", json!({"dependencies": {"c": spec}}))
+            .latest("1.0.0");
+        let u = refused(&json!({"dependencies": {"b": "^1"}}), &[b]).await;
+        assert_eq!(u.to_string(), want);
+        assert_eq!(u.refusals_wire()[0].kind, RefusalKind::RangeInvalid);
+    }
 }
 
 #[tokio::test]

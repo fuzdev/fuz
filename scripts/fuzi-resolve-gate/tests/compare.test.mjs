@@ -123,7 +123,7 @@ test('loose_only: a range only the loose parse reads', () => {
 		refusals: [{
 			kind: 'range_invalid',
 			package: 'x',
-			message: 'x: range "1.2.3beta" (from package.json) is not a valid semver range: it needs npm\'s loose parsing (npm reads it as "1.2.3-beta")',
+			message: 'x: fuzi refuses range "1.2.3beta" (from package.json), which npm may accept: it needs npm\'s loose parsing (npm reads it as "1.2.3-beta") — edit it in package.json',
 			detail: {class: 'prod', requirer: null, spec: '1.2.3beta', reason: 'it needs npm\'s loose parsing (npm reads it as "1.2.3-beta")', stricter: true},
 		}],
 	};
@@ -136,7 +136,7 @@ test('loose_only is the loose-parse reason, not any message holding "loose"', ()
 		refusals: [{
 			kind: 'range_invalid',
 			package: 'js-tokens',
-			message: 'js-tokens: range "^3.0.0 ||" (from loose-envify@1.4.0) is not a valid semver range: an empty `||` alternative',
+			message: 'js-tokens: fuzi refuses range "^3.0.0 ||" (from loose-envify@1.4.0), which npm may accept: it has an empty "||" alternative, which npm reads as "*" — upgrade loose-envify@1.4.0, or install with npm',
 			detail: {class: 'prod', requirer: 'loose-envify@1.4.0', spec: '^3.0.0 ||', stricter: true},
 		}],
 	};

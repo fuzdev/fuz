@@ -25,7 +25,7 @@
 //!
 //! - an empty `||` alternative, also one that is only build metadata: npm
 //!   reads `^1.0.0 ||` as `*`;
-//! - input with a non-ASCII byte: npm trims Unicode whitespace, so
+//! - input with a non-ASCII character: npm trims Unicode whitespace, so
 //!   `^1.0.0` followed by a no-break space is `^1.0.0` to it;
 //! - a range or spec over [`MAX_RANGE_LENGTH`] bytes (node-semver has no
 //!   cap on a range).
@@ -64,6 +64,13 @@ use pattern::is_js_space;
 enum Mode {
     Strict = 0,
     Loose = 1,
+}
+
+/// [`RangeError::NonAscii`] naming the first character outside ASCII.
+fn require_ascii(text: &str) -> Result<(), RangeError> {
+    text.chars()
+        .find(|c| !c.is_ascii())
+        .map_or(Ok(()), |found| Err(RangeError::NonAscii { found }))
 }
 
 /// JS `String.prototype.trim` over ASCII.
