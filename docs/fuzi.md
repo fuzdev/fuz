@@ -1,8 +1,8 @@
 # fuzi
 
 `fuzi` installs exactly what a `package-lock.json` names into `node_modules`,
-with npm-ci semantics: no resolver, no install or lifecycle scripts, no
-compilation. fuzi is a first-party fuz tool (signed, installed with `fuz tool
+with npm-ci semantics: it resolves nothing, and runs no install or lifecycle
+scripts and no compilation. fuzi is a first-party fuz tool (signed, installed with `fuz tool
 install fuzi` once published; `cargo xtask install` installs a dev build); the
 npm trees it installs are trust-anchored only by npm's `integrity` metadata.
 The libraries are the package engine `fuz_package` and the npm bridge
@@ -35,7 +35,8 @@ fuzi clean [--dry-run] [--json]   # sweep crash-leaked staging trees
 
 - **Lockfile** — `package-lock.json` v2 or v3, read through its `packages`
   map; v1, a missing version, or an unknown one is refused. Other lockfile
-  formats are not read; fuzi's own `fuzi.lock` is planned.
+  formats are not read. fuzi's own `fuzi.lock` (format, reader and writer)
+  is built in the libraries, and no verb reads it yet.
 - **Drift guard** — `package.json` must agree with the lockfile;
   `--ignore-manifest` skips the check. Both files must be regular files under a
   size cap.

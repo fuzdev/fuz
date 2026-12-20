@@ -19,14 +19,16 @@ fuz from outside are *separate binaries fuz installs*:
   `fuz self` / `tool` / `artifact` work standalone; `fuz workload observe`, the
   one fuzd-backed surface, fails with a `fuzd start` hint when the daemon isn't
   reachable.
-- `fuzi` — pragmatic lockfile-driven npm installer (pnpm's mold, non-resolving).
-  Reads npm's `package-lock.json` v2 and v3 (through their shared `packages`
-  map; a lock without one refuses); its own `fuzi.lock` is planned; the
-  lockfile surface is closed at those two (no pnpm/bun/deno). fuzi sits on
-  the seal's edge: it is a first-party tool (signed, installed with
-  `fuz tool install fuzi` once published; `cargo xtask install` installs a
-  dev build), but the npm trees it installs are trust-anchored only by npm's
-  integrity metadata.
+- `fuzi` — pragmatic npm package manager (pnpm's mold). `fuzi install`
+  reads npm's `package-lock.json` v2 and v3 (through their shared
+  `packages` map; a lock without one refuses) and resolves nothing yet. The
+  resolver, fuzi's own `fuzi.lock`, placement and the `package-lock.json`
+  projection are built as libraries in `fuz_package` and `fuz_npm`, not
+  yet behind a verb. The lockfile surface is closed at those two (no
+  pnpm/bun/deno). fuzi sits on the seal's edge: it is a first-party tool
+  (signed, installed with `fuz tool install fuzi` once published; `cargo
+  xtask install` installs a dev build), but the npm trees it installs are
+  trust-anchored only by npm's integrity metadata.
 - Planned, not built: `fuzp` (a pure-registry package manager, installs only
   inside the seal), `fuzb` (a Vite replacement), and the `fuz_registry` crate.
 - `zap`, `zzz`, `tsv` — installable via `fuz tool install` once published (the
