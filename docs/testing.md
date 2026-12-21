@@ -74,7 +74,9 @@ explicit variable accepts that: `git` for `fuz_sign`'s release log suites
 round-trip (`FUZ_TEST_ALLOW_NO_SHA512SUM=1`), `mkfifo` for `fuz`'s FIFO rc
 tests (`FUZ_TEST_ALLOW_NO_MKFIFO=1`). The musl-target build cases (`fuz`'s
 `artifact_cli`, `xtask`'s `install`) skip where `x86_64-unknown-linux-musl`
-isn't installed; no sentinel holds them. A case that can't run as root (a
+isn't installed, which includes CI (`rust-toolchain.toml` names no target and
+no job adds one), so they run only on a machine that has it; no sentinel
+holds them. A case that can't run as root (a
 permission bit root ignores, a write through `/dev/null` a regression would
 make) skips with a `skipping …: running as root` line; no sentinel holds
 those, as CI runs unprivileged. The `#[ignore]` `ssh://` suites
