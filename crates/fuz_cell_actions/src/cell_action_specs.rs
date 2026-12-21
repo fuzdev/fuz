@@ -563,8 +563,8 @@ pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Si
         .ok_or_else(cell_not_found)
 }
 
-/// Serialize a row to its `CellJson` wire value as a caller at `access` sees
-/// it.
+/// A row's `CellJson` wire value as a caller at `access` sees it — the one
+/// way a [`CellRow`] reaches the wire, since it doesn't serialize.
 ///
 /// `updated_by` is `null` below edit and `grant_count` below manage, so
 /// who last edited a cell and how many grants it carries are told only to
@@ -572,23 +572,27 @@ pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Si
 /// is required, so no verb answers a cell without one. Twin of the TS
 /// `to_cell_json`; a consumer answering cells of its own projects them through
 /// it, with the level [`fuz_cell::cell_queries::CellListRow`] or
-/// [`fuz_cell::cell_queries::query_cell_for_viewer`] reads.
-///
-/// # Errors
-///
-/// `internal_error` when the row fails to serialize.
-pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Result<Value, JsonrpcError> {
-    let mut value = serde_json::to_value(row)
-        .map_err(|e| fuz_http::internal_error_with_source("cell serialize failed", &e))?;
-    if let Value::Object(fields) = &mut value {
-        if !access.edits() {
-            fields.insert("updated_by".to_owned(), Value::Null);
-        }
-        if access != CellAccess::Manage {
-            fields.insert("grant_count".to_owned(), Value::Null);
-        }
-    }
-    Ok(value)
+/// [`fuz_cell::cell_queries::query_cell_for_viewer`] reads. Every key is
+/// present, a null included.
+#[must_use]
+pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Value {
+    json!({
+        "id": row.id,
+        "data": row.data,
+        "kind": row.kind,
+        "visibility": row.visibility,
+        "path": row.path,
+        "refs": row.refs,
+        "parent_id": row.parent_id,
+        "root_id": row.root_id,
+        "revision": row.revision,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "deleted_at": row.deleted_at,
+        "created_by": row.created_by,
+        "updated_by": if access.edits() { row.updated_by } else { None },
+        "grant_count": (access == CellAccess::Manage).then_some(row.grant_count),
+    })
 }
 
 /// Emit a cell-domain audit event for the caller, routing per
@@ -816,7 +820,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await?;
     // the creator owns the cell it made
-    Ok(json!({ "cell": cell_to_value(&row, CellAccess::Manage)? }))
+    Ok(json!({ "cell": cell_to_value(&row, CellAccess::Manage) }))
 }
 
 async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -901,7 +905,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         .collect::<Result<_, _>>()
         .map_err(|e| fuz_http::internal_error_with_source("cell item serialize failed", &e))?;
     Ok(json!({
-        "cell": cell_to_value(&row, access)?,
+        "cell": cell_to_value(&row, access),
         "fields": fields,
         "fields_truncated": fields_truncated,
         "items": items,
@@ -993,7 +997,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
         cell_mutation_metadata(&updated),
     )
     .await?;
-    Ok(json!({ "cell": cell_to_value(&updated, access)? }))
+    Ok(json!({ "cell": cell_to_value(&updated, access) }))
 }
 
 async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -1111,7 +1115,7 @@ pub(crate) async fn far_end_cells<C: deadpool_postgres::GenericClient + ?Sized>(
     let mut cells = Vec::with_capacity(rows.len());
     for id in &distinct {
         if let Some(row) = rows.iter().find(|r| r.cell.id == *id) {
-            cells.push(cell_to_value(&row.cell, row.access)?);
+            cells.push(cell_to_value(&row.cell, row.access));
         }
     }
     Ok(Value::Array(cells))
@@ -1335,7 +1339,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         .items
         .iter()
         .map(|(cell, access)| cell_to_value(cell, *access))
-        .collect::<Result<Vec<Value>, _>>()?;
+        .collect::<Vec<Value>>();
     let mut response = serde_json::Map::new();
     response.insert("items".to_owned(), Value::Array(items));
     let next_cursor = if ids_batch { None } else { page.next_cursor };
@@ -1601,7 +1605,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     .await?;
 
     // the caller owns the clone it made
-    Ok(json!({ "cell": cell_to_value(&cloned_root, CellAccess::Manage)? }))
+    Ok(json!({ "cell": cell_to_value(&cloned_root, CellAccess::Manage) }))
 }
 
 // -- Spec construction ------------------------------------------------------
@@ -1828,10 +1832,70 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
 mod tests {
     use fuz_auth::RateLimitClass;
 
+    use fuz_cell::CellVisibility;
+    use fuz_cell::cell_access_sql::CellAccess;
+    use fuz_cell::cell_schema::CellRow;
+    use serde_json::json;
+    use uuid::Uuid;
+
     use super::{
         CELL_KIND_LENGTH_MAX, CELL_PATH_LENGTH_MAX, CellSpecSetOptions, build_cell_spec_set,
-        validate_cell_kind_length, validate_cell_list_ref, validate_cell_path, validate_list_limit,
+        cell_to_value, validate_cell_kind_length, validate_cell_list_ref, validate_cell_path,
+        validate_list_limit,
     };
+
+    /// `cell_to_value` answers every `CellJson` key, a null included, with
+    /// `updated_by` only at edit and above and `grant_count` only at manage.
+    #[test]
+    fn cell_to_value_answers_every_key_by_level() {
+        let id = Uuid::from_u128(1);
+        let author = Uuid::from_u128(2);
+        let editor = Uuid::from_u128(3);
+        let row = CellRow {
+            id,
+            data: json!({"label": "x"}),
+            kind: None,
+            visibility: CellVisibility::Public,
+            path: None,
+            refs: None,
+            parent_id: None,
+            root_id: None,
+            revision: 4,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: Some("2026-01-02T00:00:00Z".to_owned()),
+            deleted_at: None,
+            created_by: Some(author),
+            updated_by: Some(editor),
+            grant_count: 5,
+        };
+        let wire = |updated_by: serde_json::Value, grant_count: serde_json::Value| {
+            json!({
+                "id": id,
+                "data": {"label": "x"},
+                "kind": null,
+                "visibility": "public",
+                "path": null,
+                "refs": null,
+                "parent_id": null,
+                "root_id": null,
+                "revision": 4,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-02T00:00:00Z",
+                "deleted_at": null,
+                "created_by": author,
+                "updated_by": updated_by,
+                "grant_count": grant_count,
+            })
+        };
+        for (access, expected) in [
+            (CellAccess::Manage, wire(json!(editor), json!(5))),
+            (CellAccess::Edit, wire(json!(editor), json!(null))),
+            (CellAccess::View, wire(json!(null), json!(null))),
+            (CellAccess::None, wire(json!(null), json!(null))),
+        ] {
+            assert_eq!(cell_to_value(&row, access), expected, "{access:?}");
+        }
+    }
 
     #[test]
     fn validate_list_limit_bounds() {

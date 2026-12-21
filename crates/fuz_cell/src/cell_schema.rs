@@ -3,10 +3,11 @@
 //! `CellVisibility` is the coarse access-control axis (peer to
 //! `cell_grant`, stored as a top-level PG enum column — never inside
 //! `data`); `kind` is the capability tag, likewise a top-level column
-//! (never inside `data`). `CellRow` is the decoded DB row; it serializes
-//! directly to the `CellJson` wire shape (the same keys as the TS reference
-//! backend's `CellJson`), so handlers return `serde_json::to_value(row)`
-//! without a separate wire struct.
+//! (never inside `data`). `CellRow` is the decoded DB row. It doesn't
+//! serialize: two of its fields are told only to callers at a level, so the
+//! one way onto the wire is `fuz_cell_actions::cell_to_value(row, access)`,
+//! which answers the `CellJson` shape (the same keys as the TS reference
+//! backend's) with the caller's level applied.
 //!
 //! Wire inputs are duck-typed: a local `Deserialize` struct per verb
 //! parsed from `serde_json::Value`. Typed codegen lands later; the wire
@@ -107,20 +108,26 @@ pub const CELL_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar = ListPageCursorGramma
     ListPageIdKind::Uuid,
 );
 
-/// Decoded `cell` row. Serializes to the `CellJson` wire shape.
+/// Decoded `cell` row.
+///
+/// Deliberately not `Serialize`: `updated_by` is told only to a caller who
+/// edits the cell and `grant_count` only to one who manages it, so a row
+/// serialized whole would answer both to anyone. The wire shape, `CellJson`,
+/// is `fuz_cell_actions::cell_to_value(row, access)`, which takes the
+/// caller's level; server-side code reads the fields directly.
 ///
 /// Timestamps are ISO-8601 strings produced SQL-side (`to_char(... AT
 /// TIME ZONE 'UTC')`) so the wire matches the TS backend without a Rust
 /// time-type dependency. `data` round-trips through `data::text` (the
 /// workspace `tokio-postgres` has no `with-serde_json` feature).
 /// `grant_count` is a correlated-subquery projection, not a column.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct CellRow {
     pub id: Uuid,
     pub data: Value,
     /// Capability tag, hoisted out of `data` to a nullable top-level column
     /// (peer to `visibility` / `path`). Fixed at birth — written at INSERT,
-    /// carried on no update input. Serialized even when null so the wire row
+    /// carried on no update input. On the wire even when null, so the row
     /// always carries the key. `None` = a typeless cell (pure structural
     /// content, no capability tag).
     pub kind: Option<String>,
@@ -129,12 +136,12 @@ pub struct CellRow {
     pub refs: Option<Vec<String>>,
     /// Immediate container in the directory tree — nullable FK to `cell.id`.
     /// `None` = a root (parentless; e.g. a top-level space). Set once at
-    /// create, immutable in v1 (carried on no update input). Serialized even
+    /// create, immutable in v1 (carried on no update input). On the wire even
     /// when null.
     pub parent_id: Option<Uuid>,
     /// Governing root of the directory subtree, denormalized for flat-subtree
     /// queries — `root_id = parent.root_id ?? parent.id`, so a root has
-    /// `None`. Set once at create, immutable in v1. Serialized even when null.
+    /// `None`. Set once at create, immutable in v1. On the wire even when null.
     pub root_id: Option<Uuid>,
     /// The content version: `0` at birth (a create or a clone), bumped once
     /// by every applied content write — a `cell_update` touching more than
