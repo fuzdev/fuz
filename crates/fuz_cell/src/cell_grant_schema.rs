@@ -9,7 +9,9 @@
 //! matching the rest of the crate. `CellGrantRow` serializes directly to
 //! the `GrantJson` wire shape (same 8 keys as the TS reference).
 
+use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 /// Grant level — view-only or view-plus-edit. Stored as a `TEXT` column
@@ -132,14 +134,36 @@ pub struct CellGrantRevokeInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_grant_list` input.
+/// The most grants a `cell_grant_list` page holds. The twin's
+/// `CELL_GRANT_LIST_LIMIT_MAX`.
+pub const CELL_GRANT_LIST_LIMIT_MAX: i64 = 200;
+
+/// The page size a `cell_grant_list` that omits `limit` gets. The twin's
+/// `CELL_GRANT_LIST_LIMIT_DEFAULT`.
+pub const CELL_GRANT_LIST_LIMIT_DEFAULT: i64 = 50;
+
+/// The `cell_grant_list` cursor grammar (`fuz_db::list_page`): a cell's
+/// grants oldest first, `v1.grant_ca.<micros>.<grant_id>`. The twin's
+/// `CELL_GRANT_LIST_CURSOR_GRAMMAR`.
+pub const CELL_GRANT_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar =
+    ListPageCursorGrammar::new(&["grant_ca"], ListPageIdKind::Uuid);
+
+/// `cell_grant_list` input: a keyset page of a cell's grants.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellGrantListInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub cell_id: Uuid,
+    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
+    pub limit: Option<i64>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
+    /// The previous page's `next_cursor`, held raw so the handler refuses any
+    /// non-cursor with the field's declared reason (`cursor_invalid`), as the
+    /// twin's schema does; `null` decodes as absent, the first page. Read
+    /// last, as it is the twin's last field.
+    #[serde(default)]
+    pub cursor: Option<Value>,
 }
 
 #[cfg(test)]

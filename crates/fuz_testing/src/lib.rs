@@ -254,7 +254,7 @@
 //! ([`ListPagingShape`]): `cursor`, the keyset page shape of
 //! `fuz_db::list_page` that a growing list converts to; `offset`, `capped`,
 //! and `unbounded`, to convert; `natural_key`, a keyset on the list's own
-//! monotonic key; or `bounded` by construction. Every shape but `cursor` gives
+//! monotonic key carried as a plain input; or `bounded` by construction. Every shape but `cursor` gives
 //! its reason, and a `cursor` entry names its cursor tags, no tag shared by two
 //! lists. A consumer passes its own entries and inherits
 //! [`SPINE_LIST_PAGING`], loosely (an inherited entry its server doesn't mount

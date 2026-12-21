@@ -101,7 +101,7 @@ async fn grant_actor_upserts_and_round_trips() {
         .expect("present");
     assert_eq!(fetched.level, CellGrantLevel::Editor);
 
-    let listed = query_cell_grant_list_for_cell(&client, cell)
+    let listed = query_cell_grant_list_for_cell(&client, cell, None, None)
         .await
         .expect("list_for_cell");
     assert_eq!(listed.len(), 1);
@@ -166,9 +166,12 @@ async fn grant_role_shape_lists_on_its_cell() {
         (cell_a, CellGrantLevel::Viewer),
         (cell_b, CellGrantLevel::Editor),
     ] {
-        let listed = query_cell_grant_list_for_cell(&client, cell)
+        let listed = query_cell_grant_list_for_cell(&client, cell, None, None)
             .await
-            .expect("list_for_cell");
+            .expect("list_for_cell")
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect::<Vec<_>>();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].level, level);
         assert_eq!(listed[0].role.as_deref(), Some("teacher"));
@@ -272,9 +275,13 @@ async fn field_set_upserts_and_soft_delete_filters() {
     assert_eq!(fwd[1].name, "cover");
 
     // Reverse list: target_a is pointed at by `cover` only now.
-    let rev = query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, None)
-        .await
-        .expect("list_for_target");
+    let rev =
+        query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, None, None)
+            .await
+            .expect("list_for_target")
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect::<Vec<_>>();
     assert_eq!(rev.len(), 1);
     assert_eq!(rev[0].name, "cover");
     // `limit` caps the reverse list too
@@ -282,14 +289,25 @@ async fn field_set_upserts_and_soft_delete_filters() {
         .await
         .expect("third field");
     let rev_all =
-        query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, None)
+        query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, None, None)
             .await
-            .expect("list_for_target unbounded");
+            .expect("list_for_target unbounded")
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect::<Vec<_>>();
     assert_eq!(rev_all.len(), 2);
-    let rev_page =
-        query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, Some(1))
-            .await
-            .expect("list_for_target limited");
+    let rev_page = query_cell_field_list_for_target(
+        &client,
+        &CellViewer::Unrestricted,
+        target_a,
+        Some(1),
+        None,
+    )
+    .await
+    .expect("list_for_target limited")
+    .into_iter()
+    .map(|(row, _)| row)
+    .collect::<Vec<_>>();
     assert_eq!(rev_page.len(), 1);
     assert_eq!(rev_page[0].name, rev_all[0].name, "the oldest field first");
     query_cell_field_delete(&client, source, "badge")
@@ -514,15 +532,22 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
     assert_eq!(page[0].position, "b");
 
     // Reverse list: child_a is at two positions under one parent.
-    let rev = query_cell_item_list_for_child(&client, &CellViewer::Unrestricted, child_a, None)
-        .await
-        .expect("list_for_child");
+    let rev =
+        query_cell_item_list_for_child(&client, &CellViewer::Unrestricted, child_a, None, None)
+            .await
+            .expect("list_for_child")
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect::<Vec<_>>();
     assert_eq!(rev.len(), 2);
     // `limit` caps the reverse list too, oldest item first
     let rev_page =
-        query_cell_item_list_for_child(&client, &CellViewer::Unrestricted, child_a, Some(1))
+        query_cell_item_list_for_child(&client, &CellViewer::Unrestricted, child_a, Some(1), None)
             .await
-            .expect("list_for_child limited");
+            .expect("list_for_child limited")
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect::<Vec<_>>();
     assert_eq!(rev_page.len(), 1);
     assert_eq!(rev_page[0].position, rev[0].position);
 
@@ -814,9 +839,12 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         (high, "a2".to_owned()),
     ];
     let viewer = CellViewer::Unrestricted;
-    let items = query_cell_item_list_for_child(&client, &viewer, hub, None)
+    let items = query_cell_item_list_for_child(&client, &viewer, hub, None, None)
         .await
-        .expect("list_for_child");
+        .expect("list_for_child")
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect::<Vec<_>>();
     assert_eq!(
         items
             .iter()
@@ -825,9 +853,12 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         expected,
         "items: parent, then position"
     );
-    let fields = query_cell_field_list_for_target(&client, &viewer, hub, None)
+    let fields = query_cell_field_list_for_target(&client, &viewer, hub, None, None)
         .await
-        .expect("list_for_target");
+        .expect("list_for_target")
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect::<Vec<_>>();
     assert_eq!(
         fields
             .iter()

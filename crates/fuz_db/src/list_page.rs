@@ -22,6 +22,15 @@
 //! malformed cursor is refused at params validation; a list ordered more than
 //! one way refuses a cursor of another of its orders in its handler.
 //!
+//! A list keyed by a natural key carries it in place of the position
+//! ([`ListPageNaturalKind`]): a relation list's forward cursor is
+//! `v1.<tag>.<key>` (an item's `position`, a field's `name`), and its reverse
+//! cursor, over edges that have no id of their own, is
+//! `v1.<tag>.<micros>.<id>.<key>`: the edge row's `created_at`, the far end's
+//! id, and the edge's key. Neither natural grammar admits a `.`, so every segment
+//! is carried raw. Those lists read through [`ListPageCursorGrammar::parse_natural`]
+//! and mint through [`ListPageNaturalPosition::encode`].
+//!
 //! The SQL spells the row-value comparison `(created_at, id) < ($1, $2)` out as
 //! `created_at < $1 OR (created_at = $1 AND id < $2)`, which pglet runs (it has
 //! no row-value comparison) and a `(created_at, id)` index still serves; the
@@ -93,19 +102,81 @@ impl ListPageIdKind {
     }
 }
 
-/// A list's cursor grammar: the tags it mints, one per order it serves, and
-/// its id kind. A cursor is well-formed on the list only when it names one of
-/// these tags. The twin's `ListPageCursorGrammar`.
+/// The natural key a cursor ends in, for a list keyed by it. The twin's
+/// `ListPageNaturalKind`.
+///
+/// Neither grammar admits the cursor's `.` separator, so the key is carried
+/// raw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListPageNaturalKind {
+    /// A cell item's fractional-index position: `[0-9A-Za-z]`, 1 to
+    /// [`LIST_PAGE_POSITION_LENGTH_MAX`] characters, compared bytewise.
+    Position,
+    /// A cell field's name: `[a-z][a-z0-9_]*`, at most
+    /// [`LIST_PAGE_NAME_LENGTH_MAX`] characters.
+    Name,
+}
+
+/// The longest position a cursor carries: `fuz_sys`'s
+/// `FRACTIONAL_INDEX_LENGTH_MAX`, which `fuz_cell`'s tests hold it to.
+pub const LIST_PAGE_POSITION_LENGTH_MAX: usize = 200;
+
+/// The longest field name a cursor carries: `fuz_cell`'s
+/// `CELL_FIELD_NAME_LENGTH_MAX`, which its tests hold it to.
+pub const LIST_PAGE_NAME_LENGTH_MAX: usize = 64;
+
+impl ListPageNaturalKind {
+    /// The longest key of this kind.
+    #[must_use]
+    pub const fn length_max(self) -> usize {
+        match self {
+            Self::Position => LIST_PAGE_POSITION_LENGTH_MAX,
+            Self::Name => LIST_PAGE_NAME_LENGTH_MAX,
+        }
+    }
+
+    /// Whether `key` is on this kind's grammar.
+    #[must_use]
+    pub fn is_valid(self, key: &str) -> bool {
+        let bytes = key.as_bytes();
+        if bytes.is_empty() || bytes.len() > self.length_max() {
+            return false;
+        }
+        match self {
+            Self::Position => bytes.iter().all(u8::is_ascii_alphanumeric),
+            Self::Name => {
+                bytes[0].is_ascii_lowercase()
+                    && bytes
+                        .iter()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+            }
+        }
+    }
+}
+
+/// A list's cursor grammar: the tags it mints and what follows the tag.
+///
+/// One tag per order it serves; a cursor is well-formed on the list only when
+/// it names one of these tags. The twin's `ListPageCursorGrammar`.
+///
+/// - `id_kind` alone ([`Self::new`]): `<micros>.<id>`, a row's sort key and
+///   id (`cell_list`).
+/// - `natural_kind` alone ([`Self::natural`]): `<key>`, a list in its natural key's
+///   order (a forward relation list).
+/// - both ([`Self::edge`]): `<micros>.<id>.<key>`, an edge with no id of its
+///   own, in the order of its `created_at`, its far end's id, then its key (a
+///   reverse relation list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListPageCursorGrammar {
     pub tags: &'static [&'static str],
-    pub id_kind: ListPageIdKind,
+    pub id_kind: Option<ListPageIdKind>,
+    pub natural_kind: Option<ListPageNaturalKind>,
 }
 
 impl ListPageCursorGrammar {
-    /// A grammar over `tags`, each on the tag grammar: the list's name, `_`,
-    /// and the order's two letters (`[a-z]+_[a-z]{2}`, the twin's
-    /// `LIST_PAGE_CURSOR_TAG_REGEX`).
+    /// A grammar over `tags` and a row's `<micros>.<id>`, each tag on the tag
+    /// grammar: the list's name, `_`, and the order's two letters
+    /// (`[a-z]+_[a-z]{2}`, the twin's `LIST_PAGE_CURSOR_TAG_REGEX`).
     ///
     /// # Panics
     ///
@@ -113,6 +184,38 @@ impl ListPageCursorGrammar {
     /// for a grammar declared as a `const`.
     #[must_use]
     pub const fn new(tags: &'static [&'static str], id_kind: ListPageIdKind) -> Self {
+        Self::checked(tags, Some(id_kind), None)
+    }
+
+    /// A grammar over `tags` and a natural key alone, `<key>`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`].
+    #[must_use]
+    pub const fn natural(tags: &'static [&'static str], natural_kind: ListPageNaturalKind) -> Self {
+        Self::checked(tags, None, Some(natural_kind))
+    }
+
+    /// A grammar over `tags` and an edge's `<micros>.<id>.<key>`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`].
+    #[must_use]
+    pub const fn edge(
+        tags: &'static [&'static str],
+        id_kind: ListPageIdKind,
+        natural_kind: ListPageNaturalKind,
+    ) -> Self {
+        Self::checked(tags, Some(id_kind), Some(natural_kind))
+    }
+
+    const fn checked(
+        tags: &'static [&'static str],
+        id_kind: Option<ListPageIdKind>,
+        natural_kind: Option<ListPageNaturalKind>,
+    ) -> Self {
         assert!(!tags.is_empty(), "a list page cursor grammar names no tag");
         let mut i = 0;
         while i < tags.len() {
@@ -122,30 +225,41 @@ impl ListPageCursorGrammar {
             );
             i += 1;
         }
-        Self { tags, id_kind }
+        Self {
+            tags,
+            id_kind,
+            natural_kind,
+        }
     }
 
-    /// The longest cursor of this list: `v1.`, its longest tag, `.`, 18
-    /// digits, `.`, and the id (96 for a session's digest under
-    /// `session_cd`). The twin's `list_page_cursor_length_max`.
+    /// The longest cursor of this list: `v1.`, its longest tag, then `.` and
+    /// each segment at its longest — 18 digits and the id for an id kind (96
+    /// for a session's digest under `session_cd`), the key for a natural kind.
+    /// The twin's `list_page_cursor_length_max`.
     #[must_use]
     pub fn length_max(&self) -> usize {
         let tag = self.tags.iter().map(|t| t.len()).max().unwrap_or(0);
         LIST_PAGE_CURSOR_VERSION.len()
             + 1
             + tag
-            + 1
-            + MICROS_DIGITS_MAX
-            + 1
-            + self.id_kind.id_length()
+            + self
+                .id_kind
+                .map_or(0, |k| 1 + MICROS_DIGITS_MAX + 1 + k.id_length())
+            + self.natural_kind.map_or(0, |k| 1 + k.length_max())
     }
 
     /// Read a cursor of this list: the tag it names, one of the grammar's, and
     /// its position — or `None` when it names no tag of the list, its micros
     /// are off the grammar or past [`LIST_PAGE_MICROS_MAX`], or its id isn't
-    /// the kind's canonical form. The twin's `parse_list_page_cursor`.
+    /// the kind's canonical form. A grammar with a natural kind reads through
+    /// [`Self::parse_natural`], and here reads nothing. The twin's
+    /// `parse_list_page_cursor`.
     #[must_use]
     pub fn parse(&self, cursor: &str) -> Option<(&'static str, ListPagePosition)> {
+        if self.natural_kind.is_some() {
+            return None;
+        }
+        let id_kind = self.id_kind?;
         if cursor.len() > self.length_max() {
             return None;
         }
@@ -159,25 +273,61 @@ impl ListPageCursorGrammar {
         ) else {
             return None;
         };
-        if version != LIST_PAGE_CURSOR_VERSION
-            || !is_canonical_micros(micros)
-            || !self.id_kind.is_canonical(id)
-        {
+        if version != LIST_PAGE_CURSOR_VERSION {
             return None;
         }
         let tag = self.tags.iter().copied().find(|t| *t == tag)?;
-        let micros: i64 = micros.parse().ok()?;
-        if micros > LIST_PAGE_MICROS_MAX {
+        Some((tag, parse_position(micros, id, id_kind)?))
+    }
+
+    /// Read a natural cursor of this list: the tag it names and its position, or
+    /// `None` when it isn't one of the grammar's, or the grammar has no key
+    /// kind. The twin's `parse_list_page_natural_cursor`.
+    #[must_use]
+    pub fn parse_natural(&self, cursor: &str) -> Option<(&'static str, ListPageNaturalPosition)> {
+        let natural_kind = self.natural_kind?;
+        if cursor.len() > self.length_max() {
             return None;
         }
+        let parts: Vec<&str> = cursor.split('.').collect();
+        let (version, tag, edge, key) = match (self.id_kind, parts.as_slice()) {
+            (None, [version, tag, key]) => (*version, *tag, None, *key),
+            (Some(id_kind), [version, tag, micros, id, key]) => (
+                *version,
+                *tag,
+                Some(parse_position(micros, id, id_kind)?),
+                *key,
+            ),
+            _ => return None,
+        };
+        if version != LIST_PAGE_CURSOR_VERSION || !natural_kind.is_valid(key) {
+            return None;
+        }
+        let tag = self.tags.iter().copied().find(|t| *t == tag)?;
         Some((
             tag,
-            ListPagePosition {
-                micros,
-                id: id.to_owned(),
+            ListPageNaturalPosition {
+                edge,
+                key: key.to_owned(),
             },
         ))
     }
+}
+
+/// A cursor's `<micros>.<id>`, or `None` off the grammar or past
+/// [`LIST_PAGE_MICROS_MAX`].
+fn parse_position(micros: &str, id: &str, id_kind: ListPageIdKind) -> Option<ListPagePosition> {
+    if !is_canonical_micros(micros) || !id_kind.is_canonical(id) {
+        return None;
+    }
+    let micros: i64 = micros.parse().ok()?;
+    if micros > LIST_PAGE_MICROS_MAX {
+        return None;
+    }
+    Some(ListPagePosition {
+        micros,
+        id: id.to_owned(),
+    })
 }
 
 /// `[a-z]+_[a-z]{2}`.
@@ -267,6 +417,45 @@ impl ListPagePosition {
             )
         })
     }
+}
+
+/// A position in a list keyed by a natural key ([`ListPageNaturalKind`]): the key,
+/// and for an edge list the edge's `created_at` in micros and its far end's
+/// id ahead of it. The twin's `ListPageNaturalPosition`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPageNaturalPosition {
+    /// The edge's micros and far end's id, `None` for a list keyed by the key
+    /// alone.
+    pub edge: Option<ListPagePosition>,
+    pub key: String,
+}
+
+impl ListPageNaturalPosition {
+    /// Mint the cursor for this position under `tag`, or `None` when the key
+    /// is off `natural_kind`'s grammar or the edge's micros are outside zero
+    /// through [`LIST_PAGE_MICROS_MAX`] (a row written by hand, past the
+    /// wire's checks). The twin's `encode_list_page_natural_cursor`.
+    #[must_use]
+    pub fn encode(&self, tag: &str, natural_kind: ListPageNaturalKind) -> Option<String> {
+        if !natural_kind.is_valid(&self.key) {
+            return None;
+        }
+        Some(match &self.edge {
+            None => format!("{LIST_PAGE_CURSOR_VERSION}.{tag}.{}", self.key),
+            Some(edge) => format!("{}.{}", edge.encode(tag)?, self.key),
+        })
+    }
+}
+
+/// A list row whose natural position no cursor can carry.
+///
+/// Its key is off the natural kind's grammar, or its edge's micros outside the
+/// cursor range — reachable only by data written by hand, so the page fails
+/// loudly.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("a list row's position is outside the cursor grammar: {position:?}")]
+pub struct ListPageNaturalUnencodable {
+    pub position: ListPageNaturalPosition,
 }
 
 /// `0`, or 1 to 18 digits with no leading zero.
@@ -405,6 +594,126 @@ pub fn to_list_page<T>(
     Ok(ListPage { items, next_cursor })
 }
 
+/// Build a page of a list keyed by a natural key from the rows a query read.
+///
+/// The rows come with `LIMIT limit + 1`, each with its natural position:
+/// [`to_list_page`]'s rule, its next cursor naming `tag`. The twin's
+/// `to_list_page_natural` over `encode_list_page_natural_cursor`.
+///
+/// # Errors
+///
+/// [`ListPageNaturalUnencodable`] when the next cursor's row mints no cursor
+/// ([`ListPageNaturalPosition::encode`]).
+pub fn to_list_page_natural<T>(
+    rows: Vec<(T, ListPageNaturalPosition)>,
+    limit: usize,
+    tag: &str,
+    natural_kind: ListPageNaturalKind,
+) -> Result<ListPage<T>, ListPageNaturalUnencodable> {
+    let more = rows.len() > limit;
+    let mut items = Vec::with_capacity(rows.len().min(limit));
+    let mut last = None;
+    for (item, position) in rows.into_iter().take(limit) {
+        items.push(item);
+        last = Some(position);
+    }
+    let next_cursor = match last.filter(|_| more) {
+        None => None,
+        Some(position) => Some(
+            position
+                .encode(tag, natural_kind)
+                .ok_or(ListPageNaturalUnencodable { position })?,
+        ),
+    };
+    Ok(ListPage { items, next_cursor })
+}
+
+/// A natural key's SQL compared bytewise, `COLLATE "C"`.
+///
+/// As a fractional-index position and the twins' engines need: a database's
+/// own collation (`en_US.UTF-8`) sorts `a` before `B`, which misorders a
+/// position and would order the two spines' engines differently. The twin's
+/// `list_page_natural_collate_sql`.
+#[must_use]
+pub fn list_page_natural_collate_sql(key: &str) -> String {
+    format!("{key} COLLATE \"C\"")
+}
+
+/// The SQL a natural cursor's after-predicate compares: the edge's `created_at`
+/// and far-end id (for an edge list) and its key.
+#[derive(Debug, Clone, Copy)]
+pub struct ListPageNaturalColumns<'a> {
+    pub edge: Option<(&'a str, &'a str)>,
+    pub key: &'a str,
+}
+
+/// The 1-based placeholders a natural cursor's after-predicate binds: the edge's
+/// micros (an `i64`) and id (text, cast to `uuid`) for an edge list, and the
+/// key (text).
+#[derive(Debug, Clone, Copy)]
+pub struct ListPageNaturalParams {
+    pub edge: Option<(usize, usize)>,
+    pub key: usize,
+}
+
+/// The predicate admitting the rows after a natural cursor's position.
+///
+/// For a list keyed by its key alone, `key > $key` bytewise; for an edge
+/// list, the rows after `(created_at, far id, key)` in
+/// [`list_page_natural_order_sql`]'s order. The twin's
+/// `list_page_natural_after_sql`.
+///
+/// # Panics
+///
+/// When `columns` names an edge and `params` binds none — a caller's bug.
+#[must_use]
+pub fn list_page_natural_after_sql(
+    columns: ListPageNaturalColumns<'_>,
+    params: ListPageNaturalParams,
+    direction: ListPageDirection,
+) -> String {
+    let op = direction.after_op();
+    let key_after = format!(
+        "{} {op} ${}",
+        list_page_natural_collate_sql(columns.key),
+        params.key
+    );
+    let Some((created_at, id)) = columns.edge else {
+        return format!("({key_after})");
+    };
+    #[expect(
+        clippy::expect_used,
+        reason = "an edge list's columns and params are declared together"
+    )]
+    let (micros_param, id_param) = params
+        .edge
+        .expect("an edge list position binds its micros and id");
+    let at = format!(
+        "('1970-01-01T00:00:00Z'::timestamptz + ${micros_param}::bigint * interval '1 microsecond')"
+    );
+    let id_at = format!("${id_param}::text::uuid");
+    format!(
+        "({created_at} {op} {at} OR ({created_at} = {at} AND ({id} {op} {id_at} OR ({id} = {id_at} AND {key_after}))))"
+    )
+}
+
+/// An edge list's page order: the edge's `created_at`, its far end's id, then
+/// its key bytewise, all in one direction. The twin's
+/// `list_page_natural_order_sql`.
+#[must_use]
+pub fn list_page_natural_order_sql(
+    created_at: &str,
+    id: &str,
+    key: &str,
+    direction: ListPageDirection,
+) -> String {
+    let dir = direction.sql();
+    format!(
+        "{created_at} {dir}, {id} {dir}, {} {dir}",
+        list_page_natural_collate_sql(key)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,7 +771,7 @@ mod tests {
     /// `list_page_cursor_vectors.json`, a byte-identical copy of `fuz_app`'s
     /// `src/test/db/list_page_cursor_vectors.json`, which its twin tests read:
     /// each valid row round-trips under its list's grammar, each malformed row
-    /// reads as `None` there.
+    /// reads as `None` there, by both parses.
     #[test]
     fn the_shared_cursor_vectors() {
         const TABLE: &str = include_str!("list_page_cursor_vectors.json");
@@ -475,12 +784,25 @@ mod tests {
                 .iter()
                 .map(|t| &*Box::leak(t.as_str().expect("tag").to_owned().into_boxed_str()))
                 .collect();
+            let tags = Box::leak(tags.into_boxed_slice());
             let id_kind = match g["id_kind"].as_str() {
-                Some("uuid") => ListPageIdKind::Uuid,
-                Some("hash") => ListPageIdKind::Hash,
+                Some("uuid") => Some(ListPageIdKind::Uuid),
+                Some("hash") => Some(ListPageIdKind::Hash),
+                None if g["id_kind"].is_null() => None,
                 other => panic!("unknown id kind {other:?}"),
             };
-            ListPageCursorGrammar::new(Box::leak(tags.into_boxed_slice()), id_kind)
+            let natural_kind = match g.get("natural_kind").and_then(|k| k.as_str()) {
+                None => None,
+                Some("position") => Some(ListPageNaturalKind::Position),
+                Some("name") => Some(ListPageNaturalKind::Name),
+                Some(other) => panic!("unknown natural kind {other:?}"),
+            };
+            match (id_kind, natural_kind) {
+                (Some(id), None) => ListPageCursorGrammar::new(tags, id),
+                (None, Some(key)) => ListPageCursorGrammar::natural(tags, key),
+                (Some(id), Some(key)) => ListPageCursorGrammar::edge(tags, id, key),
+                (None, None) => panic!("{list} names no tail"),
+            }
         };
         let valid = table["valid"].as_array().expect("valid rows");
         let malformed = table["malformed"].as_array().expect("malformed rows");
@@ -488,27 +810,148 @@ mod tests {
         for row in valid {
             let cursor = row["cursor"].as_str().expect("cursor");
             let tag = row["tag"].as_str().expect("tag");
-            let position = ListPagePosition {
-                micros: row["micros"]
-                    .as_str()
-                    .expect("micros")
-                    .parse()
-                    .expect("micros"),
+            let grammar = grammar(row["list"].as_str().expect("list"));
+            let position = row.get("micros").map(|micros| ListPagePosition {
+                micros: micros.as_str().expect("micros").parse().expect("micros"),
                 id: row["id"].as_str().expect("id").to_owned(),
-            };
-            assert_eq!(position.encode(tag).as_deref(), Some(cursor));
-            let parsed = grammar(row["list"].as_str().expect("list")).parse(cursor);
-            assert_eq!(parsed, Some((tag, position)), "{cursor:?}");
+            });
+            match (grammar.natural_kind, row.get("key")) {
+                (Some(natural_kind), Some(key)) => {
+                    let position = ListPageNaturalPosition {
+                        edge: position,
+                        key: key.as_str().expect("key").to_owned(),
+                    };
+                    assert_eq!(position.encode(tag, natural_kind).as_deref(), Some(cursor));
+                    assert_eq!(
+                        grammar.parse_natural(cursor),
+                        Some((tag, position)),
+                        "{cursor:?}"
+                    );
+                    assert_eq!(grammar.parse(cursor), None, "{cursor:?}");
+                }
+                (None, None) => {
+                    let position = position.expect("a keyed row's micros and id");
+                    assert_eq!(position.encode(tag).as_deref(), Some(cursor));
+                    assert_eq!(grammar.parse(cursor), Some((tag, position)), "{cursor:?}");
+                    assert_eq!(grammar.parse_natural(cursor), None, "{cursor:?}");
+                }
+                _ => panic!("a row's key and its list's natural kind disagree: {cursor:?}"),
+            }
+            assert!(cursor.len() <= grammar.length_max(), "{cursor:?}");
         }
         for row in malformed {
             let cursor = row["cursor"].as_str().expect("cursor");
             let list = row["list"].as_str().expect("list");
+            let grammar = grammar(list);
+            let label = format!("{list} {}: {cursor:?}", row["why"]);
+            assert_eq!(grammar.parse(cursor), None, "{label}");
+            assert_eq!(grammar.parse_natural(cursor), None, "{label}");
+        }
+    }
+
+    #[test]
+    fn the_longest_natural_cursor_of_a_list_is_its_cap() {
+        const PARENT: ListPageCursorGrammar =
+            ListPageCursorGrammar::natural(&["item_pa"], ListPageNaturalKind::Position);
+        const CHILD: ListPageCursorGrammar = ListPageCursorGrammar::edge(
+            &["item_ca"],
+            ListPageIdKind::Uuid,
+            ListPageNaturalKind::Position,
+        );
+        const TARGET: ListPageCursorGrammar = ListPageCursorGrammar::edge(
+            &["field_ca"],
+            ListPageIdKind::Uuid,
+            ListPageNaturalKind::Name,
+        );
+        let position = "z".repeat(LIST_PAGE_POSITION_LENGTH_MAX);
+        let natural = ListPageNaturalPosition {
+            edge: None,
+            key: position.clone(),
+        };
+        let edge = ListPageNaturalPosition {
+            edge: Some(at(LIST_PAGE_MICROS_MAX, ID)),
+            key: position,
+        };
+        assert_eq!(PARENT.length_max(), 211);
+        assert_eq!(
+            natural
+                .encode("item_pa", ListPageNaturalKind::Position)
+                .map(|c| c.len()),
+            Some(211)
+        );
+        assert_eq!(CHILD.length_max(), 267);
+        assert_eq!(
+            edge.encode("item_ca", ListPageNaturalKind::Position)
+                .map(|c| c.len()),
+            Some(267)
+        );
+        assert_eq!(TARGET.length_max(), 132);
+        assert_eq!(GIZMO.parse_natural(&format!("v1.gizmo_cd.1.{ID}")), None);
+        assert_eq!(CHILD.parse(&format!("v1.item_ca.1.{ID}.a0")), None);
+    }
+
+    #[test]
+    fn a_natural_position_off_its_grammar_mints_no_cursor() {
+        for key in [
+            "",
+            "a.b",
+            "a-b",
+            &"z".repeat(LIST_PAGE_POSITION_LENGTH_MAX + 1),
+        ] {
+            let p = ListPageNaturalPosition {
+                edge: None,
+                key: key.to_owned(),
+            };
             assert_eq!(
-                grammar(list).parse(cursor),
+                p.encode("item_pa", ListPageNaturalKind::Position),
                 None,
-                "{list} {}: {cursor:?}",
-                row["why"]
+                "{key}"
             );
+        }
+        let past = ListPageNaturalPosition {
+            edge: Some(at(-1, ID)),
+            key: "a0".to_owned(),
+        };
+        assert_eq!(past.encode("item_ca", ListPageNaturalKind::Position), None);
+        assert_eq!(
+            to_list_page_natural(
+                vec![(1, past.clone()), (2, past.clone())],
+                1,
+                "item_ca",
+                ListPageNaturalKind::Position
+            ),
+            Err(ListPageNaturalUnencodable { position: past })
+        );
+        let key = |k: &str| ListPageNaturalPosition {
+            edge: None,
+            key: k.to_owned(),
+        };
+        assert_eq!(
+            to_list_page_natural(
+                vec![(1, key("a0")), (2, key("a1"))],
+                1,
+                "item_pa",
+                ListPageNaturalKind::Position
+            ),
+            Ok(ListPage {
+                items: vec![1],
+                next_cursor: Some("v1.item_pa.a0".to_owned())
+            })
+        );
+    }
+
+    #[test]
+    fn a_name_key_is_the_field_name_grammar() {
+        for name in [
+            "a",
+            "tags",
+            "cover_image_2",
+            &"a".repeat(LIST_PAGE_NAME_LENGTH_MAX),
+        ] {
+            assert!(ListPageNaturalKind::Name.is_valid(name), "{name}");
+        }
+        for name in ["", "2tags", "_tags", "Tags", "a-b", "a.b", &"a".repeat(65)] {
+            assert!(!ListPageNaturalKind::Name.is_valid(name), "{name}");
         }
     }
 

@@ -8,6 +8,10 @@
 //! audits. `created_at` projects SQL-side as a UTC ISO-8601 string.
 
 use deadpool_postgres::GenericClient;
+use fuz_db::list_page::{
+    ListPageDirection, ListPageIdKind, ListPagePosition, list_page_key_after_sql,
+    list_page_key_order_sql, list_page_micros_sql,
+};
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
@@ -160,9 +164,14 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
     row.as_ref().map(decode_grant_row).transpose()
 }
 
-/// List all grants on a cell, oldest first — what `cell_grant_list` answers.
-/// No gate reads it: a cell gate decides on
+/// List the grants on a cell, oldest first (`created_at`, then `id`).
+///
+/// What `cell_grant_list` pages; a re-grant updates its row in place and keeps its
+/// place. No gate reads it: a cell gate decides on
 /// [`crate::cell_queries::query_cell_for_viewer`].
+///
+/// Up to `limit` (`None` = every grant), after `after`'s position. Each row
+/// comes with its own position, what the next cursor carries.
 ///
 /// # Errors
 ///
@@ -170,13 +179,53 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
 pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
     client: &C,
     cell_id: Uuid,
-) -> Result<Vec<CellGrantRow>, CellError> {
+    limit: Option<i64>,
+    after: Option<&ListPagePosition>,
+) -> Result<Vec<(CellGrantRow, ListPagePosition)>, CellError> {
+    let after_sql = if after.is_some() {
+        format!(
+            "AND {}",
+            list_page_key_after_sql(
+                "cell_grant.created_at",
+                "cell_grant.id",
+                3,
+                4,
+                ListPageIdKind::Uuid,
+                ListPageDirection::Asc,
+            )
+        )
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "SELECT {cols} FROM cell_grant WHERE cell_id = $1 ORDER BY created_at ASC, id ASC",
+        "SELECT {cols}, {micros} AS page_micros FROM cell_grant WHERE cell_id = $1 {after_sql}
+         ORDER BY {order} LIMIT $2",
         cols = grant_columns("cell_grant"),
+        micros = list_page_micros_sql("cell_grant"),
+        order = list_page_key_order_sql(
+            "cell_grant.created_at",
+            "cell_grant.id",
+            ListPageDirection::Asc
+        ),
     );
-    let rows = client.query(&sql, &[&cell_id]).await?;
-    rows.iter().map(decode_grant_row).collect()
+    let rows = match after {
+        None => client.query(&sql, &[&cell_id, &limit]).await?,
+        Some(after) => {
+            client
+                .query(&sql, &[&cell_id, &limit, &after.micros, &after.id])
+                .await?
+        }
+    };
+    rows.iter()
+        .map(|row| {
+            let grant = decode_grant_row(row)?;
+            let position = ListPagePosition {
+                micros: row.get("page_micros"),
+                id: grant.id.to_string(),
+            };
+            Ok((grant, position))
+        })
+        .collect()
 }
 
 /// Caller-matched grant enrichment across many cells.

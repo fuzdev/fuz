@@ -61,6 +61,26 @@ fn the_spine_table_names_each_cursor_list_s_grammar_tags() {
         tags("admin_session_list"),
         Some(fuz_auth::ADMIN_SESSION_LIST_CURSOR_GRAMMAR.tags)
     );
+    assert_eq!(
+        tags("cell_grant_list"),
+        Some(fuz_cell::cell_grant_schema::CELL_GRANT_LIST_CURSOR_GRAMMAR.tags)
+    );
+    // a relation list's two directions, forward then reverse
+    let both = |a: &[&'static str], b: &[&'static str]| [a, b].concat();
+    assert_eq!(
+        tags("cell_item_list").map(<[_]>::to_vec),
+        Some(both(
+            fuz_cell::cell_item_schema::CELL_ITEM_LIST_PARENT_CURSOR_GRAMMAR.tags,
+            fuz_cell::cell_item_schema::CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR.tags,
+        ))
+    );
+    assert_eq!(
+        tags("cell_field_list").map(<[_]>::to_vec),
+        Some(both(
+            fuz_cell::cell_field_schema::CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR.tags,
+            fuz_cell::cell_field_schema::CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR.tags,
+        ))
+    );
 }
 
 #[test]

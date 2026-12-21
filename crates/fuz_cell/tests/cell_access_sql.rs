@@ -272,9 +272,12 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(forward_fields, expected, "{label}: forward fields");
         let reverse_fields: BTreeSet<Uuid> =
-            query_cell_field_list_for_target(&client, &viewer, target, None)
+            query_cell_field_list_for_target(&client, &viewer, target, None, None)
                 .await
                 .unwrap()
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
                 .iter()
                 .map(|f| f.source_id)
                 .collect();
@@ -288,9 +291,12 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(forward_items, expected, "{label}: forward items");
         let reverse_items: BTreeSet<Uuid> =
-            query_cell_item_list_for_child(&client, &viewer, child, None)
+            query_cell_item_list_for_child(&client, &viewer, child, None, None)
                 .await
                 .unwrap()
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
                 .iter()
                 .map(|i| i.parent_id)
                 .collect();
@@ -356,16 +362,22 @@ async fn the_view_filter_runs_before_the_limit() {
         .unwrap();
 
     let anonymous = CellViewer::new(None);
-    let fields = query_cell_field_list_for_target(&client, &anonymous, target, Some(1))
+    let fields = query_cell_field_list_for_target(&client, &anonymous, target, Some(1), None)
         .await
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect::<Vec<_>>();
     assert_eq!(
         fields.iter().map(|f| f.source_id).collect::<Vec<_>>(),
         [visible]
     );
-    let items = query_cell_item_list_for_child(&client, &anonymous, child, Some(1))
+    let items = query_cell_item_list_for_child(&client, &anonymous, child, Some(1), None)
         .await
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect::<Vec<_>>();
     assert_eq!(
         items.iter().map(|i| i.parent_id).collect::<Vec<_>>(),
         [visible]
@@ -525,12 +537,16 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .map(|f| f.target_id)
                 .collect();
         assert_eq!(got, expected, "{label}: forward fields");
-        let got: BTreeSet<Uuid> = query_cell_field_list_for_target(&client, &viewer, target, None)
-            .await
-            .unwrap()
-            .iter()
-            .map(|f| f.source_id)
-            .collect();
+        let got: BTreeSet<Uuid> =
+            query_cell_field_list_for_target(&client, &viewer, target, None, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
+                .iter()
+                .map(|f| f.source_id)
+                .collect();
         assert_eq!(got, expected, "{label}: reverse fields");
         let got: BTreeSet<Uuid> =
             query_cell_item_list_for_parent(&client, &viewer, parent, None, None)
@@ -540,12 +556,16 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .map(|i| i.child_id)
                 .collect();
         assert_eq!(got, expected, "{label}: forward items");
-        let got: BTreeSet<Uuid> = query_cell_item_list_for_child(&client, &viewer, child, None)
-            .await
-            .unwrap()
-            .iter()
-            .map(|i| i.parent_id)
-            .collect();
+        let got: BTreeSet<Uuid> =
+            query_cell_item_list_for_child(&client, &viewer, child, None, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
+                .iter()
+                .map(|i| i.parent_id)
+                .collect();
         assert_eq!(got, expected, "{label}: reverse items");
     }
 }
@@ -676,7 +696,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
     }
     let mut kept = 0;
     for cell in &deleted {
-        kept += query_cell_grant_list_for_cell(&client, *cell)
+        kept += query_cell_grant_list_for_cell(&client, *cell, None, None)
             .await
             .unwrap()
             .len();
@@ -730,9 +750,12 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "reverse fields",
-            query_cell_field_list_for_target(&client, &viewer, target, None)
+            query_cell_field_list_for_target(&client, &viewer, target, None, None)
                 .await
                 .unwrap()
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
                 .iter()
                 .map(|f| f.source_id)
                 .collect(),
@@ -748,9 +771,12 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "reverse items",
-            query_cell_item_list_for_child(&client, &viewer, child, None)
+            query_cell_item_list_for_child(&client, &viewer, child, None, None)
                 .await
                 .unwrap()
+                .into_iter()
+                .map(|(row, _)| row)
+                .collect::<Vec<_>>()
                 .iter()
                 .map(|i| i.parent_id)
                 .collect(),

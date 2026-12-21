@@ -11,8 +11,10 @@
 //! matching the rest of the crate. `CellItemRow` serializes directly to the
 //! `ItemJson` wire shape (same 4 keys as the TS reference).
 
+use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind, ListPageNaturalKind};
 use fuz_sys::fractional_index::FRACTIONAL_INDEX_LENGTH_MAX;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 /// Whether `position` matches the base62 fractional-index grammar
@@ -80,9 +82,29 @@ pub struct CellItemDeleteInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_item_list` input. Exactly one of `parent_id` (forward items) or
-/// `child_id` (reverse parents). `limit` caps either direction (the verb
-/// defaults it); `position_after` is the forward cursor.
+/// The forward `cell_item_list` cursor grammar (`fuz_db::list_page`): a
+/// parent's items in `position` order, bytewise, `v1.item_pa.<position>`. The
+/// twin's `CELL_ITEM_LIST_PARENT_CURSOR_GRAMMAR`.
+pub const CELL_ITEM_LIST_PARENT_CURSOR_GRAMMAR: ListPageCursorGrammar =
+    ListPageCursorGrammar::natural(&["item_pa"], ListPageNaturalKind::Position);
+
+/// The reverse `cell_item_list` cursor grammar.
+///
+/// The items holding a child, oldest first — the item's `created_at`, then its parent's id, then its
+/// position — `v1.item_ca.<micros>.<parent_id>.<position>`, since an item has
+/// no id of its own. The twin's `CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR`.
+pub const CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR: ListPageCursorGrammar = ListPageCursorGrammar::edge(
+    &["item_ca"],
+    ListPageIdKind::Uuid,
+    ListPageNaturalKind::Position,
+);
+
+/// `cell_item_list` input.
+///
+/// Exactly one of `parent_id` (forward items) or `child_id` (reverse
+/// parents). `limit` caps either direction (the verb
+/// defaults it); `cursor` resumes either direction's keyset page, and
+/// `with_cells` answers the page's far-end cells beside it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CellItemListInput {
@@ -90,16 +112,36 @@ pub struct CellItemListInput {
     pub parent_id: Option<Uuid>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub child_id: Option<Uuid>,
-    pub position_after: Option<String>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_int")]
     pub limit: Option<i64>,
+    pub with_cells: Option<bool>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
+    /// The previous page's `next_cursor`, held raw so the handler refuses any
+    /// non-cursor with the field's declared reason (`cursor_invalid`), as the
+    /// twin's schema does; `null` decodes as absent, the first page. Read
+    /// last, as it is the twin's last field.
+    pub cursor: Option<Value>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{FRACTIONAL_INDEX_LENGTH_MAX, is_valid_position};
+
+    #[test]
+    fn the_cursor_position_cap_is_the_fractional_index_cap() {
+        assert_eq!(
+            fuz_db::list_page::LIST_PAGE_POSITION_LENGTH_MAX,
+            FRACTIONAL_INDEX_LENGTH_MAX
+        );
+        for position in ["a0", "Zz09", "a-b", "a_b", "a.b", ""] {
+            assert_eq!(
+                fuz_db::list_page::ListPageNaturalKind::Position.is_valid(position),
+                is_valid_position(position),
+                "{position}"
+            );
+        }
+    }
 
     #[test]
     fn position_grammar() {

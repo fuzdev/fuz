@@ -15,6 +15,11 @@
 //! `tokio-postgres` has no time-type feature).
 
 use deadpool_postgres::GenericClient;
+use fuz_db::list_page::{
+    ListPageDirection, ListPageNaturalColumns, ListPageNaturalParams, ListPageNaturalPosition,
+    ListPagePosition, list_page_key_micros_sql, list_page_natural_after_sql,
+    list_page_natural_collate_sql, list_page_natural_order_sql,
+};
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
@@ -165,7 +170,9 @@ pub async fn query_cell_item_delete<C: GenericClient + ?Sized>(
     Ok(row.as_ref().map(decode_item_row))
 }
 
-/// Forward items list (`parent.items[]`), lex-ordered by `position`.
+/// Forward items list (`parent.items[]`), ordered by `position` compared
+/// bytewise (`COLLATE "C"`, the order a fractional index needs, whatever the
+/// database's collation).
 ///
 /// Up to `limit` (`None` = unbounded) items whose child is live and one
 /// `viewer` may view; `position_after` (cursor — rows whose `position` sorts
@@ -188,9 +195,10 @@ pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
          WHERE i.parent_id = $1
            AND c.deleted_at IS NULL
            AND {can_view}
-           AND ($3::text IS NULL OR i.position > $3)
-         ORDER BY i.position ASC
+           AND ($3::text IS NULL OR {position} > $3)
+         ORDER BY {position} ASC
          LIMIT $2",
+        position = list_page_natural_collate_sql("i.position"),
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "c",
@@ -219,13 +227,18 @@ pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(decode_item_row).collect())
 }
 
-/// Reverse items list (`child.lists[]`), oldest item first (the item row's
-/// `created_at`, then its key).
+/// Reverse items list (`child.lists[]`), oldest item first.
+///
+/// The item row's `created_at`, then its parent's id, then its position
+/// bytewise — the order the `item_ca` cursor
+/// ([`crate::cell_item_schema::CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) items whose parent is live and one
 /// `viewer` may view — filtered before the limit, so parents the caller can't
-/// see never crowd out ones it can. The child-view gate is the caller's
-/// responsibility.
+/// see never crowd out ones it can. `after` (its edge the item's `created_at`
+/// micros and parent id, its key the position) pages on. Each row comes with
+/// its own position, what the next cursor carries. The child-view gate is the
+/// caller's responsibility.
 ///
 /// # Errors
 ///
@@ -235,15 +248,38 @@ pub async fn query_cell_item_list_for_child<C: GenericClient + ?Sized>(
     viewer: &CellViewer<'_>,
     child_id: Uuid,
     limit: Option<i64>,
-) -> Result<Vec<CellItemRow>, CellError> {
+    after: Option<&ListPageNaturalPosition>,
+) -> Result<Vec<(CellItemRow, ListPageNaturalPosition)>, CellError> {
+    // an edge position binds its micros and id; one without (a forward key)
+    // pages from the start, which no caller passes
+    let after = after.and_then(|a| a.edge.as_ref().map(|edge| (edge, a.key.as_str())));
+    let after_sql = if after.is_some() {
+        format!(
+            "AND {}",
+            list_page_natural_after_sql(
+                ListPageNaturalColumns {
+                    edge: Some(("i.created_at", "i.parent_id")),
+                    key: "i.position",
+                },
+                ListPageNaturalParams {
+                    edge: Some((7, 8)),
+                    key: 9,
+                },
+                ListPageDirection::Asc,
+            )
+        )
+    } else {
+        String::new()
+    };
     let sql = format!(
         "WITH {caller_role_grants}
-         SELECT {cols} FROM cell_item i
+         SELECT {cols}, {micros} AS page_micros FROM cell_item i
          JOIN cell p ON p.id = i.parent_id
          WHERE i.child_id = $1
            AND p.deleted_at IS NULL
            AND {can_view}
-         ORDER BY i.created_at ASC, i.parent_id ASC, i.position ASC
+           {after_sql}
+         ORDER BY {order}
          LIMIT $2",
         caller_role_grants = caller_role_grants_cte("$5", "$6"),
         can_view = can_view_cell_sql(
@@ -254,13 +290,55 @@ pub async fn query_cell_item_list_for_child<C: GenericClient + ?Sized>(
             }
         ),
         cols = item_columns("i"),
+        micros = list_page_key_micros_sql("i.created_at"),
+        order = list_page_natural_order_sql(
+            "i.created_at",
+            "i.parent_id",
+            "i.position",
+            ListPageDirection::Asc
+        ),
     );
     let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
-    let rows = client
-        .query(
-            &sql,
-            &[&child_id, &limit, is_admin, actor_id, roles, scope_ids],
-        )
-        .await?;
-    Ok(rows.iter().map(decode_item_row).collect())
+    let rows = match after {
+        None => {
+            client
+                .query(
+                    &sql,
+                    &[&child_id, &limit, is_admin, actor_id, roles, scope_ids],
+                )
+                .await?
+        }
+        Some((edge, position)) => {
+            client
+                .query(
+                    &sql,
+                    &[
+                        &child_id,
+                        &limit,
+                        is_admin,
+                        actor_id,
+                        roles,
+                        scope_ids,
+                        &edge.micros,
+                        &edge.id,
+                        &position,
+                    ],
+                )
+                .await?
+        }
+    };
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let item = decode_item_row(row);
+            let position = ListPageNaturalPosition {
+                edge: Some(ListPagePosition {
+                    micros: row.get("page_micros"),
+                    id: item.parent_id.to_string(),
+                }),
+                key: item.position.clone(),
+            };
+            (item, position)
+        })
+        .collect())
 }

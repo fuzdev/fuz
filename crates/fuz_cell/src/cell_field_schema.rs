@@ -9,7 +9,9 @@
 //! matching the rest of the crate. `CellFieldRow` serializes directly to
 //! the `FieldJson` wire shape (same 4 keys as the TS reference).
 
+use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind, ListPageNaturalKind};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 /// Field-name length cap (mirrors the TS `CELL_FIELD_NAME_REGEX` brand
@@ -72,9 +74,31 @@ pub struct CellFieldDeleteInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_field_list` input. Exactly one of `source_id` (forward fields) or
-/// `target_id` (reverse upfields). `limit` caps either direction (the verb
-/// defaults it); `name_after` is the forward cursor.
+/// The forward `cell_field_list` cursor grammar (`fuz_db::list_page`): a
+/// source's fields in `name` order, bytewise, `v1.field_na.<name>`. The twin's
+/// `CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR`.
+pub const CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR: ListPageCursorGrammar =
+    ListPageCursorGrammar::natural(&["field_na"], ListPageNaturalKind::Name);
+
+/// The reverse `cell_field_list` cursor grammar.
+///
+/// The fields pointing at a target, oldest first — the field's `created_at` (which a re-point resets),
+/// then its source's id, then its name —
+/// `v1.field_ca.<micros>.<source_id>.<name>`, since a field has no id of its
+/// own. The twin's `CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR`.
+pub const CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR: ListPageCursorGrammar =
+    ListPageCursorGrammar::edge(
+        &["field_ca"],
+        ListPageIdKind::Uuid,
+        ListPageNaturalKind::Name,
+    );
+
+/// `cell_field_list` input.
+///
+/// Exactly one of `source_id` (forward fields) or `target_id` (reverse
+/// upfields). `limit` caps either direction (the verb
+/// defaults it); `cursor` resumes either direction's keyset page, and
+/// `with_cells` answers the page's far-end cells beside it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CellFieldListInput {
@@ -82,16 +106,45 @@ pub struct CellFieldListInput {
     pub source_id: Option<Uuid>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub target_id: Option<Uuid>,
-    pub name_after: Option<String>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_int")]
     pub limit: Option<i64>,
+    pub with_cells: Option<bool>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
+    /// The previous page's `next_cursor`, held raw so the handler refuses any
+    /// non-cursor with the field's declared reason (`cursor_invalid`), as the
+    /// twin's schema does; `null` decodes as absent, the first page. Read
+    /// last, as it is the twin's last field.
+    pub cursor: Option<Value>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CELL_FIELD_NAME_LENGTH_MAX, is_valid_field_name};
+
+    #[test]
+    fn the_cursor_name_grammar_is_the_field_name_grammar() {
+        assert_eq!(
+            fuz_db::list_page::LIST_PAGE_NAME_LENGTH_MAX,
+            CELL_FIELD_NAME_LENGTH_MAX
+        );
+        for name in [
+            "tags",
+            "a",
+            "cover_image_2",
+            "",
+            "2tags",
+            "_tags",
+            "Tags",
+            "a.b",
+        ] {
+            assert_eq!(
+                fuz_db::list_page::ListPageNaturalKind::Name.is_valid(name),
+                is_valid_field_name(name),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn field_name_grammar() {

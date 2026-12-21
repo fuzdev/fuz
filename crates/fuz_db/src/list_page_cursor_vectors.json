@@ -1,5 +1,5 @@
 {
-	"about": "List-page cursor vectors: every list's grammar (its tags and id kind), the cursors each reads, and the strings each refuses. A cursor is v1.<tag>.<micros>.<id>, the tag naming the list and its order, the micros within 0..=253402300799999999. A valid row round-trips: minting its micros and id under its tag gives its cursor, and parsing its cursor under its list's grammar gives the tag, micros and id back. A malformed row parses to none under its list's grammar. Byte-identical copies are read by both twins - fuz_app src/test/db/list_page_cursor_vectors.json and the Rust fuz_db crate src/list_page_cursor_vectors.json - so change both together.",
+	"about": "List-page cursor vectors: every list's grammar (its tags, its id kind and its natural kind), the cursors each reads, and the strings each refuses. A cursor is v1.<tag>.<micros>.<id> for a list keyed by a row's sort key and id, v1.<tag>.<key> for one keyed by a natural key (an item position, a field name), and v1.<tag>.<micros>.<id>.<key> for an edge list (a reverse relation list: the edge's created_at, its far end's id, its key); the tag names the list and its order, the micros are within 0..=253402300799999999. A valid row round-trips: minting its micros, id and key under its tag gives its cursor, and parsing its cursor under its list's grammar gives the tag, micros, id and key back. A malformed row parses to none under its list's grammar. Byte-identical copies are read by both twins - fuz_app src/test/db/list_page_cursor_vectors.json and the Rust fuz_db crate src/list_page_cursor_vectors.json - so change both together.",
 	"grammars": {
 		"cell_list": {
 			"tags": [
@@ -21,6 +21,40 @@
 				"session_cd"
 			],
 			"id_kind": "hash"
+		},
+		"cell_item_list_parent": {
+			"tags": [
+				"item_pa"
+			],
+			"id_kind": null,
+			"natural_kind": "position"
+		},
+		"cell_item_list_child": {
+			"tags": [
+				"item_ca"
+			],
+			"id_kind": "uuid",
+			"natural_kind": "position"
+		},
+		"cell_field_list_source": {
+			"tags": [
+				"field_na"
+			],
+			"id_kind": null,
+			"natural_kind": "name"
+		},
+		"cell_field_list_target": {
+			"tags": [
+				"field_ca"
+			],
+			"id_kind": "uuid",
+			"natural_kind": "name"
+		},
+		"cell_grant_list": {
+			"tags": [
+				"grant_ca"
+			],
+			"id_kind": "uuid"
 		}
 	},
 	"valid": [
@@ -149,6 +183,123 @@
 			"tag": "session_cd",
 			"micros": "253402300799999999",
 			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "cell_item_list_parent",
+			"tag": "item_pa",
+			"key": "a0"
+		},
+		{
+			"cursor": "v1.item_pa.Zz09",
+			"list": "cell_item_list_parent",
+			"tag": "item_pa",
+			"key": "Zz09"
+		},
+		{
+			"cursor": "v1.item_pa.V",
+			"list": "cell_item_list_parent",
+			"tag": "item_pa",
+			"key": "V"
+		},
+		{
+			"cursor": "v1.item_pa.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+			"list": "cell_item_list_parent",
+			"tag": "item_pa",
+			"key": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_item_list_child",
+			"tag": "item_ca",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"key": "a0"
+		},
+		{
+			"cursor": "v1.item_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.Zz09",
+			"list": "cell_item_list_child",
+			"tag": "item_ca",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"key": "Zz09"
+		},
+		{
+			"cursor": "v1.item_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+			"list": "cell_item_list_child",
+			"tag": "item_ca",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"key": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "cell_field_list_source",
+			"tag": "field_na",
+			"key": "tags"
+		},
+		{
+			"cursor": "v1.field_na.a",
+			"list": "cell_field_list_source",
+			"tag": "field_na",
+			"key": "a"
+		},
+		{
+			"cursor": "v1.field_na.cover_image_2",
+			"list": "cell_field_list_source",
+			"tag": "field_na",
+			"key": "cover_image_2"
+		},
+		{
+			"cursor": "v1.field_na.az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9",
+			"list": "cell_field_list_source",
+			"tag": "field_na",
+			"key": "az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_field_list_target",
+			"tag": "field_ca",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"key": "tags"
+		},
+		{
+			"cursor": "v1.field_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a",
+			"list": "cell_field_list_target",
+			"tag": "field_ca",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"key": "a"
+		},
+		{
+			"cursor": "v1.field_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9",
+			"list": "cell_field_list_target",
+			"tag": "field_ca",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"key": "az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_grant_list",
+			"tag": "grant_ca",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.grant_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_grant_list",
+			"tag": "grant_ca",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.grant_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_grant_list",
+			"tag": "grant_ca",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		}
 	],
 	"malformed": [
@@ -456,6 +607,531 @@
 			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
 			"list": "admin_session_list",
 			"why": "a UUID for a digest"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "cell_list",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_list",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "cell_list",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_list",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "invite_list",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "invite_list",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "invite_list",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "invite_list",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_parent",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_child",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_child",
+			"why": "a cursor of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_item_list_child",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "cell_item_list_child",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "cell_item_list_child",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_item_list_child",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_child",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_source",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_source",
+			"why": "a cursor of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_field_list_source",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "cell_field_list_source",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_field_list_source",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_field_list_source",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_source",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_target",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_target",
+			"why": "a cursor of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_field_list_target",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "cell_field_list_target",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_field_list_target",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "cell_field_list_target",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_target",
+			"why": "a cursor of cell_grant_list"
+		},
+		{
+			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_grant_list",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_grant_list",
+			"why": "a cursor of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_grant_list",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.item_pa.a0",
+			"list": "cell_grant_list",
+			"why": "a cursor of cell_item_list_parent"
+		},
+		{
+			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_grant_list",
+			"why": "a cursor of cell_item_list_child"
+		},
+		{
+			"cursor": "v1.field_na.tags",
+			"list": "cell_grant_list",
+			"why": "a cursor of cell_field_list_source"
+		},
+		{
+			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_grant_list",
+			"why": "a cursor of cell_field_list_target"
+		},
+		{
+			"cursor": "v1.item_pa.",
+			"list": "cell_item_list_parent",
+			"why": "an empty key"
+		},
+		{
+			"cursor": "v1.item_pa.a0.",
+			"list": "cell_item_list_parent",
+			"why": "a trailing dot"
+		},
+		{
+			"cursor": "v1.item_pa.a0.a0",
+			"list": "cell_item_list_parent",
+			"why": "a key twice"
+		},
+		{
+			"cursor": "v1.item_pa.a0 ",
+			"list": "cell_item_list_parent",
+			"why": "a trailing space"
+		},
+		{
+			"cursor": "v2.item_pa.a0",
+			"list": "cell_item_list_parent",
+			"why": "another version"
+		},
+		{
+			"cursor": "v1.item_pa.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+			"list": "cell_item_list_parent",
+			"why": "a position one past its cap"
+		},
+		{
+			"cursor": "v1.item_pa.a-b",
+			"list": "cell_item_list_parent",
+			"why": "a position off its alphabet"
+		},
+		{
+			"cursor": "v1.item_pa.a_b",
+			"list": "cell_item_list_parent",
+			"why": "an underscore in a position"
+		},
+		{
+			"cursor": "v1.item_pa.a.b",
+			"list": "cell_item_list_parent",
+			"why": "a dot in a position"
+		},
+		{
+			"cursor": "v1.item_pa.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_item_list_parent",
+			"why": "an edge position on a forward list"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.",
+			"list": "cell_item_list_child",
+			"why": "an empty key"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0.",
+			"list": "cell_item_list_child",
+			"why": "a trailing dot"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0.a0",
+			"list": "cell_item_list_child",
+			"why": "a key twice"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0 ",
+			"list": "cell_item_list_child",
+			"why": "a trailing space"
+		},
+		{
+			"cursor": "v2.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_item_list_child",
+			"why": "another version"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+			"list": "cell_item_list_child",
+			"why": "a position one past its cap"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a-b",
+			"list": "cell_item_list_child",
+			"why": "a position off its alphabet"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a_b",
+			"list": "cell_item_list_child",
+			"why": "an underscore in a position"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a.b",
+			"list": "cell_item_list_child",
+			"why": "a dot in a position"
+		},
+		{
+			"cursor": "v1.item_ca.a0",
+			"list": "cell_item_list_child",
+			"why": "a key with no edge"
+		},
+		{
+			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_item_list_child",
+			"why": "an edge with no key"
+		},
+		{
+			"cursor": "v1.item_ca.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_item_list_child",
+			"why": "micros one past the range"
+		},
+		{
+			"cursor": "v1.item_ca.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_item_list_child",
+			"why": "a leading zero"
+		},
+		{
+			"cursor": "v1.item_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702.a0",
+			"list": "cell_item_list_child",
+			"why": "a digest for a UUID"
+		},
+		{
+			"cursor": "v1.item_ca.1.0B1E9C3A-5D7F-4E21-9A6B-3C8D2F4E5A10.a0",
+			"list": "cell_item_list_child",
+			"why": "an uppercase id"
+		},
+		{
+			"cursor": "v1.field_na.",
+			"list": "cell_field_list_source",
+			"why": "an empty key"
+		},
+		{
+			"cursor": "v1.field_na.tags.",
+			"list": "cell_field_list_source",
+			"why": "a trailing dot"
+		},
+		{
+			"cursor": "v1.field_na.tags.tags",
+			"list": "cell_field_list_source",
+			"why": "a key twice"
+		},
+		{
+			"cursor": "v1.field_na.tags ",
+			"list": "cell_field_list_source",
+			"why": "a trailing space"
+		},
+		{
+			"cursor": "v2.field_na.tags",
+			"list": "cell_field_list_source",
+			"why": "another version"
+		},
+		{
+			"cursor": "v1.field_na.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"list": "cell_field_list_source",
+			"why": "a name one past its cap"
+		},
+		{
+			"cursor": "v1.field_na.Tags",
+			"list": "cell_field_list_source",
+			"why": "an uppercase name"
+		},
+		{
+			"cursor": "v1.field_na.2tags",
+			"list": "cell_field_list_source",
+			"why": "a name with a leading digit"
+		},
+		{
+			"cursor": "v1.field_na._tags",
+			"list": "cell_field_list_source",
+			"why": "a name with a leading underscore"
+		},
+		{
+			"cursor": "v1.field_na.a.b",
+			"list": "cell_field_list_source",
+			"why": "a dot in a name"
+		},
+		{
+			"cursor": "v1.field_na.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_field_list_source",
+			"why": "an edge position on a forward list"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.",
+			"list": "cell_field_list_target",
+			"why": "an empty key"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags.",
+			"list": "cell_field_list_target",
+			"why": "a trailing dot"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags.tags",
+			"list": "cell_field_list_target",
+			"why": "a key twice"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags ",
+			"list": "cell_field_list_target",
+			"why": "a trailing space"
+		},
+		{
+			"cursor": "v2.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_field_list_target",
+			"why": "another version"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"list": "cell_field_list_target",
+			"why": "a name one past its cap"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.Tags",
+			"list": "cell_field_list_target",
+			"why": "an uppercase name"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.2tags",
+			"list": "cell_field_list_target",
+			"why": "a name with a leading digit"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10._tags",
+			"list": "cell_field_list_target",
+			"why": "a name with a leading underscore"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a.b",
+			"list": "cell_field_list_target",
+			"why": "a dot in a name"
+		},
+		{
+			"cursor": "v1.field_ca.tags",
+			"list": "cell_field_list_target",
+			"why": "a key with no edge"
+		},
+		{
+			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_field_list_target",
+			"why": "an edge with no key"
+		},
+		{
+			"cursor": "v1.field_ca.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_field_list_target",
+			"why": "micros one past the range"
+		},
+		{
+			"cursor": "v1.field_ca.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
+			"list": "cell_field_list_target",
+			"why": "a leading zero"
+		},
+		{
+			"cursor": "v1.field_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702.tags",
+			"list": "cell_field_list_target",
+			"why": "a digest for a UUID"
+		},
+		{
+			"cursor": "v1.field_ca.1.0B1E9C3A-5D7F-4E21-9A6B-3C8D2F4E5A10.tags",
+			"list": "cell_field_list_target",
+			"why": "an uppercase id"
+		},
+		{
+			"cursor": "v1.grant_ca.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_grant_list",
+			"why": "micros one past the range"
+		},
+		{
+			"cursor": "v1.grant_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_grant_list",
+			"why": "a digest for a UUID"
+		},
+		{
+			"cursor": "v1.grant_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
+			"list": "cell_grant_list",
+			"why": "a key after a keyed position"
 		}
 	]
 }

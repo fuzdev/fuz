@@ -13,14 +13,15 @@ use crate::rate_limit_census::has_reason;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListPagingShape {
     /// The keyset page shape (`fuz_db::list_page`): `{limit?, cursor?}` to
-    /// `{items, next_cursor}`, newest first. The one shape a growing list
-    /// converts to.
+    /// `{items, next_cursor}` under a tagged cursor, over a row's sort key and
+    /// id or a natural key (an item `position`, a field `name`). The one shape
+    /// a growing list converts to.
     Cursor,
     /// `limit` / `offset`, to convert: a row inserted or deleted between
     /// fetches shifts the next page, and an offset costs its depth.
     Offset,
-    /// A keyset on the list's own monotonic key (an audit `seq`, an item
-    /// `position`).
+    /// A keyset on the list's own monotonic key carried as a plain input (an
+    /// audit `seq`), with no tagged cursor.
     NaturalKey,
     /// The newest N rows, the older ones unreachable; to convert.
     Capped,
@@ -119,24 +120,9 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
             "a keyset on the event seq (seq_before)",
         ),
     ),
-    (
-        "cell_field_list",
-        entry(
-            ListPagingShape::NaturalKey,
-            "a keyset on the field name (name_after)",
-        ),
-    ),
-    (
-        "cell_grant_list",
-        entry(ListPagingShape::Unbounded, "every grant on one cell"),
-    ),
-    (
-        "cell_item_list",
-        entry(
-            ListPagingShape::NaturalKey,
-            "a keyset on the item position (position_after)",
-        ),
-    ),
+    ("cell_field_list", cursor(&["field_na", "field_ca"])),
+    ("cell_grant_list", cursor(&["grant_ca"])),
+    ("cell_item_list", cursor(&["item_pa", "item_ca"])),
     (
         "cell_list",
         cursor(&["cell_cd", "cell_ca", "cell_ud", "cell_ua"]),

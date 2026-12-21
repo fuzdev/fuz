@@ -3135,3 +3135,315 @@ async fn item_move_reaches_only_listed_slots() {
     );
     assert_eq!(deleted, json!({"ok": true, "deleted": true}));
 }
+
+/// Insert one `cell_item` row by SQL.
+async fn insert_item(pool: &Pool, parent: Uuid, position: &str, child: Uuid) {
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO cell_item (parent_id, position, child_id) VALUES ($1, $2, $3)",
+            &[&parent, &position, &child],
+        )
+        .await
+        .expect("insert item");
+}
+
+/// Every page of a relation list under `params`, following `next_cursor`,
+/// each item read by `key`.
+async fn relation_pages(
+    options: &PerformActionOptions,
+    method: &str,
+    params: &Value,
+    account: &AccountRow,
+    key: impl Fn(&Value) -> String,
+) -> (Vec<Vec<String>>, Vec<String>) {
+    let mut pages = Vec::new();
+    let mut cursors = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let mut page_params = params.clone();
+        page_params["cursor"] = cursor;
+        let page = assert_rpc_ok(run(options, method, page_params, account).await);
+        pages.push(page["items"].as_array().unwrap().iter().map(&key).collect());
+        cursor = page["next_cursor"].clone();
+        match cursor.as_str() {
+            None => return (pages, cursors),
+            Some(c) => cursors.push(c.to_owned()),
+        }
+        assert!(pages.len() <= 50, "paging never ends");
+    }
+}
+
+/// The relation lists page by cursor, the twin's
+/// `cell_relation_list.paging.db.test.ts` cases: forward in bytewise key order
+/// (mixed-case positions, underscored names) on every engine, reverse oldest
+/// first through a `created_at` tie, hidden far ends neither listed nor
+/// crowding a page, `with_cells` each far end once by the caller's level, and
+/// a cursor of the other direction `cursor_invalid`.
+#[tokio::test]
+async fn relation_lists_page_by_cursor() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (reader, _) = seed(&pool, "reader").await;
+    let parent = seed_cell(&pool, "list", CellVisibility::Public, owner_actor).await;
+    let child = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let hidden = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    for position in ["a0", "Zz", "a", "B", "Z"] {
+        insert_item(&pool, parent, position, child).await;
+    }
+    for position in ["0a", "0b"] {
+        insert_item(&pool, parent, position, hidden).await;
+    }
+    let position = |i: &Value| i["position"].as_str().unwrap().to_owned();
+    let params = json!({"parent_id": parent, "limit": 2});
+    let (pages, cursors) =
+        relation_pages(&options, "cell_item_list", &params, &reader, position).await;
+    assert_eq!(pages, [vec!["B", "Z"], vec!["Zz", "a"], vec!["a0"]]);
+    assert_eq!(cursors, ["v1.item_pa.Z", "v1.item_pa.a"]);
+    let (pages, _) = relation_pages(&options, "cell_item_list", &params, &owner, position).await;
+    assert_eq!(pages.concat(), ["0a", "0b", "B", "Z", "Zz", "a", "a0"]);
+
+    // reverse: three parents, two items each, at one instant
+    let mut parents = Vec::new();
+    for _ in 0..3 {
+        let p = seed_cell(&pool, "list", CellVisibility::Public, owner_actor).await;
+        for position in ["a", "B"] {
+            insert_item(&pool, p, position, child).await;
+        }
+        parents.push(p);
+    }
+    let hidden_parent = seed_cell(&pool, "list", CellVisibility::Private, owner_actor).await;
+    insert_item(&pool, hidden_parent, "a0", child).await;
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE cell_item SET created_at = '2026-01-01T00:00:00Z' WHERE child_id = $1",
+            &[&child],
+        )
+        .await
+        .unwrap();
+    // `parent` itself holds `child` too, at the same instant
+    parents.push(parent);
+    parents.sort_unstable();
+    let mut expected = Vec::new();
+    for p in &parents {
+        let positions: &[&str] = if *p == parent {
+            &["B", "Z", "Zz", "a", "a0"]
+        } else {
+            &["B", "a"]
+        };
+        for position in positions {
+            expected.push(format!("{p}/{position}"));
+        }
+    }
+    let edge = |i: &Value| {
+        format!(
+            "{}/{}",
+            i["parent_id"].as_str().unwrap(),
+            i["position"].as_str().unwrap()
+        )
+    };
+    let params = json!({"child_id": child, "limit": 3});
+    let (pages, cursors) = relation_pages(&options, "cell_item_list", &params, &reader, edge).await;
+    assert_eq!(pages.concat(), expected);
+    assert!(
+        pages.iter().rev().skip(1).all(|p| p.len() == 3),
+        "full pages"
+    );
+    assert!(cursors[0].starts_with("v1.item_ca.1767225600000000."));
+
+    // a cursor of the other direction
+    let refused = run(
+        &options,
+        "cell_item_list",
+        json!({"child_id": child, "cursor": "v1.item_pa.a0"}),
+        &reader,
+    )
+    .await;
+    assert_eq!(refusal(&refused), (400, "cursor_invalid".to_owned()));
+
+    // with_cells: each far end once, at the caller's level
+    let with_cells = assert_rpc_ok(
+        run(
+            &options,
+            "cell_item_list",
+            json!({"parent_id": parent, "with_cells": true}),
+            &owner,
+        )
+        .await,
+    );
+    let cell_ids: Vec<&str> = with_cells["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cell_ids, [hidden.to_string(), child.to_string()]);
+    assert_eq!(with_cells["cells"][0]["grant_count"], json!(0));
+    let as_reader = assert_rpc_ok(
+        run(
+            &options,
+            "cell_item_list",
+            json!({"parent_id": parent, "with_cells": true}),
+            &reader,
+        )
+        .await,
+    );
+    assert_eq!(as_reader["cells"].as_array().unwrap().len(), 1);
+    assert_eq!(as_reader["cells"][0]["grant_count"], Value::Null);
+    let plain = assert_rpc_ok(
+        run(
+            &options,
+            "cell_item_list",
+            json!({"parent_id": parent}),
+            &reader,
+        )
+        .await,
+    );
+    assert!(plain.get("cells").is_none());
+
+    // fields, forward: bytewise names
+    let client = pool.get().await.unwrap();
+    for name in ["b", "aa", "a_b", "a", "a9"] {
+        query_cell_field_set(&client, parent, name, child)
+            .await
+            .unwrap();
+    }
+    let name = |f: &Value| f["name"].as_str().unwrap().to_owned();
+    let (pages, cursors) = relation_pages(
+        &options,
+        "cell_field_list",
+        &json!({"source_id": parent, "limit": 2}),
+        &reader,
+        name,
+    )
+    .await;
+    assert_eq!(pages.concat(), ["a", "a9", "a_b", "aa", "b"]);
+    assert_eq!(cursors, ["v1.field_na.a9", "v1.field_na.aa"]);
+    // fields, reverse: the hidden source holds no slot
+    query_cell_field_set(&client, hidden_parent, "link", child)
+        .await
+        .unwrap();
+    let source = |f: &Value| f["source_id"].as_str().unwrap().to_owned();
+    let (pages, _) = relation_pages(
+        &options,
+        "cell_field_list",
+        &json!({"target_id": child, "limit": 5}),
+        &reader,
+        source,
+    )
+    .await;
+    assert_eq!(pages, [vec![parent.to_string(); 5]]);
+}
+
+/// `cell_grant_list` pages a cell's grants oldest first by cursor, a tie on
+/// `created_at` broken by id and a grant added between fetches read after the
+/// cursor — the twin's `cell_relation_list.paging.db.test.ts` case.
+#[tokio::test]
+async fn cell_grant_list_pages_by_cursor() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let mut grantees = Vec::new();
+    for i in 0..5 {
+        let (_, actor) = seed(&pool, &format!("grantee{i}")).await;
+        assert_rpc_ok(
+            run(
+                &options,
+                "cell_grant_create",
+                json!({"cell_id": cell, "level": "viewer", "principal": {"kind": "actor", "actor_id": actor}}),
+                &owner,
+            )
+            .await,
+        );
+        grantees.push(actor);
+    }
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE cell_grant SET created_at = '2026-01-01T00:00:00Z' WHERE actor_id = ANY($1::uuid[])",
+            &[&grantees[..3].to_vec()],
+        )
+        .await
+        .unwrap();
+    let actor = |g: &Value| g["actor_id"].as_str().unwrap().to_owned();
+    let (pages, cursors) = relation_pages(
+        &options,
+        "cell_grant_list",
+        &json!({"cell_id": cell, "limit": 2}),
+        &owner,
+        actor,
+    )
+    .await;
+    assert_eq!(pages.len(), 3);
+    assert!(cursors.iter().all(|c| c.starts_with("v1.grant_ca.")));
+    let got = pages.concat();
+    let mut tied: Vec<String> = grantees[..3].iter().map(Uuid::to_string).collect();
+    tied.sort_unstable();
+    let mut sorted_head = got[..3].to_vec();
+    sorted_head.sort_unstable();
+    assert_eq!(sorted_head, tied);
+    // ascending grant id inside the tie
+    let (id_pages, _) = relation_pages(
+        &options,
+        "cell_grant_list",
+        &json!({"cell_id": cell, "limit": 2}),
+        &owner,
+        |g: &Value| g["id"].as_str().unwrap().to_owned(),
+    )
+    .await;
+    let head = id_pages.concat()[..3].to_vec();
+    let mut sorted = head.clone();
+    sorted.sort_unstable();
+    assert_eq!(head, sorted);
+    assert_eq!(got[3..], [grantees[3].to_string(), grantees[4].to_string()]);
+
+    let first = assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_list",
+            json!({"cell_id": cell, "limit": 4}),
+            &owner,
+        )
+        .await,
+    );
+    let (_, late) = seed(&pool, "late").await;
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            json!({"cell_id": cell, "level": "viewer", "principal": {"kind": "actor", "actor_id": late}}),
+            &owner,
+        )
+        .await,
+    );
+    let rest = assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_list",
+            json!({"cell_id": cell, "limit": 4, "cursor": first["next_cursor"]}),
+            &owner,
+        )
+        .await,
+    );
+    let rest: Vec<String> = rest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(actor)
+        .collect();
+    assert_eq!(rest, [grantees[4].to_string(), late.to_string()]);
+    let refused = run(
+        &options,
+        "cell_grant_list",
+        json!({"cell_id": cell, "cursor": "v1.cell_cd.1.00000000-0000-0000-0000-000000000000"}),
+        &owner,
+    )
+    .await;
+    assert_eq!(refusal(&refused), (400, "cursor_invalid".to_owned()));
+}

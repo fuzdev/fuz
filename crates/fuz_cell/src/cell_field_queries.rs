@@ -13,6 +13,11 @@
 //! `tokio-postgres` has no time-type feature).
 
 use deadpool_postgres::GenericClient;
+use fuz_db::list_page::{
+    ListPageDirection, ListPageNaturalColumns, ListPageNaturalParams, ListPageNaturalPosition,
+    ListPagePosition, list_page_key_micros_sql, list_page_natural_after_sql,
+    list_page_natural_collate_sql, list_page_natural_order_sql,
+};
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
@@ -98,7 +103,9 @@ pub async fn query_cell_field_delete<C: GenericClient + ?Sized>(
     Ok(row.as_ref().map(decode_field_row))
 }
 
-/// Forward fields list (`source.fields[]`), name-ordered.
+/// Forward fields list (`source.fields[]`), ordered by `name` compared
+/// bytewise (`COLLATE "C"`), so both spines' engines agree whatever the
+/// database's collation.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose target is live and one
 /// `viewer` may view; `name_after` (cursor — rows whose `name` sorts after
@@ -121,9 +128,10 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
          WHERE f.source_id = $1
            AND t.deleted_at IS NULL
            AND {can_view}
-           AND ($3::text IS NULL OR f.name > $3)
-         ORDER BY f.name ASC
+           AND ($3::text IS NULL OR {name} > $3)
+         ORDER BY {name} ASC
          LIMIT $2",
+        name = list_page_natural_collate_sql("f.name"),
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "t",
@@ -152,13 +160,18 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(decode_field_row).collect())
 }
 
-/// Reverse fields list (`target.upfields[]`), oldest field first (the
-/// field row's `created_at`, then its key).
+/// Reverse fields list (`target.upfields[]`), oldest field first.
+///
+/// The field row's `created_at` (a re-point resets it), then its source's id,
+/// then its name bytewise — the order the `field_ca` cursor
+/// ([`crate::cell_field_schema::CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose source is live and one
 /// `viewer` may view — filtered before the limit, so sources the caller can't
-/// see never crowd out ones it can. The target-view gate is the caller's
-/// responsibility.
+/// see never crowd out ones it can. `after` (its edge the field's
+/// `created_at` micros and source id, its key the name) pages on. Each row
+/// comes with its own position, what the next cursor carries. The
+/// target-view gate is the caller's responsibility.
 ///
 /// # Errors
 ///
@@ -168,15 +181,38 @@ pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
     viewer: &CellViewer<'_>,
     target_id: Uuid,
     limit: Option<i64>,
-) -> Result<Vec<CellFieldRow>, CellError> {
+    after: Option<&ListPageNaturalPosition>,
+) -> Result<Vec<(CellFieldRow, ListPageNaturalPosition)>, CellError> {
+    // an edge position binds its micros and id; one without (a forward key)
+    // pages from the start, which no caller passes
+    let after = after.and_then(|a| a.edge.as_ref().map(|edge| (edge, a.key.as_str())));
+    let after_sql = if after.is_some() {
+        format!(
+            "AND {}",
+            list_page_natural_after_sql(
+                ListPageNaturalColumns {
+                    edge: Some(("f.created_at", "f.source_id")),
+                    key: "f.name",
+                },
+                ListPageNaturalParams {
+                    edge: Some((7, 8)),
+                    key: 9,
+                },
+                ListPageDirection::Asc,
+            )
+        )
+    } else {
+        String::new()
+    };
     let sql = format!(
         "WITH {caller_role_grants}
-         SELECT {cols} FROM cell_field f
+         SELECT {cols}, {micros} AS page_micros FROM cell_field f
          JOIN cell s ON s.id = f.source_id
          WHERE f.target_id = $1
            AND s.deleted_at IS NULL
            AND {can_view}
-         ORDER BY f.created_at ASC, f.source_id ASC, f.name ASC
+           {after_sql}
+         ORDER BY {order}
          LIMIT $2",
         caller_role_grants = caller_role_grants_cte("$5", "$6"),
         can_view = can_view_cell_sql(
@@ -187,13 +223,55 @@ pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
             }
         ),
         cols = field_columns("f"),
+        micros = list_page_key_micros_sql("f.created_at"),
+        order = list_page_natural_order_sql(
+            "f.created_at",
+            "f.source_id",
+            "f.name",
+            ListPageDirection::Asc
+        ),
     );
     let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
-    let rows = client
-        .query(
-            &sql,
-            &[&target_id, &limit, is_admin, actor_id, roles, scope_ids],
-        )
-        .await?;
-    Ok(rows.iter().map(decode_field_row).collect())
+    let rows = match after {
+        None => {
+            client
+                .query(
+                    &sql,
+                    &[&target_id, &limit, is_admin, actor_id, roles, scope_ids],
+                )
+                .await?
+        }
+        Some((edge, name)) => {
+            client
+                .query(
+                    &sql,
+                    &[
+                        &target_id,
+                        &limit,
+                        is_admin,
+                        actor_id,
+                        roles,
+                        scope_ids,
+                        &edge.micros,
+                        &edge.id,
+                        &name,
+                    ],
+                )
+                .await?
+        }
+    };
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let field = decode_field_row(row);
+            let position = ListPageNaturalPosition {
+                edge: Some(ListPagePosition {
+                    micros: row.get("page_micros"),
+                    id: field.source_id.to_string(),
+                }),
+                key: field.name.clone(),
+            };
+            (field, position)
+        })
+        .collect())
 }

@@ -17,10 +17,11 @@
 //!   reaches any slot: `deleted` reports occupancy even when the child is
 //!   hidden (never its identity), so an editor can clear an edge to a cell
 //!   they can't view.
-//! - `list` — bidirectional, either direction a page of up to `limit`
+//! - `list` — bidirectional, either direction a keyset page
+//!   (`fuz_db::list_page`) of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) items whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
-//!   limit. Forward (`parent_id`) gates on view of `parent`, then pages
+//!   limit — with each far end's cell once on `with_cells`. Forward (`parent_id`) gates on view of `parent`, then pages
 //!   the items whose child is viewable (strict target-visibility). Reverse
 //!   (`child_id`) gates on view of `child`, then pages the items whose
 //!   parent is viewable.
@@ -45,13 +46,14 @@ use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
 };
 use fuz_db::is_pg_unique_violation;
-use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
+use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_params_allowing_null};
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
     CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, bump_cell_revision,
-    emit_cell_audit, lock_editable_cell, map_cell_error, require_link_end_viewable,
-    require_viewable_cell_optional_auth, validate_list_limit,
+    emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error, parse_relation_list_cursor,
+    relation_list_cursor_in_direction, require_link_end_viewable,
+    require_viewable_cell_optional_auth, validate_list_limit, validate_with_cells_limit,
 };
 use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_item_queries::{
@@ -59,10 +61,12 @@ use fuz_cell::cell_item_queries::{
     query_cell_item_list_for_parent, query_cell_item_move,
 };
 use fuz_cell::cell_item_schema::{
-    CellItemDeleteInput, CellItemInsertInput, CellItemListInput, CellItemMoveInput, CellItemRow,
-    is_valid_position,
+    CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR, CELL_ITEM_LIST_PARENT_CURSOR_GRAMMAR, CellItemDeleteInput,
+    CellItemInsertInput, CellItemListInput, CellItemMoveInput, CellItemRow, is_valid_position,
 };
 use fuz_cell::error::CellError;
+use fuz_db::list_page::{ListPageNaturalKind, ListPageNaturalPosition, to_list_page_natural};
+use uuid::Uuid;
 
 // -- Error reasons (mirror TS `cell_item_action_specs.ts`) ------------------
 
@@ -74,6 +78,10 @@ pub const ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD: &str =
 pub const ERROR_CELL_ITEM_POSITION_TAKEN: &str = "cell_item_position_taken";
 
 // -- Helpers ----------------------------------------------------------------
+
+/// `cell_item_list` keys whose TS twin is `optional(nullable(…))`: a `null`
+/// `cursor` is the first page, as an absent one is.
+const RELATION_LIST_NULLABLE: &[&str] = &["cursor"];
 
 /// Reject a position outside the base62 fractional-index grammar (mirrors
 /// the TS `CellItemPosition` brand). Validated before any fetch.
@@ -211,64 +219,103 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     validate_list_limit(input.limit, CELL_RELATION_LIST_LIMIT_MAX, "cell_item_list")?;
     let limit = input.limit.unwrap_or(CELL_RELATION_LIST_LIMIT_DEFAULT);
-    // The forward cursor is a position key, so it takes the position grammar
-    // — the twin declares `position_after` as `optional(CellItemPosition)`,
-    // and a cursor the grammar refuses can only have been hand-built.
-    if let Some(position_after) = &input.position_after {
-        validate_position(position_after)?;
-    }
-    // Exactly one endpoint — after the checks the TS twin's schema makes
-    // (`limit`, the cursor grammar), as its handler guard runs after them.
-    if input.parent_id.is_some() == input.child_id.is_some() {
-        return Err(fuz_http::invalid_input_params(
-            "cell_item_list requires exactly one of parent_id or child_id",
-            Some(ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD),
-        ));
-    }
-
-    if let Some(parent_id) = input.parent_id {
+    // The cursor's grammar, either direction's, as the twin's schema holds it
+    // — last of its checks, `cursor` being its last field.
+    let cursor = parse_relation_list_cursor(
+        input.cursor.as_ref(),
+        "cell_item_list",
+        [
+            &CELL_ITEM_LIST_PARENT_CURSOR_GRAMMAR,
+            &CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR,
+        ],
+    )?;
+    // Exactly one endpoint — after the checks the TS twin's schema makes, as
+    // its handler guard runs after them.
+    let (forward, end_id) = match (input.parent_id, input.child_id) {
+        (Some(parent_id), None) => (true, parent_id),
+        (None, Some(child_id)) => (false, child_id),
+        _ => {
+            return Err(fuz_http::invalid_input_params(
+                "cell_item_list requires exactly one of parent_id or child_id",
+                Some(ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD),
+            ));
+        }
+    };
+    validate_with_cells_limit(input.with_cells, input.limit, "cell_item_list")?;
+    // A cursor is a position in the direction that minted it, named by its
+    // tag: in the other it is no position, and refused.
+    let grammar = if forward {
+        &CELL_ITEM_LIST_PARENT_CURSOR_GRAMMAR
+    } else {
+        &CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR
+    };
+    let after = relation_list_cursor_in_direction(cursor, "cell_item_list", grammar)?;
+    let viewer = CellViewer::new(auth);
+    // one past the page, to learn whether a next one exists
+    let fetch = Some(limit + 1);
+    let page_size = usize::try_from(limit).unwrap_or(0);
+    let tag = grammar.tags[0];
+    let (page, far_ends) = if forward {
         // Forward: gate on view of `parent`, then page the viewable children.
-        let parent = require_viewable_cell_optional_auth(client, auth, parent_id)
+        let parent = require_viewable_cell_optional_auth(client, auth, end_id)
             .await?
             .cell;
         let rows = query_cell_item_list_for_parent(
             client,
-            &CellViewer::new(auth),
+            &viewer,
             parent.id,
-            Some(limit),
-            input.position_after.as_deref(),
+            fetch,
+            after.as_ref().map(|a| a.key.as_str()),
         )
         .await
         .map_err(|e| map_cell_error(e, false))?;
-        let items = rows
-            .iter()
-            .map(item_to_value)
-            .collect::<Result<Vec<Value>, _>>()?;
-        return Ok(json!({ "items": items }));
-    }
-
-    // Reverse: 2-layer authz. Gate on view of child, then page the
-    // items whose parent is viewable. The XOR check above guarantees
-    // `child_id` is set here; the let-else is a lint-safe fallback rather
-    // than an unwrap.
-    let Some(child_id) = input.child_id else {
-        return Err(fuz_http::invalid_input_params(
-            "cell_item_list requires exactly one of parent_id or child_id",
-            Some(ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD),
-        ));
-    };
-    let child = require_viewable_cell_optional_auth(client, auth, child_id)
-        .await?
-        .cell;
-    let rows =
-        query_cell_item_list_for_child(client, &CellViewer::new(auth), child.id, Some(limit))
+        let rows = rows
+            .into_iter()
+            .map(|row| {
+                let position = ListPageNaturalPosition {
+                    edge: None,
+                    key: row.position.clone(),
+                };
+                (row, position)
+            })
+            .collect();
+        let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Position)
+            .map_err(|e| fuz_http::internal_error_with_source("cell_item_list page", &e))?;
+        let far_ends: Vec<Uuid> = page.items.iter().map(|i| i.child_id).collect();
+        (page, far_ends)
+    } else {
+        // Reverse: 2-layer authz. Gate on view of child, then page the items
+        // whose parent is viewable — in SQL before the limit, so hidden
+        // parents never crowd out visible ones.
+        let child = require_viewable_cell_optional_auth(client, auth, end_id)
+            .await?
+            .cell;
+        let rows = query_cell_item_list_for_child(client, &viewer, child.id, fetch, after.as_ref())
             .await
             .map_err(|e| map_cell_error(e, false))?;
-    let items = rows
+        let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Position)
+            .map_err(|e| fuz_http::internal_error_with_source("cell_item_list page", &e))?;
+        let far_ends: Vec<Uuid> = page.items.iter().map(|i| i.parent_id).collect();
+        (page, far_ends)
+    };
+    let items = page
+        .items
         .iter()
         .map(item_to_value)
         .collect::<Result<Vec<Value>, _>>()?;
-    Ok(json!({ "items": items }))
+    let mut response = serde_json::Map::new();
+    response.insert("items".to_owned(), Value::Array(items));
+    response.insert(
+        "next_cursor".to_owned(),
+        page.next_cursor.map_or(Value::Null, Value::String),
+    );
+    if input.with_cells == Some(true) {
+        response.insert(
+            "cells".to_owned(),
+            far_end_cells(client, auth, &far_ends).await?,
+        );
+    }
+    Ok(Value::Object(response))
 }
 
 // -- Spec construction ------------------------------------------------------
@@ -336,7 +383,8 @@ pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
             {
                 action_handler(|params, ctx| {
                     Box::pin(async move {
-                        let input: CellItemListInput = parse_strict_params(params)?;
+                        let input: CellItemListInput =
+                            parse_strict_params_allowing_null(params, RELATION_LIST_NULLABLE)?;
                         fuz_db::action_db_call!(ctx, handle_item_list(ctx.auth.actor(), input))
                     })
                 })

@@ -32,7 +32,10 @@ use fuz_auth::{
 };
 use fuz_db::ActionDb;
 use fuz_db::is_pg_unique_violation;
-use fuz_db::list_page::{ListPageDirection, ListPagePosition, to_list_page};
+use fuz_db::list_page::{
+    ListPageCursorGrammar, ListPageDirection, ListPageNaturalPosition, ListPagePosition,
+    to_list_page,
+};
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_params_allowing_null};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -281,12 +284,38 @@ pub const CELL_RELATION_LIST_LIMIT_MAX: i64 = 500;
 /// omitted limit never means unbounded.
 pub const CELL_RELATION_LIST_LIMIT_DEFAULT: i64 = 50;
 
+/// Error reason: a relation list asked `with_cells` beside a `limit` past
+/// `CELL_LIST_LIMIT_MAX`.
+///
+/// Its cells are at most one `cell_list` `ids` batch's worth, the most cells a
+/// read answers at once (mirrors the TS
+/// `ERROR_CELL_RELATION_LIST_WITH_CELLS_LIMIT`).
+pub const ERROR_CELL_RELATION_LIST_WITH_CELLS_LIMIT: &str = "cell_relation_list_with_cells_limit";
+
 // -- Small shared helpers ---------------------------------------------------
 
 /// The shared `cell_not_found` 404 (IDOR mask — miss and unauthorized
 /// share one shape).
 pub(crate) fn cell_not_found() -> JsonrpcError {
     fuz_http::not_found("cell", Some(ERROR_CELL_NOT_FOUND))
+}
+
+/// Refuse `with_cells` beside a `limit` past `CELL_LIST_LIMIT_MAX`
+/// ([`ERROR_CELL_RELATION_LIST_WITH_CELLS_LIMIT`]): a cells answer is one cell
+/// read's worth at most, as an `ids` batch is. Twin of the TS relation list
+/// handlers' check, after their endpoint check.
+pub(crate) fn validate_with_cells_limit(
+    with_cells: Option<bool>,
+    limit: Option<i64>,
+    method: &str,
+) -> Result<(), JsonrpcError> {
+    if with_cells == Some(true) && limit.is_some_and(|n| n > CELL_LIST_LIMIT_MAX) {
+        return Err(fuz_http::invalid_params(
+            &format!("{method} with_cells pages at most cell_list's cap"),
+            Some(ERROR_CELL_RELATION_LIST_WITH_CELLS_LIMIT),
+        ));
+    }
+    Ok(())
 }
 
 /// Validate an optional list `limit` (`1..=max` when present) for the list
@@ -1050,6 +1079,97 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await?;
     Ok(json!({ "ok": true, "deleted": true }))
+}
+
+/// A relation list's far-end cells, `with_cells`: each id's cell once, in the
+/// order `ids` first names it, as the caller may see it — a live cell it may
+/// view, with its level's two nulls ([`cell_to_value`]). The list already
+/// kept only the edges whose far end the caller may view; one deleted or
+/// hidden since that read is left out. The twin's `query_far_end_cells_json`.
+pub(crate) async fn far_end_cells<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    auth: Option<&RequestActorContext>,
+    ids: &[Uuid],
+) -> Result<Value, JsonrpcError> {
+    let mut distinct: Vec<Uuid> = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !distinct.contains(id) {
+            distinct.push(*id);
+        }
+    }
+    if distinct.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    let params = CellListParams {
+        ids: Some(&distinct),
+        kind: None,
+        visibility: None,
+        ref_hash: None,
+        created_by: None,
+        path_prefix: None,
+        root_id: None,
+        parent_id: None,
+        viewer: CellViewer::new(auth),
+        shared_with_caller_only: false,
+        order_by: CellListOrderBy::CreatedAt,
+        order_direction: ListPageDirection::Desc,
+        limit: i64::try_from(distinct.len()).unwrap_or(i64::MAX),
+        after: None,
+    };
+    let rows = query_cell_list(client, &params)
+        .await
+        .map_err(|e| map_cell_error(e, false))?;
+    let mut cells = Vec::with_capacity(rows.len());
+    for id in &distinct {
+        if let Some(row) = rows.iter().find(|r| r.cell.id == *id) {
+            cells.push(cell_to_value(&row.cell, row.access)?);
+        }
+    }
+    Ok(Value::Array(cells))
+}
+
+/// Read a relation list's cursor (`cell_item_list`, `cell_field_list`): a
+/// string of either direction's grammar, under its field's declared reason
+/// (`cursor_invalid`) as the twin's schema holds it, `None` when absent or
+/// `null` — then held to the request's direction, `forward`'s grammar, after
+/// the exactly-one check the twin's handler runs between the two
+/// ([`relation_list_cursor_in_direction`]).
+pub(crate) fn parse_relation_list_cursor(
+    cursor: Option<&Value>,
+    method: &str,
+    grammars: [&ListPageCursorGrammar; 2],
+) -> Result<Option<(&'static str, ListPageNaturalPosition)>, JsonrpcError> {
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    cursor
+        .as_str()
+        .and_then(|c| grammars.iter().find_map(|g| g.parse_natural(c)))
+        .map(Some)
+        .ok_or_else(|| {
+            fuz_http::invalid_input_params(
+                &format!("{method} cursor is malformed"),
+                Some(ERROR_CURSOR_INVALID),
+            )
+        })
+}
+
+/// A relation list cursor's position in the request's direction: a cursor
+/// minted in the other names a tag `grammar` doesn't, and is refused
+/// (`cursor_invalid`).
+pub(crate) fn relation_list_cursor_in_direction(
+    cursor: Option<(&'static str, ListPageNaturalPosition)>,
+    method: &str,
+    grammar: &ListPageCursorGrammar,
+) -> Result<Option<ListPageNaturalPosition>, JsonrpcError> {
+    match cursor {
+        None => Ok(None),
+        Some((tag, position)) if grammar.tags.contains(&tag) => Ok(Some(position)),
+        Some(_) => Err(fuz_http::invalid_params(
+            &format!("{method} cursor names another direction"),
+            Some(ERROR_CURSOR_INVALID),
+        )),
+    }
 }
 
 /// Read a `cell_list` cursor's grammar: a string of
