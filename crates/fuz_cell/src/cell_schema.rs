@@ -13,6 +13,7 @@
 //! contract is the TS `cell_action_specs.ts` schemas. The content a write
 //! carries decodes as [`CellData`], the twin of the TS `CellData` schema.
 
+use fuz_db::list_page::{ListPageCursorGrammar, ListPageDirection, ListPageIdKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -49,7 +50,7 @@ impl CellVisibility {
     }
 }
 
-/// Column a `cell_list` query orders by.
+/// Field a `cell_list` query orders by.
 ///
 /// The wire carries `order_by` as a string; the `cell_list` handler refuses
 /// any value but `created_at` / `updated_at` (the TS schema's `literals`) and
@@ -62,36 +63,49 @@ pub enum CellListOrderBy {
 }
 
 impl CellListOrderBy {
-    /// Column name interpolated into the `ORDER BY` clause.
+    /// The sort key's SQL over the cell alias `c`: `created_at`, or for
+    /// [`Self::UpdatedAt`] the cell's last edit, its creation until a first
+    /// one — `COALESCE(updated_at, created_at)`, never null, so it holds a
+    /// keyset position and a new cell sorts where its creation puts it. Twin
+    /// of the TS `cell_list_key_sql`.
     #[must_use]
-    pub const fn column(self) -> &'static str {
+    pub const fn key_sql(self) -> &'static str {
         match self {
-            Self::CreatedAt => "created_at",
-            Self::UpdatedAt => "updated_at",
+            Self::CreatedAt => "c.created_at",
+            Self::UpdatedAt => "COALESCE(c.updated_at, c.created_at)",
         }
     }
 }
 
-/// Sort direction for a `cell_list` query. The handler refuses a wire value
-/// other than `asc` / `desc` (the TS schema's `literals`) and maps an absent one
-/// to [`Self::Desc`], as the TS backend does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CellListOrderDir {
-    Asc,
-    #[default]
-    Desc,
-}
-
-impl CellListOrderDir {
-    /// SQL keyword interpolated into the `ORDER BY` clause.
-    #[must_use]
-    pub const fn sql(self) -> &'static str {
-        match self {
-            Self::Asc => "ASC",
-            Self::Desc => "DESC",
-        }
+/// The tag a `cell_list` cursor names (`fuz_db::list_page`).
+///
+/// `cell_`, then the field's initial, `c` (`created_at`) or `u`
+/// (`updated_at`), then the direction's, `d` or `a` — `cell_cd`, `cell_ca`,
+/// `cell_ud`, `cell_ua`. A cursor minted under one order is refused under
+/// another. Twin of the TS `cell_list_order_tag`.
+#[must_use]
+pub const fn cell_list_order_tag(
+    order_by: CellListOrderBy,
+    direction: ListPageDirection,
+) -> &'static str {
+    match (order_by, direction) {
+        (CellListOrderBy::CreatedAt, ListPageDirection::Desc) => "cell_cd",
+        (CellListOrderBy::CreatedAt, ListPageDirection::Asc) => "cell_ca",
+        (CellListOrderBy::UpdatedAt, ListPageDirection::Desc) => "cell_ud",
+        (CellListOrderBy::UpdatedAt, ListPageDirection::Asc) => "cell_ua",
     }
 }
+
+/// The `cell_list` cursor grammar.
+///
+/// One tag per order it serves ([`cell_list_order_tag`]), over the cell's
+/// UUID. A cursor of the grammar
+/// naming another order than the request's is refused by the handler. The
+/// twin's `CELL_LIST_CURSOR_GRAMMAR`.
+pub const CELL_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar = ListPageCursorGrammar::new(
+    &["cell_cd", "cell_ca", "cell_ud", "cell_ua"],
+    ListPageIdKind::Uuid,
+);
 
 /// Decoded `cell` row. Serializes to the `CellJson` wire shape.
 ///
@@ -307,7 +321,8 @@ pub struct CellCloneInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_list` input. Every dimension optional and AND-combined.
+/// `cell_list` input. Every dimension optional and AND-combined; a keyset
+/// page (`limit`, `cursor`) unless `ids` is given, which is never paged.
 ///
 /// The whole input defaults to empty (the TS schema is `with_default_fn(..., () => ({}))`), so
 /// an **absent** params decodes to `CellListInput::default()`. A wire
@@ -330,6 +345,9 @@ pub struct CellListInput {
     /// `idx_cell_root`).
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub root_id: Option<Uuid>,
+    /// The children of one cell (`cell.parent_id = ?`).
+    #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
+    pub parent_id: Option<Uuid>,
     /// Only `"me"` is valid at the wire (the handler rejects anything else as
     /// `invalid_params`, and an unauthenticated caller outright). It narrows to
     /// cells admitting the caller via a `cell_grant` row, excluding the cells
@@ -339,10 +357,14 @@ pub struct CellListInput {
     pub order_direction: Option<String>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_int")]
     pub limit: Option<i64>,
-    #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_int")]
-    pub offset: Option<i64>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
+    /// The previous page's `next_cursor`, held raw so the handler refuses any
+    /// non-cursor with the field's declared reason (`cursor_invalid`), as the
+    /// twin's schema does; `null` decodes as absent, the first page. Read
+    /// last, as it is the twin's last field: a malformed `acting` is refused
+    /// in the decode, ahead of it, with no reason.
+    pub cursor: Option<Value>,
 }
 
 #[cfg(test)]
@@ -373,15 +395,15 @@ mod tests {
         fn list(text: &str) -> Result<CellListInput, serde_json::Error> {
             serde_json::from_str(text)
         }
-        let input = list(r#"{"limit":5.0,"offset":-0}"#).unwrap();
-        assert_eq!((input.limit, input.offset), (Some(5), Some(0)));
+        assert_eq!(list(r#"{"limit":5.0}"#).unwrap().limit, Some(5));
+        assert_eq!(list(r#"{"limit":-0}"#).unwrap().limit, Some(0));
         assert_eq!(list(r#"{"limit":1e1}"#).unwrap().limit, Some(10));
         for text in [
             r#"{"limit":5.5}"#,
-            r#"{"offset":0.5}"#,
-            r#"{"offset":9007199254740992}"#,
             r#"{"limit":"5"}"#,
             r#"{"limit":null}"#,
+            // `offset` is no field: `cell_list` pages by cursor
+            r#"{"offset":0}"#,
         ] {
             assert!(list(text).is_err(), "{text}");
         }

@@ -404,13 +404,26 @@ async fn invite_list_refuses_a_malformed_cursor_or_limit() {
     let client = pool.get().await.expect("pool.get");
 
     for (params, reason) in [
-        // a digest cursor is another list's: invite ids are UUIDs
+        // a digest id under the list's tag: invite ids are UUIDs
         (
-            json!({"cursor": format!("v1.1.{}", "0".repeat(64))}),
+            json!({"cursor": format!("v1.invite_cd.1.{}", "0".repeat(64))}),
+            ERROR_CURSOR_INVALID,
+        ),
+        // another list's tag, an untagged cursor, micros past the range
+        (
+            json!({"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
             ERROR_CURSOR_INVALID,
         ),
         (
-            json!({"cursor": "v1.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
+            json!({"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
+            ERROR_CURSOR_INVALID,
+        ),
+        (
+            json!({"cursor": "v1.invite_cd.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
+            ERROR_CURSOR_INVALID,
+        ),
+        (
+            json!({"cursor": "v1.invite_cd.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
             ERROR_CURSOR_INVALID,
         ),
         (json!({"cursor": {}}), ERROR_CURSOR_INVALID),

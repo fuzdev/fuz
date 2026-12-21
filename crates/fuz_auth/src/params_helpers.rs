@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use fuz_db::list_page::{ListPageIdKind, ListPagePosition};
+use fuz_db::list_page::{ListPageCursorGrammar, ListPagePosition};
 use fuz_http::{
     JsonrpcError, SAFE_INTEGER_MAX, invalid_input_params, parse_optional_i64_param, parse_str_param,
 };
@@ -41,9 +41,11 @@ pub const ERROR_OFFSET_INVALID: &str = "offset_invalid";
 /// able to tell which one it got wrong.
 pub const ERROR_SINCE_SEQ_INVALID: &str = "since_seq_invalid";
 
-/// `data.reason` on every refusal of a keyset-paged read's `cursor`: not a
-/// string, or not a `v1` cursor over the list's id kind
-/// (`fuz_db::list_page`). A declared reason, like [`ERROR_LIMIT_INVALID`].
+/// `data.reason` on every refusal of a keyset-paged read's `cursor`.
+///
+/// Not a string, not one of the list's cursors (`fuz_db::list_page`: its tag,
+/// micros in range, its id kind), or one naming another of its orders than
+/// the request's. A declared reason, like [`ERROR_LIMIT_INVALID`].
 pub const ERROR_CURSOR_INVALID: &str = "cursor_invalid";
 
 /// `data.reason` on every refusal of `audit_log_list`'s `outcome` filter: a
@@ -191,9 +193,10 @@ pub struct ListPageParams {
 ///
 /// `limit` defaults to `default_limit` and is held to `[1, max_limit]`, as in
 /// [`parse_pagination_params`]; `cursor`, absent or `null` for the first page,
-/// must be a `v1` cursor over `id_kind`. Every refusal carries its field's declared
-/// reason: [`ERROR_LIMIT_INVALID`] or [`ERROR_CURSOR_INVALID`], as the twin's
-/// `page_limit`, `InviteListCursor`, and `AdminSessionListCursor` fields declare them.
+/// must be one of `grammar`'s: its own tag, micros in range, its id kind.
+/// Every refusal carries its field's declared reason: [`ERROR_LIMIT_INVALID`]
+/// or [`ERROR_CURSOR_INVALID`], as the twin's `page_limit`,
+/// `InviteListCursor`, and `AdminSessionListCursor` fields declare them.
 ///
 /// # Errors
 ///
@@ -201,7 +204,7 @@ pub struct ListPageParams {
 /// `cursor`.
 pub fn parse_list_page_params(
     params: &Value,
-    id_kind: ListPageIdKind,
+    grammar: &ListPageCursorGrammar,
     default_limit: i64,
     max_limit: i64,
 ) -> Result<ListPageParams, JsonrpcError> {
@@ -218,7 +221,8 @@ pub fn parse_list_page_params(
         Some(cursor) => Some(
             cursor
                 .as_str()
-                .and_then(|c| ListPagePosition::parse(c, id_kind))
+                .and_then(|c| grammar.parse(c))
+                .map(|(_, position)| position)
                 .ok_or_else(|| {
                     invalid_input_params("'cursor' is malformed", Some(ERROR_CURSOR_INVALID))
                 })?,

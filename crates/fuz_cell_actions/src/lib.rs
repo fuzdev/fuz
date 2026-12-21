@@ -52,7 +52,11 @@
 //!
 //! Authz consults the `cell_grant` branch (actor- and role-shaped admits),
 //! and `cell_list` honors it too — grant-admitted cells appear, and
-//! `shared_with: 'me'` returns the caller's grant footprint. `cell_get`
+//! `shared_with: 'me'` returns the caller's grant footprint. `cell_list`
+//! answers a keyset page (`fuz_db::list_page`) whose cursor names its order,
+//! except for an `ids` batch, which is never paged. Every verb answering a
+//! cell projects it for the caller's level: `updated_by` is `null` below
+//! edit and `grant_count` below manage. `cell_get`
 //! bundles the forward fields + items, visibility-filtered (strict
 //! relation-read filter, see
 //! [`fuz_cell::cell_queries::query_cell_visible_ids`]) and
@@ -92,9 +96,9 @@ pub use cell_action_specs::{
     CellCreateAuthorizeInput, CellCreateVerdict, CellDataValidator, CellSpecSetOptions,
     ERROR_CELL_CLONE_TOO_LARGE, ERROR_CELL_CREATE_FORBIDDEN, ERROR_CELL_GET_REQUIRES_ID_OR_PATH,
     ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA, ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH,
-    ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_NOT_FOUND, ERROR_CELL_PATH_ADMIN_ONLY,
-    ERROR_CELL_PATH_TAKEN, ERROR_CELL_REF_NOT_HELD, ERROR_CELL_VISIBILITY_MANAGE_ONLY,
-    build_cell_spec_set,
+    ERROR_CELL_LIST_IDS_UNPAGED, ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_NOT_FOUND,
+    ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN, ERROR_CELL_REF_NOT_HELD,
+    ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set, cell_to_value,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
 pub use cell_field_action_specs::{

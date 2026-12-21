@@ -9,12 +9,19 @@
 use serde::Serialize;
 
 use fuz_db::list_page::{
-    ListPage, ListPageIdKind, ListPagePosition, list_page_after_sql, list_page_micros_sql,
-    list_page_order_sql, to_list_page,
+    ListPage, ListPageCursorGrammar, ListPageIdKind, ListPagePosition, ListPageQueryError,
+    list_page_after_sql, list_page_micros_sql, list_page_order_sql, to_list_page,
 };
+
 use fuz_db::{col, is_pg_unique_violation, iso8601_timestamp_expr, qualify_columns};
 
 use crate::account_queries::query_account_lock_live_parties;
+
+/// The `invite_list` cursor grammar (`fuz_db::list_page`): `invite_cd`,
+/// newest first by `created_at`, over the invite's UUID. The twin's
+/// `INVITE_LIST_CURSOR_GRAMMAR`.
+pub const INVITE_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar =
+    ListPageCursorGrammar::new(&["invite_cd"], ListPageIdKind::Uuid);
 
 /// The `invite` table's columns.
 ///
@@ -235,12 +242,14 @@ pub async fn query_create_invite(
 ///
 /// # Errors
 ///
-/// Propagates `tokio_postgres::Error` from the underlying client.
+/// [`ListPageQueryError::Postgres`] from the underlying client, or
+/// [`ListPageQueryError::OutOfRange`] when the next page's row has a
+/// `created_at` no cursor can carry.
 pub async fn query_invite_list_all_with_usernames(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
     after: Option<&ListPagePosition>,
-) -> Result<ListPage<InviteWithUsernames>, tokio_postgres::Error> {
+) -> Result<ListPage<InviteWithUsernames>, ListPageQueryError> {
     let fetch = limit.saturating_add(1);
     let sql = sql_list_invites_with_usernames(after.is_some());
     let rows = match after {
@@ -269,7 +278,11 @@ pub async fn query_invite_list_all_with_usernames(
             )
         })
         .collect();
-    Ok(to_list_page(rows, usize::try_from(limit).unwrap_or(0)))
+    Ok(to_list_page(
+        rows,
+        usize::try_from(limit).unwrap_or(0),
+        INVITE_LIST_CURSOR_GRAMMAR.tags[0],
+    )?)
 }
 
 /// Delete an unclaimed invite by id.

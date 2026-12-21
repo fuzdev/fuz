@@ -17,6 +17,7 @@ use crate::account_queries::{
     query_admin_account_list, query_purge_account,
 };
 use crate::account_rate_keys::{login_account_rate_key, password_change_rate_key};
+use crate::account_schema::ADMIN_SESSION_LIST_CURSOR_GRAMMAR;
 use crate::action_auth::{AuthSpec, credential_type_required};
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
@@ -44,8 +45,9 @@ use crate::credential_type::CredentialGate;
 use crate::credential_type::CredentialType;
 use crate::id_access::{IdAccess, IdAccessAdminGate};
 use crate::invite_queries::{
-    Invite, InviteCreateError, query_create_invite, query_invite_delete_unclaimed,
-    query_invite_delete_unclaimed_by_creators, query_invite_list_all_with_usernames,
+    INVITE_LIST_CURSOR_GRAMMAR, Invite, InviteCreateError, query_create_invite,
+    query_invite_delete_unclaimed, query_invite_delete_unclaimed_by_creators,
+    query_invite_list_all_with_usernames,
 };
 use crate::name_schema::NAME_LENGTH_MAX;
 use crate::params_helpers::{
@@ -61,7 +63,6 @@ use crate::role_grant_offer_queries::{
     query_role_grant_offer_lock_for_account_removal, query_role_grant_offer_supersede_incoming,
     query_role_grant_offer_supersede_outgoing,
 };
-use fuz_db::list_page::ListPageIdKind;
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, invalid_params, method_not_found, not_found, parse_optional_bool_param,
@@ -719,7 +720,7 @@ async fn handle_invite_list(
     reject_unknown_keys(&params, keys::LIST_PAGE)?;
     let page = parse_list_page_params(
         &params,
-        ListPageIdKind::Uuid,
+        &INVITE_LIST_CURSOR_GRAMMAR,
         INVITE_LIST_LIMIT_DEFAULT,
         INVITE_LIST_LIMIT_MAX,
     )?;
@@ -1587,7 +1588,7 @@ async fn handle_admin_session_list(
     reject_unknown_keys(&params, keys::LIST_PAGE)?;
     let page = parse_list_page_params(
         &params,
-        ListPageIdKind::Hash,
+        &ADMIN_SESSION_LIST_CURSOR_GRAMMAR,
         ADMIN_SESSION_LIST_LIMIT_DEFAULT,
         ADMIN_SESSION_LIST_LIMIT_MAX,
     )?;

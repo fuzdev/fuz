@@ -1138,6 +1138,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
                     json!({"ids": [w.row("child_id")]}),
                     json!({"created_by": w.row("actor_id")}),
                     json!({"root_id": w.row("child_root_id")}),
+                    json!({"parent_id": w.row("root_id")}),
                 ];
                 if let Some(fact_ref) = w.rows.get("fact_ref") {
                     arms.push(json!({"ref": fact_ref}));

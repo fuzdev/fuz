@@ -26,7 +26,41 @@ fn spine_methods() -> Vec<&'static str> {
 }
 
 const fn entry(shape: ListPagingShape, reason: &'static str) -> ListPagingEntry {
-    ListPagingEntry { shape, reason }
+    ListPagingEntry {
+        shape,
+        reason,
+        tags: &[],
+    }
+}
+
+const fn cursor(tags: &'static [&'static str]) -> ListPagingEntry {
+    ListPagingEntry {
+        shape: ListPagingShape::Cursor,
+        reason: "",
+        tags,
+    }
+}
+
+#[test]
+fn the_spine_table_names_each_cursor_list_s_grammar_tags() {
+    let tags = |method: &str| {
+        SPINE_LIST_PAGING
+            .iter()
+            .find(|(m, _)| *m == method)
+            .map(|(_, e)| e.tags)
+    };
+    assert_eq!(
+        tags("cell_list"),
+        Some(fuz_cell::cell_schema::CELL_LIST_CURSOR_GRAMMAR.tags)
+    );
+    assert_eq!(
+        tags("invite_list"),
+        Some(fuz_auth::INVITE_LIST_CURSOR_GRAMMAR.tags)
+    );
+    assert_eq!(
+        tags("admin_session_list"),
+        Some(fuz_auth::ADMIN_SESSION_LIST_CURSOR_GRAMMAR.tags)
+    );
 }
 
 #[test]
@@ -60,7 +94,7 @@ fn every_shape_but_cursor_needs_a_reason() {
         check_list_paging_census_inheriting(
             &["a_list", "b_list", "c_list"],
             &[
-                ("a_list", entry(ListPagingShape::Cursor, "")),
+                ("a_list", cursor(&["a_cd"])),
                 ("b_list", entry(ListPagingShape::Offset, "  ")),
                 ("c_list", entry(ListPagingShape::Bounded, "")),
             ],
@@ -79,15 +113,57 @@ fn a_stale_or_repeated_entry_fails_an_unmounted_inherited_one_does_not() {
         check_list_paging_census(
             &["gizmo_get", "invite_list"],
             &[
-                ("gizmo_gone_list", entry(ListPagingShape::Cursor, "")),
+                ("gizmo_gone_list", cursor(&["gizmo_cd"])),
                 ("gizmo_get", entry(ListPagingShape::Bounded, "one row")),
-                ("invite_list", entry(ListPagingShape::Cursor, "")),
+                ("invite_list", cursor(&["invite_cd"])),
             ],
         ),
         [
             "paging entry already inherited: invite_list — the spine's table declares it, pass only your own",
             "stale paging entry: gizmo_get — not a list method",
             "stale paging entry: gizmo_gone_list — no such method is mounted",
+        ]
+    );
+}
+
+#[test]
+fn a_cursor_entry_names_its_tags_and_only_a_cursor_entry_does() {
+    assert_eq!(
+        check_list_paging_census_inheriting(
+            &["a_list", "b_list"],
+            &[
+                ("a_list", entry(ListPagingShape::Cursor, "")),
+                (
+                    "b_list",
+                    ListPagingEntry {
+                        shape: ListPagingShape::Bounded,
+                        reason: "one row",
+                        tags: &["b_cd"],
+                    },
+                ),
+            ],
+            &[],
+        ),
+        [
+            "cursor paging entry without tags: a_list",
+            "paging entry with tags but not the cursor shape: b_list (bounded)",
+        ]
+    );
+}
+
+#[test]
+fn no_two_lists_share_a_tag_inherited_and_own_together() {
+    assert_eq!(
+        check_list_paging_census(
+            &["gizmo_list", "widget_list"],
+            &[
+                ("gizmo_list", cursor(&["gizmo_cd", "invite_cd"])),
+                ("widget_list", cursor(&["gizmo_cd"])),
+            ],
+        ),
+        [
+            "cursor tag shared: gizmo_cd — gizmo_list, widget_list (a list's cursor must be refused by every other)",
+            "cursor tag shared: invite_cd — gizmo_list, invite_list (a list's cursor must be refused by every other)",
         ]
     );
 }

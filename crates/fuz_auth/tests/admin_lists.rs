@@ -381,13 +381,26 @@ async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
 
     let hash = "0".repeat(64);
     for (params, reason) in [
-        // a UUID cursor is another list's: the session list's ids are digests
+        // a UUID id under the list's tag: the session list's ids are digests
         (
-            json!({"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
+            json!({"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
+            ERROR_CURSOR_INVALID,
+        ),
+        // another list's tag, an untagged cursor, micros past the range
+        (
+            json!({"cursor": format!("v1.invite_cd.1.{hash}")}),
             ERROR_CURSOR_INVALID,
         ),
         (
-            json!({"cursor": format!("v2.1.{hash}")}),
+            json!({"cursor": format!("v1.1.{hash}")}),
+            ERROR_CURSOR_INVALID,
+        ),
+        (
+            json!({"cursor": format!("v1.session_cd.253402300800000000.{hash}")}),
+            ERROR_CURSOR_INVALID,
+        ),
+        (
+            json!({"cursor": format!("v2.session_cd.1.{hash}")}),
             ERROR_CURSOR_INVALID,
         ),
         (json!({"cursor": 1}), ERROR_CURSOR_INVALID),
@@ -406,7 +419,7 @@ async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
     }
     let out = common::admin_dispatch(
         "admin_session_list",
-        &json!({"cursor": format!("v1.1.{hash}"), "limit": null}),
+        &json!({"cursor": format!("v1.session_cd.1.{hash}"), "limit": null}),
         &ctx,
         &client,
     )

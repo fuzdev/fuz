@@ -343,7 +343,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
     let anon = query_cell_list(&client, &params(None, false))
         .await
         .expect("anon list");
-    let anon_ids: Vec<_> = anon.iter().map(|c| c.id).collect();
+    let anon_ids: Vec<_> = anon.iter().map(|c| c.cell.id).collect();
     assert!(anon_ids.contains(&public.id));
     assert!(!anon_ids.contains(&private.id), "private hidden from anon");
 
@@ -352,7 +352,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
         .await
         .expect("owner list")
         .iter()
-        .map(|c| c.id)
+        .map(|c| c.cell.id)
         .collect();
     assert!(owner_ids.contains(&public.id));
     assert!(owner_ids.contains(&private.id), "owner sees own private");
@@ -362,7 +362,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
         .await
         .expect("stranger list")
         .iter()
-        .map(|c| c.id)
+        .map(|c| c.cell.id)
         .collect();
     assert!(stranger_ids.contains(&public.id));
     assert!(
@@ -375,7 +375,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
         .await
         .expect("admin list")
         .iter()
-        .map(|c| c.id)
+        .map(|c| c.cell.id)
         .collect();
     assert!(admin_ids.contains(&public.id));
     assert!(admin_ids.contains(&private.id), "admin sees all");
@@ -392,7 +392,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
     )
     .await
     .expect("kind-filtered list");
-    let kind_ids: Vec<_> = by_kind.iter().map(|c| c.id).collect();
+    let kind_ids: Vec<_> = by_kind.iter().map(|c| c.cell.id).collect();
     assert!(
         kind_ids.contains(&public.id),
         "kind=open matches the open cell"

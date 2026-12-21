@@ -1,0 +1,461 @@
+{
+	"about": "List-page cursor vectors: every list's grammar (its tags and id kind), the cursors each reads, and the strings each refuses. A cursor is v1.<tag>.<micros>.<id>, the tag naming the list and its order, the micros within 0..=253402300799999999. A valid row round-trips: minting its micros and id under its tag gives its cursor, and parsing its cursor under its list's grammar gives the tag, micros and id back. A malformed row parses to none under its list's grammar. Byte-identical copies are read by both twins - fuz_app src/test/db/list_page_cursor_vectors.json and the Rust fuz_db crate src/list_page_cursor_vectors.json - so change both together.",
+	"grammars": {
+		"cell_list": {
+			"tags": [
+				"cell_cd",
+				"cell_ca",
+				"cell_ud",
+				"cell_ua"
+			],
+			"id_kind": "uuid"
+		},
+		"invite_list": {
+			"tags": [
+				"invite_cd"
+			],
+			"id_kind": "uuid"
+		},
+		"admin_session_list": {
+			"tags": [
+				"session_cd"
+			],
+			"id_kind": "hash"
+		}
+	},
+	"valid": [
+		{
+			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_cd",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_cd.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_cd",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_cd.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_cd",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ca",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ca",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ca",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ud.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ud",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ud.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ud",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ud.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ud",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ua.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ua",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ua.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ua",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.cell_ua.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"tag": "cell_ua",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"tag": "invite_cd",
+			"micros": "0",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.invite_cd.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"tag": "invite_cd",
+			"micros": "1767225600000001",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.invite_cd.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"tag": "invite_cd",
+			"micros": "253402300799999999",
+			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
+		},
+		{
+			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"tag": "session_cd",
+			"micros": "0",
+			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
+		},
+		{
+			"cursor": "v1.session_cd.1767225600000001.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"tag": "session_cd",
+			"micros": "1767225600000001",
+			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
+		},
+		{
+			"cursor": "v1.session_cd.253402300799999999.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"tag": "session_cd",
+			"micros": "253402300799999999",
+			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
+		}
+	],
+	"malformed": [
+		{
+			"cursor": "v1.invite_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a tag of invite_list, the id of cell_list"
+		},
+		{
+			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a tag of admin_session_list, the id of cell_list"
+		},
+		{
+			"cursor": "v1.session_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "cell_list",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "untagged"
+		},
+		{
+			"cursor": "v1.cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "an order with no list"
+		},
+		{
+			"cursor": "v1.cell_cd.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "micros one past the range"
+		},
+		{
+			"cursor": "v1.cell_cd.999999999999999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "micros far past the range"
+		},
+		{
+			"cursor": "v1.cell_cd.1000000000000000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "micros of 19 digits"
+		},
+		{
+			"cursor": "v1.cell_cd.-1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "negative micros"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "a tag of cell_list, the id of invite_list"
+		},
+		{
+			"cursor": "v1.cell_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "a tag of cell_list, the id of invite_list"
+		},
+		{
+			"cursor": "v1.cell_ud.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "a tag of cell_list, the id of invite_list"
+		},
+		{
+			"cursor": "v1.cell_ua.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "a tag of cell_list, the id of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "a tag of admin_session_list, the id of invite_list"
+		},
+		{
+			"cursor": "v1.session_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "invite_list",
+			"why": "a cursor of admin_session_list"
+		},
+		{
+			"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "untagged"
+		},
+		{
+			"cursor": "v1.cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "an order with no list"
+		},
+		{
+			"cursor": "v1.invite_cd.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "micros one past the range"
+		},
+		{
+			"cursor": "v1.invite_cd.999999999999999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "micros far past the range"
+		},
+		{
+			"cursor": "v1.invite_cd.1000000000000000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "micros of 19 digits"
+		},
+		{
+			"cursor": "v1.invite_cd.-1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "invite_list",
+			"why": "negative micros"
+		},
+		{
+			"cursor": "v1.cell_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a tag of cell_list, the id of admin_session_list"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.cell_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a tag of cell_list, the id of admin_session_list"
+		},
+		{
+			"cursor": "v1.cell_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.cell_ud.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a tag of cell_list, the id of admin_session_list"
+		},
+		{
+			"cursor": "v1.cell_ud.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.cell_ua.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a tag of cell_list, the id of admin_session_list"
+		},
+		{
+			"cursor": "v1.cell_ua.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a cursor of cell_list"
+		},
+		{
+			"cursor": "v1.invite_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a tag of invite_list, the id of admin_session_list"
+		},
+		{
+			"cursor": "v1.invite_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a cursor of invite_list"
+		},
+		{
+			"cursor": "v1.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "untagged"
+		},
+		{
+			"cursor": "v1.cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "an order with no list"
+		},
+		{
+			"cursor": "v1.session_cd.253402300800000000.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "micros one past the range"
+		},
+		{
+			"cursor": "v1.session_cd.999999999999999999.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "micros far past the range"
+		},
+		{
+			"cursor": "v1.session_cd.1000000000000000000.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "micros of 19 digits"
+		},
+		{
+			"cursor": "v1.session_cd.-1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "negative micros"
+		},
+		{
+			"cursor": "",
+			"list": "cell_list",
+			"why": "empty"
+		},
+		{
+			"cursor": "v1",
+			"list": "cell_list",
+			"why": "version only"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.",
+			"list": "cell_list",
+			"why": "a trailing dot"
+		},
+		{
+			"cursor": "v2.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "another version"
+		},
+		{
+			"cursor": "V1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "an uppercase version"
+		},
+		{
+			"cursor": "v1.cell_cd..0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "no micros"
+		},
+		{
+			"cursor": "v1.cell_cd.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a leading zero"
+		},
+		{
+			"cursor": "v1.cell_cd.+1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a sign"
+		},
+		{
+			"cursor": "v1.cell_cd.1e3.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "an exponent"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0B1E9C3A-5D7F-4E21-9A6B-3C8D2F4E5A10",
+			"list": "cell_list",
+			"why": "an uppercase id"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0b1e9c3a5d7f4e219a6b3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "an unhyphenated id"
+		},
+		{
+			"cursor": "v1.cell_cd.1.{0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10}",
+			"list": "cell_list",
+			"why": "a braced id"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10 ",
+			"list": "cell_list",
+			"why": "a trailing space"
+		},
+		{
+			"cursor": " v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a leading space"
+		},
+		{
+			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10\n",
+			"list": "cell_list",
+			"why": "a trailing newline"
+		},
+		{
+			"cursor": "v1.CELL_CD.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "an uppercase tag"
+		},
+		{
+			"cursor": "v1.cellcd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a tag without its underscore"
+		},
+		{
+			"cursor": "v1.cell_cd.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "a tag twice"
+		},
+		{
+			"cursor": "v1..1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "cell_list",
+			"why": "an empty tag"
+		},
+		{
+			"cursor": "v1.session_cd.1.4F2A9C0E7B1D3856A0C4E9F17B2D6A83C5E0F9A1B7D4C2E8F6A3B0D9C1E5F702",
+			"list": "admin_session_list",
+			"why": "an uppercase digest"
+		},
+		{
+			"cursor": "v1.session_cd.1.f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a short digest"
+		},
+		{
+			"cursor": "v1.session_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f7020",
+			"list": "admin_session_list",
+			"why": "a long digest"
+		},
+		{
+			"cursor": "v1.session_cd.01.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
+			"list": "admin_session_list",
+			"why": "a leading zero"
+		},
+		{
+			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
+			"list": "admin_session_list",
+			"why": "a UUID for a digest"
+		}
+	]
+}

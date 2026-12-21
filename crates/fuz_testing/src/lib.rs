@@ -255,7 +255,8 @@
 //! `fuz_db::list_page` that a growing list converts to; `offset`, `capped`,
 //! and `unbounded`, to convert; `natural_key`, a keyset on the list's own
 //! monotonic key; or `bounded` by construction. Every shape but `cursor` gives
-//! its reason. A consumer passes its own entries and inherits
+//! its reason, and a `cursor` entry names its cursor tags, no tag shared by two
+//! lists. A consumer passes its own entries and inherits
 //! [`SPINE_LIST_PAGING`], loosely (an inherited entry its server doesn't mount
 //! is not stale), and an own entry repeating an inherited one is refused. It
 //! reads method names only, so a list named otherwise escapes it, and it can't

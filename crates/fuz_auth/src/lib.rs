@@ -185,7 +185,9 @@ pub use account_queries::{
 };
 pub use account_route_state::AccountRouteState;
 pub use account_router::account_router;
-pub use account_schema::{AccountRow, AccountSummaryRow, AccountWithPasswordHash};
+pub use account_schema::{
+    ADMIN_SESSION_LIST_CURSOR_GRAMMAR, AccountRow, AccountSummaryRow, AccountWithPasswordHash,
+};
 pub use account_status::status_handler;
 pub use acting::{ActingSelectorParseError, parse_acting_query, parse_acting_selector};
 pub use action_auth::{
@@ -254,8 +256,8 @@ pub use error::{BootstrapError, BootstrapErrorKind, SignupError, SignupErrorKind
 pub use hash::{SESSION_ID_LENGTH, SessionHash, hash_session_token, is_valid_session_id};
 pub use id_access::{IdAccess, IdAccessAdminGate, IdAccessDecls, IdAccessGrain};
 pub use invite_queries::{
-    Invite, InviteCreateError, InviteWithUsernames, LockedInvite, query_create_invite,
-    query_invite_claim_unscoped, query_invite_delete_unclaimed,
+    INVITE_LIST_CURSOR_GRAMMAR, Invite, InviteCreateError, InviteWithUsernames, LockedInvite,
+    query_create_invite, query_invite_claim_unscoped, query_invite_delete_unclaimed,
     query_invite_delete_unclaimed_by_creators, query_invite_find_unclaimed_match_for_update,
     query_invite_list_all_with_usernames,
 };

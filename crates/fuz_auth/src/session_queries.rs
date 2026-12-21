@@ -14,9 +14,11 @@ use crate::hash::hash_session_token;
 use crate::session_cookie::{SESSION_AGE_MAX, generate_session_token};
 use crate::session_schema::{AuthSessionRow, SessionListRow};
 use fuz_db::list_page::{
-    ListPage, ListPageIdKind, ListPagePosition, list_page_after_sql, list_page_micros_sql,
-    list_page_order_sql, to_list_page,
+    ListPage, ListPageIdKind, ListPagePosition, ListPageQueryError, list_page_after_sql,
+    list_page_micros_sql, list_page_order_sql, to_list_page,
 };
+
+use crate::account_schema::ADMIN_SESSION_LIST_CURSOR_GRAMMAR;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 /// The `auth_session` table's columns.
@@ -545,12 +547,14 @@ pub async fn query_session_revoke_all_for_account(
 ///
 /// # Errors
 ///
-/// Propagates `tokio_postgres::Error` from the underlying client.
+/// [`ListPageQueryError::Postgres`] from the underlying client, or
+/// [`ListPageQueryError::OutOfRange`] when the next page's row has a
+/// `created_at` no cursor can carry.
 pub async fn query_session_list_all_active(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
     after: Option<&ListPagePosition>,
-) -> Result<ListPage<AdminSession>, tokio_postgres::Error> {
+) -> Result<ListPage<AdminSession>, ListPageQueryError> {
     let sql = format!(
         "SELECT {columns}, a.username, {micros}
          FROM auth_session s
@@ -590,7 +594,11 @@ pub async fn query_session_list_all_active(
             (session, position)
         })
         .collect();
-    Ok(to_list_page(rows, usize::try_from(limit).unwrap_or(0)))
+    Ok(to_list_page(
+        rows,
+        usize::try_from(limit).unwrap_or(0),
+        ADMIN_SESSION_LIST_CURSOR_GRAMMAR.tags[0],
+    )?)
 }
 
 /// List sessions for an account (for `account_session_list`).

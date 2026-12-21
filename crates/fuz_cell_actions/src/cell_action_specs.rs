@@ -25,17 +25,15 @@ use fuz_actions::action_context::ActionContext;
 use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
 use fuz_auth::{
-    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
-    ROLE_GRANT_SCOPE_DESTROYED_REASON, RateLimitClass, RequestActorContext, RoleRegistry,
-    emit_scope_teardown_audits, is_valid_fact_hash, query_role_grant_revoke_for_scope,
-    query_scope_lock_exclusive,
+    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, ERROR_CURSOR_INVALID, IdAccess,
+    ROLE_ADMIN, ROLE_GRANT_SCOPE_DESTROYED_REASON, RateLimitClass, RequestActorContext,
+    RoleRegistry, emit_scope_teardown_audits, is_valid_fact_hash,
+    query_role_grant_revoke_for_scope, query_scope_lock_exclusive,
 };
 use fuz_db::ActionDb;
 use fuz_db::is_pg_unique_violation;
-use fuz_http::{
-    InputShape, JsonrpcError, SAFE_INTEGER_MAX, parse_strict_params,
-    parse_strict_params_allowing_null,
-};
+use fuz_db::list_page::{ListPageDirection, ListPagePosition, to_list_page};
+use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_params_allowing_null};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -55,8 +53,8 @@ use fuz_cell::cell_queries::{
     query_cell_lock_for_write, query_cell_update, query_cell_visible_ids,
 };
 use fuz_cell::cell_schema::{
-    CellCloneInput, CellCreateInput, CellData, CellDeleteInput, CellGetInput, CellListInput,
-    CellListOrderBy, CellListOrderDir, CellRow, CellUpdateInput,
+    CELL_LIST_CURSOR_GRAMMAR, CellCloneInput, CellCreateInput, CellData, CellDeleteInput,
+    CellGetInput, CellListInput, CellListOrderBy, CellRow, CellUpdateInput, cell_list_order_tag,
 };
 use fuz_cell::error::CellError;
 
@@ -167,10 +165,19 @@ pub const ERROR_CELL_PATH_TAKEN: &str = "cell_path_taken";
 pub const ERROR_CELL_VISIBILITY_MANAGE_ONLY: &str = "cell_visibility_manage_only";
 /// `cell_get` input lacked both `id` and `path`.
 pub const ERROR_CELL_GET_REQUIRES_ID_OR_PATH: &str = "cell_get_requires_id_or_path";
-/// Null-auth `cell_list` caller passed a `created_by` filter.
+/// A `cell_list` caller with no acting actor — unauthenticated, or
+/// account-grain (an account with several actors naming none in `acting`) —
+/// passed a `created_by` filter.
 pub const ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH: &str = "cell_list_created_by_requires_auth";
-/// Null-auth `cell_list` caller passed `shared_with: 'me'`.
+/// A `cell_list` caller with no acting actor passed `shared_with: 'me'`.
 pub const ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH: &str = "cell_list_shared_with_requires_auth";
+/// `cell_list` was given `ids` beside `limit`, `cursor`, `order_by` or
+/// `order_direction`.
+///
+/// An `ids` batch is never paged: it answers every live cell it names that
+/// the caller may view, up to `CELL_LIST_LIMIT_MAX` ids, with `next_cursor:
+/// null`, so a page field beside it would only cut the batch short.
+pub const ERROR_CELL_LIST_IDS_UNPAGED: &str = "cell_list_ids_unpaged";
 /// Wire-supplied `data` carried a `"kind"` key.
 ///
 /// `kind` is the top-level `cell.kind` column (single source of truth), so a
@@ -223,6 +230,10 @@ const CELL_CREATE_NULLABLE: &[&str] = &["kind", "path", "parent_id"];
 /// write (absent keeps, `null` clears, a string sets), so `null` is the
 /// clearing spelling and not an absent value.
 const CELL_UPDATE_NULLABLE: &[&str] = &["path"];
+
+/// `cell_list` keys whose TS twin is `optional(nullable(…))`: a `null`
+/// `cursor` is the first page, as an absent one is.
+const CELL_LIST_NULLABLE: &[&str] = &["cursor"];
 
 /// Upper bound on `cell.path` length (mirrors the TS `CellPath` brand:
 /// `.min(1).max(256)`). The cell layer imposes no path *grammar* — only
@@ -291,20 +302,6 @@ pub(crate) fn validate_list_limit(
     {
         return Err(fuz_http::invalid_input_params(
             &format!("{method} limit must be 1-{max}"),
-            None,
-        ));
-    }
-    Ok(())
-}
-
-/// Validate an optional list `offset` (`0..=SAFE_INTEGER_MAX` when present)
-/// for the list verb `method`, the twin of its
-/// `pipe(number, safe_integer, min_value(0))` — `safe_integer` refuses past
-/// `Number.MAX_SAFE_INTEGER`.
-pub(crate) fn validate_list_offset(offset: Option<i64>, method: &str) -> Result<(), JsonrpcError> {
-    if offset.is_some_and(|n| !(0..=SAFE_INTEGER_MAX).contains(&n)) {
-        return Err(fuz_http::invalid_input_params(
-            &format!("{method} offset must be 0-{SAFE_INTEGER_MAX}"),
             None,
         ));
     }
@@ -535,10 +532,32 @@ pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Si
         .ok_or_else(cell_not_found)
 }
 
-/// Serialize a row to its `CellJson` wire value.
-pub(crate) fn cell_to_value(row: &CellRow) -> Result<Value, JsonrpcError> {
-    serde_json::to_value(row)
-        .map_err(|e| fuz_http::internal_error_with_source("cell serialize failed", &e))
+/// Serialize a row to its `CellJson` wire value as a caller at `access` sees
+/// it.
+///
+/// `updated_by` is `null` below edit and `grant_count` below manage, so
+/// who last edited a cell and how many grants it carries are told only to
+/// those who could act on them. `created_by` stays, as the byline. The level
+/// is required, so no verb answers a cell without one. Twin of the TS
+/// `to_cell_json`; a consumer answering cells of its own projects them through
+/// it, with the level [`fuz_cell::cell_queries::CellListRow`] or
+/// [`fuz_cell::cell_queries::query_cell_for_viewer`] reads.
+///
+/// # Errors
+///
+/// `internal_error` when the row fails to serialize.
+pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Result<Value, JsonrpcError> {
+    let mut value = serde_json::to_value(row)
+        .map_err(|e| fuz_http::internal_error_with_source("cell serialize failed", &e))?;
+    if let Value::Object(fields) = &mut value {
+        if !access.edits() {
+            fields.insert("updated_by".to_owned(), Value::Null);
+        }
+        if access != CellAccess::Manage {
+            fields.insert("grant_count".to_owned(), Value::Null);
+        }
+    }
+    Ok(value)
 }
 
 /// Emit a cell-domain audit event for the caller, routing per
@@ -765,7 +784,8 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
         cell_mutation_metadata(&row),
     )
     .await?;
-    Ok(json!({ "cell": cell_to_value(&row)? }))
+    // the creator owns the cell it made
+    Ok(json!({ "cell": cell_to_value(&row, CellAccess::Manage)? }))
 }
 
 async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -811,6 +831,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     // affordance (admin / owner), so it tracks `Manage` rather than the
     // broader `can_edit`.
     let can_grant = read.access == CellAccess::Manage;
+    let access = read.access;
     let row = read.cell;
     // Bundle the forward fields + items, one over the cap so truncation is
     // detectable without a count query. `*_truncated` reflects the raw
@@ -862,7 +883,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         .collect::<Result<_, _>>()
         .map_err(|e| fuz_http::internal_error_with_source("cell item serialize failed", &e))?;
     Ok(json!({
-        "cell": cell_to_value(&row)?,
+        "cell": cell_to_value(&row, access)?,
         "fields": fields,
         "fields_truncated": fields_truncated,
         "items": items,
@@ -954,7 +975,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
         cell_mutation_metadata(&updated),
     )
     .await?;
-    Ok(json!({ "cell": cell_to_value(&updated)? }))
+    Ok(json!({ "cell": cell_to_value(&updated, access)? }))
 }
 
 async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -1031,6 +1052,13 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     Ok(json!({ "ok": true, "deleted": true }))
 }
 
+/// Read a `cell_list` cursor's grammar: a string of
+/// [`CELL_LIST_CURSOR_GRAMMAR`], with its tag. The twin's `CellListCursor`,
+/// which its schema checks ahead of the handler.
+fn parse_cell_list_cursor(cursor: &Value) -> Option<(&'static str, ListPagePosition)> {
+    CELL_LIST_CURSOR_GRAMMAR.parse(cursor.as_str()?)
+}
+
 async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
@@ -1061,15 +1089,13 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         ));
     }
     // An out-of-range page is refused, not clamped — the bounds of the TS
-    // twin's `limit` (an integer in `[1, CELL_LIST_LIMIT_MAX]`) and `offset`
-    // (a safe integer, at least 0), which carry no reason. Every schema-twin check
-    // sits above the auth-reason checks below: the twin's schema refuses
-    // before its handler runs.
+    // twin's `limit` (an integer in `[1, CELL_LIST_LIMIT_MAX]`), which carry
+    // no reason. Every schema-twin check sits above the handler's reasoned
+    // checks below: the twin's schema refuses before its handler runs.
     validate_list_limit(input.limit, CELL_LIST_LIMIT_MAX, "cell_list")?;
-    validate_list_offset(input.offset, "cell_list")?;
     // The remaining value grammar the twin's schema holds — `shared_with` is
     // `literal('me')`, `order_by` / `order_direction` are `literals` — refused
-    // here too, still ahead of the auth-reason checks and with no reason.
+    // here too, still ahead of the handler's checks and with no reason.
     if let Some(sw) = input.shared_with.as_deref()
         && sw != "me"
     {
@@ -1078,43 +1104,96 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
             None,
         ));
     }
-    if let Some(order_by) = input.order_by.as_deref()
-        && !matches!(order_by, "created_at" | "updated_at")
+    let order_by = match input.order_by.as_deref() {
+        None | Some("created_at") => CellListOrderBy::CreatedAt,
+        Some("updated_at") => CellListOrderBy::UpdatedAt,
+        Some(_) => {
+            return Err(fuz_http::invalid_input_params(
+                "cell_list order_by must be created_at or updated_at",
+                None,
+            ));
+        }
+    };
+    let order_direction = match input.order_direction.as_deref() {
+        None | Some("desc") => ListPageDirection::Desc,
+        Some("asc") => ListPageDirection::Asc,
+        Some(_) => {
+            return Err(fuz_http::invalid_input_params(
+                "cell_list order_direction must be asc or desc",
+                None,
+            ));
+        }
+    };
+    // The cursor's grammar, under its field's declared reason, as the twin's
+    // schema holds it: a cursor naming one of the list's tags. Last of the
+    // schema-twin checks, as `cursor` is the twin's last field (`acting`,
+    // before it there, is decoded before any of this): the twin names the
+    // first issue's reason, so `cursor_invalid` answers only a request whose
+    // other fields pass.
+    let cursor = match &input.cursor {
+        None => None,
+        Some(cursor) => Some(parse_cell_list_cursor(cursor).ok_or_else(|| {
+            fuz_http::invalid_input_params(
+                "cell_list cursor is malformed",
+                Some(ERROR_CURSOR_INVALID),
+            )
+        })?),
+    };
+    // An `ids` batch is never paged: a page field beside it would cut the
+    // batch short with nothing saying so. A `null` cursor is the first page.
+    let ids_batch = input.ids.is_some();
+    if ids_batch
+        && (input.limit.is_some()
+            || cursor.is_some()
+            || input.order_by.is_some()
+            || input.order_direction.is_some())
     {
-        return Err(fuz_http::invalid_input_params(
-            "cell_list order_by must be created_at or updated_at",
-            None,
+        return Err(fuz_http::invalid_params(
+            "cell_list ids is not paged",
+            Some(ERROR_CELL_LIST_IDS_UNPAGED),
         ));
     }
-    if let Some(direction) = input.order_direction.as_deref()
-        && !matches!(direction, "asc" | "desc")
-    {
-        return Err(fuz_http::invalid_input_params(
-            "cell_list order_direction must be asc or desc",
-            None,
-        ));
-    }
-    // `created_by` is a soft account-id enumeration probe; require auth.
+    // A caller with no acting actor — unauthenticated, or account-grain (an
+    // account with several actors naming none), which `ctx.auth.actor()`
+    // answers as `None` — is the anonymous viewer. `created_by` from one is a
+    // soft account-id enumeration probe, and `shared_with: 'me'` resolves to
+    // the acting actor's grants, so both need an actor.
     if auth.is_none() && input.created_by.is_some() {
         return Err(fuz_http::invalid_params(
             "cell_list created_by requires authentication",
             Some(ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH),
         ));
     }
-    // `shared_with: 'me'` resolves to the caller's grants; no auth ⇒ no
-    // caller.
     if auth.is_none() && input.shared_with.is_some() {
         return Err(fuz_http::invalid_params(
             "cell_list shared_with requires authentication",
             Some(ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH),
         ));
     }
+    // A cursor is a position in the order that minted it, named by its tag:
+    // under another order it is no position, and refused.
+    let order_tag = cell_list_order_tag(order_by, order_direction);
+    let after = match cursor {
+        None => None,
+        Some((tag, position)) if tag == order_tag => Some(position),
+        Some(_) => {
+            return Err(fuz_http::invalid_params(
+                "cell_list cursor names another order",
+                Some(ERROR_CURSOR_INVALID),
+            ));
+        }
+    };
     let shared_with_caller_only = input.shared_with.is_some();
     // The caller the visibility predicate binds — anonymous when there is
-    // no auth, so the public arm alone admits.
+    // no acting actor, so the public arm alone admits.
     let viewer = CellViewer::new(auth);
-    let limit = input.limit.unwrap_or(CELL_LIST_LIMIT_DEFAULT);
-    let offset = input.offset.unwrap_or(0);
+    // A batch names at most `CELL_LIST_LIMIT_MAX` ids, so it fits one page of
+    // the cap whole.
+    let limit = if ids_batch {
+        CELL_LIST_LIMIT_MAX
+    } else {
+        input.limit.unwrap_or(CELL_LIST_LIMIT_DEFAULT)
+    };
     let params = CellListParams {
         ids: input.ids.as_deref(),
         kind: input.kind.as_deref(),
@@ -1123,35 +1202,43 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         created_by: input.created_by,
         path_prefix: input.path_prefix.as_deref(),
         root_id: input.root_id,
+        parent_id: input.parent_id,
         viewer,
         shared_with_caller_only,
-        order_by: if input.order_by.as_deref() == Some("updated_at") {
-            CellListOrderBy::UpdatedAt
-        } else {
-            CellListOrderBy::CreatedAt
-        },
-        order_dir: if input.order_direction.as_deref() == Some("asc") {
-            CellListOrderDir::Asc
-        } else {
-            CellListOrderDir::Desc
-        },
-        limit,
-        offset,
+        order_by,
+        order_direction,
+        // one past the page, to learn whether a next one exists
+        limit: limit + 1,
+        after,
     };
     let rows = query_cell_list(client, &params)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let cells = rows
+    let page = to_list_page(
+        rows.into_iter()
+            .map(|row| ((row.cell, row.access), row.position))
+            .collect(),
+        usize::try_from(limit).unwrap_or(0),
+        order_tag,
+    )
+    .map_err(|e| fuz_http::internal_error_with_source("cell_list page", &e))?;
+    let items = page
+        .items
         .iter()
-        .map(cell_to_value)
+        .map(|(cell, access)| cell_to_value(cell, *access))
         .collect::<Result<Vec<Value>, _>>()?;
     let mut response = serde_json::Map::new();
-    response.insert("cells".to_owned(), Value::Array(cells));
+    response.insert("items".to_owned(), Value::Array(items));
+    let next_cursor = if ids_batch { None } else { page.next_cursor };
+    response.insert(
+        "next_cursor".to_owned(),
+        next_cursor.map_or(Value::Null, Value::String),
+    );
     // On the `shared_with: 'me'` path, enrich with the caller's own admit
     // grants per cell so the UI can label each shared row. Omitted on every
     // other path (matches the optional `cell_grants` key in the TS output).
-    if shared_with_caller_only && !rows.is_empty() && auth.is_some() {
-        let cell_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    if shared_with_caller_only && !page.items.is_empty() && auth.is_some() {
+        let cell_ids: Vec<Uuid> = page.items.iter().map(|(cell, _)| cell.id).collect();
         let grant_rows = query_cell_grants_for_caller_in_cells(client, &cell_ids, &params.viewer)
             .await
             .map_err(|e| map_cell_error(e, false))?;
@@ -1404,7 +1491,8 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await?;
 
-    Ok(json!({ "cell": cell_to_value(&cloned_root)? }))
+    // the caller owns the clone it made
+    Ok(json!({ "cell": cell_to_value(&cloned_root, CellAccess::Manage)? }))
 }
 
 // -- Spec construction ------------------------------------------------------
@@ -1570,7 +1658,8 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
                     // `parse_strict_params` maps absent params (and a direct
                     // `Value::Null` caller) to `{}`, so this decodes to an
                     // empty filter.
-                    let input: CellListInput = parse_strict_params(params)?;
+                    let input: CellListInput =
+                        parse_strict_params_allowing_null(params, CELL_LIST_NULLABLE)?;
                     fuz_db::action_db_call!(ctx, handle_list(ctx.auth.actor(), input))
                 })
             }),
@@ -1582,6 +1671,7 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
             ("ref", IdAccess::View),
             ("created_by", IdAccess::View),
             ("root_id", IdAccess::View),
+            ("parent_id", IdAccess::View),
         ]),
         ActionSpec::with_side_effects(
             "cell_clone",
@@ -1630,9 +1720,8 @@ mod tests {
     use fuz_auth::RateLimitClass;
 
     use super::{
-        CELL_KIND_LENGTH_MAX, CELL_PATH_LENGTH_MAX, CellSpecSetOptions, SAFE_INTEGER_MAX,
-        build_cell_spec_set, validate_cell_kind_length, validate_cell_list_ref, validate_cell_path,
-        validate_list_limit, validate_list_offset,
+        CELL_KIND_LENGTH_MAX, CELL_PATH_LENGTH_MAX, CellSpecSetOptions, build_cell_spec_set,
+        validate_cell_kind_length, validate_cell_list_ref, validate_cell_path, validate_list_limit,
     };
 
     #[test]
@@ -1649,25 +1738,6 @@ mod tests {
             (Some(-1), "cell_item_list"),
         ] {
             let error = validate_list_limit(bad, 500, method).unwrap_err();
-            assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
-            // the bound and the verb go to the debug log, not the wire
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{bad:?}");
-            assert!(error.data.is_none(), "{error:?}");
-        }
-    }
-
-    #[test]
-    fn validate_list_offset_bounds() {
-        for ok in [None, Some(0), Some(1), Some(SAFE_INTEGER_MAX)] {
-            assert!(validate_list_offset(ok, "cell_list").is_ok(), "{ok:?}");
-        }
-        for bad in [
-            Some(-1),
-            Some(i64::MIN),
-            Some(SAFE_INTEGER_MAX + 1),
-            Some(i64::MAX),
-        ] {
-            let error = validate_list_offset(bad, "cell_list").unwrap_err();
             assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
             // the bound and the verb go to the debug log, not the wire
             assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{bad:?}");

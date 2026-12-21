@@ -8,9 +8,18 @@
 //!   none of admin's reach: `cell_get` 404-masks a private cell, `cell_list`
 //!   leaves it out, and a `path` write is `cell_path_admin_only`.
 //! - **`cell_list` refuses an out-of-range page.** A `limit` below 1 or past
-//!   `CELL_LIST_LIMIT_MAX`, or an `offset` outside `0..=SAFE_INTEGER_MAX`, is
-//!   `invalid_params` with no reason, as on the TS twin — never clamped; a page
-//!   in bounds honors both.
+//!   `CELL_LIST_LIMIT_MAX`, or an `offset` (no field), is `invalid_params`
+//!   with no reason, as on the TS twin — never clamped.
+//! - **`cell_list` pages by cursor.** In each order, a page boundary between
+//!   equal timestamps neither repeats nor skips a row, a row added between two
+//!   fetches shifts no page, and a cursor of another order or another verb is
+//!   `cursor_invalid`. An `ids` batch is never paged: it answers every live,
+//!   viewable id at its cap, and refuses a page field beside it.
+//! - **An account-grain caller has no actor for the filters.** A multi-actor
+//!   account naming no actor is refused `created_by` and `shared_with`.
+//! - **A cell answers by level.** `updated_by` is `null` below edit and
+//!   `grant_count` below manage, on `cell_get`, `cell_list` and
+//!   `cell_update`.
 //! - **`cell_audit_list` pages by keyset.** `limit` defaults to
 //!   `CELL_AUDIT_LIST_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_LIST_LIMIT_MAX`;
 //!   the last event's `seq` as the next `seq_before` reaches the rows a full
@@ -267,27 +276,25 @@ async fn count_cells(pool: &Pool) -> i64 {
 }
 
 /// `cell_list` refuses an out-of-range page — `limit` below 1 or past
-/// `CELL_LIST_LIMIT_MAX`, an `offset` outside `0..=SAFE_INTEGER_MAX` — rather
-/// than clamping it, as the TS twin's schema does: 400 `invalid_params` with
-/// the generic message and no `data` — and so are the enum-valued filters'
-/// other values (`shared_with`, `order_by`, `order_direction`). A page inside the bounds is served,
-/// `limit` and `offset` honored.
+/// `CELL_LIST_LIMIT_MAX` — rather than clamping it, as the TS twin's schema
+/// does: 400 `invalid_params` with the generic message and no `data` — and so
+/// are the enum-valued filters' other values (`shared_with`, `order_by`,
+/// `order_direction`) and `offset`, which is no field. A page inside the
+/// bounds is served.
 #[tokio::test]
 async fn cell_list_refuses_an_out_of_range_page() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
-    let mut ids = Vec::new();
     for _ in 0..3 {
-        ids.push(seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await);
+        seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
     }
 
     for params in [
         json!({"limit": 0}),
         json!({"limit": CELL_LIST_LIMIT_MAX + 1}),
         json!({"limit": -1}),
-        json!({"offset": -1}),
-        json!({"offset": fuz_http::SAFE_INTEGER_MAX + 1}),
+        json!({"offset": 0}),
         json!({"shared_with": "bogus"}),
         json!({"order_by": "bogus"}),
         json!({"order_direction": "bogus"}),
@@ -317,19 +324,341 @@ async fn cell_list_refuses_an_out_of_range_page() {
         )
         .await,
     );
-    assert_eq!(at_max["cells"].as_array().unwrap().len(), 3);
-    let paged = assert_rpc_ok(
+    assert_eq!(at_max["items"].as_array().unwrap().len(), 3);
+    assert_eq!(at_max["next_cursor"], Value::Null);
+}
+
+/// The ids of a `cell_list` answer's `items`.
+fn item_ids(output: &Value) -> Vec<Uuid> {
+    output["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+
+/// Every page of `cell_list` under `params`, following `next_cursor`.
+async fn all_pages(
+    options: &PerformActionOptions,
+    params: &Value,
+    account: &AccountRow,
+) -> Vec<Vec<Uuid>> {
+    let mut pages = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let mut page_params = params.clone();
+        page_params["cursor"] = cursor;
+        let page = assert_rpc_ok(run(options, "cell_list", page_params, account).await);
+        pages.push(item_ids(&page));
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            return pages;
+        }
+        assert!(pages.len() <= 50, "paging never ends");
+    }
+}
+
+/// `cell_list` pages by keyset cursor in each order, the twin's
+/// `cell_actions.list.db.test.ts` cases: a page boundary between equal
+/// timestamps neither repeats nor skips a row, a row added between two fetches
+/// shifts no page, `updated_at` reads the creation until a first edit, and a
+/// cursor of another order or another verb is `cursor_invalid`.
+#[tokio::test]
+async fn cell_list_pages_by_cursor() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(seed_cell(&pool, "tie", CellVisibility::Private, owner_actor).await);
+    }
+    // every row at one instant, so the id alone orders them, and an edit at
+    // that same instant on two of them, so `updated_at` ties too
+    let client = pool.get().await.unwrap();
+    client
+        .execute(
+            "UPDATE cell SET created_at = '2026-01-01T00:00:00.123456Z' WHERE id = ANY($1::uuid[])",
+            &[&ids],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "UPDATE cell SET updated_at = '2026-01-01T00:00:00.123456Z' WHERE id = ANY($1::uuid[])",
+            &[&ids[..2].to_vec()],
+        )
+        .await
+        .unwrap();
+    let mut by_id_desc = ids.clone();
+    by_id_desc.sort_unstable();
+    by_id_desc.reverse();
+    let mut by_id_asc = by_id_desc.clone();
+    by_id_asc.reverse();
+    for (order, expected) in [
+        (json!({}), &by_id_desc),
+        (json!({"order_direction": "asc"}), &by_id_asc),
+        (json!({"order_by": "updated_at"}), &by_id_desc),
+        (
+            json!({"order_by": "updated_at", "order_direction": "asc"}),
+            &by_id_asc,
+        ),
+    ] {
+        for limit in [1, 2, 3] {
+            let mut params = order.clone();
+            params["kind"] = json!("tie");
+            params["limit"] = json!(limit);
+            let flat: Vec<Uuid> = all_pages(&options, &params, &owner)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(&flat, expected, "{order} limit {limit}");
+        }
+    }
+
+    // a row added between two fetches shifts no page
+    let mut notes = Vec::new();
+    for _ in 0..4 {
+        notes.push(seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await);
+    }
+    let first = assert_rpc_ok(
         run(
             &options,
             "cell_list",
-            json!({"limit": 1, "offset": 1, "order_direction": "asc"}),
+            json!({"kind": "note", "limit": 2}),
             &owner,
         )
         .await,
     );
-    let paged = paged["cells"].as_array().unwrap();
-    assert_eq!(paged.len(), 1);
-    assert_eq!(paged[0]["id"], json!(ids[1]));
+    assert_eq!(item_ids(&first), vec![notes[3], notes[2]]);
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    assert!(cursor.starts_with("v1.cell_cd."), "{cursor}");
+    let added = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let second = assert_rpc_ok(
+        run(
+            &options,
+            "cell_list",
+            json!({"kind": "note", "limit": 2, "cursor": cursor}),
+            &owner,
+        )
+        .await,
+    );
+    assert_eq!(item_ids(&second), vec![notes[1], notes[0]]);
+    // an edit moves a cell to the front of `updated_at`
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_update",
+            json!({"cell_id": notes[0], "data": {"label": "edited"}}),
+            &owner,
+        )
+        .await,
+    );
+    let by_edit = assert_rpc_ok(
+        run(
+            &options,
+            "cell_list",
+            json!({"kind": "note", "order_by": "updated_at"}),
+            &owner,
+        )
+        .await,
+    );
+    assert_eq!(
+        item_ids(&by_edit),
+        vec![notes[0], added, notes[3], notes[2], notes[1]]
+    );
+
+    // a cursor is refused under another order, as is another verb's
+    for order in [
+        json!({"order_direction": "asc"}),
+        json!({"order_by": "updated_at"}),
+        json!({"order_by": "updated_at", "order_direction": "asc"}),
+    ] {
+        let mut params = order.clone();
+        params["cursor"] = json!(cursor);
+        let refused = run(&options, "cell_list", params, &owner).await;
+        assert_eq!(
+            refusal(&refused),
+            (400, "cursor_invalid".to_owned()),
+            "{order}"
+        );
+    }
+    let mut parts = cursor.split('.').skip(2);
+    let (micros, id) = (parts.next().unwrap(), parts.next().unwrap());
+    for foreign in [
+        json!(format!("v1.{micros}.{id}")),
+        json!(format!("v1.cd.{micros}.{id}")),
+        json!(format!("v1.invite_cd.{micros}.{id}")),
+        json!(format!("v1.session_cd.{micros}.{}", "ab".repeat(32))),
+        json!(format!("v1.cell_cd.253402300800000000.{id}")),
+        json!(7),
+    ] {
+        let refused = run(&options, "cell_list", json!({"cursor": foreign}), &owner).await;
+        assert_eq!(
+            refusal(&refused),
+            (400, "cursor_invalid".to_owned()),
+            "{foreign}"
+        );
+    }
+}
+
+/// An `ids` batch is never paged: at its cap it answers every live, viewable
+/// id named with `next_cursor: null`, past the default page; a page field
+/// beside it is `cell_list_ids_unpaged`; a filter combines with it.
+#[tokio::test]
+async fn cell_list_ids_is_one_unpaged_batch() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (_, stranger_actor) = seed(&pool, "stranger").await;
+    let default_page = usize::try_from(fuz_cell::cell_queries::CELL_LIST_LIMIT_DEFAULT).unwrap();
+    let mut named = Vec::new();
+    for _ in 0..default_page + 2 {
+        named.push(seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await);
+    }
+    let hidden = seed_cell(&pool, "note", CellVisibility::Private, stranger_actor).await;
+    let deleted = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let client = pool.get().await.unwrap();
+    assert!(query_cell_delete(&client, deleted, None).await.unwrap());
+    let mut ids: Vec<Uuid> = named.clone();
+    ids.extend([hidden, deleted]);
+    while ids.len() < usize::try_from(CELL_LIST_LIMIT_MAX).unwrap() {
+        ids.push(Uuid::new_v4());
+    }
+    let batch = assert_rpc_ok(run(&options, "cell_list", json!({"ids": ids}), &owner).await);
+    let mut got = item_ids(&batch);
+    got.sort_unstable();
+    let mut want = named.clone();
+    want.sort_unstable();
+    assert_eq!(got, want);
+    assert_eq!(batch["next_cursor"], Value::Null);
+
+    let pair = json!([named[0], named[1]]);
+    for extra in [
+        json!({"limit": 1}),
+        json!({"cursor": format!("v1.cell_cd.1.{}", named[0])}),
+        json!({"order_by": "created_at"}),
+        json!({"order_direction": "desc"}),
+    ] {
+        let mut params = extra.clone();
+        params["ids"] = pair.clone();
+        let refused = run(&options, "cell_list", params, &owner).await;
+        assert_eq!(
+            refusal(&refused),
+            (400, "cell_list_ids_unpaged".to_owned()),
+            "{extra}"
+        );
+    }
+    let filtered = assert_rpc_ok(
+        run(
+            &options,
+            "cell_list",
+            json!({"ids": pair, "kind": "other"}),
+            &owner,
+        )
+        .await,
+    );
+    assert!(item_ids(&filtered).is_empty());
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_list",
+            json!({"ids": pair, "cursor": null}),
+            &owner,
+        )
+        .await,
+    );
+}
+
+/// An account-grain caller — a multi-actor account naming no actor — is
+/// refused `created_by` and `shared_with` on `cell_list`, as an
+/// unauthenticated one is, and served both once it names an actor.
+#[tokio::test]
+async fn cell_list_refuses_filters_to_an_account_grain_caller() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    seed_extra_actor(&pool, owner.id, "second").await;
+    for (params, reason) in [
+        (
+            json!({"created_by": owner_actor}),
+            "cell_list_created_by_requires_auth",
+        ),
+        (
+            json!({"shared_with": "me"}),
+            "cell_list_shared_with_requires_auth",
+        ),
+    ] {
+        let refused = run(&options, "cell_list", params.clone(), &owner).await;
+        assert_eq!(refusal(&refused), (400, reason.to_owned()), "{params}");
+        let mut acting = params.clone();
+        acting["acting"] = json!(owner_actor);
+        assert_rpc_ok(run(&options, "cell_list", acting, &owner).await);
+    }
+    assert_rpc_ok(run(&options, "cell_list", json!({}), &owner).await);
+}
+
+/// Every verb answering a cell answers `updated_by` only to an editor and
+/// `grant_count` only to a manager: `cell_get` and `cell_list` by the
+/// caller's level, `cell_update` by the editor's own.
+#[tokio::test]
+async fn a_cell_answers_updated_by_and_grant_count_by_level() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, _) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let (viewer, viewer_actor) = seed(&pool, "viewer").await;
+    let created = assert_rpc_ok(
+        run(
+            &options,
+            "cell_create",
+            json!({"kind": "note", "data": {}}),
+            &owner,
+        )
+        .await,
+    );
+    assert_eq!(created["cell"]["grant_count"], json!(0));
+    let cell_id = created["cell"]["id"].clone();
+    for (actor, level) in [(editor_actor, "editor"), (viewer_actor, "viewer")] {
+        assert_rpc_ok(
+            run(
+                &options,
+                "cell_grant_create",
+                json!({"cell_id": cell_id, "level": level, "principal": {"kind": "actor", "actor_id": actor}}),
+                &owner,
+            )
+            .await,
+        );
+    }
+    let updated = assert_rpc_ok(
+        run(
+            &options,
+            "cell_update",
+            json!({"cell_id": cell_id, "data": {"label": "by the editor"}}),
+            &editor,
+        )
+        .await,
+    );
+    assert_eq!(updated["cell"]["updated_by"], json!(editor_actor));
+    assert_eq!(updated["cell"]["grant_count"], Value::Null);
+    let as_manager = json!({"updated_by": editor_actor, "grant_count": 2});
+    let as_editor = json!({"updated_by": editor_actor, "grant_count": null});
+    let as_viewer = json!({"updated_by": null, "grant_count": null});
+    for (account, expected) in [
+        (&owner, &as_manager),
+        (&editor, &as_editor),
+        (&viewer, &as_viewer),
+    ] {
+        let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": cell_id}), account).await);
+        let listed =
+            assert_rpc_ok(run(&options, "cell_list", json!({"ids": [cell_id]}), account).await);
+        for cell in [&got["cell"], &listed["items"][0]] {
+            let seen =
+                json!({"updated_by": cell["updated_by"], "grant_count": cell["grant_count"]});
+            assert_eq!(&seen, expected, "{}", account.username);
+        }
+    }
 }
 
 /// Insert `count` audit rows naming `cell` under `cell_id`, the key every
@@ -606,7 +935,7 @@ async fn the_cell_admin_bypass_requires_a_global_admin() {
 
     // cell_list: the admin visibility branch is global-only.
     let listed = |value: &Value| {
-        value["cells"]
+        value["items"]
             .as_array()
             .unwrap()
             .iter()

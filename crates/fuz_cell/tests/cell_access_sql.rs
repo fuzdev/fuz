@@ -309,7 +309,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
         .await
         .unwrap()
         .iter()
-        .map(|c| c.id)
+        .map(|c| c.cell.id)
         .collect();
         assert_eq!(listed, expected, "{label}: cell_list");
     }
@@ -568,7 +568,7 @@ async fn list_ids(
         },
     )
     .await?;
-    Ok(rows.iter().map(|c| c.id).collect())
+    Ok(rows.iter().map(|c| c.cell.id).collect())
 }
 
 /// A cell grant to seed: its level and principal.
@@ -705,7 +705,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
             .await
             .unwrap()
             .iter()
-            .map(|c| c.id)
+            .map(|c| c.cell.id)
             .collect();
             let name = if shared_with_caller_only {
                 "cell_list shared_with"

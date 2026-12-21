@@ -75,8 +75,8 @@ pub fn parse_strict_params_allowing_null<T: DeserializeOwned>(
 ///
 /// The rule the `nullable` list encodes: a method may admit `null` on exactly
 /// the keys its TS twin declares nullable (`nullable`, or `optional` of one)
-/// (`cell_create.{kind,path,parent_id}`, `cell_update.path`, the grant
-/// principal's `scope_id`), and nowhere
+/// (`cell_create.{kind,path,parent_id}`, `cell_update.path`, `cell_list.cursor`,
+/// the grant principal's `scope_id`), and nowhere
 /// else. Name them as a const beside the
 /// handler that passes them to [`parse_strict_params_allowing_null`], so the
 /// exemption reads next to the schema it mirrors rather than being inferred
@@ -85,7 +85,7 @@ pub fn parse_strict_params_allowing_null<T: DeserializeOwned>(
 /// **Top-level only — and what covers the nested fields is not this walk.**
 /// The spine's nested inputs are discriminated unions of strict objects, and
 /// they are *not* all-required: `CellGrantPrincipalInput::Role.scope_id` is
-/// optional, and it is one of the three `optional(nullable(...))` keys named above. What
+/// optional, and it is one of the `optional(nullable(...))` keys named above. What
 /// makes a nested optional safe is that every one of them carries an explicit
 /// serde adapter that decides `null` itself — `deserialize_optional_wire_uuid`
 /// refuses a present `null` ("expected a string", the `optional(...)` answer),

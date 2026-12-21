@@ -1,7 +1,9 @@
 //! The list-paging census: every list method a backend mounts declares how it
 //! pages, so an unbounded list can't land silently.
 //!
-//! The overview is the crate doc § The list-paging census. Twin of `fuz_app`'s
+//! The overview is the crate doc § The list-paging census. A `cursor` entry
+//! names the tags its cursors carry, and no two lists, the inherited and the
+//! own together, share a tag, so no list's cursor is well-formed on another. Twin of `fuz_app`'s
 //! `testing/cross_backend/list_paging_census.ts`, with an identical spine
 //! table; the lines both twins emit are byte-identical, in the same order.
 
@@ -44,12 +46,16 @@ impl ListPagingShape {
     }
 }
 
-/// A list method's paging entry: its shape, and why, for every shape but
-/// [`ListPagingShape::Cursor`] (empty there).
+/// A list method's paging entry.
+///
+/// Its shape, and why, for every shape but [`ListPagingShape::Cursor`] (empty
+/// there), and for that shape the tags its cursors carry
+/// (`fuz_db::list_page::ListPageCursorGrammar::tags`; empty for every other).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListPagingEntry {
     pub shape: ListPagingShape,
     pub reason: &'static str,
+    pub tags: &'static [&'static str],
 }
 
 /// The name suffix that makes a method a list method.
@@ -59,7 +65,19 @@ pub const LIST_PAGING_CENSUS_SUFFIX: &str = "_list";
 pub const LIST_PAGING_CENSUS_SKIPPED_PREFIX: &str = "_testing_";
 
 const fn entry(shape: ListPagingShape, reason: &'static str) -> ListPagingEntry {
-    ListPagingEntry { shape, reason }
+    ListPagingEntry {
+        shape,
+        reason,
+        tags: &[],
+    }
+}
+
+const fn cursor(tags: &'static [&'static str]) -> ListPagingEntry {
+    ListPagingEntry {
+        shape: ListPagingShape::Cursor,
+        reason: "",
+        tags,
+    }
 }
 
 /// The spine's own list methods and how each pages. Twin of `fuz_app`'s
@@ -86,7 +104,7 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
             "limit and offset over every account",
         ),
     ),
-    ("admin_session_list", entry(ListPagingShape::Cursor, "")),
+    ("admin_session_list", cursor(&["session_cd"])),
     (
         "audit_log_list",
         entry(
@@ -121,12 +139,9 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
     ),
     (
         "cell_list",
-        entry(
-            ListPagingShape::Offset,
-            "limit and offset in a caller-chosen order",
-        ),
+        cursor(&["cell_cd", "cell_ca", "cell_ud", "cell_ua"]),
     ),
-    ("invite_list", entry(ListPagingShape::Cursor, "")),
+    ("invite_list", cursor(&["invite_cd"])),
     (
         "role_grant_offer_list",
         entry(
@@ -157,9 +172,10 @@ fn sorted<'a>(table: &'a [(&'a str, ListPagingEntry)]) -> Vec<(&'a str, &'a List
 /// when the census holds. `table` is the backend's own entries;
 /// [`SPINE_LIST_PAGING`] is inherited.
 ///
-/// The lines: the table's own (a shape other than `cursor` without a reason,
-/// an own entry repeating an inherited one), then each mounted list method with
-/// no entry, then each stale own entry (no such method mounted, or not a list
+/// The lines: the table's own (a shape other than `cursor` without a reason, a
+/// `cursor` entry without tags or another shape with them, an own entry
+/// repeating an inherited one), then each tag two lists share, then each
+/// mounted list method with no entry, then each stale own entry (no such method mounted, or not a list
 /// method); within each group, in method order. The TS twin's word for word.
 #[must_use]
 pub fn check_list_paging_census(
@@ -178,24 +194,49 @@ pub fn check_list_paging_census_inheriting(
     inherited: &[(&str, ListPagingEntry)],
 ) -> Vec<String> {
     let mut problems = Vec::new();
+    let entry_problems =
+        |problems: &mut Vec<String>, method: &str, entry: &ListPagingEntry, prefix: &str| {
+            let shape = entry.shape.as_str();
+            if entry.shape != ListPagingShape::Cursor && !has_reason(entry.reason) {
+                problems.push(format!(
+                    "{prefix}paging entry without a reason: {method} ({shape})"
+                ));
+            }
+            let tagged = !entry.tags.is_empty();
+            if entry.shape == ListPagingShape::Cursor && !tagged {
+                problems.push(format!(
+                    "{prefix}cursor paging entry without tags: {method}"
+                ));
+            } else if entry.shape != ListPagingShape::Cursor && tagged {
+                problems.push(format!(
+                    "{prefix}paging entry with tags but not the cursor shape: {method} ({shape})"
+                ));
+            }
+        };
     for (method, entry) in sorted(inherited) {
-        if entry.shape != ListPagingShape::Cursor && !has_reason(entry.reason) {
-            problems.push(format!(
-                "inherited paging entry without a reason: {method} ({})",
-                entry.shape.as_str()
-            ));
-        }
+        entry_problems(&mut problems, method, entry, "inherited ");
     }
     for (method, entry) in sorted(table) {
-        if entry.shape != ListPagingShape::Cursor && !has_reason(entry.reason) {
-            problems.push(format!(
-                "paging entry without a reason: {method} ({})",
-                entry.shape.as_str()
-            ));
-        }
+        entry_problems(&mut problems, method, entry, "");
         if find(inherited, method).is_some() {
             problems.push(format!(
                 "paging entry already inherited: {method} — the spine's table declares it, pass only your own"
+            ));
+        }
+    }
+    let mut owners: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+        std::collections::BTreeMap::new();
+    for (method, entry) in inherited.iter().chain(table) {
+        for tag in entry.tags {
+            owners.entry(tag).or_default().insert(method);
+        }
+    }
+    for (tag, methods) in owners {
+        if methods.len() > 1 {
+            let methods: Vec<&str> = methods.into_iter().collect();
+            problems.push(format!(
+                "cursor tag shared: {tag} — {} (a list's cursor must be refused by every other)",
+                methods.join(", ")
             ));
         }
     }

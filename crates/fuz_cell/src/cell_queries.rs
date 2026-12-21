@@ -17,6 +17,10 @@ use std::sync::LazyLock;
 
 use deadpool_postgres::GenericClient;
 use fuz_auth::RequestActorContext;
+use fuz_db::list_page::{
+    ListPageDirection, ListPageIdKind, ListPagePosition, list_page_key_after_sql,
+    list_page_key_micros_sql, list_page_key_order_sql,
+};
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns, query_opt_prepared};
 use serde_json::Value;
 use uuid::Uuid;
@@ -25,7 +29,7 @@ use crate::cell_access_sql::{
     CellAccess, CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
     cell_access_sql, cell_shared_with_caller_sql,
 };
-use crate::cell_schema::{CellListOrderBy, CellListOrderDir, CellRow, CellVisibility};
+use crate::cell_schema::{CellListOrderBy, CellRow, CellVisibility};
 use crate::error::CellError;
 
 /// Soft cap on a `cell_list` page (mirrors TS `CELL_LIST_LIMIT_MAX`).
@@ -843,6 +847,8 @@ pub struct CellListParams<'a> {
     pub path_prefix: Option<&'a str>,
     /// Scope to a directory subtree by governing root (the feed key).
     pub root_id: Option<Uuid>,
+    /// The children of one cell (`cell.parent_id = ?`).
+    pub parent_id: Option<Uuid>,
     /// The caller the visibility predicate binds — one value for the owner,
     /// admin and grant arms, so visibility and grant admission can't
     /// be read for two different callers. The default is anonymous.
@@ -853,100 +859,136 @@ pub struct CellListParams<'a> {
     /// not consulted.
     pub shared_with_caller_only: bool,
     pub order_by: CellListOrderBy,
-    pub order_dir: CellListOrderDir,
+    pub order_direction: ListPageDirection,
+    /// The rows to read: a caller building a page reads one past it
+    /// ([`fuz_db::list_page::to_list_page`]).
     pub limit: i64,
-    pub offset: i64,
+    /// The position to read after, in this order (a parsed cursor); `None`
+    /// for the first page.
+    pub after: Option<ListPagePosition>,
 }
 
-/// List cells under the visibility predicate, or — when
-/// `shared_with_caller_only` — only cells the caller has a grant on.
+/// A row [`query_cell_list`] reads: the cell, the caller's level on it, and its
+/// position under the page's order key. Twin of the TS `CellListRow`.
+#[derive(Debug, Clone)]
+pub struct CellListRow {
+    pub cell: CellRow,
+    /// The caller's level on the cell ([`cell_access_sql`]).
+    pub access: CellAccess,
+    /// The row's position under the order's key, for the next cursor.
+    pub position: ListPagePosition,
+}
+
+/// List one keyset page of cells under the visibility predicate, or — when
+/// `shared_with_caller_only` — only cells the caller has a grant on, each with
+/// the caller's level and its page position.
+///
+/// Rows come in the order's key ([`CellListOrderBy::key_sql`]) then `id`, both
+/// in the order's direction, after `params.after` when given, so a page
+/// boundary between equal timestamps is stable and a row added between two
+/// fetches doesn't shift the next page. Twin of the TS `query_cell_list`.
 ///
 /// # Errors
 ///
-/// [`CellError`] on driver / decode failure.
+/// [`CellError`] on driver / decode failure, an unknown `access` text
+/// included.
 pub async fn query_cell_list<C: GenericClient + ?Sized>(
     client: &C,
     params: &CellListParams<'_>,
-) -> Result<Vec<CellRow>, CellError> {
-    let order_column = params.order_by.column();
-    let order_direction = params.order_dir.sql();
+) -> Result<Vec<CellListRow>, CellError> {
+    let key = params.order_by.key_sql();
+    let direction = params.order_direction;
     let visibility = params.visibility.map(CellVisibility::as_str);
-    let cols = cell_columns("c");
     // The caller's `(role, scope_id)` pairs, materialized once per query.
     let caller_role_grants = caller_role_grants_cte("$11", "$12");
     let viewer_params = CellViewerSqlParams {
         is_admin: "$7",
         actor_id: "$8",
     };
+    let projection = format!(
+        "{cols}, {access} AS access, {micros} AS page_micros",
+        cols = cell_columns("c"),
+        access = cell_access_sql("c", viewer_params),
+        micros = list_page_key_micros_sql(key),
+    );
+    // The position after, when given, at `$14`–`$15`.
+    let after = if params.after.is_some() {
+        format!(
+            "\n               AND {}",
+            list_page_key_after_sql(key, "c.id", 14, 15, ListPageIdKind::Uuid, direction)
+        )
+    } else {
+        String::new()
+    };
+    let order = list_page_key_order_sql(key, "c.id", direction);
     // The caller's `(role, scope_id)` pairs materialize once via a CTE so
     // the role-grant predicate doesn't re-scan `unnest()` per outer row.
     // `starts_with(path, $5)` (not `LIKE`) so caller wildcards match
     // literally. Column refs + validated order tokens are interpolated;
     // user values flow only through the param array.
-    let sql = if params.shared_with_caller_only {
+    let visible = if params.shared_with_caller_only {
         // The caller's grant footprint (`cell_shared_with_caller_sql`, the
         // caller at `$8`) in place of the visibility predicate. `$7` (admin
-        // bypass) is intentionally not consulted — "what's shared with me" is
-        // the caller's grant footprint, not every cell — but is referenced as
-        // `IS NOT NULL` to keep the shared param layout valid.
-        let shared_with = cell_shared_with_caller_sql("c", "$8");
-        format!(
-            "WITH {caller_role_grants}
-             SELECT {cols} FROM cell c
-             WHERE c.deleted_at IS NULL
-               AND ($1::text IS NULL OR c.kind = $1::text)
-               AND ($2::text::cell_visibility IS NULL OR c.visibility = $2::text::cell_visibility)
-               AND ($3::text IS NULL OR c.refs @> ARRAY[$3]::text[])
-               AND ($4::uuid IS NULL OR c.created_by = $4)
-               AND ($5::text IS NULL OR starts_with(c.path, $5))
-               AND ($6::uuid[] IS NULL OR c.id = ANY($6))
-               AND ($13::uuid IS NULL OR c.root_id = $13)
-               AND {shared_with}
-               AND $7::bool IS NOT NULL
-             ORDER BY c.{order_column} {order_direction} NULLS LAST, c.id {order_direction}
-             LIMIT $9 OFFSET $10"
-        )
+        // bypass) is not consulted by the filter — "what's shared with me" is
+        // the caller's grant footprint, not every cell — but reads in the
+        // projected level, where an admin manages every cell.
+        cell_shared_with_caller_sql("c", "$8")
     } else {
         // The view rule (`can_view_cell_sql`).
-        let can_view = can_view_cell_sql("c", viewer_params);
-        format!(
-            "WITH {caller_role_grants}
-             SELECT {cols} FROM cell c
-             WHERE c.deleted_at IS NULL
-               AND ($1::text IS NULL OR c.kind = $1::text)
-               AND ($2::text::cell_visibility IS NULL OR c.visibility = $2::text::cell_visibility)
-               AND ($3::text IS NULL OR c.refs @> ARRAY[$3]::text[])
-               AND ($4::uuid IS NULL OR c.created_by = $4)
-               AND ($5::text IS NULL OR starts_with(c.path, $5))
-               AND ($6::uuid[] IS NULL OR c.id = ANY($6))
-               AND ($13::uuid IS NULL OR c.root_id = $13)
-               AND {can_view}
-             ORDER BY c.{order_column} {order_direction} NULLS LAST, c.id {order_direction}
-             LIMIT $9 OFFSET $10"
-        )
+        can_view_cell_sql("c", viewer_params)
     };
+    let sql = format!(
+        "WITH {caller_role_grants}
+         SELECT {projection} FROM cell c
+         WHERE c.deleted_at IS NULL
+           AND ($1::text IS NULL OR c.kind = $1::text)
+           AND ($2::text::cell_visibility IS NULL OR c.visibility = $2::text::cell_visibility)
+           AND ($3::text IS NULL OR c.refs @> ARRAY[$3]::text[])
+           AND ($4::uuid IS NULL OR c.created_by = $4)
+           AND ($5::text IS NULL OR starts_with(c.path, $5))
+           AND ($6::uuid[] IS NULL OR c.id = ANY($6))
+           AND ($13::uuid IS NULL OR c.root_id = $13)
+           AND ($10::uuid IS NULL OR c.parent_id = $10)
+           AND {visible}{after}
+         ORDER BY {order}
+         LIMIT $9"
+    );
     let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.viewer.sql_params();
-    let rows = client
-        .query(
-            &sql,
-            &[
-                &params.kind,
-                &visibility,
-                &params.ref_hash,
-                &params.created_by,
-                &params.path_prefix,
-                &params.ids,
-                is_admin,
-                actor_id,
-                &params.limit,
-                &params.offset,
-                role_grant_roles,
-                role_grant_scope_ids,
-                &params.root_id,
-            ],
-        )
-        .await?;
-    rows.iter().map(decode_row).collect()
+    let after_micros = params.after.as_ref().map(|p| p.micros);
+    let after_id = params.after.as_ref().map(|p| p.id.as_str());
+    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+        &params.kind,
+        &visibility,
+        &params.ref_hash,
+        &params.created_by,
+        &params.path_prefix,
+        &params.ids,
+        is_admin,
+        actor_id,
+        &params.limit,
+        &params.parent_id,
+        role_grant_roles,
+        role_grant_scope_ids,
+        &params.root_id,
+    ];
+    if params.after.is_some() {
+        values.push(&after_micros);
+        values.push(&after_id);
+    }
+    let rows = client.query(&sql, &values).await?;
+    rows.iter()
+        .map(|row| {
+            let id: Uuid = row.get(col!(CELL_COLUMNS, "id"));
+            Ok(CellListRow {
+                cell: decode_row(row)?,
+                access: decode_access(row)?,
+                position: ListPagePosition {
+                    micros: row.get("page_micros"),
+                    id: id.to_string(),
+                },
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

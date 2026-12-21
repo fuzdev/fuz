@@ -1448,10 +1448,11 @@ async fn probe_page(
     cursor: Option<&str>,
 ) -> fuz_db::list_page::ListPage<String> {
     use fuz_db::list_page::{
-        ListPagePosition, list_page_after_sql, list_page_micros_sql, list_page_order_sql,
-        to_list_page,
+        ListPageCursorGrammar, ListPagePosition, list_page_after_sql, list_page_micros_sql,
+        list_page_order_sql, to_list_page,
     };
-    let after = cursor.map(|c| ListPagePosition::parse(c, id_kind));
+    let grammar = ListPageCursorGrammar::new(&["probe_cd"], id_kind);
+    let after = cursor.map(|c| grammar.parse(c).map(|(_, p)| p));
     assert!(
         after.as_ref().is_none_or(Option::is_some),
         "a minted cursor parses"
@@ -1488,7 +1489,7 @@ async fn probe_page(
             )
         })
         .collect();
-    to_list_page(rows, limit)
+    to_list_page(rows, limit, "probe_cd").unwrap()
 }
 
 /// Walk `page_probe`, its ids of `id_type`, at several page sizes over rows
