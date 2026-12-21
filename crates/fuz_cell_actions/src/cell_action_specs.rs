@@ -410,7 +410,7 @@ pub(crate) async fn require_viewable_cell_optional_auth<
 /// ([`CellAccess::Manage`]: a global admin or the owner), 404-masking a miss
 /// and a denial alike, in one query. Returns the loaded row and the level.
 ///
-/// The manage tier — `cell_delete`, `cell_audit_list`, and the `cell_grant_create` / `cell_grant_list` ACL surfaces. Manage is
+/// The manage tier — `cell_delete` and the `cell_grant_create` / `cell_grant_list` ACL surfaces. Manage is
 /// not a grant level. A viewer or an editor gets the same [`cell_not_found`] mask a
 /// stranger does, though either may read the cell: the 404 keeps one refusal
 /// shape across the tier, so a manage verb's answer never differs by what

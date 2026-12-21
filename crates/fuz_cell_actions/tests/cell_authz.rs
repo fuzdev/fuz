@@ -24,7 +24,10 @@
 //!   `CELL_AUDIT_LIST_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_LIST_LIMIT_MAX`;
 //!   the last event's `seq` as the next `seq_before` reaches the rows a full
 //!   first page holds back. Out-of-range input is `invalid_params` with no
-//!   reason ahead of the manage gate's 404.
+//!   reason ahead of the admin gate's 404.
+//! - **`cell_audit_list` is a global admin's alone.** The owner, an editor, a
+//!   viewer, a stranger, a scoped `admin` and a `keeper` get the body a
+//!   missing id gets, as does the global admin naming a deleted cell.
 //! - **Write data is `CellData`.** A non-object `data` / `with_data_patch`, or
 //!   a non-string `label` / `summary`, is `invalid_params` with no reason on
 //!   `cell_create`, `cell_update` and `cell_clone`, ahead of the 404 mask on a
@@ -90,8 +93,8 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_auth::{
-    AUTH_MIGRATIONS, AccountRow, CredentialType, ROLE_ADMIN, RequestActorContext, RoleRegistry,
-    RoleSpec,
+    AUTH_MIGRATIONS, AccountRow, CredentialType, ROLE_ADMIN, ROLE_KEEPER, RequestActorContext,
+    RoleRegistry, RoleSpec,
 };
 use fuz_cell::cell_field_queries::query_cell_field_set;
 use fuz_cell::cell_item_queries::query_cell_item_insert;
@@ -695,13 +698,15 @@ fn audit_seqs(output: &Value) -> Vec<i64> {
 /// flood of newer rows can't bury older ones. Out of bounds — a `limit` of 0
 /// or past the max, a `seq_before` below 1, a fraction, an explicit `null`,
 /// an unknown key — is 400 `invalid_params` with the generic message and no
-/// `data`, as the TS twin's schema answers, ahead of the manage gate's 404.
+/// `data`, as the TS twin's schema answers, ahead of the admin gate's 404.
 #[tokio::test]
 async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
     let (stranger, _) = seed(&pool, "stranger").await;
+    let (admin, admin_actor) = seed(&pool, "admin").await;
+    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
     let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
     let total = usize::try_from(CELL_AUDIT_LIST_LIMIT_MAX).unwrap() + 5;
     insert_cell_audit_rows(&pool, owner_actor, cell, total).await;
@@ -720,7 +725,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
         json!({"cell_id": cell, "before": 10}),
         json!({"cell_id": cell, "offset": 0}),
     ] {
-        for caller in [&owner, &stranger] {
+        for caller in [&admin, &owner, &stranger] {
             match run(&options, "cell_audit_list", params.clone(), caller).await {
                 Err(error) => {
                     assert_eq!(
@@ -736,26 +741,30 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
         }
     }
 
-    // a stranger in bounds still gets the manage gate's 404 mask
-    assert_eq!(
-        refusal(
-            &run(
-                &options,
-                "cell_audit_list",
-                json!({"cell_id": cell}),
-                &stranger
-            )
-            .await
-        ),
-        (404, "cell_not_found".to_owned())
-    );
+    // in bounds, the owner and a stranger get the admin gate's 404 mask
+    for caller in [&owner, &stranger] {
+        assert_eq!(
+            refusal(
+                &run(
+                    &options,
+                    "cell_audit_list",
+                    json!({"cell_id": cell}),
+                    caller
+                )
+                .await
+            ),
+            (404, "cell_not_found".to_owned()),
+            "{}",
+            caller.username
+        );
+    }
 
     let default_page = assert_rpc_ok(
         run(
             &options,
             "cell_audit_list",
             json!({"cell_id": cell}),
-            &owner,
+            &admin,
         )
         .await,
     );
@@ -770,7 +779,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
             &options,
             "cell_audit_list",
             json!({"cell_id": cell, "limit": 1}),
-            &owner,
+            &admin,
         )
         .await,
     );
@@ -780,7 +789,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
             &options,
             "cell_audit_list",
             json!({"cell_id": cell, "limit": CELL_AUDIT_LIST_LIMIT_MAX}),
-            &owner,
+            &admin,
         )
         .await,
     );
@@ -796,7 +805,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
             &options,
             "cell_audit_list",
             json!({"cell_id": cell, "seq_before": at_max.last().unwrap(), "limit": 200}),
-            &owner,
+            &admin,
         )
         .await,
     );
@@ -808,11 +817,88 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
             &options,
             "cell_audit_list",
             json!({"cell_id": cell, "seq_before": rest.last().unwrap()}),
-            &owner,
+            &admin,
         )
         .await,
     );
     assert!(audit_seqs(&past_oldest).is_empty());
+}
+
+/// `cell_audit_list` is a global admin's alone, no cell level's: the owner,
+/// an editor, a viewer, a stranger, the holder of an `admin` grant at a scope
+/// and a `keeper`, each able to `cell_get` the public cell, get the whole wire
+/// body a missing id gets, as does the global admin naming a deleted cell,
+/// while the global admin reads the live cell's timeline.
+#[tokio::test]
+async fn cell_audit_list_is_a_global_admins_alone() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let (viewer, viewer_actor) = seed(&pool, "viewer").await;
+    let (stranger, _) = seed(&pool, "stranger").await;
+    let (scoped_admin, scoped_actor) = seed(&pool, "scoped_admin").await;
+    let (keeper, keeper_actor) = seed(&pool, "keeper").await;
+    grant_role(&pool, keeper_actor, ROLE_KEEPER).await;
+    let (admin, admin_actor) = seed(&pool, "admin").await;
+    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    grant_scoped_role(&pool, scoped_actor, ROLE_ADMIN, "space", cell).await;
+    for (actor, level) in [(editor_actor, "editor"), (viewer_actor, "viewer")] {
+        assert_rpc_ok(
+            run(
+                &options,
+                "cell_grant_create",
+                json!({"cell_id": cell, "level": level, "principal": {"kind": "actor", "actor_id": actor}}),
+                &owner,
+            )
+            .await,
+        );
+    }
+    insert_cell_audit_rows(&pool, owner_actor, cell, 1).await;
+
+    let timeline = assert_rpc_ok(
+        run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell}),
+            &admin,
+        )
+        .await,
+    );
+    assert!(!audit_seqs(&timeline).is_empty(), "the admin reads it");
+
+    let missing = run(
+        &options,
+        "cell_audit_list",
+        json!({"cell_id": Uuid::nil()}),
+        &admin,
+    )
+    .await;
+    assert_eq!(refusal(&missing), (404, "cell_not_found".to_owned()));
+    let miss = refusal_wire(&missing);
+    for caller in [&owner, &editor, &viewer, &stranger, &scoped_admin, &keeper] {
+        assert_rpc_ok(run(&options, "cell_get", json!({"id": cell}), caller).await);
+        let denied = run(
+            &options,
+            "cell_audit_list",
+            json!({"cell_id": cell}),
+            caller,
+        )
+        .await;
+        assert_eq!(refusal(&denied).0, 404, "{}", caller.username);
+        assert_eq!(refusal_wire(&denied), miss, "{}", caller.username);
+    }
+
+    assert_rpc_ok(run(&options, "cell_delete", json!({"cell_id": cell}), &owner).await);
+    let deleted = run(
+        &options,
+        "cell_audit_list",
+        json!({"cell_id": cell}),
+        &admin,
+    )
+    .await;
+    assert_eq!(refusal_wire(&deleted), miss, "a deleted cell");
 }
 
 /// The cell content a write carries must be `CellData` — an object whose

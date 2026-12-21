@@ -3,9 +3,10 @@
 //! Mirrors the TS `cell_audit_action_specs.ts`. The wire row is
 //! **narrower** than the full `audit_log` event: `account_id` /
 //! `target_account_id` / `target_actor_id` / `ip` / `metadata` are
-//! deliberately dropped. The timeline reveals who-touched-the-cell at the
-//! manage tier; it has no need for the actor↔account join or collaborator
-//! IPs (admins reach the full surface via the admin audit verbs).
+//! deliberately dropped. The timeline reveals who touched the cell, to a
+//! global admin alone; it has no need for the actor↔account join or
+//! collaborator IPs (admins reach the full surface via the admin audit
+//! verbs).
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

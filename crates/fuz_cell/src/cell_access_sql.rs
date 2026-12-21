@@ -236,9 +236,11 @@ pub fn can_view_cell_sql(c: &str, params: CellViewerSqlParams<'_>) -> String {
 
 /// A caller's level on a cell — what [`cell_access_sql`] answers.
 ///
-/// Each level includes the ones before it: [`Self::Manage`] (the cell's deletion, visibility, grants and audit
-/// timeline), [`Self::Edit`] (its content, fields and items), [`Self::View`],
-/// or [`Self::None`]. Twin of TS `CellAccess`.
+/// Each level includes the ones before it: [`Self::Manage`] (the cell's
+/// deletion, visibility and grants), [`Self::Edit`] (its content, fields and
+/// items), [`Self::View`], or [`Self::None`]. Twin of TS `CellAccess`. The
+/// cell's audit timeline is no level's: only a global `admin` reads it
+/// (`cell_audit_list`).
 ///
 /// Compared by variant, never by order: the levels are ordered by today's
 /// rules, not by the type.
@@ -250,8 +252,7 @@ pub enum CellAccess {
     View,
     /// Edit its content, fields and items. TS `'edit'`.
     Edit,
-    /// Delete it, set its visibility, manage its grants, read its audit
-    /// timeline. TS `'manage'`.
+    /// Delete it, set its visibility, manage its grants. TS `'manage'`.
     Manage,
 }
 

@@ -1166,10 +1166,6 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         cell_seeder!(|w| vec![json!({"cell_id": w.row("root_id")})]),
     ),
     (
-        "cell_audit_list",
-        cell_seeder!(|w| vec![json!({"cell_id": w.row("root_id")})]),
-    ),
-    (
         "cell_field_set",
         cell_seeder!(|w| vec![
             json!({"source_id": w.row("root_id"), "name": "other", "target_id": w.row("child_id")})

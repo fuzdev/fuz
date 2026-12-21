@@ -12,21 +12,27 @@
 //! naming a cell can bury its older rows under newer ones, so the whole
 //! timeline has to stay reachable rather than only its newest page. An
 //! out-of-range `limit` or a `seq_before` below 1 is `invalid_params` with no
-//! reason, as on the TS twin, ahead of the manage gate. Rate-limited per
+//! reason, as on the TS twin, ahead of the admin gate. Rate-limited per
 //! account, which bounds how fast one account walks timelines.
 //!
-//! **Manage-tier only** (`CellAccess::Manage`: admin or owner). The timeline
-//! reveals who-touched-the-cell, so it is gated above view —
-//! viewers and editors get the IDOR-mask 404, same shape as `cell_get`.
+//! **Global admin only**, no cell level: the cell's owner doesn't read it
+//! either. The timeline reveals who touched the cell, so everyone but a
+//! global `admin` gets the `cell_not_found` 404 a missing id gets, as does an
+//! admin naming a missing or deleted cell, the same shape as `cell_get`'s.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
-use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
+use fuz_auth::{
+    AuthSpec, CredentialGate, IdAccess, IdAccessAdminGate, ROLE_ADMIN, RateLimitClass,
+    RequestActorContext,
+};
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
-use crate::cell_action_specs::{map_cell_error, require_manageable_cell, validate_list_limit};
+use crate::cell_action_specs::{
+    cell_not_found, map_cell_error, require_viewable_cell, validate_list_limit,
+};
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
 use fuz_cell::cell_audit_schema::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditListInput,
@@ -51,9 +57,14 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: CellAuditListInput,
 ) -> Result<Value, JsonrpcError> {
-    // Manage-tier gate (admin / owner). Viewers + editors fall through to
-    // the IDOR-mask 404 — the timeline is more sensitive than the content.
-    let cell = require_manageable_cell(client, auth, input.cell_id)
+    // Global admin only: a non-admin gets the 404 a missing id gets, before
+    // any read, so the answer can't differ by what the caller holds on the
+    // cell. An admin views every live cell, so the read is the miss check: a
+    // missing or deleted id is that same 404.
+    if !auth.has_scoped_role(ROLE_ADMIN, None) {
+        return Err(cell_not_found());
+    }
+    let cell = require_viewable_cell(client, auth, input.cell_id)
         .await?
         .cell;
     let limit = input.limit.unwrap_or(CELL_AUDIT_LIST_LIMIT_DEFAULT);
@@ -71,9 +82,10 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
 /// Build the one `cell_audit_list` [`ActionSpec`].
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`. Read-only;
-/// requires an authenticated actor (manage-tier authz runs per-cell in the
-/// handler) and carries [`RateLimitClass::Account`], bounding how fast one
-/// account walks timelines page by page.
+/// requires an authenticated actor (the global admin gate runs in the
+/// handler, masked as the 404 a missing id gets) and carries
+/// [`RateLimitClass::Account`], bounding how fast one account walks timelines
+/// page by page.
 #[must_use]
 pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
     vec![
@@ -86,7 +98,7 @@ pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
                     Box::pin(async move {
                         let input: CellAuditListInput = parse_strict_params(params)?;
                         // the twin's schema step: bounds refuse ahead of every
-                        // lookup, the manage gate's 404 included
+                        // lookup, the admin gate's 404 included
                         validate_list_limit(
                             input.limit,
                             CELL_AUDIT_LIST_LIMIT_MAX,
@@ -100,6 +112,6 @@ pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
             },
         )
         .with_rate_limit(RateLimitClass::Account)
-        .with_id_access(&[("cell_id", IdAccess::Manage)]),
+        .with_id_access(&[("cell_id", IdAccess::Admin(IdAccessAdminGate::Field))]),
     ]
 }

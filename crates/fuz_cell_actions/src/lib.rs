@@ -81,7 +81,7 @@
 //!
 //! Every write verb emits its audit event in-tx with the mutation
 //! (routing via [`fuz_auth::AUDIT_EVENT_SPECS`]); `cell_audit_list` reads
-//! that per-cell timeline, manage-tier-gated.
+//! that per-cell timeline, for a global admin alone.
 
 pub mod cell_action_specs;
 pub mod cell_audit_action_specs;
