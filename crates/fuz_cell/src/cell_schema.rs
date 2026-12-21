@@ -1,7 +1,7 @@
 //! Cell wire + row types.
 //!
 //! `CellVisibility` is the coarse access-control axis (peer to
-//! `cell_grant`, stored as a top-level PG enum column — never inside
+//! `cell_grant`, stored as a top-level `TEXT` column with a `CHECK` — never inside
 //! `data`); `kind` is the capability tag, likewise a top-level column
 //! (never inside `data`). `CellRow` is the decoded DB row. It doesn't
 //! serialize: two of its fields are told only to callers at a level, so the
@@ -29,8 +29,7 @@ pub enum CellVisibility {
 }
 
 impl CellVisibility {
-    /// PG enum literal for this variant — bound as a `text` param then
-    /// cast `::cell_visibility` in SQL.
+    /// The column's literal for this variant, bound as a `text` param.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -39,7 +38,7 @@ impl CellVisibility {
         }
     }
 
-    /// Decode the `visibility::text` projection back into the enum.
+    /// Decode the `visibility` column back into the enum.
     /// `None` on an unrecognized literal (a schema/enum drift signal).
     #[must_use]
     pub fn from_db(value: &str) -> Option<Self> {

@@ -16,7 +16,7 @@ use deadpool_postgres::GenericClient;
 use fuz_db::list_page::{
     ListPageDirection, ListPageNaturalColumns, ListPageNaturalParams, ListPageNaturalPosition,
     ListPagePosition, list_page_key_micros_sql, list_page_natural_after_sql,
-    list_page_natural_collate_sql, list_page_natural_order_sql,
+    list_page_natural_order_sql,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
@@ -103,9 +103,10 @@ pub async fn query_cell_field_delete<C: GenericClient + ?Sized>(
     Ok(row.as_ref().map(decode_field_row))
 }
 
-/// Forward fields list (`source.fields[]`), ordered by `name` compared
-/// bytewise (`COLLATE "C"`), so both spines' engines agree whatever the
-/// database's collation.
+/// Forward fields list (`source.fields[]`), ordered by `name` bytewise.
+///
+/// The column's own `COLLATE "C"` orders it, so both spines' engines agree
+/// whatever the database's collation and the primary key serves the order.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose target is live and one
 /// `caller` may view; `name_after` (cursor — rows whose `name` sorts after
@@ -128,10 +129,9 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
          WHERE f.source_id = $1
            AND t.deleted_at IS NULL
            AND {can_view}
-           AND ($3::text IS NULL OR {name} > $3)
-         ORDER BY {name} ASC
+           AND ($3::text IS NULL OR f.name > $3)
+         ORDER BY f.name ASC
          LIMIT $2",
-        name = list_page_natural_collate_sql("f.name"),
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "t",

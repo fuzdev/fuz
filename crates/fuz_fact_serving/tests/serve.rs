@@ -124,7 +124,7 @@ async fn seed_cell(pool: &Pool, visibility: &str, refs: &[&str], created_by: Opt
     client
         .query_one(
             "INSERT INTO cell (data, visibility, refs, created_by)
-             VALUES ('{}'::jsonb, $1::text::cell_visibility, $2::text[], $3) RETURNING id",
+             VALUES ('{}'::jsonb, $1::text, $2::text[], $3) RETURNING id",
             &[&visibility, &refs_vec, &created_by],
         )
         .await

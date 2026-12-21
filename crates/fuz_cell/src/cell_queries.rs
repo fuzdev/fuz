@@ -124,7 +124,7 @@ fn cell_columns(alias: &str) -> String {
         alias,
     );
     let columns = qualify_columns(&CELL_COLUMNS, alias, |col| match col {
-        "data" | "visibility" => Some(format!("{alias}.{col}::text")),
+        "data" => Some(format!("{alias}.{col}::text")),
         _ => timestamps(col),
     });
     format!(
@@ -193,7 +193,7 @@ pub async fn query_cell_create<C: GenericClient + ?Sized>(
     let visibility = visibility.map(CellVisibility::as_str);
     let sql = format!(
         "INSERT INTO cell (data, kind, visibility, path, refs, parent_id, root_id, created_by)
-         VALUES ($1::text::jsonb, $2, COALESCE($3::text::cell_visibility, 'private'::cell_visibility), $4, $5::text[], $6, $7, $8)
+         VALUES ($1::text::jsonb, $2, COALESCE($3::text, 'private'), $4, $5::text[], $6, $7, $8)
          RETURNING {cols}",
         cols = cell_columns("cell"),
     );
@@ -667,7 +667,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
            refs       = CASE WHEN $2::bool THEN $4::text[] ELSE refs END,
            path       = CASE WHEN $5::bool THEN $6 ELSE path END,
            updated_by = CASE WHEN $7::bool THEN $8 ELSE updated_by END,
-           visibility = CASE WHEN $9::bool THEN $10::text::cell_visibility ELSE visibility END,
+           visibility = CASE WHEN $9::bool THEN $10::text ELSE visibility END,
            revision   = CASE WHEN $11::bool THEN revision + 1 ELSE revision END,
            updated_at = NOW()
          WHERE id = $1 AND deleted_at IS NULL
@@ -900,7 +900,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
          SELECT {projection} FROM cell c
          WHERE c.deleted_at IS NULL
            AND ($1::text IS NULL OR c.kind = $1::text)
-           AND ($2::text::cell_visibility IS NULL OR c.visibility = $2::text::cell_visibility)
+           AND ($2::text IS NULL OR c.visibility = $2::text)
            AND ($3::text IS NULL OR c.refs @> ARRAY[$3]::text[])
            AND ($4::uuid IS NULL OR c.created_by = $4)
            AND ($5::text IS NULL OR starts_with(c.path, $5))

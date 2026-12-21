@@ -1008,7 +1008,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     specs.push(fuz_testing::create_testing_put_fact_action_spec());
     // `_testing_schema_snapshot` — introspect the live schema so the
     // cross-backend schema-parity gate can diff the stub's DDL (auth + cell +
-    // fact, incl. the `cell_visibility` enum) against the TS spine's.
+    // fact) against the TS spine's.
     specs.push(fuz_testing::create_testing_schema_snapshot_action_spec());
     // `_testing_migration_tracker` — dump the `schema_version` rows so the
     // cross-backend tracker-identity gate can assert byte-identical migration

@@ -25,8 +25,8 @@ use fuz_db::{Migration, MigrationNamespace};
 pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 
 /// Initial DDL: the `cell` content primitive + the `cell_grant` /
-/// `cell_field` / `cell_item` sibling tables + the `cell_visibility` enum,
-/// byte-identical with the TS backend's DDL for schema-snapshot parity.
+/// `cell_field` / `cell_item` sibling tables, byte-identical with the TS
+/// backend's DDL for schema-snapshot parity.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
 
 /// Flat ordered migration list. Pre-stable: `full_cell_schema` is rewritten

@@ -19,6 +19,35 @@ use fuz_cell::cell_queries::{
 use fuz_db::is_pg_unique_violation;
 use serde_json::json;
 
+/// `visibility` is one of two states: the column check `cell_visibility_check`
+/// refuses a third, written past the typed binds.
+#[tokio::test]
+async fn visibility_check_refuses_a_third_state() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    client
+        .execute(
+            "INSERT INTO cell (data, visibility) VALUES ('{}', 'public'), ('{}', 'private')",
+            &[],
+        )
+        .await
+        .expect("the two states insert");
+    let err = client
+        .execute(
+            "INSERT INTO cell (data, visibility) VALUES ('{}', 'unlisted')",
+            &[],
+        )
+        .await
+        .expect_err("a third state is refused");
+    let message = err
+        .as_db_error()
+        .map_or_else(String::new, ToString::to_string);
+    assert!(
+        message.contains("cell_visibility_check"),
+        "refused by another rule: {message}"
+    );
+}
+
 #[tokio::test]
 async fn create_then_get_round_trips_wire_shape() {
     let pool = fresh_db().await;

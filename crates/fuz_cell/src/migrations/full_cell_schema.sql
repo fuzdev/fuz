@@ -10,13 +10,11 @@
 -- cascade nor a stamp write waits on the other. `cell.created_by` keeps its FK
 -- (`ON DELETE SET NULL`): it is the owner the edit and manage predicates read.
 
-CREATE TYPE cell_visibility AS ENUM ('private', 'public');
-
 CREATE TABLE cell (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   data        JSONB NOT NULL,
   kind        TEXT,
-  visibility  cell_visibility NOT NULL DEFAULT 'private',
+  visibility  TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'public')),
   path        TEXT,
   refs        TEXT[],
   parent_id   UUID REFERENCES cell(id) ON DELETE SET NULL,
@@ -61,9 +59,11 @@ CREATE INDEX        idx_cell_grant_role_scope       ON cell_grant(role, scope_id
 CREATE UNIQUE INDEX idx_cell_grant_unique_actor     ON cell_grant(cell_id, actor_id) WHERE actor_id IS NOT NULL;
 CREATE UNIQUE INDEX idx_cell_grant_unique_role_scope ON cell_grant(cell_id, role, scope_id) NULLS NOT DISTINCT WHERE role IS NOT NULL;
 
+-- `name` orders bytewise (`COLLATE "C"`), so the primary key serves the
+-- forward list's order.
 CREATE TABLE cell_field (
   source_id  UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
-  name       TEXT NOT NULL,
+  name       TEXT COLLATE "C" NOT NULL,
   target_id  UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (source_id, name)
