@@ -1,9 +1,9 @@
-//! PG-backed integration tests for the `fuz_cell` grant / field / item /
+//! PG-backed integration tests for the `fuz_cell` grant / field / member /
 //! audit query layers + `query_cell_load_many`.
 //!
 //! Exercises the raw SQL the unit tests can't reach: the grant UPSERT on
 //! the two partial unique indexes, the `(source_id, name)` field UPSERT +
-//! soft-delete JOIN filtering, the `(parent_id, position)` item collision
+//! soft-delete JOIN filtering, the `(list_id, position)` member collision
 //! (`23505`), the move's view filter, fractional-index lex ordering + cursor
 //! pagination, the bulk id load, and the metadata-GIN `cell_audit`
 //! containment OR.
@@ -19,7 +19,7 @@ use common::{fresh_db, seed_actor};
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
 use fuz_cell::cell_field_queries::{
-    query_cell_field_delete, query_cell_field_list_for_source, query_cell_field_list_for_target,
+    query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_remove,
     query_cell_field_set,
 };
 use fuz_cell::cell_grant_queries::{
@@ -27,9 +27,9 @@ use fuz_cell::cell_grant_queries::{
     query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
 };
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
-use fuz_cell::cell_item_queries::{
-    query_cell_item_delete, query_cell_item_insert, query_cell_item_list_for_child,
-    query_cell_item_list_for_parent, query_cell_item_move,
+use fuz_cell::cell_member_queries::{
+    query_cell_member_insert, query_cell_member_list_for_list, query_cell_member_list_for_member,
+    query_cell_member_move, query_cell_member_remove,
 };
 use fuz_cell::cell_queries::{
     query_cell_create, query_cell_data_bytes, query_cell_delete, query_cell_get,
@@ -310,7 +310,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
     .collect::<Vec<_>>();
     assert_eq!(rev_page.len(), 1);
     assert_eq!(rev_page[0].name, rev_all[0].name, "the oldest field first");
-    query_cell_field_delete(&client, source, "badge")
+    query_cell_field_remove(&client, source, "badge")
         .await
         .expect("drop the third field");
 
@@ -327,13 +327,13 @@ async fn field_set_upserts_and_soft_delete_filters() {
     assert_eq!(fwd_after[0].name, "cover");
 
     // Delete returns the prior row; idempotent on a missing name.
-    let deleted = query_cell_field_delete(&client, source, "cover")
+    let deleted = query_cell_field_remove(&client, source, "cover")
         .await
         .expect("field delete")
         .expect("returned row");
     assert_eq!(deleted.target_id, target_a);
     assert!(
-        query_cell_field_delete(&client, source, "cover")
+        query_cell_field_remove(&client, source, "cover")
             .await
             .expect("idempotent delete")
             .is_none()
@@ -373,7 +373,7 @@ async fn field_forward_list_cursor_and_limit() {
     assert_eq!(next[1].name, "d");
 }
 
-// -- cell_item --------------------------------------------------------------
+// -- cell_member --------------------------------------------------------------
 
 #[tokio::test]
 async fn item_insert_collision_move_delete() {
@@ -383,38 +383,38 @@ async fn item_insert_collision_move_delete() {
     let parent = seed_cell(&pool, owner).await;
     let child = seed_cell(&pool, owner).await;
 
-    query_cell_item_insert(&client, parent, "a0", child)
+    query_cell_member_insert(&client, parent, "a0", child)
         .await
         .expect("insert a0");
     // Duplicate (parent, position) → unique violation (23505).
-    let collision = query_cell_item_insert(&client, parent, "a0", child).await;
+    let collision = query_cell_member_insert(&client, parent, "a0", child).await;
     match collision {
         Err(fuz_cell::CellError::Db(e)) => assert!(is_pg_unique_violation(&e), "expected 23505"),
         other => panic!("expected unique violation, got {other:?}"),
     }
 
     // Move a0 → m0 (fresh slot) succeeds, returns the moved row.
-    let moved = query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "a0", "m0")
+    let moved = query_cell_member_move(&client, &CellCaller::Unrestricted, parent, "a0", "m0")
         .await
         .expect("move")
         .expect("row present");
     assert_eq!(moved.position, "m0");
     // Moving a missing source slot → None (raced delete).
     assert!(
-        query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "a0", "z9")
+        query_cell_member_move(&client, &CellCaller::Unrestricted, parent, "a0", "z9")
             .await
             .expect("move missing")
             .is_none()
     );
 
     // Delete returns the prior row; idempotent.
-    let deleted = query_cell_item_delete(&client, parent, "m0")
+    let deleted = query_cell_member_remove(&client, parent, "m0")
         .await
         .expect("delete")
         .expect("returned row");
-    assert_eq!(deleted.child_id, child);
+    assert_eq!(deleted.member_id, child);
     assert!(
-        query_cell_item_delete(&client, parent, "m0")
+        query_cell_member_remove(&client, parent, "m0")
             .await
             .expect("idempotent")
             .is_none()
@@ -435,13 +435,13 @@ async fn item_move_reaches_only_slots_the_caller_lists() {
     let hidden = seed_cell(&pool, owner).await;
     let other = seed_cell(&pool, stranger).await;
     let tombstoned = seed_cell(&pool, stranger).await;
-    query_cell_item_insert(&client, parent, "a0", hidden)
+    query_cell_member_insert(&client, parent, "a0", hidden)
         .await
         .expect("insert a0");
-    query_cell_item_insert(&client, parent, "b0", other)
+    query_cell_member_insert(&client, parent, "b0", other)
         .await
         .expect("insert b0");
-    query_cell_item_insert(&client, parent, "c0", tombstoned)
+    query_cell_member_insert(&client, parent, "c0", tombstoned)
         .await
         .expect("insert c0");
     assert!(
@@ -453,7 +453,7 @@ async fn item_move_reaches_only_slots_the_caller_lists() {
     let stranger_view = CellCaller::for_actor(stranger, []);
     for (from, to) in [("a0", "m0"), ("a0", "b0"), ("c0", "m0"), ("c0", "b0")] {
         assert!(
-            query_cell_item_move(&client, &stranger_view, parent, from, to)
+            query_cell_member_move(&client, &stranger_view, parent, from, to)
                 .await
                 .expect("filtered move")
                 .is_none(),
@@ -462,18 +462,18 @@ async fn item_move_reaches_only_slots_the_caller_lists() {
     }
     // the tombstoned child's slot is unreachable even unrestricted
     assert!(
-        query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "c0", "m0")
+        query_cell_member_move(&client, &CellCaller::Unrestricted, parent, "c0", "m0")
             .await
             .expect("tombstoned move")
             .is_none()
     );
     // a visible slot onto an occupied key still collides
-    match query_cell_item_move(&client, &stranger_view, parent, "b0", "a0").await {
+    match query_cell_member_move(&client, &stranger_view, parent, "b0", "a0").await {
         Err(fuz_cell::CellError::Db(e)) => assert!(is_pg_unique_violation(&e), "expected 23505"),
         other => panic!("expected unique violation, got {other:?}"),
     }
 
-    let moved = query_cell_item_move(
+    let moved = query_cell_member_move(
         &client,
         &CellCaller::for_actor(owner, []),
         parent,
@@ -483,8 +483,8 @@ async fn item_move_reaches_only_slots_the_caller_lists() {
     .await
     .expect("owner move")
     .expect("row present");
-    assert_eq!(moved.child_id, hidden);
-    let moved = query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "m0", "a0")
+    assert_eq!(moved.member_id, hidden);
+    let moved = query_cell_member_move(&client, &CellCaller::Unrestricted, parent, "m0", "a0")
         .await
         .expect("unrestricted move")
         .expect("row present");
@@ -501,25 +501,25 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
     let child_b = seed_cell(&pool, owner).await;
 
     // Insert out of lex order; the list must come back sorted by position.
-    query_cell_item_insert(&client, parent, "c", child_a)
+    query_cell_member_insert(&client, parent, "c", child_a)
         .await
         .expect("c");
-    query_cell_item_insert(&client, parent, "a", child_a)
+    query_cell_member_insert(&client, parent, "a", child_a)
         .await
         .expect("a");
-    query_cell_item_insert(&client, parent, "b", child_b)
+    query_cell_member_insert(&client, parent, "b", child_b)
         .await
         .expect("b");
 
     let items =
-        query_cell_item_list_for_parent(&client, &CellCaller::Unrestricted, parent, None, None)
+        query_cell_member_list_for_list(&client, &CellCaller::Unrestricted, parent, None, None)
             .await
             .expect("list_for_parent");
     let positions: Vec<&str> = items.iter().map(|i| i.position.as_str()).collect();
     assert_eq!(positions, vec!["a", "b", "c"]);
 
     // Cursor + limit.
-    let page = query_cell_item_list_for_parent(
+    let page = query_cell_member_list_for_list(
         &client,
         &CellCaller::Unrestricted,
         parent,
@@ -533,30 +533,35 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
 
     // Reverse list: child_a is at two positions under one parent.
     let rev =
-        query_cell_item_list_for_child(&client, &CellCaller::Unrestricted, child_a, None, None)
+        query_cell_member_list_for_member(&client, &CellCaller::Unrestricted, child_a, None, None)
             .await
             .expect("list_for_child")
             .into_iter()
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
     assert_eq!(rev.len(), 2);
-    // `limit` caps the reverse list too, oldest item first
-    let rev_page =
-        query_cell_item_list_for_child(&client, &CellCaller::Unrestricted, child_a, Some(1), None)
-            .await
-            .expect("list_for_child limited")
-            .into_iter()
-            .map(|(row, _)| row)
-            .collect::<Vec<_>>();
+    // `limit` caps the reverse list too, oldest member first
+    let rev_page = query_cell_member_list_for_member(
+        &client,
+        &CellCaller::Unrestricted,
+        child_a,
+        Some(1),
+        None,
+    )
+    .await
+    .expect("list_for_child limited")
+    .into_iter()
+    .map(|(row, _)| row)
+    .collect::<Vec<_>>();
     assert_eq!(rev_page.len(), 1);
     assert_eq!(rev_page[0].position, rev[0].position);
 
-    // Soft-delete child_b → its item drops from the forward list.
+    // Soft-delete child_b → its member drops from the forward list.
     query_cell_delete(&client, child_b, Some(owner))
         .await
         .expect("delete child_b");
     let after =
-        query_cell_item_list_for_parent(&client, &CellCaller::Unrestricted, parent, None, None)
+        query_cell_member_list_for_list(&client, &CellCaller::Unrestricted, parent, None, None)
             .await
             .expect("list after delete");
     assert_eq!(after.len(), 2);
@@ -649,8 +654,8 @@ async fn audit_list_by_cell_matches_each_metadata_key() {
         "cell_id",
         "source_id",
         "new_id",
-        "parent_id",
-        "child_id",
+        "list_id",
+        "member_id",
         "target_id",
     ]
     .iter()
@@ -815,15 +820,15 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
     // inserted against key order, then given one instant
     for end in [high, low] {
         for key in ["a2", "a1"] {
-            query_cell_item_insert(&client, end, key, hub)
+            query_cell_member_insert(&client, end, key, hub)
                 .await
-                .expect("item");
+                .expect("member");
             query_cell_field_set(&client, end, key, hub)
                 .await
                 .expect("field");
         }
     }
-    for table in ["cell_item", "cell_field"] {
+    for table in ["cell_member", "cell_field"] {
         client
             .execute(
                 &format!("UPDATE {table} SET created_at = '2026-01-01T00:00:00Z'"),
@@ -839,7 +844,7 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         (high, "a2".to_owned()),
     ];
     let caller = CellCaller::Unrestricted;
-    let items = query_cell_item_list_for_child(&client, &caller, hub, None, None)
+    let items = query_cell_member_list_for_member(&client, &caller, hub, None, None)
         .await
         .expect("list_for_child")
         .into_iter()
@@ -848,7 +853,7 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
     assert_eq!(
         items
             .iter()
-            .map(|i| (i.parent_id, i.position.clone()))
+            .map(|i| (i.list_id, i.position.clone()))
             .collect::<Vec<_>>(),
         expected,
         "items: parent, then position"
@@ -869,7 +874,7 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
     );
 }
 
-/// `cell_item.position` and `cell_field.name` are collated `C` in the schema
+/// `cell_member.position` and `cell_field.name` are collated `C` in the schema
 /// itself, read through the snapshot the twins' parity gate compares, so a
 /// dropped `COLLATE "C"` fails here on every engine, pglet included; a
 /// default-collated column reads `None`. The twin's
@@ -883,7 +888,7 @@ async fn relation_keys_are_collated_c_in_the_snapshot() {
         .expect("snapshot");
     let column =
         |table: &str, name: &str| snapshot.tables[table].columns[name].collation_name.clone();
-    assert_eq!(column("cell_item", "position").as_deref(), Some("C"));
+    assert_eq!(column("cell_member", "position").as_deref(), Some("C"));
     assert_eq!(column("cell_field", "name").as_deref(), Some("C"));
     assert_eq!(column("cell", "id"), None);
 }

@@ -12,7 +12,7 @@
 //! [`fuz_testing::TestingGate`] `_testing_gate` drives — plus
 //! the opt-in `actor_lookup` + `actor_search` specs, audit emission with the
 //! revocation guard, and every `fuz_testing` `_testing_*` spec — plus the
-//! `fuz_cell_actions` cell verbs (CRUD + clone + grant ACL + field / item
+//! `fuz_cell_actions` cell verbs (CRUD + clone + grant ACL + field / member
 //! relations + per-cell audit timeline; the cross-backend domain primitive
 //! under test). It also mounts the cell-gated fact-serving routes and the
 //! public `/ready` deploy gate (column-presence schema-drift probe, off the

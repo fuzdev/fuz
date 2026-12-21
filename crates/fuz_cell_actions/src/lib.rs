@@ -46,8 +46,8 @@
 //! The verbs span these families: the core verbs (`cell_create` / `cell_get` /
 //! `cell_update` / `cell_delete` / `cell_list` / `cell_clone`), the
 //! `cell_grant_*` ACL verbs (`create` / `revoke` / `list`), the
-//! `cell_field_*` named-relation verbs (`set` / `delete` / `list`), the
-//! `cell_item_*` ordered-child verbs (`insert` / `move` / `delete` / `list`),
+//! `cell_field_*` named-relation verbs (`set` / `remove` / `list`), the
+//! `cell_member_*` list-member verbs (`insert` / `move` / `remove` / `list`),
 //! and `cell_audit_list` (the per-cell timeline).
 //!
 //! Authz consults the `cell_grant` branch (actor- and role-shaped admits),
@@ -57,10 +57,10 @@
 //! except for an `ids` batch, which is never paged. Every verb answering a
 //! cell projects it for the caller's level: `updated_by` is `null` below
 //! edit and `grant_count` below manage. `cell_get`
-//! bundles the forward fields + items whose far end the caller may view,
+//! bundles the forward fields + members whose far end the caller may view,
 //! filtered in SQL before [`CELL_RELATIONS_BUNDLE_LIMIT`], so `*_truncated`
 //! means more edges the caller may view. Relation
-//! reads (`cell_field_list` / `cell_item_list`) are bidirectional: the
+//! reads (`cell_field_list` / `cell_member_list`) are bidirectional: the
 //! cell named is view-gated, and a page holds the edges whose other end the
 //! caller may view, filtered in SQL before the limit.
 //!
@@ -68,7 +68,7 @@
 //! at the source positions, copies outgoing fields shallowly (viewable
 //! targets only), nulls `path`, and stamps the caller as owner with zero
 //! grants. It refuses `400 cell_clone_too_large` past
-//! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or items, or
+//! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or members, or
 //! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`.
 //!
 //! `cell_create`, `cell_update`, and `cell_clone` gate the fact refs their
@@ -87,7 +87,7 @@ pub mod cell_action_specs;
 pub mod cell_audit_action_specs;
 pub mod cell_field_action_specs;
 pub mod cell_grant_action_specs;
-pub mod cell_item_action_specs;
+pub mod cell_member_action_specs;
 mod cell_ref_admission;
 
 pub use cell_action_specs::{
@@ -109,7 +109,7 @@ pub use cell_grant_action_specs::{
     CellGrantRevokeAuthorizeInput, ERROR_CELL_GRANT_NOT_AUTHORIZED, ERROR_CELL_GRANT_NOT_FOUND,
     ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER, ERROR_CELL_GRANT_UNKNOWN_ROLE, build_cell_grant_spec_set,
 };
-pub use cell_item_action_specs::{
-    ERROR_CELL_ITEM_LIST_REQUIRES_PARENT_OR_CHILD, ERROR_CELL_ITEM_POSITION_TAKEN,
-    build_cell_item_spec_set,
+pub use cell_member_action_specs::{
+    ERROR_CELL_MEMBER_LIST_REQUIRES_LIST_OR_MEMBER, ERROR_CELL_MEMBER_POSITION_TAKEN,
+    build_cell_member_spec_set,
 };

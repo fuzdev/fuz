@@ -146,7 +146,7 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 ///   (`role_grant.source_offer_id` goes null). Retract or delete through
 ///   `role_grant_offer_retract` and `invite_delete`.
 /// - `cell` and `cell_grant` — content whose delete is a domain verb. A row
-///   delete hard-deletes the cell (cascading its grants, fields and items)
+///   delete hard-deletes the cell (cascading its grants, fields and members)
 ///   where `cell_delete` soft-deletes it under the cell's scope lock, so a
 ///   grant or offer racing it at that cell-backed scope is not serialized
 ///   against it, and it writes no `cell_delete` or `cell_grant_revoke` row.

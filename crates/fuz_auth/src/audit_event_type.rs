@@ -230,14 +230,14 @@ audit_event_types! {
     CellGrantRevoke => "cell_grant_revoke",
     /// Named relation set (`(source, name) → target`).
     CellFieldSet => "cell_field_set",
-    /// Named relation deleted.
-    CellFieldDelete => "cell_field_delete",
-    /// Ordered child inserted.
-    CellItemInsert => "cell_item_insert",
-    /// Ordered child moved to a new position.
-    CellItemMove => "cell_item_move",
-    /// Ordered child removed.
-    CellItemDelete => "cell_item_delete",
+    /// Named relation removed; the target cell is untouched.
+    CellFieldRemove => "cell_field_remove",
+    /// List member inserted.
+    CellMemberInsert => "cell_member_insert",
+    /// List member moved to a new position.
+    CellMemberMove => "cell_member_move",
+    /// List member removed; the member cell is untouched.
+    CellMemberRemove => "cell_member_remove",
 }
 
 impl serde::Serialize for AuditEventType {
@@ -625,25 +625,25 @@ pub static AUDIT_EVENT_SPECS: &[AuditEventSpec] = &[
         revocation_scope: RevocationScope::None,
     },
     AuditEventSpec {
-        event_type: AuditEventType::CellFieldDelete,
+        event_type: AuditEventType::CellFieldRemove,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
     },
     AuditEventSpec {
-        event_type: AuditEventType::CellItemInsert,
+        event_type: AuditEventType::CellMemberInsert,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
     },
     AuditEventSpec {
-        event_type: AuditEventType::CellItemMove,
+        event_type: AuditEventType::CellMemberMove,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
     },
     AuditEventSpec {
-        event_type: AuditEventType::CellItemDelete,
+        event_type: AuditEventType::CellMemberRemove,
         success_routing: AuditRouting::InTx,
         failure_routing: AuditRouting::Pool,
         revocation_scope: RevocationScope::None,
@@ -1025,10 +1025,10 @@ mod tests {
             (AuditEventType::CellGrantCreate, "cell_grant_create"),
             (AuditEventType::CellGrantRevoke, "cell_grant_revoke"),
             (AuditEventType::CellFieldSet, "cell_field_set"),
-            (AuditEventType::CellFieldDelete, "cell_field_delete"),
-            (AuditEventType::CellItemInsert, "cell_item_insert"),
-            (AuditEventType::CellItemMove, "cell_item_move"),
-            (AuditEventType::CellItemDelete, "cell_item_delete"),
+            (AuditEventType::CellFieldRemove, "cell_field_remove"),
+            (AuditEventType::CellMemberInsert, "cell_member_insert"),
+            (AuditEventType::CellMemberMove, "cell_member_move"),
+            (AuditEventType::CellMemberRemove, "cell_member_remove"),
         ];
         // Exactly one pin per variant — a bare length assert would still
         // pass with a duplicated pair shadowing a missing variant.

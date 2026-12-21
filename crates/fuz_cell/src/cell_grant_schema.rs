@@ -7,7 +7,7 @@
 //!
 //! Wire inputs are duck-typed (`serde_json::Value` → local `Deserialize`),
 //! matching the rest of the crate. `CellGrantRow` serializes directly to
-//! the `GrantJson` wire shape (same 8 keys as the TS reference).
+//! the `CellGrantJson` wire shape (same 8 keys as the TS reference).
 
 use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind};
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ impl CellGrantLevel {
     }
 }
 
-/// Decoded `cell_grant` row. Serializes to the `GrantJson` wire shape.
+/// Decoded `cell_grant` row. Serializes to the `CellGrantJson` wire shape.
 ///
 /// Same 8 keys the TS reference surfaces. `created_at` projects SQL-side
 /// as an ISO-8601 string (the workspace `tokio-postgres` has no time-type

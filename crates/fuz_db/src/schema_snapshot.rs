@@ -39,7 +39,7 @@ pub struct ColumnSnapshot {
     /// `true` when declared `GENERATED ... AS IDENTITY`.
     pub is_identity: bool,
     /// The column's collation (`information_schema.columns.collation_name`):
-    /// `C` for `cell_item.position`, `None` for the database default and a
+    /// `C` for `cell_member.position`, `None` for the database default and a
     /// type with no collation. A locale orders a text key differently from
     /// `C`, so a twin declaring another collation is drift.
     pub collation_name: Option<String>,

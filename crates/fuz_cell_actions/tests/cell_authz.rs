@@ -64,12 +64,12 @@
 //!   before the grant hook and the owner check (a dead owner's actor is the
 //!   actor's 404), with no grant and no audit row; a grant across an
 //!   uncommitted delete of its grantee's account waits, then is refused.
-//! - **A move reaches only listed slots.** `cell_item_move` of a slot whose
+//! - **A move reaches only listed slots.** `cell_member_move` of a slot whose
 //!   child the caller can't view, or whose child is soft-deleted, is the
 //!   empty slot's body — onto a free key and an occupied one alike — with no
 //!   move and no audit row; a viewer of the child and a global admin move it.
 //!   Occupancy is not masked: `position_taken` onto a hidden child's key, and
-//!   `deleted: true` for an item or field delete of a hidden edge.
+//!   `removed: true` for a member or field remove of a hidden edge.
 //! - **The revoke authorizer sees only a scope's would-be steward.** A mounted
 //!   `CellGrantRevokeAuthorize` is asked only when the caller neither manages
 //!   the cell nor holds the grant, and only for a role-shaped grant with a
@@ -97,7 +97,7 @@ use fuz_auth::{
     RoleRegistry, RoleSpec,
 };
 use fuz_cell::cell_field_queries::query_cell_field_set;
-use fuz_cell::cell_item_queries::query_cell_item_insert;
+use fuz_cell::cell_member_queries::query_cell_member_insert;
 use fuz_cell::cell_queries::{CELL_LIST_LIMIT_MAX, query_cell_create, query_cell_delete};
 use fuz_cell::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
@@ -1068,7 +1068,7 @@ async fn cell_clone_runs_the_create_authorizer() {
     let note = seed_cell(&pool, "note", CellVisibility::Public, admin_actor).await;
     {
         let client = pool.get().await.unwrap();
-        query_cell_item_insert(&client, note, "a0", space)
+        query_cell_member_insert(&client, note, "a0", space)
             .await
             .expect("attach child");
     }
@@ -1103,13 +1103,13 @@ async fn seed_items(pool: &Pool, parent: Uuid, child: Uuid, prefix: &str, count:
         .await
         .unwrap()
         .execute(
-            "INSERT INTO cell_item (parent_id, position, child_id)
+            "INSERT INTO cell_member (list_id, position, member_id)
              SELECT $1, $2::text || lpad(n::text, 6, '0') || '1', $3
              FROM generate_series(1, $4::int) AS n",
             &[&parent, &prefix, &child, &count],
         )
         .await
-        .expect("seed items");
+        .expect("seed members");
 }
 
 /// Point `count` fields of `source` named `<prefix>000001`… at `target`.
@@ -1161,12 +1161,12 @@ async fn cell_get_bundle_counts_viewable_edges() {
     seed_edges(shown, "b", 1).await;
 
     let seen = get(&reader).await;
-    assert_eq!(ends(&seen, "items", "child_id"), [shown.to_string()]);
+    assert_eq!(ends(&seen, "members", "member_id"), [shown.to_string()]);
     assert_eq!(ends(&seen, "fields", "target_id"), [shown.to_string()]);
     assert_eq!(
-        seen["items_truncated"],
+        seen["members_truncated"],
         json!(false),
-        "hidden items do not count"
+        "hidden members do not count"
     );
     assert_eq!(
         seen["fields_truncated"],
@@ -1175,26 +1175,26 @@ async fn cell_get_bundle_counts_viewable_edges() {
     );
     // the owner views every far end: past the limit, so truncated
     let owned = get(&owner).await;
-    assert_eq!(owned["items"].as_array().unwrap().len(), cap);
+    assert_eq!(owned["members"].as_array().unwrap().len(), cap);
     assert_eq!(owned["fields"].as_array().unwrap().len(), cap);
-    assert_eq!(owned["items_truncated"], json!(true));
+    assert_eq!(owned["members_truncated"], json!(true));
     assert_eq!(owned["fields_truncated"], json!(true));
 
     // exactly the limit visible is whole
     seed_edges(shown, "c", limit - 1).await;
     let whole = get(&reader).await;
-    assert_eq!(whole["items"].as_array().unwrap().len(), cap);
+    assert_eq!(whole["members"].as_array().unwrap().len(), cap);
     assert_eq!(whole["fields"].as_array().unwrap().len(), cap);
-    assert_eq!(whole["items_truncated"], json!(false));
+    assert_eq!(whole["members_truncated"], json!(false));
     assert_eq!(whole["fields_truncated"], json!(false));
     // one more is truncated, the first `limit` kept in order
     seed_edges(shown, "d", 1).await;
     let past = get(&reader).await;
-    assert_eq!(past["items"].as_array().unwrap().len(), cap);
+    assert_eq!(past["members"].as_array().unwrap().len(), cap);
     assert_eq!(past["fields"].as_array().unwrap().len(), cap);
-    assert_eq!(past["items_truncated"], json!(true));
+    assert_eq!(past["members_truncated"], json!(true));
     assert_eq!(past["fields_truncated"], json!(true));
-    let last = past["items"].as_array().unwrap().last().unwrap()["position"].clone();
+    let last = past["members"].as_array().unwrap().last().unwrap()["position"].clone();
     assert_eq!(last, json!(format!("c{:06}1", limit - 1)));
 }
 
@@ -1478,7 +1478,7 @@ async fn the_hooks_see_the_cell_and_parent_kinds() {
         let client = pool.get().await.unwrap();
         let space_id: Uuid = serde_json::from_value(space_id.clone()).unwrap();
         let post_id: Uuid = serde_json::from_value(post_id.clone()).unwrap();
-        query_cell_item_insert(&client, space_id, "a0", post_id)
+        query_cell_member_insert(&client, space_id, "a0", post_id)
             .await
             .expect("attach child");
     }
@@ -2287,7 +2287,7 @@ async fn clone_carries_source_refs_per_row_without_holding() {
         alice_actor,
     )
     .await;
-    query_cell_item_insert(&pool.get().await.unwrap(), source, "a0", child)
+    query_cell_member_insert(&pool.get().await.unwrap(), source, "a0", child)
         .await
         .expect("attach child");
 
@@ -3141,13 +3141,13 @@ async fn a_grant_across_an_uncommitted_delete_of_its_grantee_is_refused() {
     assert_eq!(count_grant_rows(&pool).await, (0, 0), "no grant, no audit");
 }
 
-/// The `(parent_id, position, child_id)` slots of `parent`, read raw.
+/// The `(list_id, position, member_id)` slots of `parent`, read raw.
 async fn item_slots(pool: &Pool, parent: Uuid) -> Vec<(String, Uuid)> {
     pool.get()
         .await
         .unwrap()
         .query(
-            "SELECT position, child_id FROM cell_item WHERE parent_id = $1 ORDER BY position",
+            "SELECT position, member_id FROM cell_member WHERE list_id = $1 ORDER BY position",
             &[&parent],
         )
         .await
@@ -3157,13 +3157,13 @@ async fn item_slots(pool: &Pool, parent: Uuid) -> Vec<(String, Uuid)> {
         .collect()
 }
 
-/// The count of `cell_item_move` audit rows.
+/// The count of `cell_member_move` audit rows.
 async fn count_move_audits(pool: &Pool) -> i64 {
     pool.get()
         .await
         .unwrap()
         .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_item_move'",
+            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_member_move'",
             &[],
         )
         .await
@@ -3171,14 +3171,14 @@ async fn count_move_audits(pool: &Pool) -> i64 {
         .get(0)
 }
 
-/// `cell_item_move` reaches only the slots forward `cell_item_list` shows: an
+/// `cell_member_move` reaches only the slots forward `cell_member_list` shows: an
 /// editor moving a slot whose child is hidden from them, or soft-deleted, gets
-/// the empty slot's body — `404 cell_item not found`, reason `cell_not_found`
+/// the empty slot's body — `404 cell_member not found`, reason `cell_not_found`
 /// — moving onto a free key and onto an occupied one alike (never
-/// `cell_item_position_taken`), with the slot unchanged and no audit row. A
+/// `cell_member_position_taken`), with the slot unchanged and no audit row. A
 /// caller who can view the child moves it, and so does a global admin.
 /// Occupancy stays visible by design: a listed slot moved onto a hidden
-/// child's key is `position_taken`, and item and field deletes of a hidden
+/// child's key is `position_taken`, and member and field removes of a hidden
 /// edge answer `deleted: true`.
 #[tokio::test]
 async fn item_move_reaches_only_listed_slots() {
@@ -3207,13 +3207,13 @@ async fn item_move_reaches_only_listed_slots() {
     }
     {
         let client = pool.get().await.unwrap();
-        query_cell_item_insert(&client, parent, "a0", hidden)
+        query_cell_member_insert(&client, parent, "a0", hidden)
             .await
             .unwrap();
-        query_cell_item_insert(&client, parent, "b0", visible)
+        query_cell_member_insert(&client, parent, "b0", visible)
             .await
             .unwrap();
-        query_cell_item_insert(&client, parent, "c0", tombstoned)
+        query_cell_member_insert(&client, parent, "c0", tombstoned)
             .await
             .unwrap();
         query_cell_field_set(&client, parent, "link", hidden)
@@ -3227,17 +3227,17 @@ async fn item_move_reaches_only_listed_slots() {
     }
     let slots_before = item_slots(&pool, parent).await;
     let move_slot = |caller: &AccountRow, from: &str, to: &str| {
-        let params = json!({"parent_id": parent, "position": from, "new_position": to});
+        let params = json!({"list_id": parent, "position": from, "new_position": to});
         let options = &options;
         let caller = caller.clone();
-        async move { run(options, "cell_item_move", params, &caller).await }
+        async move { run(options, "cell_member_move", params, &caller).await }
     };
 
     // the empty slot's answer, onto a free key and onto an occupied one
     let empty_slot = refusal_wire(&move_slot(&editor, "e0", "m0").await);
     assert_eq!(
         empty_slot,
-        json!({"code": -32003, "message": "cell_item not found",
+        json!({"code": -32003, "message": "cell_member not found",
                "data": {"reason": "cell_not_found"}})
     );
     assert_eq!(
@@ -3272,56 +3272,56 @@ async fn item_move_reaches_only_listed_slots() {
     // occupancy is not masked: a listed slot onto the hidden child's key
     assert_eq!(
         refusal_wire(&move_slot(&editor, "b0", "a0").await),
-        json!({"code": -32602, "message": "cell_item position taken",
-               "data": {"reason": "cell_item_position_taken"}})
+        json!({"code": -32602, "message": "cell_member position taken",
+               "data": {"reason": "cell_member_position_taken"}})
     );
 
     // a caller who can view the child moves it, and a global admin
     let moved = assert_rpc_ok(move_slot(&hider, "a0", "m0").await);
-    assert_eq!(moved["item"]["child_id"], json!(hidden));
-    assert_eq!(moved["item"]["position"], json!("m0"));
+    assert_eq!(moved["member"]["member_id"], json!(hidden));
+    assert_eq!(moved["member"]["position"], json!("m0"));
     let moved = assert_rpc_ok(move_slot(&admin, "m0", "a0").await);
-    assert_eq!(moved["item"]["child_id"], json!(hidden));
+    assert_eq!(moved["member"]["member_id"], json!(hidden));
     assert_eq!(count_move_audits(&pool).await, 2);
 
     // deletes reach a hidden edge: occupancy, never the child
     let deleted = assert_rpc_ok(
         run(
             &options,
-            "cell_item_delete",
-            json!({"parent_id": parent, "position": "a0"}),
+            "cell_member_remove",
+            json!({"list_id": parent, "position": "a0"}),
             &editor,
         )
         .await,
     );
-    assert_eq!(deleted, json!({"ok": true, "deleted": true}));
+    assert_eq!(deleted, json!({"ok": true, "removed": true}));
     let deleted = assert_rpc_ok(
         run(
             &options,
-            "cell_field_delete",
+            "cell_field_remove",
             json!({"source_id": parent, "name": "link"}),
             &editor,
         )
         .await,
     );
-    assert_eq!(deleted, json!({"ok": true, "deleted": true}));
+    assert_eq!(deleted, json!({"ok": true, "removed": true}));
 }
 
-/// Insert one `cell_item` row by SQL.
+/// Insert one `cell_member` row by SQL.
 async fn insert_item(pool: &Pool, parent: Uuid, position: &str, child: Uuid) {
     pool.get()
         .await
         .unwrap()
         .execute(
-            "INSERT INTO cell_item (parent_id, position, child_id) VALUES ($1, $2, $3)",
+            "INSERT INTO cell_member (list_id, position, member_id) VALUES ($1, $2, $3)",
             &[&parent, &position, &child],
         )
         .await
-        .expect("insert item");
+        .expect("insert member");
 }
 
 /// Every page of a relation list under `params`, following `next_cursor`,
-/// each item read by `key`.
+/// each member read by `key`.
 async fn relation_pages(
     options: &PerformActionOptions,
     method: &str,
@@ -3368,16 +3368,16 @@ async fn relation_lists_page_by_cursor() {
         insert_item(&pool, parent, position, hidden).await;
     }
     let position = |i: &Value| i["position"].as_str().unwrap().to_owned();
-    let params = json!({"parent_id": parent, "limit": 2});
+    let params = json!({"list_id": parent, "limit": 2});
     let (pages, cursors) =
-        relation_pages(&options, "cell_item_list", &params, &reader, position).await;
+        relation_pages(&options, "cell_member_list", &params, &reader, position).await;
     assert_eq!(pages, [vec!["B", "Z"], vec!["Zz", "a"], vec!["a0"]]);
-    assert_eq!(cursors, ["v1.item_pa.Z", "v1.item_pa.a"]);
-    let (pages, _) = relation_pages(&options, "cell_item_list", &params, &owner, position).await;
+    assert_eq!(cursors, ["v1.member_pa.Z", "v1.member_pa.a"]);
+    let (pages, _) = relation_pages(&options, "cell_member_list", &params, &owner, position).await;
     assert_eq!(pages.concat(), ["0a", "0b", "B", "Z", "Zz", "a", "a0"]);
     // `cell_get`'s bundle reads the same order
     let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": parent}), &reader).await);
-    let bundled: Vec<String> = got["items"]
+    let bundled: Vec<String> = got["members"]
         .as_array()
         .unwrap()
         .iter()
@@ -3385,7 +3385,7 @@ async fn relation_lists_page_by_cursor() {
         .collect();
     assert_eq!(bundled, ["B", "Z", "Zz", "a", "a0"]);
 
-    // reverse: three parents, two items each, at one instant
+    // reverse: three lists, two members each, at one instant
     let mut parents = Vec::new();
     for _ in 0..3 {
         let p = seed_cell(&pool, "list", CellVisibility::Public, owner_actor).await;
@@ -3400,7 +3400,7 @@ async fn relation_lists_page_by_cursor() {
         .await
         .unwrap()
         .execute(
-            "UPDATE cell_item SET created_at = '2026-01-01T00:00:00Z' WHERE child_id = $1",
+            "UPDATE cell_member SET created_at = '2026-01-01T00:00:00Z' WHERE member_id = $1",
             &[&child],
         )
         .await
@@ -3422,24 +3422,25 @@ async fn relation_lists_page_by_cursor() {
     let edge = |i: &Value| {
         format!(
             "{}/{}",
-            i["parent_id"].as_str().unwrap(),
+            i["list_id"].as_str().unwrap(),
             i["position"].as_str().unwrap()
         )
     };
-    let params = json!({"child_id": child, "limit": 3});
-    let (pages, cursors) = relation_pages(&options, "cell_item_list", &params, &reader, edge).await;
+    let params = json!({"member_id": child, "limit": 3});
+    let (pages, cursors) =
+        relation_pages(&options, "cell_member_list", &params, &reader, edge).await;
     assert_eq!(pages.concat(), expected);
     assert!(
         pages.iter().rev().skip(1).all(|p| p.len() == 3),
         "full pages"
     );
-    assert!(cursors[0].starts_with("v1.item_ca.1767225600000000."));
+    assert!(cursors[0].starts_with("v1.member_ca.1767225600000000."));
 
     // a cursor of the other direction
     let refused = run(
         &options,
-        "cell_item_list",
-        json!({"child_id": child, "cursor": "v1.item_pa.a0"}),
+        "cell_member_list",
+        json!({"member_id": child, "cursor": "v1.member_pa.a0"}),
         &reader,
     )
     .await;
@@ -3449,8 +3450,8 @@ async fn relation_lists_page_by_cursor() {
     let with_cells = assert_rpc_ok(
         run(
             &options,
-            "cell_item_list",
-            json!({"parent_id": parent, "with_cells": true}),
+            "cell_member_list",
+            json!({"list_id": parent, "with_cells": true}),
             &owner,
         )
         .await,
@@ -3466,8 +3467,8 @@ async fn relation_lists_page_by_cursor() {
     let as_reader = assert_rpc_ok(
         run(
             &options,
-            "cell_item_list",
-            json!({"parent_id": parent, "with_cells": true}),
+            "cell_member_list",
+            json!({"list_id": parent, "with_cells": true}),
             &reader,
         )
         .await,
@@ -3477,8 +3478,8 @@ async fn relation_lists_page_by_cursor() {
     let plain = assert_rpc_ok(
         run(
             &options,
-            "cell_item_list",
-            json!({"parent_id": parent}),
+            "cell_member_list",
+            json!({"list_id": parent}),
             &reader,
         )
         .await,

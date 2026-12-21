@@ -120,7 +120,7 @@ pub const DEFAULT_ACTION_ACCOUNT_RATE_LIMIT: RateLimiterOptions = RateLimiterOpt
 ///
 /// Matches `fuz_app`'s `default_action_mutation_rate_limit`. The budget the
 /// `Mutation`-classed specs charge — content writes (cell updates, deletes,
-/// grants, fields, items) — keyed by account id on a limiter of its own, so a
+/// grants, fields, members) — keyed by account id on a limiter of its own, so a
 /// burst of writes doesn't spend the account class's budget or the reverse.
 /// Sized for a person dragging: a map-pin drag sends about 3 writes a second,
 /// ~2.7/s sustained here across the window.
@@ -134,7 +134,7 @@ pub const DEFAULT_ACTION_MUTATION_RATE_LIMIT: RateLimiterOptions = RateLimiterOp
 ///
 /// Matches `fuz_app`'s `default_action_ip_rate_limit`. The `Ip`-classed spine
 /// methods — `peer/ping` and the four cell reads (`cell_get` / `cell_list` /
-/// `cell_field_list` / `cell_item_list`) — are live at this bound on every
+/// `cell_field_list` / `cell_member_list`) — are live at this bound on every
 /// consumer that mounts them and wires this constant into its RPC/WS
 /// transport state. Keyed by the canonicalized client IP, with an unresolved
 /// address bucketing under `fuz_http::UNRESOLVED_CLIENT_IP` rather than

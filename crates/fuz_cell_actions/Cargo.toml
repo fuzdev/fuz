@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Cell RPC action specs for the fuz spine — build_cell_spec_set + the cell/grant/field/item/audit ActionSpec handlers atop fuz_cell storage"
+description = "Cell RPC action specs for the fuz spine — build_cell_spec_set + the cell/grant/field/member/audit ActionSpec handlers atop fuz_cell storage"
 
 [dependencies]
 fuz_cell.workspace = true

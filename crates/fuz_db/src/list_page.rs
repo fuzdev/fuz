@@ -24,7 +24,7 @@
 //!
 //! A list keyed by a natural key carries it in place of the position
 //! ([`ListPageNaturalKind`]): a relation list's forward cursor is
-//! `v1.<tag>.<key>` (an item's `position`, a field's `name`), and its reverse
+//! `v1.<tag>.<key>` (a member's `position`, a field's `name`), and its reverse
 //! cursor, over edges that have no id of their own, is
 //! `v1.<tag>.<micros>.<id>.<key>`: the edge row's `created_at`, the far end's
 //! id, and the edge's key. Neither natural grammar admits a `.`, so every segment
@@ -109,7 +109,7 @@ impl ListPageIdKind {
 /// raw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListPageNaturalKind {
-    /// A cell item's fractional-index position: `[0-9A-Za-z]`, 1 to
+    /// A cell member's fractional-index position: `[0-9A-Za-z]`, 1 to
     /// [`LIST_PAGE_POSITION_LENGTH_MAX`] characters, compared bytewise.
     Position,
     /// A cell field's name: `[a-z][a-z0-9_]*`, at most
@@ -633,7 +633,7 @@ pub fn to_list_page_natural<T>(
 /// As a fractional-index position and the twins' engines need: a database's
 /// own collation (`en_US.UTF-8`) sorts `a` before `B`, which misorders a
 /// position and would order the two spines' engines differently.
-/// `cell_item.position` carries `COLLATE "C"` on its column, so a read of it
+/// `cell_member.position` carries `COLLATE "C"` on its column, so a read of it
 /// alone needs none of this and keeps its index; a name and an edge list's
 /// composite order still do. The twin's `list_page_natural_collate_sql`.
 #[must_use]
@@ -853,14 +853,14 @@ mod tests {
 
     #[test]
     fn the_longest_natural_cursor_of_a_list_is_its_cap() {
-        const PARENT: ListPageCursorGrammar =
-            ListPageCursorGrammar::natural(&["item_pa"], ListPageNaturalKind::Position);
-        const CHILD: ListPageCursorGrammar = ListPageCursorGrammar::edge(
-            &["item_ca"],
+        const MEMBER_FORWARD: ListPageCursorGrammar =
+            ListPageCursorGrammar::natural(&["member_pa"], ListPageNaturalKind::Position);
+        const MEMBER_REVERSE: ListPageCursorGrammar = ListPageCursorGrammar::edge(
+            &["member_ca"],
             ListPageIdKind::Uuid,
             ListPageNaturalKind::Position,
         );
-        const TARGET: ListPageCursorGrammar = ListPageCursorGrammar::edge(
+        const FIELD_REVERSE: ListPageCursorGrammar = ListPageCursorGrammar::edge(
             &["field_ca"],
             ListPageIdKind::Uuid,
             ListPageNaturalKind::Name,
@@ -874,22 +874,25 @@ mod tests {
             edge: Some(at(LIST_PAGE_MICROS_MAX, ID)),
             key: position,
         };
-        assert_eq!(PARENT.length_max(), 211);
+        assert_eq!(MEMBER_FORWARD.length_max(), 213);
         assert_eq!(
             natural
-                .encode("item_pa", ListPageNaturalKind::Position)
+                .encode("member_pa", ListPageNaturalKind::Position)
                 .map(|c| c.len()),
-            Some(211)
+            Some(213)
         );
-        assert_eq!(CHILD.length_max(), 267);
+        assert_eq!(MEMBER_REVERSE.length_max(), 269);
         assert_eq!(
-            edge.encode("item_ca", ListPageNaturalKind::Position)
+            edge.encode("member_ca", ListPageNaturalKind::Position)
                 .map(|c| c.len()),
-            Some(267)
+            Some(269)
         );
-        assert_eq!(TARGET.length_max(), 132);
+        assert_eq!(FIELD_REVERSE.length_max(), 132);
         assert_eq!(GIZMO.parse_natural(&format!("v1.gizmo_cd.1.{ID}")), None);
-        assert_eq!(CHILD.parse(&format!("v1.item_ca.1.{ID}.a0")), None);
+        assert_eq!(
+            MEMBER_REVERSE.parse(&format!("v1.member_ca.1.{ID}.a0")),
+            None
+        );
     }
 
     #[test]
@@ -905,7 +908,7 @@ mod tests {
                 key: key.to_owned(),
             };
             assert_eq!(
-                p.encode("item_pa", ListPageNaturalKind::Position),
+                p.encode("member_pa", ListPageNaturalKind::Position),
                 None,
                 "{key}"
             );
@@ -914,12 +917,15 @@ mod tests {
             edge: Some(at(-1, ID)),
             key: "a0".to_owned(),
         };
-        assert_eq!(past.encode("item_ca", ListPageNaturalKind::Position), None);
+        assert_eq!(
+            past.encode("member_ca", ListPageNaturalKind::Position),
+            None
+        );
         assert_eq!(
             to_list_page_natural(
                 vec![(1, past.clone()), (2, past.clone())],
                 1,
-                "item_ca",
+                "member_ca",
                 ListPageNaturalKind::Position
             ),
             Err(ListPageNaturalUnencodable { position: past })
@@ -932,12 +938,12 @@ mod tests {
             to_list_page_natural(
                 vec![(1, key("a0")), (2, key("a1"))],
                 1,
-                "item_pa",
+                "member_pa",
                 ListPageNaturalKind::Position
             ),
             Ok(ListPage {
                 items: vec![1],
-                next_cursor: Some("v1.item_pa.a0".to_owned())
+                next_cursor: Some("v1.member_pa.a0".to_owned())
             })
         );
     }

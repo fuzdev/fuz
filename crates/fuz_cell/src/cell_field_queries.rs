@@ -2,7 +2,7 @@
 //!
 //! Mirrors `fuz_app`'s `db/cell_field_queries.ts`. `set` upserts on the
 //! `(source_id, name)` PK so re-pointing a name updates `target_id` in
-//! place (JSON-object semantics). `delete` returns the deleted row so the
+//! place (JSON-object semantics). `remove` returns the removed row so the
 //! handler can audit the prior target without a pre-fetch. Reads JOIN
 //! `cell` on the far endpoint with `deleted_at IS NULL` so relations
 //! dangling off a soft-deleted cell don't surface, and apply
@@ -84,13 +84,13 @@ pub async fn query_cell_field_set<C: GenericClient + ?Sized>(
     Ok(decode_field_row(&row))
 }
 
-/// Delete a field row by `(source_id, name)`, returning the deleted row (or
-/// `None` when nothing matched — idempotent delete).
+/// Remove a field row by `(source_id, name)`, returning the removed row (or
+/// `None` when nothing matched — idempotent remove).
 ///
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
-pub async fn query_cell_field_delete<C: GenericClient + ?Sized>(
+pub async fn query_cell_field_remove<C: GenericClient + ?Sized>(
     client: &C,
     source_id: Uuid,
     name: &str,
@@ -164,7 +164,7 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
 ///
 /// The field row's `created_at` (a re-point resets it), then its source's id,
 /// then its name bytewise — the order the `field_ca` cursor
-/// ([`crate::cell_field_schema::CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR`]) pages.
+/// ([`crate::cell_field_schema::CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose source is live and one
 /// `caller` may view — filtered before the limit, so sources the caller can't

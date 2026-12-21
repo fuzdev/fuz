@@ -7,7 +7,7 @@
 //!
 //! Wire inputs are duck-typed (`serde_json::Value` → local `Deserialize`),
 //! matching the rest of the crate. `CellFieldRow` serializes directly to
-//! the `FieldJson` wire shape (same 4 keys as the TS reference).
+//! the `CellFieldJson` wire shape (same 4 keys as the TS reference).
 
 use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind, ListPageNaturalKind};
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ pub fn is_valid_field_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Decoded `cell_field` row. Serializes to the `FieldJson` wire shape.
+/// Decoded `cell_field` row. Serializes to the `CellFieldJson` wire shape.
 ///
 /// `created_at` projects SQL-side as a UTC ISO-8601 string (the workspace
 /// `tokio-postgres` has no time-type feature).
@@ -63,10 +63,10 @@ pub struct CellFieldSetInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_field_delete` input. Idempotent: success even when no row matched.
+/// `cell_field_remove` input. Idempotent: success even when no row matched.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CellFieldDeleteInput {
+pub struct CellFieldRemoveInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub source_id: Uuid,
     pub name: String,
@@ -76,8 +76,8 @@ pub struct CellFieldDeleteInput {
 
 /// The forward `cell_field_list` cursor grammar (`fuz_db::list_page`): a
 /// source's fields in `name` order, bytewise, `v1.field_na.<name>`. The twin's
-/// `CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR`.
-pub const CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR: ListPageCursorGrammar =
+/// `CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR`.
+pub const CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR: ListPageCursorGrammar =
     ListPageCursorGrammar::natural(&["field_na"], ListPageNaturalKind::Name);
 
 /// The reverse `cell_field_list` cursor grammar.
@@ -85,8 +85,8 @@ pub const CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR: ListPageCursorGrammar =
 /// The fields pointing at a target, oldest first — the field's `created_at` (which a re-point resets),
 /// then its source's id, then its name —
 /// `v1.field_ca.<micros>.<source_id>.<name>`, since a field has no id of its
-/// own. The twin's `CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR`.
-pub const CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR: ListPageCursorGrammar =
+/// own. The twin's `CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR`.
+pub const CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
     ListPageCursorGrammar::edge(
         &["field_ca"],
         ListPageIdKind::Uuid,

@@ -73,11 +73,11 @@ CREATE INDEX idx_cell_field_target ON cell_field(target_id);
 -- `position` is a fractional index, so it orders bytewise (`COLLATE "C"`),
 -- where a database's locale (`en_US.UTF-8`) sorts `a` before `B`; the primary
 -- key serves the forward list's order.
-CREATE TABLE cell_item (
-  parent_id  UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+CREATE TABLE cell_member (
+  list_id    UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
   position   TEXT COLLATE "C" NOT NULL,
-  child_id   UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+  member_id  UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  PRIMARY KEY (parent_id, position)
+  PRIMARY KEY (list_id, position)
 );
-CREATE INDEX idx_cell_item_child ON cell_item(child_id);
+CREATE INDEX idx_cell_member_member ON cell_member(member_id);

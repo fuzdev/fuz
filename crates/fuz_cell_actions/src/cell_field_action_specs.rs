@@ -1,16 +1,16 @@
 //! Cell-field RPC handlers + [`build_cell_field_spec_set`].
 //!
-//! Three verbs (`cell_field_set` / `cell_field_delete` / `cell_field_list`)
+//! Three verbs (`cell_field_set` / `cell_field_remove` / `cell_field_list`)
 //! bound to canonical [`ActionSpec`]s, concatenated into the cell spec set
 //! by `build_cell_spec_set`.
 //!
 //! - `set` — admin / owner / editor-grant on `source` may set; `target`
 //!   must be view-admitted (so a caller can't link to a cell they couldn't
 //!   otherwise see). Idempotent UPSERT on `(source_id, name)`.
-//! - `delete` — admin / owner / editor-grant on `source`. Idempotent, and
-//!   reaches any field: `deleted` reports the name is set even when its
+//! - `remove` — admin / owner / editor-grant on `source`. Idempotent, and
+//!   reaches any field: `removed` reports the name is set even when its
 //!   target is hidden (never the target), so an editor can clear a field
-//!   pointing at a cell they can't view.
+//!   pointing at a cell they can't view. The target cell is untouched.
 //! - `list` — bidirectional, either direction a keyset page
 //!   (`fuz_db::list_page`) of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) fields whose other
@@ -24,11 +24,11 @@
 //! one of `cell_action_specs`' shared helpers (`lock_editable_cell`, the
 //! edit gate and the row lock; `require_link_end_viewable`, a link's far end
 //! read under that lock; `require_viewable_cell_optional_auth`), each masking
-//! a miss and its own tier's denial alike. `set` / `delete` emit `cell_field_set` /
-//! `cell_field_delete` audit events in-tx with the mutation. Mirrors the TS
+//! a miss and its own tier's denial alike. `set` / `remove` emit `cell_field_set` /
+//! `cell_field_remove` audit events in-tx with the mutation. Mirrors the TS
 //! `cell_field_actions.ts`.
 //!
-//! A field is its source's content: a `set`, and a `delete` that removes a
+//! A field is its source's content: a `set`, and a `remove` that removes a
 //! field, move the source's `revision`, under the source's row lock.
 
 use deadpool_postgres::GenericClient;
@@ -49,12 +49,12 @@ use crate::cell_action_specs::{
 };
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_field_queries::{
-    query_cell_field_delete, query_cell_field_list_for_source, query_cell_field_list_for_target,
+    query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_remove,
     query_cell_field_set,
 };
 use fuz_cell::cell_field_schema::{
-    CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR, CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR,
-    CellFieldDeleteInput, CellFieldListInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
+    CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR, CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR,
+    CellFieldListInput, CellFieldRemoveInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
 };
 use fuz_db::list_page::{ListPageNaturalKind, ListPageNaturalPosition, to_list_page_natural};
 use uuid::Uuid;
@@ -84,7 +84,7 @@ pub(crate) fn validate_field_name(name: &str) -> Result<(), JsonrpcError> {
     ))
 }
 
-/// Serialize a field row to its `FieldJson` wire value.
+/// Serialize a field row to its `CellFieldJson` wire value.
 fn field_to_value(row: &CellFieldRow) -> Result<Value, JsonrpcError> {
     serde_json::to_value(row)
         .map_err(|e| fuz_http::internal_error_with_source("cell field serialize failed", &e))
@@ -116,30 +116,30 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     Ok(json!({ "field": field_to_value(&row)? }))
 }
 
-async fn handle_field_delete<C: GenericClient + ?Sized>(
+async fn handle_field_remove<C: GenericClient + ?Sized>(
     client: &C,
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
-    input: CellFieldDeleteInput,
+    input: CellFieldRemoveInput,
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
     lock_editable_cell(client, auth, input.source_id).await?;
-    let deleted = query_cell_field_delete(client, input.source_id, &input.name)
+    let removed = query_cell_field_remove(client, input.source_id, &input.name)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    // Only a delete that removed a field changed the source's content.
-    if let Some(row) = &deleted {
+    // Only a remove that removed a field changed the source's content.
+    if let Some(row) = &removed {
         bump_cell_revision(client, input.source_id).await?;
         emit_cell_audit(
             ctx,
             client,
             auth,
-            AuditEventType::CellFieldDelete,
+            AuditEventType::CellFieldRemove,
             json!({ "source_id": row.source_id, "name": row.name, "target_id": row.target_id }),
         )
         .await?;
     }
-    Ok(json!({ "ok": true, "deleted": deleted.is_some() }))
+    Ok(json!({ "ok": true, "removed": removed.is_some() }))
 }
 
 async fn handle_field_list<C: GenericClient + ?Sized>(
@@ -155,8 +155,8 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
         input.cursor.as_ref(),
         "cell_field_list",
         [
-            &CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR,
-            &CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR,
+            &CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR,
+            &CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR,
         ],
     )?;
     // Exactly one endpoint — after the checks the TS twin's schema makes, as
@@ -175,9 +175,9 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
     // A cursor is a position in the direction that minted it, named by its
     // tag: in the other it is no position, and refused.
     let grammar = if forward {
-        &CELL_FIELD_LIST_SOURCE_CURSOR_GRAMMAR
+        &CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR
     } else {
-        &CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR
+        &CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR
     };
     let after = relation_list_cursor_in_direction(cursor, "cell_field_list", grammar)?;
     let caller = CellCaller::new(auth);
@@ -254,7 +254,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
 /// Build the three `cell_field_*` [`ActionSpec`]s.
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`. `set` /
-/// `delete` carry side effects and require an authenticated actor; `list`
+/// `remove` carry side effects and require an authenticated actor; `list`
 /// is a public read (the view predicate filters each page in SQL).
 #[must_use]
 pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
@@ -276,15 +276,15 @@ pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
         .with_rate_limit(RateLimitClass::Mutation)
         .with_id_access(&[("source_id", IdAccess::Edit), ("target_id", IdAccess::View)]),
         ActionSpec::with_side_effects(
-            "cell_field_delete",
+            "cell_field_remove",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
                 action_handler(move |params, ctx| {
                     Box::pin(async move {
-                        let input: CellFieldDeleteInput = parse_strict_params(params)?;
+                        let input: CellFieldRemoveInput = parse_strict_params(params)?;
                         let auth = ctx.auth.require_actor()?;
-                        fuz_db::action_db_call_ctx!(ctx, handle_field_delete(auth, input))
+                        fuz_db::action_db_call_ctx!(ctx, handle_field_remove(auth, input))
                     })
                 })
             },

@@ -946,7 +946,7 @@ fn offer_grantor_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSee
 }
 
 /// A fresh account owning a private root cell with a private child, the
-/// child an item of the root and its `link` field, and a viewer grant on the
+/// child a member of the root and its `link` field, and a viewer grant on the
 /// root to another fresh account's actor. Where the backend migrated the fact
 /// tables, the child's data attaches a fact the owner holds, at
 /// `rows.fact_ref`, which `cell_list` filters by.
@@ -978,8 +978,8 @@ fn cell_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld>
         let child_id = text(&child, "/cell/id");
         ctx.call(
             &owner,
-            "cell_item_insert",
-            json!({"parent_id": root_id, "child_id": child_id, "position": "a0"}),
+            "cell_member_insert",
+            json!({"list_id": root_id, "member_id": child_id, "position": "a0"}),
         )
         .await;
         ctx.call(
@@ -1172,7 +1172,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         ]),
     ),
     (
-        "cell_field_delete",
+        "cell_field_remove",
         cell_seeder!(|w| vec![json!({"source_id": w.row("root_id"), "name": "link"})]),
     ),
     (
@@ -1183,26 +1183,26 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         ]),
     ),
     (
-        "cell_item_insert",
+        "cell_member_insert",
         cell_seeder!(|w| vec![
-            json!({"parent_id": w.row("root_id"), "child_id": w.row("child_id"), "position": "a1"})
+            json!({"list_id": w.row("root_id"), "member_id": w.row("child_id"), "position": "a1"})
         ]),
     ),
     (
-        "cell_item_move",
+        "cell_member_move",
         cell_seeder!(|w| vec![
-            json!({"parent_id": w.row("root_id"), "position": "a0", "new_position": "a2"})
+            json!({"list_id": w.row("root_id"), "position": "a0", "new_position": "a2"})
         ]),
     ),
     (
-        "cell_item_delete",
-        cell_seeder!(|w| vec![json!({"parent_id": w.row("root_id"), "position": "a0"})]),
+        "cell_member_remove",
+        cell_seeder!(|w| vec![json!({"list_id": w.row("root_id"), "position": "a0"})]),
     ),
     (
-        "cell_item_list",
+        "cell_member_list",
         cell_seeder!(|w| vec![
-            json!({"parent_id": w.row("root_id")}),
-            json!({"child_id": w.row("child_id")})
+            json!({"list_id": w.row("root_id")}),
+            json!({"member_id": w.row("child_id")})
         ]),
     ),
     (

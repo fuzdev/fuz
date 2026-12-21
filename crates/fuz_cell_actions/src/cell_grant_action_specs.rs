@@ -221,7 +221,7 @@ fn grant_not_found() -> JsonrpcError {
     fuz_http::not_found("cell grant", Some(ERROR_CELL_GRANT_NOT_FOUND))
 }
 
-/// Serialize a grant row to its `GrantJson` wire value.
+/// Serialize a grant row to its `CellGrantJson` wire value.
 pub(crate) fn grant_to_value(row: &CellGrantRow) -> Result<Value, JsonrpcError> {
     serde_json::to_value(row)
         .map_err(|e| fuz_http::internal_error_with_source("cell grant serialize failed", &e))
