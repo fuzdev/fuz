@@ -18,7 +18,7 @@ use deadpool_postgres::GenericClient;
 use fuz_db::list_page::{
     ListPageDirection, ListPageNaturalColumns, ListPageNaturalParams, ListPageNaturalPosition,
     ListPagePosition, list_page_key_micros_sql, list_page_natural_after_sql,
-    list_page_natural_collate_sql, list_page_natural_order_sql,
+    list_page_natural_order_sql,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
@@ -170,9 +170,11 @@ pub async fn query_cell_item_delete<C: GenericClient + ?Sized>(
     Ok(row.as_ref().map(decode_item_row))
 }
 
-/// Forward items list (`parent.items[]`), ordered by `position` compared
-/// bytewise (`COLLATE "C"`, the order a fractional index needs, whatever the
-/// database's collation).
+/// Forward items list (`parent.items[]`), ordered by `position` bytewise.
+///
+/// The column is `COLLATE "C"` (the order a fractional index needs, whatever
+/// the database's collation), so the primary key serves the order and the
+/// cursor's comparison.
 ///
 /// Up to `limit` (`None` = unbounded) items whose child is live and one
 /// `viewer` may view; `position_after` (cursor — rows whose `position` sorts
@@ -195,10 +197,9 @@ pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
          WHERE i.parent_id = $1
            AND c.deleted_at IS NULL
            AND {can_view}
-           AND ($3::text IS NULL OR {position} > $3)
-         ORDER BY {position} ASC
+           AND ($3::text IS NULL OR i.position > $3)
+         ORDER BY i.position ASC
          LIMIT $2",
-        position = list_page_natural_collate_sql("i.position"),
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "c",

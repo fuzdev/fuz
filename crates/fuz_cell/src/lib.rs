@@ -42,9 +42,9 @@
 //! grant on an owned cell; manage: admin ‖ owner), the rule's SQL forms
 //! ([`cell_access_sql`]: the view predicate the relation lists, `cell_list`,
 //! and `cell_clone` apply before their limit, and the level), the one read
-//! every cell gate decides on ([`cell_queries::query_cell_for_viewer`]), and
-//! [`cell_queries::query_cell_visible_ids`] (the strict relation-read filter
-//! the `cell_get` bundle composes). The RPC verbs
+//! every cell gate decides on ([`cell_queries::query_cell_for_viewer`]). The
+//! relation lists, the `cell_get` bundle included, keep only edges whose far
+//! end the caller may view, before their limit. The RPC verbs
 //! that build on these live in `fuz_cell_actions`.
 
 pub mod cell_access_sql;

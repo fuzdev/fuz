@@ -6,15 +6,14 @@
 //! sides alike. The stated cases (`cell_for_viewer.rs`, and the role-scope
 //! cases below) hold the rule itself.
 //!
-//! The relation lists, `cell_list` and the visible-ids read filter in SQL,
-//! before their limit; the verb gates decide on the one read
-//! (`query_cell_for_viewer`). This seeds a matrix — visibility × grant (none,
-//! actor-shaped, role-shaped, each at `viewer` and `editor`) × owner (an
-//! actor, system) — links each cell into all four relation lists, and checks,
-//! for every caller kind (anonymous, owner, actor grant holder, role grant
-//! holder, stranger, admin), that each list, `cell_list` and
-//! `query_cell_visible_ids` return exactly the cells the one read admits the
-//! caller to view. A tombstoned cell rides along to pin the liveness clause.
+//! The relation lists and `cell_list` filter in SQL, before their limit; the
+//! verb gates decide on the one read (`query_cell_for_viewer`). This seeds a
+//! matrix — visibility × grant (none, actor-shaped, role-shaped, each at
+//! `viewer` and `editor`) × owner (an actor, system) — links each cell into all
+//! four relation lists, and checks, for every caller kind (anonymous, owner,
+//! actor grant holder, role grant holder, stranger, admin), that each list and
+//! `cell_list` return exactly the cells the one read admits the caller to view.
+//! A tombstoned cell rides along to pin the liveness clause.
 //!
 //! Beside the comparison, what a comparison with the one read (which reads a
 //! live row) can't make: no listing form returns a deleted cell, whatever
@@ -47,7 +46,7 @@ use fuz_cell::cell_item_queries::{
 };
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer, query_cell_list,
-    query_cell_load_many_within, query_cell_visible_ids,
+    query_cell_load_many_within,
 };
 use fuz_cell::cell_schema::CellVisibility;
 use fuz_db::Pool;
@@ -255,13 +254,6 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 "{label}: the matrix refuses something"
             );
         }
-        let visible: BTreeSet<Uuid> = query_cell_visible_ids(&client, auth, &matrix)
-            .await
-            .unwrap()
-            .into_iter()
-            .collect();
-        assert_eq!(visible, expected, "{label}: the visible ids");
-
         let viewer = CellViewer::new(auth);
         let forward_fields: BTreeSet<Uuid> =
             query_cell_field_list_for_source(&client, &viewer, source, None, None)

@@ -52,9 +52,8 @@ pub enum CellViewer<'a> {
         role_grants: CellViewerRoleGrants<'a>,
     },
     /// A server-side read that filters nothing, spelled out rather than
-    /// posing as an admin. For a caller that applies its own view check
-    /// afterwards (the `cell_get` bundle) or acts for the server itself (a
-    /// seed).
+    /// posing as an admin, for a caller that acts for the server itself (a
+    /// seed). A caller's read binds its own viewer instead.
     Unrestricted,
 }
 

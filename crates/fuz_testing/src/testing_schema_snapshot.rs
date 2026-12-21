@@ -88,7 +88,7 @@ pub fn create_testing_schema_snapshot_action_spec() -> ActionSpec {
 ///
 /// Field-name parity with the TS interface is load-bearing — the
 /// constraint kind serializes as `type` (not the Rust `kind` field name),
-/// and `column_default` is `null` when absent.
+/// and `column_default` and `collation_name` are `null` when absent.
 fn snapshot_to_json(s: &SchemaSnapshot) -> Value {
     let tables: Map<String, Value> = s
         .tables
@@ -106,6 +106,7 @@ fn snapshot_to_json(s: &SchemaSnapshot) -> Value {
                             "is_nullable": c.is_nullable,
                             "column_default": c.column_default,
                             "is_identity": c.is_identity,
+                            "collation_name": c.collation_name,
                         }),
                     )
                 })

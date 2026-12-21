@@ -53,7 +53,7 @@ use fuz_cell::cell_queries::{
     query_cell_access_for_viewer, query_cell_bump_revision, query_cell_create,
     query_cell_data_bytes, query_cell_delete, query_cell_for_viewer, query_cell_get,
     query_cell_id_by_path, query_cell_list, query_cell_load_many_within, query_cell_lock_for_grant,
-    query_cell_lock_for_write, query_cell_update, query_cell_visible_ids,
+    query_cell_lock_for_write, query_cell_update,
 };
 use fuz_cell::cell_schema::{
     CELL_LIST_CURSOR_GRAMMAR, CellCloneInput, CellCreateInput, CellData, CellDeleteInput,
@@ -253,10 +253,12 @@ pub const CELL_PATH_LENGTH_MAX: usize = 256;
 pub const CELL_KIND_LENGTH_MAX: usize = 64;
 
 /// Cap on the forward fields / items bundled into a `cell_get` response
-/// (mirrors the TS `CELL_RELATIONS_BUNDLE_LIMIT`).
+/// (mirrors the TS `CELL_RELATIONS_BUNDLE_LIMIT`), counting the edges the
+/// caller may view.
 ///
 /// Beyond it the relation is `*_truncated: true` and the client paginates
-/// via the explicit `cell_field_list` / `cell_item_list` verbs.
+/// via the explicit `cell_field_list` / `cell_item_list` verbs. A hidden edge
+/// neither takes a slot nor counts.
 ///
 /// Also the most fields, and the most items, one `cell_clone` copies; past it
 /// the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
@@ -862,12 +864,14 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     let can_grant = read.access == CellAccess::Manage;
     let access = read.access;
     let row = read.cell;
-    // Bundle the forward fields + items, one over the cap so truncation is
-    // detectable without a count query. `*_truncated` reflects the raw
-    // relation size before the visibility filter.
+    // The bundle reads only edges whose far end the caller may view, the
+    // filter applied before the limit, so hidden edges neither take a slot
+    // nor count: `*_truncated` means more edges the caller may view. One read
+    // past the cap detects truncation without a count query.
+    let viewer = CellViewer::new(auth);
     let raw_fields = query_cell_field_list_for_source(
         client,
-        &CellViewer::Unrestricted,
+        &viewer,
         row.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -876,7 +880,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(|e| map_cell_error(e, false))?;
     let raw_items = query_cell_item_list_for_parent(
         client,
-        &CellViewer::Unrestricted,
+        &viewer,
         row.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -886,28 +890,13 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap_or(usize::MAX);
     let fields_truncated = raw_fields.len() > cap;
     let items_truncated = raw_items.len() > cap;
-    let fields_bundled = &raw_fields[..raw_fields.len().min(cap)];
-    let items_bundled = &raw_items[..raw_items.len().min(cap)];
-    // Strict target-visibility: drop bundled relations whose target the
-    // caller can't view, so a viewer of this cell can't enumerate private
-    // linked cells by id. One batched filter over both relation id-sets, in
-    // SQL; `*_truncated` still reflects the raw relation size.
-    let mut relation_ids: Vec<Uuid> =
-        Vec::with_capacity(fields_bundled.len() + items_bundled.len());
-    relation_ids.extend(fields_bundled.iter().map(|f| f.target_id));
-    relation_ids.extend(items_bundled.iter().map(|i| i.child_id));
-    let visible = query_cell_visible_ids(client, auth, &relation_ids)
-        .await
-        .map_err(|e| map_cell_error(e, false))?;
-    let fields: Vec<Value> = fields_bundled
+    let fields: Vec<Value> = raw_fields[..raw_fields.len().min(cap)]
         .iter()
-        .filter(|f| visible.contains(&f.target_id))
         .map(serde_json::to_value)
         .collect::<Result<_, _>>()
         .map_err(|e| fuz_http::internal_error_with_source("cell field serialize failed", &e))?;
-    let items: Vec<Value> = items_bundled
+    let items: Vec<Value> = raw_items[..raw_items.len().min(cap)]
         .iter()
-        .filter(|i| visible.contains(&i.child_id))
         .map(serde_json::to_value)
         .collect::<Result<_, _>>()
         .map_err(|e| fuz_http::internal_error_with_source("cell item serialize failed", &e))?;

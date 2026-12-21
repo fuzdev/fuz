@@ -372,47 +372,6 @@ pub async fn query_cell_access_for_viewer<C: GenericClient + ?Sized>(
     row.as_ref().map(decode_access).transpose()
 }
 
-/// The subset of `ids` the caller may view, in one query.
-///
-/// Through the view rule's one SQL form ([`can_view_cell_sql`]), reading no
-/// payload: what a relation read filters its far ends by, so an editor of a public parent
-/// can't enumerate private children by id, nor a public cell leak the
-/// existence of private linked cells.
-///
-/// Soft-deleted cells and ids with no cell are absent (not viewable).
-/// Duplicates in `ids` are harmless. Twin of TS
-/// `query_cell_visible_ids`.
-///
-/// # Errors
-///
-/// [`CellError`] on driver failure.
-pub async fn query_cell_visible_ids<C: GenericClient + ?Sized>(
-    client: &C,
-    auth: Option<&RequestActorContext>,
-    ids: &[Uuid],
-) -> Result<HashSet<Uuid>, CellError> {
-    if ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let mut distinct = ids.to_vec();
-    distinct.sort_unstable();
-    distinct.dedup();
-    let sql = format!(
-        "WITH {cte}
-         SELECT c.id FROM cell c
-         WHERE c.id = ANY($1::uuid[]) AND c.deleted_at IS NULL
-           AND {can_view}",
-        cte = caller_role_grants_cte("$4", "$5"),
-        can_view = can_view_cell_sql("c", FOR_VIEWER_PARAMS),
-    );
-    let viewer = CellViewer::new(auth);
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
-    let rows = client
-        .query(&sql, &[&distinct, is_admin, actor_id, roles, scope_ids])
-        .await?;
-    Ok(rows.iter().map(|row| row.get(0)).collect())
-}
-
 /// Whether a live (not soft-deleted) cell of `kind` has this id — what a
 /// cell-backed scope kind's resolver reads
 /// ([`CellScopeExists`](crate::cell_scope::CellScopeExists)). Twin of TS
@@ -479,8 +438,7 @@ pub async fn query_cell_get_by_path<C: GenericClient + ?Sized>(
 /// Bulk-load active cells by id (no visibility filter).
 ///
 /// Tombstones and unmatched ids are simply absent — the caller indexes the
-/// result by `id`. A caller that needs only which ids it may view reads
-/// [`query_cell_visible_ids`] instead.
+/// result by `id`.
 ///
 /// # Errors
 ///

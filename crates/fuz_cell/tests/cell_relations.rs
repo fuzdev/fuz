@@ -868,3 +868,21 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         "fields: source, then name"
     );
 }
+
+/// `cell_item.position` is collated `C` in the schema itself, read through the
+/// snapshot the twins' parity gate compares, so a dropped `COLLATE "C"` fails
+/// here on every engine, pglet included; a default-collated column reads
+/// `None`. The twin's `schema_introspect.db.test.ts` case.
+#[tokio::test]
+async fn item_position_is_collated_c_in_the_snapshot() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let snapshot = fuz_db::query_schema_snapshot(&client, "public", &[])
+        .await
+        .expect("snapshot");
+    let column =
+        |table: &str, name: &str| snapshot.tables[table].columns[name].collation_name.clone();
+    assert_eq!(column("cell_item", "position").as_deref(), Some("C"));
+    assert_eq!(column("cell_field", "name"), None);
+    assert_eq!(column("cell", "id"), None);
+}

@@ -632,8 +632,10 @@ pub fn to_list_page_natural<T>(
 ///
 /// As a fractional-index position and the twins' engines need: a database's
 /// own collation (`en_US.UTF-8`) sorts `a` before `B`, which misorders a
-/// position and would order the two spines' engines differently. The twin's
-/// `list_page_natural_collate_sql`.
+/// position and would order the two spines' engines differently.
+/// `cell_item.position` carries `COLLATE "C"` on its column, so a read of it
+/// alone needs none of this and keeps its index; a name and an edge list's
+/// composite order still do. The twin's `list_page_natural_collate_sql`.
 #[must_use]
 pub fn list_page_natural_collate_sql(key: &str) -> String {
     format!("{key} COLLATE \"C\"")

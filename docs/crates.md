@@ -1061,13 +1061,13 @@ nothing). `query_cell_for_viewer` reads a cell with the caller's level in one
 statement, and every cell gate decides on it (a missing id and a hidden one
 answer the same 404); under a row lock the level is a second statement after
 the lock (`query_cell_access_for_viewer`, the level alone), never a column of
-the locking `SELECT`. Relation lists keep only
-edges whose far end the viewer can see, before `LIMIT`; the `cell_get` bundle
-filters its capped far ends through `query_cell_visible_ids`, so `*_truncated`
-reflects the raw relation. Slot verbs act by slot: `cell_item_move`
-reaches only the slots forward `cell_item_list` shows (a hidden or soft-deleted
-child's slot answers as an empty one), while item and field deletes and
-`cell_item_position_taken` reveal occupancy, never the child.
+the locking `SELECT`. Relation lists keep only edges whose far end the viewer
+can see, before `LIMIT`; the `cell_get` bundle reads the same way, so
+`*_truncated` means more edges the caller may view. Slot verbs act by slot:
+`cell_item_move` reaches only the slots forward `cell_item_list` shows (a
+hidden or soft-deleted child's slot answers as an empty one), while item and
+field deletes and `cell_item_position_taken` reveal occupancy, never the
+child.
 `fuz_cell` ⊥ `fuz_actions` **(audited)**, so a serving-only consumer gates on
 the one read without the verbs.
 

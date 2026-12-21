@@ -34,11 +34,12 @@ CREATE TABLE cell (
 CREATE INDEX        idx_cell_active      ON cell(created_at) WHERE deleted_at IS NULL;
 CREATE INDEX        idx_cell_kind        ON cell (kind) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX idx_cell_path_unique ON cell(path)       WHERE path IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX        idx_cell_data        ON cell USING gin(data) WHERE deleted_at IS NULL;
 CREATE INDEX        idx_cell_refs        ON cell USING gin(refs) WHERE refs IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX        idx_cell_created_by  ON cell(created_by) WHERE deleted_at IS NULL;
 -- Directory tree: flat-subtree feed/scope queries by governing root.
 CREATE INDEX        idx_cell_root        ON cell(root_id) WHERE deleted_at IS NULL;
+-- A container's children, paged in creation order.
+CREATE INDEX        idx_cell_parent      ON cell(parent_id, created_at, id) WHERE deleted_at IS NULL;
 
 -- Resource-side ACL. Written by the grant verbs (fuz_cell_actions) and read
 -- by the view / edit predicates' grant branch (cell_authz).
@@ -69,12 +70,14 @@ CREATE TABLE cell_field (
 );
 CREATE INDEX idx_cell_field_target ON cell_field(target_id);
 
+-- `position` is a fractional index, so it orders bytewise (`COLLATE "C"`),
+-- where a database's locale (`en_US.UTF-8`) sorts `a` before `B`; the primary
+-- key serves the forward list's order.
 CREATE TABLE cell_item (
   parent_id  UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
-  position   TEXT NOT NULL,
+  position   TEXT COLLATE "C" NOT NULL,
   child_id   UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (parent_id, position)
 );
-CREATE INDEX idx_cell_item_parent_position ON cell_item(parent_id, position);
-CREATE INDEX idx_cell_item_child           ON cell_item(child_id);
+CREATE INDEX idx_cell_item_child ON cell_item(child_id);

@@ -1026,6 +1026,92 @@ async fn seed_items(pool: &Pool, parent: Uuid, child: Uuid, prefix: &str, count:
         .expect("seed items");
 }
 
+/// Point `count` fields of `source` named `<prefix>000001`… at `target`.
+async fn seed_fields(pool: &Pool, source: Uuid, target: Uuid, prefix: &str, count: i32) {
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO cell_field (source_id, name, target_id)
+             SELECT $1, $2::text || lpad(n::text, 6, '0'), $3
+             FROM generate_series(1, $4::int) AS n",
+            &[&source, &prefix, &target, &count],
+        )
+        .await
+        .expect("seed fields");
+}
+
+/// `cell_get`'s bundle counts the edges the caller may view (the twin's
+/// `cell_relation_visibility.db.test.ts` cases): hidden edges past the limit,
+/// ahead of the visible ones, neither take a slot nor set `*_truncated`;
+/// exactly the limit visible is whole, and one more is truncated.
+#[tokio::test]
+async fn cell_get_bundle_counts_viewable_edges() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (reader, _) = seed(&pool, "reader").await;
+    let limit = i32::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap();
+    let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap();
+    let parent = seed_cell(&pool, "list", CellVisibility::Public, owner_actor).await;
+    let hidden = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let shown = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let seed_edges = async |end: Uuid, prefix: &str, count: i32| {
+        seed_items(&pool, parent, end, prefix, count).await;
+        seed_fields(&pool, parent, end, prefix, count).await;
+    };
+    let get = async |caller: &AccountRow| {
+        assert_rpc_ok(run(&options, "cell_get", json!({"id": parent}), caller).await)
+    };
+    let ends = |bundle: &Value, key: &str, end: &str| -> Vec<String> {
+        bundle[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e[end].as_str().unwrap().to_owned())
+            .collect()
+    };
+    seed_edges(hidden, "a", limit + 3).await;
+    seed_edges(shown, "b", 1).await;
+
+    let seen = get(&reader).await;
+    assert_eq!(ends(&seen, "items", "child_id"), [shown.to_string()]);
+    assert_eq!(ends(&seen, "fields", "target_id"), [shown.to_string()]);
+    assert_eq!(
+        seen["items_truncated"],
+        json!(false),
+        "hidden items do not count"
+    );
+    assert_eq!(
+        seen["fields_truncated"],
+        json!(false),
+        "hidden fields do not count"
+    );
+    // the owner views every far end: past the limit, so truncated
+    let owned = get(&owner).await;
+    assert_eq!(owned["items"].as_array().unwrap().len(), cap);
+    assert_eq!(owned["fields"].as_array().unwrap().len(), cap);
+    assert_eq!(owned["items_truncated"], json!(true));
+    assert_eq!(owned["fields_truncated"], json!(true));
+
+    // exactly the limit visible is whole
+    seed_edges(shown, "c", limit - 1).await;
+    let whole = get(&reader).await;
+    assert_eq!(whole["items"].as_array().unwrap().len(), cap);
+    assert_eq!(whole["fields"].as_array().unwrap().len(), cap);
+    assert_eq!(whole["items_truncated"], json!(false));
+    assert_eq!(whole["fields_truncated"], json!(false));
+    // one more is truncated, the first `limit` kept in order
+    seed_edges(shown, "d", 1).await;
+    let past = get(&reader).await;
+    assert_eq!(past["items"].as_array().unwrap().len(), cap);
+    assert_eq!(past["fields"].as_array().unwrap().len(), cap);
+    assert_eq!(past["items_truncated"], json!(true));
+    assert_eq!(past["fields_truncated"], json!(true));
+    let last = past["items"].as_array().unwrap().last().unwrap()["position"].clone();
+    assert_eq!(last, json!(format!("c{:06}1", limit - 1)));
+}
+
 #[tokio::test]
 async fn cell_clone_refuses_past_its_bounds() {
     const TOO_LARGE: (u16, &str) = (400, "cell_clone_too_large");
@@ -1088,8 +1174,7 @@ async fn cell_clone_refuses_past_its_bounds() {
     assert_eq!((status, reason.as_str()), TOO_LARGE);
 
     // Bytes: a child past half the bound clones once and not twice. It is
-    // private, so a caller who can't view it weighs nothing. Many short
-    // strings, since pglet's `idx_cell_data` can't hold one long one.
+    // private, so a caller who can't view it weighs nothing.
     let source = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
     let parts = usize::try_from(CELL_CLONE_DATA_BYTES_MAX / 2 / 2000 + 1).unwrap();
     let created = assert_rpc_ok(
@@ -3204,6 +3289,15 @@ async fn relation_lists_page_by_cursor() {
     assert_eq!(cursors, ["v1.item_pa.Z", "v1.item_pa.a"]);
     let (pages, _) = relation_pages(&options, "cell_item_list", &params, &owner, position).await;
     assert_eq!(pages.concat(), ["0a", "0b", "B", "Z", "Zz", "a", "a0"]);
+    // `cell_get`'s bundle reads the same order
+    let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": parent}), &reader).await);
+    let bundled: Vec<String> = got["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(position)
+        .collect();
+    assert_eq!(bundled, ["B", "Z", "Zz", "a", "a0"]);
 
     // reverse: three parents, two items each, at one instant
     let mut parents = Vec::new();

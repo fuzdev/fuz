@@ -38,6 +38,11 @@ pub struct ColumnSnapshot {
     pub column_default: Option<String>,
     /// `true` when declared `GENERATED ... AS IDENTITY`.
     pub is_identity: bool,
+    /// The column's collation (`information_schema.columns.collation_name`):
+    /// `C` for `cell_item.position`, `None` for the database default and a
+    /// type with no collation. A locale orders a text key differently from
+    /// `C`, so a twin declaring another collation is drift.
+    pub collation_name: Option<String>,
 }
 
 /// One index definition, as `pg_indexes.indexdef` renders it.
@@ -151,7 +156,7 @@ where
             "SELECT table_name::text AS table_name, column_name::text AS column_name, \
                     data_type::text AS data_type, udt_name::text AS udt_name, \
                     is_nullable::text AS is_nullable, column_default::text AS column_default, \
-                    is_identity::text AS is_identity \
+                    is_identity::text AS is_identity, collation_name::text AS collation_name \
              FROM information_schema.columns WHERE table_schema::text = $1 \
              ORDER BY table_name::text ASC, ordinal_position ASC",
             &[&schema],
@@ -202,6 +207,7 @@ where
                         is_nullable: r.get::<_, String>("is_nullable") == "YES",
                         column_default: r.get("column_default"),
                         is_identity: r.get::<_, String>("is_identity") == "YES",
+                        collation_name: r.get("collation_name"),
                     },
                 )
             })

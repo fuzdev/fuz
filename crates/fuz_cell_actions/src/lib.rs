@@ -57,10 +57,9 @@
 //! except for an `ids` batch, which is never paged. Every verb answering a
 //! cell projects it for the caller's level: `updated_by` is `null` below
 //! edit and `grant_count` below manage. `cell_get`
-//! bundles the forward fields + items, visibility-filtered (strict
-//! relation-read filter, see
-//! [`fuz_cell::cell_queries::query_cell_visible_ids`]) and
-//! truncation-flagged. Relation
+//! bundles the forward fields + items whose far end the caller may view,
+//! filtered in SQL before [`CELL_RELATIONS_BUNDLE_LIMIT`], so `*_truncated`
+//! means more edges the caller may view. Relation
 //! reads (`cell_field_list` / `cell_item_list`) are bidirectional: the
 //! cell named is view-gated, and a page holds the edges whose other end the
 //! caller may view, filtered in SQL before the limit.
