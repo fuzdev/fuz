@@ -55,7 +55,7 @@ use crate::cell_action_specs::{
     relation_list_cursor_in_direction, require_link_end_viewable,
     require_viewable_cell_optional_auth, validate_list_limit, validate_with_cells_limit,
 };
-use fuz_cell::cell_access_sql::CellViewer;
+use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_item_queries::{
     query_cell_item_delete, query_cell_item_insert, query_cell_item_list_for_child,
     query_cell_item_list_for_parent, query_cell_item_move,
@@ -166,7 +166,7 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
     // or soft-deleted child's slot answers as an empty one.
     let row = query_cell_item_move(
         client,
-        &CellViewer::new(Some(auth)),
+        &CellCaller::new(Some(auth)),
         input.parent_id,
         &input.position,
         &input.new_position,
@@ -250,7 +250,7 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         &CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR
     };
     let after = relation_list_cursor_in_direction(cursor, "cell_item_list", grammar)?;
-    let viewer = CellViewer::new(auth);
+    let caller = CellCaller::new(auth);
     // one past the page, to learn whether a next one exists
     let fetch = Some(limit + 1);
     let page_size = usize::try_from(limit).unwrap_or(0);
@@ -262,7 +262,7 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
             .cell;
         let rows = query_cell_item_list_for_parent(
             client,
-            &viewer,
+            &caller,
             parent.id,
             fetch,
             after.as_ref().map(|a| a.key.as_str()),
@@ -290,7 +290,7 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         let child = require_viewable_cell_optional_auth(client, auth, end_id)
             .await?
             .cell;
-        let rows = query_cell_item_list_for_child(client, &viewer, child.id, fetch, after.as_ref())
+        let rows = query_cell_item_list_for_child(client, &caller, child.id, fetch, after.as_ref())
             .await
             .map_err(|e| map_cell_error(e, false))?;
         let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Position)

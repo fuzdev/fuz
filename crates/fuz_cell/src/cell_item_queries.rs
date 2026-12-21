@@ -4,11 +4,11 @@
 //! underlying `23505` on a `(parent_id, position)` collision (the handler
 //! translates it to `cell_item_position_taken`); `move` is an UPDATE on the
 //! PK with the same collision shape, filtered to slots whose child the
-//! [`CellViewer`] may view. `delete` returns the deleted row so the
+//! [`CellCaller`] may view. `delete` returns the deleted row so the
 //! handler can audit `child_id` without a pre-fetch. Reads JOIN `cell` on
 //! the far endpoint with `deleted_at IS NULL` so items dangling off a
 //! soft-deleted cell don't surface, and apply [`can_view_cell_sql`] to it for
-//! the [`CellViewer`] — before `LIMIT`, so a page is up to `limit` edges whose
+//! the [`CellCaller`] — before `LIMIT`, so a page is up to `limit` edges whose
 //! far end the caller can view.
 //!
 //! `created_at` projects SQL-side as a UTC ISO-8601 string (the workspace
@@ -24,7 +24,7 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cell_access_sql::{
-    CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
+    CellCaller, CellCallerSqlParams, caller_role_grants_cte, can_view_cell_sql,
 };
 use crate::cell_item_schema::CellItemRow;
 use crate::error::CellError;
@@ -85,10 +85,10 @@ pub async fn query_cell_item_insert<C: GenericClient + ?Sized>(
 }
 
 /// Move an item from `position_old` to `position_new` (same parent), when
-/// its child is live and `viewer` may view it.
+/// its child is live and `caller` may view it.
 ///
 /// The move reaches exactly the slots [`query_cell_item_list_for_parent`]
-/// shows `viewer`: the child's liveness and [`can_view_cell_sql`] sit in the
+/// shows `caller`: the child's liveness and [`can_view_cell_sql`] sit in the
 /// one `UPDATE`, so a slot whose child is hidden or soft-deleted matches no
 /// row and answers `None`, as an empty slot does. Being one statement is
 /// the point — no row matched means no collision is ever tried, so moving a
@@ -96,7 +96,7 @@ pub async fn query_cell_item_insert<C: GenericClient + ?Sized>(
 /// `23505` a visible slot gets. The parent-edit gate is the caller's
 /// responsibility.
 ///
-/// Returns `None` when no slot the viewer may move sits at `position_old`
+/// Returns `None` when no slot the caller may move sits at `position_old`
 /// (empty, raced with a deleter, or its child hidden or gone).
 ///
 /// # Errors
@@ -107,7 +107,7 @@ pub async fn query_cell_item_insert<C: GenericClient + ?Sized>(
 /// slot key refuses any occupied key.
 pub async fn query_cell_item_move<C: GenericClient + ?Sized>(
     client: &C,
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
     parent_id: Uuid,
     position_old: &str,
     position_new: &str,
@@ -126,14 +126,14 @@ pub async fn query_cell_item_move<C: GenericClient + ?Sized>(
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "c",
-            CellViewerSqlParams {
+            CellCallerSqlParams {
                 is_admin: "$4",
                 actor_id: "$5",
             }
         ),
         cols = item_columns("cell_item"),
     );
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let row = client
         .query_opt(
             &sql,
@@ -177,7 +177,7 @@ pub async fn query_cell_item_delete<C: GenericClient + ?Sized>(
 /// cursor's comparison.
 ///
 /// Up to `limit` (`None` = unbounded) items whose child is live and one
-/// `viewer` may view; `position_after` (cursor — rows whose `position` sorts
+/// `caller` may view; `position_after` (cursor — rows whose `position` sorts
 /// after it) pages on. The parent-view gate is the caller's responsibility.
 ///
 /// # Errors
@@ -185,7 +185,7 @@ pub async fn query_cell_item_delete<C: GenericClient + ?Sized>(
 /// [`CellError::Db`] on driver failure.
 pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
     client: &C,
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
     parent_id: Uuid,
     limit: Option<i64>,
     position_after: Option<&str>,
@@ -203,14 +203,14 @@ pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "c",
-            CellViewerSqlParams {
+            CellCallerSqlParams {
                 is_admin: "$4",
                 actor_id: "$5",
             }
         ),
         cols = item_columns("i"),
     );
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let rows = client
         .query(
             &sql,
@@ -235,7 +235,7 @@ pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
 /// ([`crate::cell_item_schema::CELL_ITEM_LIST_CHILD_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) items whose parent is live and one
-/// `viewer` may view — filtered before the limit, so parents the caller can't
+/// `caller` may view — filtered before the limit, so parents the caller can't
 /// see never crowd out ones it can. `after` (its edge the item's `created_at`
 /// micros and parent id, its key the position) pages on. Each row comes with
 /// its own position, what the next cursor carries. The child-view gate is the
@@ -246,7 +246,7 @@ pub async fn query_cell_item_list_for_parent<C: GenericClient + ?Sized>(
 /// [`CellError::Db`] on driver failure.
 pub async fn query_cell_item_list_for_child<C: GenericClient + ?Sized>(
     client: &C,
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
     child_id: Uuid,
     limit: Option<i64>,
     after: Option<&ListPageNaturalPosition>,
@@ -285,7 +285,7 @@ pub async fn query_cell_item_list_for_child<C: GenericClient + ?Sized>(
         caller_role_grants = caller_role_grants_cte("$5", "$6"),
         can_view = can_view_cell_sql(
             "p",
-            CellViewerSqlParams {
+            CellCallerSqlParams {
                 is_admin: "$3",
                 actor_id: "$4",
             }
@@ -299,7 +299,7 @@ pub async fn query_cell_item_list_for_child<C: GenericClient + ?Sized>(
             ListPageDirection::Asc
         ),
     );
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let rows = match after {
         None => {
             client

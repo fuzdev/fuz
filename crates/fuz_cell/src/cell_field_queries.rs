@@ -6,7 +6,7 @@
 //! handler can audit the prior target without a pre-fetch. Reads JOIN
 //! `cell` on the far endpoint with `deleted_at IS NULL` so relations
 //! dangling off a soft-deleted cell don't surface, and apply
-//! [`can_view_cell_sql`] to it for the [`CellViewer`] — before `LIMIT`, so a
+//! [`can_view_cell_sql`] to it for the [`CellCaller`] — before `LIMIT`, so a
 //! page is up to `limit` edges whose far end the caller can view.
 //!
 //! `created_at` projects SQL-side as a UTC ISO-8601 string (the workspace
@@ -22,7 +22,7 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cell_access_sql::{
-    CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
+    CellCaller, CellCallerSqlParams, caller_role_grants_cte, can_view_cell_sql,
 };
 use crate::cell_field_schema::CellFieldRow;
 use crate::error::CellError;
@@ -108,7 +108,7 @@ pub async fn query_cell_field_delete<C: GenericClient + ?Sized>(
 /// database's collation.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose target is live and one
-/// `viewer` may view; `name_after` (cursor — rows whose `name` sorts after
+/// `caller` may view; `name_after` (cursor — rows whose `name` sorts after
 /// it) pages on. The source-view gate is the caller's responsibility.
 ///
 /// # Errors
@@ -116,7 +116,7 @@ pub async fn query_cell_field_delete<C: GenericClient + ?Sized>(
 /// [`CellError::Db`] on driver failure.
 pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
     client: &C,
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
     source_id: Uuid,
     limit: Option<i64>,
     name_after: Option<&str>,
@@ -135,14 +135,14 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
         caller_role_grants = caller_role_grants_cte("$6", "$7"),
         can_view = can_view_cell_sql(
             "t",
-            CellViewerSqlParams {
+            CellCallerSqlParams {
                 is_admin: "$4",
                 actor_id: "$5",
             }
         ),
         cols = field_columns("f"),
     );
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let rows = client
         .query(
             &sql,
@@ -167,7 +167,7 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
 /// ([`crate::cell_field_schema::CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose source is live and one
-/// `viewer` may view — filtered before the limit, so sources the caller can't
+/// `caller` may view — filtered before the limit, so sources the caller can't
 /// see never crowd out ones it can. `after` (its edge the field's
 /// `created_at` micros and source id, its key the name) pages on. Each row
 /// comes with its own position, what the next cursor carries. The
@@ -178,7 +178,7 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
 /// [`CellError::Db`] on driver failure.
 pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
     client: &C,
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
     target_id: Uuid,
     limit: Option<i64>,
     after: Option<&ListPageNaturalPosition>,
@@ -217,7 +217,7 @@ pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
         caller_role_grants = caller_role_grants_cte("$5", "$6"),
         can_view = can_view_cell_sql(
             "s",
-            CellViewerSqlParams {
+            CellCallerSqlParams {
                 is_admin: "$3",
                 actor_id: "$4",
             }
@@ -231,7 +231,7 @@ pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
             ListPageDirection::Asc
         ),
     );
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let rows = match after {
         None => {
             client

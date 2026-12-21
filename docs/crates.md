@@ -1057,11 +1057,11 @@ caller's `CellAccess` level, the `shared_with` rule), byte-held to fuz_app's ren
 `src/cell_access_fragments.sql`. The level: view = global admin ‖ owner ‖
 scope-matched grant ‖ public; edit = global admin ‖ owner ‖ such an `editor`
 grant on an owned cell; manage = global admin ‖ owner (a scoped `admin` row bypasses
-nothing). `query_cell_for_viewer` reads a cell with the caller's level in one
+nothing). `query_cell_for_caller` reads a cell with the caller's level in one
 statement, and every cell gate decides on it (a missing id and a hidden one
 answer the same 404); under a row lock the level is a second statement after
-the lock (`query_cell_access_for_viewer`, the level alone), never a column of
-the locking `SELECT`. Relation lists keep only edges whose far end the viewer
+the lock (`query_cell_access_for_caller`, the level alone), never a column of
+the locking `SELECT`. Relation lists keep only edges whose far end the caller
 can see, before `LIMIT`; the `cell_get` bundle reads the same way, so
 `*_truncated` means more edges the caller may view. Slot verbs act by slot:
 `cell_item_move` reaches only the slots forward `cell_item_list` shows (a

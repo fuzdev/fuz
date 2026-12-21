@@ -15,7 +15,7 @@ use fuz_db::list_page::{
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
-use crate::cell_access_sql::{CellViewer, caller_role_grants_cte, cell_grant_admits_caller_sql};
+use crate::cell_access_sql::{CellCaller, caller_role_grants_cte, cell_grant_admits_caller_sql};
 use crate::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput, CellGrantRow};
 use crate::error::CellError;
 
@@ -144,7 +144,7 @@ pub async fn query_cell_grant_get<C: GenericClient + ?Sized>(
 ///
 /// Returning the row lets the caller audit the principal and level it
 /// deleted; `still_admitted` is the caller's level, read again after the
-/// delete ([`crate::cell_queries::query_cell_access_for_viewer`]).
+/// delete ([`crate::cell_queries::query_cell_access_for_caller`]).
 ///
 /// # Errors
 ///
@@ -168,7 +168,7 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
 ///
 /// What `cell_grant_list` pages; a re-grant updates its row in place and keeps its
 /// place. No gate reads it: a cell gate decides on
-/// [`crate::cell_queries::query_cell_for_viewer`].
+/// [`crate::cell_queries::query_cell_for_caller`].
 ///
 /// Up to `limit` (`None` = every grant), after `after`'s position. Each row
 /// comes with its own position, what the next cursor carries.
@@ -230,7 +230,7 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
 
 /// Caller-matched grant enrichment across many cells.
 ///
-/// Returns only the grants in `cell_ids` that name `viewer` — the
+/// Returns only the grants in `cell_ids` that name `caller` — the
 /// actor-shaped grant on its actor, or a role-shaped grant matching one of
 /// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any),
 /// the predicate [`cell_grant_admits_caller_sql`] —
@@ -245,7 +245,7 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
 pub async fn query_cell_grants_for_caller_in_cells<C: GenericClient + ?Sized>(
     client: &C,
     cell_ids: &[Uuid],
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
 ) -> Result<Vec<CellGrantRow>, CellError> {
     if cell_ids.is_empty() {
         return Ok(Vec::new());
@@ -260,7 +260,7 @@ pub async fn query_cell_grants_for_caller_in_cells<C: GenericClient + ?Sized>(
         grant_admits = cell_grant_admits_caller_sql("g", "$2"),
         cols = grant_columns("g"),
     );
-    let [_, actor_id, role_grant_roles, role_grant_scope_ids] = viewer.sql_params();
+    let [_, actor_id, role_grant_roles, role_grant_scope_ids] = caller.sql_params();
     let rows = client
         .query(
             &sql,

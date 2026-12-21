@@ -44,14 +44,14 @@ use crate::cell_grant_action_specs::{
     CellGrantCreateAuthorize, CellGrantRevokeAuthorize, grant_to_value,
 };
 use crate::cell_ref_admission::require_new_refs_held;
-use fuz_cell::cell_access_sql::{CellAccess, CellViewer};
+use fuz_cell::cell_access_sql::{CellAccess, CellCaller};
 use fuz_cell::cell_field_queries::{query_cell_field_list_for_source, query_cell_field_set};
 use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
 use fuz_cell::cell_item_queries::{query_cell_item_insert, query_cell_item_list_for_parent};
 use fuz_cell::cell_queries::{
-    CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForViewer, CellListParams,
-    query_cell_access_for_viewer, query_cell_bump_revision, query_cell_create,
-    query_cell_data_bytes, query_cell_delete, query_cell_for_viewer, query_cell_get,
+    CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForCaller, CellListParams,
+    query_cell_access_for_caller, query_cell_bump_revision, query_cell_create,
+    query_cell_data_bytes, query_cell_delete, query_cell_for_caller, query_cell_get,
     query_cell_id_by_path, query_cell_list, query_cell_load_many_within, query_cell_lock_for_grant,
     query_cell_lock_for_write, query_cell_update,
 };
@@ -341,7 +341,7 @@ pub(crate) fn validate_list_limit(
 
 /// The one read and the gate every tier below shares: the cell at `cell_id`
 /// with the caller's level on it, in one statement
-/// ([`query_cell_for_viewer`]), refused with the same [`cell_not_found`] for
+/// ([`query_cell_for_caller`]), refused with the same [`cell_not_found`] for
 /// a miss (a missing or soft-deleted id) and for a level `admits` refuses.
 /// The tier wrappers say why that mask is the point. Twin of the TS
 /// `require_cell_access`.
@@ -350,8 +350,8 @@ async fn require_cell_access<C: deadpool_postgres::GenericClient + ?Sized>(
     auth: Option<&RequestActorContext>,
     cell_id: Uuid,
     admits: fn(CellAccess) -> bool,
-) -> Result<CellForViewer, JsonrpcError> {
-    let read = query_cell_for_viewer(client, auth, cell_id)
+) -> Result<CellForCaller, JsonrpcError> {
+    let read = query_cell_for_caller(client, auth, cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     match read {
@@ -378,7 +378,7 @@ pub(crate) async fn require_viewable_cell<C: deadpool_postgres::GenericClient + 
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<CellForViewer, JsonrpcError> {
+) -> Result<CellForCaller, JsonrpcError> {
     require_viewable_cell_optional_auth(client, Some(auth), cell_id).await
 }
 
@@ -402,7 +402,7 @@ pub(crate) async fn require_viewable_cell_optional_auth<
     client: &C,
     auth: Option<&RequestActorContext>,
     cell_id: Uuid,
-) -> Result<CellForViewer, JsonrpcError> {
+) -> Result<CellForCaller, JsonrpcError> {
     require_cell_access(client, auth, cell_id, |access| access != CellAccess::None).await
 }
 
@@ -419,7 +419,7 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<CellForViewer, JsonrpcError> {
+) -> Result<CellForCaller, JsonrpcError> {
     require_cell_access(client, Some(auth), cell_id, |access| {
         access == CellAccess::Manage
     })
@@ -432,7 +432,7 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
 /// under the lock, which every later decision of the write reads.
 ///
 /// First the caller's level on an unlocked read
-/// ([`query_cell_access_for_viewer`], the level alone), refused as
+/// ([`query_cell_access_for_caller`], the level alone), refused as
 /// [`cell_not_found`] on a miss and on a level below edit, so a refused caller
 /// takes no lock. Then the row under [`query_cell_lock_for_write`], so two
 /// writes to one cell take turns between their decisions and their writes (a
@@ -452,8 +452,8 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
-) -> Result<CellForViewer, JsonrpcError> {
-    let gate = query_cell_access_for_viewer(client, Some(auth), cell_id)
+) -> Result<CellForCaller, JsonrpcError> {
+    let gate = query_cell_access_for_caller(client, Some(auth), cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     if !gate.is_some_and(CellAccess::edits) {
@@ -463,11 +463,11 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
-    let access = query_cell_access_for_viewer(client, Some(auth), cell.id)
+    let access = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     match access {
-        Some(access) if access.edits() => Ok(CellForViewer { cell, access }),
+        Some(access) if access.edits() => Ok(CellForCaller { cell, access }),
         _ => Err(cell_not_found()),
     }
 }
@@ -479,7 +479,7 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
 /// answer off whether the write succeeded. A miss and a denial answer the same
 /// [`cell_not_found`].
 ///
-/// The level alone ([`query_cell_access_for_viewer`]), read after the lock so
+/// The level alone ([`query_cell_access_for_caller`]), read after the lock so
 /// a grant revoked, a cell made private, or a cell deleted while the write
 /// waited refuses the link. A residual remains: the far end isn't locked, so a
 /// change to it that commits between this read and the write's commit still
@@ -493,7 +493,7 @@ pub(crate) async fn require_link_end_viewable<C: deadpool_postgres::GenericClien
     auth: &RequestActorContext,
     cell_id: Uuid,
 ) -> Result<(), JsonrpcError> {
-    let access = query_cell_access_for_viewer(client, Some(auth), cell_id)
+    let access = query_cell_access_for_caller(client, Some(auth), cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     match access {
@@ -518,7 +518,7 @@ pub(crate) struct CellLockedForGrant {
 /// level before the change commits before the change does, and one that
 /// locks after reads the changed level — a revoke or a downgrade that
 /// answered is never followed by a write it should have refused. The level
-/// is a second statement after the lock ([`query_cell_access_for_viewer`]),
+/// is a second statement after the lock ([`query_cell_access_for_caller`]),
 /// for the reason on [`lock_editable_cell`]. `None` when no live cell has the
 /// id.
 ///
@@ -539,7 +539,7 @@ pub(crate) async fn lock_cell_for_grant_change<C: deadpool_postgres::GenericClie
     else {
         return Ok(None);
     };
-    let access = query_cell_access_for_viewer(client, Some(auth), cell.id)
+    let access = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     Ok(access.map(|access| CellLockedForGrant {
@@ -572,7 +572,7 @@ pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Si
 /// is required, so no verb answers a cell without one. Twin of the TS
 /// `to_cell_json`; a consumer answering cells of its own projects them through
 /// it, with the level [`fuz_cell::cell_queries::CellListRow`] or
-/// [`fuz_cell::cell_queries::query_cell_for_viewer`] reads. Every key is
+/// [`fuz_cell::cell_queries::query_cell_for_caller`] reads. Every key is
 /// present, a null included.
 #[must_use]
 pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Value {
@@ -853,7 +853,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     // caller can't view answer the same 404, so a private cell's existence
     // doesn't leak.
     let read = match id {
-        Some(id) => query_cell_for_viewer(client, auth, id)
+        Some(id) => query_cell_for_caller(client, auth, id)
             .await
             .map_err(|e| map_cell_error(e, false))?,
         None => None,
@@ -872,10 +872,10 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     // filter applied before the limit, so hidden edges neither take a slot
     // nor count: `*_truncated` means more edges the caller may view. One read
     // past the cap detects truncation without a count query.
-    let viewer = CellViewer::new(auth);
+    let caller = CellCaller::new(auth);
     let raw_fields = query_cell_field_list_for_source(
         client,
-        &viewer,
+        &caller,
         row.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -884,7 +884,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(|e| map_cell_error(e, false))?;
     let raw_items = query_cell_item_list_for_parent(
         client,
-        &viewer,
+        &caller,
         row.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -938,7 +938,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
     // Gate on edit, lock the cell, and read the caller's level again under the
     // lock, so a grant revoked while the write waited refuses it (the 404
     // mask). Every check below reads the locked row and that level.
-    let CellForViewer {
+    let CellForCaller {
         cell: locked,
         access,
     } = lock_editable_cell(client, auth, input.cell_id).await?;
@@ -1102,7 +1102,7 @@ pub(crate) async fn far_end_cells<C: deadpool_postgres::GenericClient + ?Sized>(
         path_prefix: None,
         root_id: None,
         parent_id: None,
-        viewer: CellViewer::new(auth),
+        caller: CellCaller::new(auth),
         shared_with_caller_only: false,
         order_by: CellListOrderBy::CreatedAt,
         order_direction: ListPageDirection::Desc,
@@ -1268,7 +1268,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     }
     // A caller with no acting actor — unauthenticated, or account-grain (an
     // account with several actors naming none), which `ctx.auth.actor()`
-    // answers as `None` — is the anonymous viewer. `created_by` from one is a
+    // answers as `None` — is the anonymous caller. `created_by` from one is a
     // soft account-id enumeration probe, and `shared_with: 'me'` resolves to
     // the acting actor's grants, so both need an actor.
     if auth.is_none() && input.created_by.is_some() {
@@ -1299,7 +1299,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     let shared_with_caller_only = input.shared_with.is_some();
     // The caller the visibility predicate binds — anonymous when there is
     // no acting actor, so the public arm alone admits.
-    let viewer = CellViewer::new(auth);
+    let caller = CellCaller::new(auth);
     // A batch names at most `CELL_LIST_LIMIT_MAX` ids, so it fits one page of
     // the cap whole.
     let limit = if ids_batch {
@@ -1316,7 +1316,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         path_prefix: input.path_prefix.as_deref(),
         root_id: input.root_id,
         parent_id: input.parent_id,
-        viewer,
+        caller,
         shared_with_caller_only,
         order_by,
         order_direction,
@@ -1352,7 +1352,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     // other path (matches the optional `cell_grants` key in the TS output).
     if shared_with_caller_only && !page.items.is_empty() && auth.is_some() {
         let cell_ids: Vec<Uuid> = page.items.iter().map(|(cell, _)| cell.id).collect();
-        let grant_rows = query_cell_grants_for_caller_in_cells(client, &cell_ids, &params.viewer)
+        let grant_rows = query_cell_grants_for_caller_in_cells(client, &cell_ids, &params.caller)
             .await
             .map_err(|e| map_cell_error(e, false))?;
         let mut cell_grants = serde_json::Map::new();
@@ -1438,7 +1438,7 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
         }
     }
     // Possession-gated ref admission against the source row's refs: a clone
-    // carries what the source already serves to this viewer; a patch adding a
+    // carries what the source already serves to this caller; a patch adding a
     // ref needs the caller to hold it.
     require_new_refs_held(client, auth, source.refs.as_deref(), &data).await?;
     // A clone is a fresh, unparented cell — the directory-tree columns
@@ -1489,10 +1489,10 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     // are read, so clone isn't a side door to owning edges into private cells.
     // The bound is on those alone, one read past it: counting the raw edges
     // would leak that some are hidden.
-    let viewer = CellViewer::new(Some(auth));
+    let caller = CellCaller::new(Some(auth));
     let source_fields = query_cell_field_list_for_source(
         client,
-        &viewer,
+        &caller,
         source.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -1501,7 +1501,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(|e| map_cell_error(e, false))?;
     let source_items = query_cell_item_list_for_parent(
         client,
-        &viewer,
+        &caller,
         source.id,
         Some(CELL_RELATIONS_BUNDLE_LIMIT + 1),
         None,
@@ -1526,7 +1526,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
         let ids: Vec<Uuid> = source_items.iter().map(|i| i.child_id).collect();
         query_cell_load_many_within(
             client,
-            &viewer,
+            &caller,
             &ids,
             CELL_CLONE_DATA_BYTES_MAX - root_bytes,
         )

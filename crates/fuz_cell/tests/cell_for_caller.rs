@@ -1,4 +1,4 @@
-//! `query_cell_for_viewer`, the one read every cell gate decides on, held to
+//! `query_cell_for_caller`, the one read every cell gate decides on, held to
 //! the statement of who reaches a cell by expectations written out from it:
 //! the level by visibility and caller, a system cell, and a scoped `admin`
 //! row.
@@ -6,9 +6,9 @@
 //! These are the cases a comparison could share a mistake on, and the read's
 //! own shape: a missing and a deleted id answer `None`, a hidden one its row
 //! at [`CellAccess::None`]. Every level read here is also read through
-//! `query_cell_access_for_viewer`, the level alone, which must answer the
+//! `query_cell_access_for_caller`, the level alone, which must answer the
 //! same. Mirrors the TS
-//! `src/test/db/cell_queries.for_viewer.db.test.ts`.
+//! `src/test/db/cell_queries.for_caller.db.test.ts`.
 
 #![expect(
     clippy::expect_used,
@@ -22,7 +22,7 @@ use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantR
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{
-    query_cell_access_for_viewer, query_cell_create, query_cell_delete, query_cell_for_viewer,
+    query_cell_access_for_caller, query_cell_create, query_cell_delete, query_cell_for_caller,
 };
 use fuz_cell::{CellAccess, CellVisibility};
 use serde_json::json;
@@ -100,18 +100,18 @@ fn role_principal(role: &str) -> CellGrantPrincipalInput {
 }
 
 /// The caller's level on `id`, asserting the read finds the row and the
-/// level-only read ([`query_cell_access_for_viewer`]) answers the same level.
+/// level-only read ([`query_cell_access_for_caller`]) answers the same level.
 async fn access_of(
     client: &deadpool_postgres::Object,
     auth: Option<&RequestActorContext>,
     id: Uuid,
 ) -> CellAccess {
-    let access = query_cell_for_viewer(client, auth, id)
+    let access = query_cell_for_caller(client, auth, id)
         .await
         .expect("one read")
         .expect("a live cell is read")
         .access;
-    let level_only = query_cell_access_for_viewer(client, auth, id)
+    let level_only = query_cell_access_for_caller(client, auth, id)
         .await
         .expect("level-only read");
     assert_eq!(level_only, Some(access), "the level-only read's level");
@@ -133,7 +133,7 @@ async fn a_missing_and_a_deleted_id_read_none_a_hidden_one_its_row_at_none() {
     );
     let viewer = ctx(stranger, &[]);
     let read = async |auth: &RequestActorContext, id| {
-        query_cell_for_viewer(&client, Some(auth), id)
+        query_cell_for_caller(&client, Some(auth), id)
             .await
             .expect("one read")
     };
@@ -151,7 +151,7 @@ async fn a_missing_and_a_deleted_id_read_none_a_hidden_one_its_row_at_none() {
     assert_eq!(found.access, CellAccess::None);
     // the level-only read answers the same: `None` for a miss, the level otherwise
     let level = async |auth: &RequestActorContext, id| {
-        query_cell_access_for_viewer(&client, Some(auth), id)
+        query_cell_access_for_caller(&client, Some(auth), id)
             .await
             .expect("level-only read")
     };
@@ -399,10 +399,10 @@ async fn the_one_read_runs_prepared() {
     assert_eq!(client.statement_cache.size(), 0);
 
     for _ in 0..2 {
-        query_cell_for_viewer(&client, Some(&auth), id)
+        query_cell_for_caller(&client, Some(&auth), id)
             .await
             .expect("read");
-        query_cell_access_for_viewer(&client, Some(&auth), id)
+        query_cell_access_for_caller(&client, Some(&auth), id)
             .await
             .expect("read the level");
     }

@@ -6,7 +6,7 @@
 //! - `GET /api/cells/{cell_id}/facts/{hash}` — the **per-reference read**. The
 //!   request names the referencing cell; authz is scoped to that one edge:
 //!   `the caller views the cell AND cell.refs includes hash`, the cell read
-//!   in one query (`fuz_cell`'s `query_cell_for_viewer`). This is the
+//!   in one query (`fuz_cell`'s `query_cell_for_caller`). This is the
 //!   path non-admin callers use, and the only path for confidential content.
 //! - `GET /api/facts/{hash}` — the **bare-hash read**, admin-only.
 //!
@@ -188,7 +188,7 @@ use deadpool_postgres::GenericClient;
 use fuz_auth::route_helpers::require_acting_actor;
 use fuz_auth::{AuthGate, ROLE_ADMIN, parse_acting_query};
 use fuz_cell::CellAccess;
-use fuz_cell::cell_queries::query_cell_for_viewer;
+use fuz_cell::cell_queries::query_cell_for_caller;
 use fuz_crypto::ContentHash;
 use fuz_fact::{fact_disk_join, parse_fact_file_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
@@ -320,7 +320,7 @@ async fn cell_fact_handler(
     // edge check, so a cell the caller can't view does the same work, and
     // answers the same 404 as a missing or soft-deleted one, whether or not it
     // references the hash — the edge stays unobservable to a non-viewer.
-    let read = match query_cell_for_viewer(&client, req_ctx.as_ref(), cell_id).await {
+    let read = match query_cell_for_caller(&client, req_ctx.as_ref(), cell_id).await {
         Ok(read) => read,
         Err(e) => {
             return fuz_http::internal_error_response_with_source("cell_fact: cell read", &e);

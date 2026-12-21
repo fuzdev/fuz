@@ -9,9 +9,9 @@
 //! [`CellAccess`] on a cell, its view arm that same predicate.
 //! [`cell_shared_with_caller_sql`] is the `shared_with: 'me'` list's rule, the
 //! caller's grant footprint.
-//! [`query_cell_for_viewer`](crate::cell_queries::query_cell_for_viewer)
+//! [`query_cell_for_caller`](crate::cell_queries::query_cell_for_caller)
 //! reads a cell with the caller's level on it. Each binds the caller through a
-//! [`CellViewer`], and the role-shaped arms read the `caller_role_grants` CTE
+//! [`CellCaller`], and the role-shaped arms read the `caller_role_grants` CTE
 //! [`caller_role_grants_cte`] defines.
 //!
 //! Twin of `fuz_app`'s `db/cell_access_sql.ts`. The fragments' texts are held
@@ -25,14 +25,14 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 /// The caller a cell rule binds — what the rules read off the request
-/// context, as one of three variants. Twin of `fuz_app`'s `CellViewer`.
+/// context, as one of three variants. Twin of `fuz_app`'s `CellCaller`.
 ///
 /// Role grants need an acting actor, so only [`Self::Actor`] carries any.
 /// Build one from the context ([`Self::new`]) or from an actor and its grants
 /// ([`Self::for_actor`]), which read the admin flag off the grants. The
 /// default is [`Self::Anonymous`], the closed case.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum CellViewer<'a> {
+pub enum CellCaller<'a> {
     /// No acting actor: admitted by the public arm alone.
     #[default]
     Anonymous,
@@ -49,28 +49,28 @@ pub enum CellViewer<'a> {
         /// admits every cell.
         is_admin: bool,
         /// The actor's active role grants — the role-shaped grant arm.
-        role_grants: CellViewerRoleGrants<'a>,
+        role_grants: CellCallerRoleGrants<'a>,
     },
     /// A server-side read that filters nothing, spelled out rather than
     /// posing as an admin, for a caller that acts for the server itself (a
-    /// seed). A caller's read binds its own viewer instead.
+    /// seed). A request's read binds its own caller instead.
     Unrestricted,
 }
 
-/// A viewer's role grants as `(role, scope_id)` pairs (`None` = a global
+/// A caller's role grants as `(role, scope_id)` pairs (`None` = a global
 /// grant), built and read only as pairs.
 ///
 /// Stored unzipped, as the two arrays [`caller_role_grants_cte`] unnests, so
-/// [`CellViewer::sql_params`] binds them without a copy; the arrays are
+/// [`CellCaller::sql_params`] binds them without a copy; the arrays are
 /// parallel by construction — `unnest` would pad the shorter with NULLs, and
 /// a NULL scope reads as a global grant.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CellViewerRoleGrants<'a> {
+pub struct CellCallerRoleGrants<'a> {
     roles: Vec<&'a str>,
     scope_ids: Vec<Option<Uuid>>,
 }
 
-impl<'a> CellViewerRoleGrants<'a> {
+impl<'a> CellCallerRoleGrants<'a> {
     /// No role grants.
     #[must_use]
     pub const fn new() -> Self {
@@ -89,18 +89,18 @@ impl<'a> CellViewerRoleGrants<'a> {
     }
 }
 
-impl<'a> FromIterator<(&'a str, Option<Uuid>)> for CellViewerRoleGrants<'a> {
+impl<'a> FromIterator<(&'a str, Option<Uuid>)> for CellCallerRoleGrants<'a> {
     fn from_iter<I: IntoIterator<Item = (&'a str, Option<Uuid>)>>(grants: I) -> Self {
         let (roles, scope_ids) = grants.into_iter().unzip();
         Self { roles, scope_ids }
     }
 }
 
-/// The role-grant arrays of a viewer holding none — what [`CellViewer::Anonymous`]
-/// and [`CellViewer::Unrestricted`] bind.
-static NO_ROLE_GRANTS: CellViewerRoleGrants<'static> = CellViewerRoleGrants::new();
+/// The role-grant arrays of a caller holding none — what [`CellCaller::Anonymous`]
+/// and [`CellCaller::Unrestricted`] bind.
+static NO_ROLE_GRANTS: CellCallerRoleGrants<'static> = CellCallerRoleGrants::new();
 
-impl<'a> CellViewer<'a> {
+impl<'a> CellCaller<'a> {
     /// The caller `auth` names — `None` is [`Self::Anonymous`], admitted by
     /// the public arm alone.
     #[must_use]
@@ -125,7 +125,7 @@ impl<'a> CellViewer<'a> {
         actor_id: Uuid,
         grants: impl IntoIterator<Item = (&'a str, Option<Uuid>)>,
     ) -> Self {
-        let role_grants: CellViewerRoleGrants<'a> = grants.into_iter().collect();
+        let role_grants: CellCallerRoleGrants<'a> = grants.into_iter().collect();
         let is_admin = role_grants
             .iter()
             .any(|(role, scope_id)| role == ROLE_ADMIN && scope_id.is_none());
@@ -136,7 +136,7 @@ impl<'a> CellViewer<'a> {
         }
     }
 
-    /// The viewer's bind values in [`CellViewerSqlParams`] order, then the
+    /// The caller's bind values in [`CellCallerSqlParams`] order, then the
     /// [`caller_role_grants_cte`] arrays: `[is_admin, actor_id, roles,
     /// scope_ids]`.
     ///
@@ -172,11 +172,11 @@ impl<'a> CellViewer<'a> {
     }
 }
 
-/// Where a query binds the [`CellViewer`] facts the fragments read
+/// Where a query binds the [`CellCaller`] facts the fragments read
 /// ([`can_view_cell_sql`], [`cell_access_sql`]) —
 /// each a `$N` placeholder.
 #[derive(Debug, Clone, Copy)]
-pub struct CellViewerSqlParams<'a> {
+pub struct CellCallerSqlParams<'a> {
     /// The global-admin flag (`bool`).
     pub is_admin: &'a str,
     /// The acting actor (`uuid`, NULL when anonymous) — the owner arm, and
@@ -221,8 +221,8 @@ pub fn cell_grant_admits_caller_sql(g: &str, actor_id: &str) -> String {
 /// [`caller_role_grants_cte`] in scope. Liveness (`deleted_at IS NULL`) is
 /// the query's own clause.
 #[must_use]
-pub fn can_view_cell_sql(c: &str, params: CellViewerSqlParams<'_>) -> String {
-    let CellViewerSqlParams { is_admin, actor_id } = params;
+pub fn can_view_cell_sql(c: &str, params: CellCallerSqlParams<'_>) -> String {
+    let CellCallerSqlParams { is_admin, actor_id } = params;
     let grant_admits = cell_grant_admits_caller_sql("g", actor_id);
     format!(
         "({is_admin}::bool
@@ -300,11 +300,11 @@ impl CellAccess {
 ///   filter can't disagree.
 /// - `'none'` otherwise.
 ///
-/// [`CellViewer::Unrestricted`] reads as `'manage'`. Needs the
+/// [`CellCaller::Unrestricted`] reads as `'manage'`. Needs the
 /// [`caller_role_grants_cte`] in scope; liveness is the query's own clause.
 #[must_use]
-pub fn cell_access_sql(c: &str, params: CellViewerSqlParams<'_>) -> String {
-    let CellViewerSqlParams { is_admin, actor_id } = params;
+pub fn cell_access_sql(c: &str, params: CellCallerSqlParams<'_>) -> String {
+    let CellCallerSqlParams { is_admin, actor_id } = params;
     let editor_grant_admits = cell_grant_admits_caller_sql("e", actor_id);
     let can_view = can_view_cell_sql(c, params);
     format!(
@@ -357,7 +357,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        CellAccess, CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
+        CellAccess, CellCaller, CellCallerSqlParams, caller_role_grants_cte, can_view_cell_sql,
         cell_access_sql, cell_grant_admits_caller_sql, cell_shared_with_caller_sql,
     };
 
@@ -410,7 +410,7 @@ mod tests {
     #[test]
     fn the_fragments_render_the_committed_twin_text() {
         // the one read's placeholders, as fuz_app's generator renders them
-        let params = CellViewerSqlParams {
+        let params = CellCallerSqlParams {
             is_admin: "$2",
             actor_id: "$3",
         };
@@ -465,38 +465,38 @@ mod tests {
         assert_eq!(CellAccess::from_db("Manage"), None);
     }
 
-    fn is_admin(viewer: &CellViewer<'_>) -> bool {
-        matches!(viewer, CellViewer::Actor { is_admin: true, .. })
+    fn is_admin(caller: &CellCaller<'_>) -> bool {
+        matches!(caller, CellCaller::Actor { is_admin: true, .. })
     }
 
     #[test]
     fn for_actor_reads_admin_off_a_global_admin_grant_only() {
         let actor = Uuid::from_u128(1);
         let scope = Uuid::from_u128(2);
-        assert!(is_admin(&CellViewer::for_actor(
+        assert!(is_admin(&CellCaller::for_actor(
             actor,
             [(ROLE_ADMIN, None)]
         )));
-        assert!(!is_admin(&CellViewer::for_actor(
+        assert!(!is_admin(&CellCaller::for_actor(
             actor,
             [(ROLE_ADMIN, Some(scope))]
         )));
-        assert!(!is_admin(&CellViewer::for_actor(actor, [("member", None)])));
-        assert!(!is_admin(&CellViewer::for_actor(actor, [])));
+        assert!(!is_admin(&CellCaller::for_actor(actor, [("member", None)])));
+        assert!(!is_admin(&CellCaller::for_actor(actor, [])));
     }
 
     #[test]
     fn for_actor_keeps_the_grant_pairs_parallel() {
         let actor = Uuid::from_u128(1);
         let scope = Uuid::from_u128(2);
-        let viewer = CellViewer::for_actor(actor, [("member", Some(scope)), ("other", None)]);
-        let CellViewer::Actor {
+        let caller = CellCaller::for_actor(actor, [("member", Some(scope)), ("other", None)]);
+        let CellCaller::Actor {
             actor_id,
             role_grants,
             ..
-        } = viewer
+        } = caller
         else {
-            panic!("for_actor builds an actor viewer");
+            panic!("for_actor builds an actor caller");
         };
         assert_eq!(actor_id, actor);
         assert_eq!(role_grants.roles, ["member", "other"]);

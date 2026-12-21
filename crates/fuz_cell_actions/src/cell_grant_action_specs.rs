@@ -78,7 +78,7 @@ use fuz_cell::cell_grant_schema::{
     CellGrantCreateInput, CellGrantLevel, CellGrantListInput, CellGrantPrincipalInput,
     CellGrantRevokeInput, CellGrantRow,
 };
-use fuz_cell::cell_queries::{CellForViewer, query_cell_access_for_viewer, query_cell_for_viewer};
+use fuz_cell::cell_queries::{CellForCaller, query_cell_access_for_caller, query_cell_for_caller};
 
 // -- Error reasons (mirror TS `cell_grant_action_specs.ts`) -----------------
 
@@ -392,10 +392,10 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     // The decision first, on an unlocked read, so a refused caller takes no
     // lock: share lockers don't queue behind a waiting write, so a stream of
     // refused revokes holding the cell's row would starve its writes.
-    let read = query_cell_for_viewer(client, Some(auth), grant.cell_id)
+    let read = query_cell_for_caller(client, Some(auth), grant.cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let Some(CellForViewer {
+    let Some(CellForCaller {
         cell: read_cell,
         access,
     }) = read
@@ -443,7 +443,7 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     // delete. Always true for a manager's revoke; a self-closer or a scope's
     // steward may have been admitted through nothing else, so the recompute
     // is uniform shape — the view rule decides.
-    let after = query_cell_access_for_viewer(client, Some(auth), cell.id)
+    let after = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     let still_admitted = after.is_some_and(|after| after != CellAccess::None);

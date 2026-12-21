@@ -47,7 +47,7 @@ use crate::cell_action_specs::{
     relation_list_cursor_in_direction, require_link_end_viewable,
     require_viewable_cell_optional_auth, validate_list_limit, validate_with_cells_limit,
 };
-use fuz_cell::cell_access_sql::CellViewer;
+use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_field_queries::{
     query_cell_field_delete, query_cell_field_list_for_source, query_cell_field_list_for_target,
     query_cell_field_set,
@@ -180,7 +180,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
         &CELL_FIELD_LIST_TARGET_CURSOR_GRAMMAR
     };
     let after = relation_list_cursor_in_direction(cursor, "cell_field_list", grammar)?;
-    let viewer = CellViewer::new(auth);
+    let caller = CellCaller::new(auth);
     // one past the page, to learn whether a next one exists
     let fetch = Some(limit + 1);
     let page_size = usize::try_from(limit).unwrap_or(0);
@@ -192,7 +192,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
             .cell;
         let rows = query_cell_field_list_for_source(
             client,
-            &viewer,
+            &caller,
             source.id,
             fetch,
             after.as_ref().map(|a| a.key.as_str()),
@@ -221,7 +221,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
             .await?
             .cell;
         let rows =
-            query_cell_field_list_for_target(client, &viewer, target.id, fetch, after.as_ref())
+            query_cell_field_list_for_target(client, &caller, target.id, fetch, after.as_ref())
                 .await
                 .map_err(|e| map_cell_error(e, false))?;
         let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Name)

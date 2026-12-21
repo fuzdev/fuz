@@ -10,7 +10,7 @@ mod common;
 
 use common::{fresh_db, seed_actor};
 use fuz_cell::CellVisibility;
-use fuz_cell::cell_access_sql::CellViewer;
+use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_MAX, CellListParams, query_cell_create, query_cell_delete, query_cell_get,
     query_cell_get_by_path, query_cell_id_by_path, query_cell_list, query_cell_list_by_kind,
@@ -298,7 +298,7 @@ async fn duplicate_active_path_is_unique_violation() {
 }
 
 #[tokio::test]
-async fn list_visibility_predicate_filters_by_viewer() {
+async fn list_visibility_predicate_filters_by_caller() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -330,10 +330,10 @@ async fn list_visibility_predicate_filters_by_viewer() {
     .expect("create public");
 
     let params = |actor: Option<uuid::Uuid>, is_admin: bool| CellListParams {
-        viewer: match (actor, is_admin) {
-            (_, true) => CellViewer::Unrestricted,
-            (Some(actor), false) => CellViewer::for_actor(actor, []),
-            (None, false) => CellViewer::Anonymous,
+        caller: match (actor, is_admin) {
+            (_, true) => CellCaller::Unrestricted,
+            (Some(actor), false) => CellCaller::for_actor(actor, []),
+            (None, false) => CellCaller::Anonymous,
         },
         limit: 50,
         ..Default::default()
@@ -385,7 +385,7 @@ async fn list_visibility_predicate_filters_by_viewer() {
         &client,
         &CellListParams {
             kind: Some("open"),
-            viewer: CellViewer::Unrestricted,
+            caller: CellCaller::Unrestricted,
             limit: 50,
             ..Default::default()
         },

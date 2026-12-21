@@ -26,7 +26,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cell_access_sql::{
-    CellAccess, CellViewer, CellViewerSqlParams, caller_role_grants_cte, can_view_cell_sql,
+    CellAccess, CellCaller, CellCallerSqlParams, caller_role_grants_cte, can_view_cell_sql,
     cell_access_sql, cell_shared_with_caller_sql,
 };
 use crate::cell_schema::{CellListOrderBy, CellRow, CellVisibility};
@@ -232,10 +232,10 @@ pub async fn query_cell_get<C: GenericClient + ?Sized>(
     row.as_ref().map(decode_row).transpose()
 }
 
-/// What [`query_cell_for_viewer`] answers: a live cell and the caller's
+/// What [`query_cell_for_caller`] answers: a live cell and the caller's
 /// level on it. Twin of TS `{cell, access}`.
 #[derive(Debug, Clone)]
-pub struct CellForViewer {
+pub struct CellForCaller {
     /// The cell.
     pub cell: CellRow,
     /// The caller's level on it ([`cell_access_sql`]).
@@ -243,46 +243,46 @@ pub struct CellForViewer {
 }
 
 /// Where the one read binds the caller, after the cell id at `$1`.
-const FOR_VIEWER_PARAMS: CellViewerSqlParams<'static> = CellViewerSqlParams {
+const FOR_CALLER_PARAMS: CellCallerSqlParams<'static> = CellCallerSqlParams {
     is_admin: "$2",
     actor_id: "$3",
 };
 
 /// The one read's role-grants CTE, which both of its statements open with.
-static FOR_VIEWER_CTE: LazyLock<String> =
+static FOR_CALLER_CTE: LazyLock<String> =
     LazyLock::new(|| format!("WITH {}", caller_role_grants_cte("$4", "$5")));
 
 /// The caller's level (`access`), the column both statements select.
-static FOR_VIEWER_ACCESS: LazyLock<String> =
-    LazyLock::new(|| format!("{} AS access", cell_access_sql("c", FOR_VIEWER_PARAMS)));
+static FOR_CALLER_ACCESS: LazyLock<String> =
+    LazyLock::new(|| format!("{} AS access", cell_access_sql("c", FOR_CALLER_PARAMS)));
 
 /// The one read's source and filter, shared by both statements, so the level
 /// and the live-row rule can't differ between them.
-const FOR_VIEWER_TAIL: &str = "
+const FOR_CALLER_TAIL: &str = "
          FROM cell c
          WHERE c.id = $1 AND c.deleted_at IS NULL";
 
 /// The one read's statement, built once: the role-grants CTE, the row, and
 /// the caller's level (`access`).
-static CELL_FOR_VIEWER_SQL: LazyLock<String> = LazyLock::new(|| {
+static CELL_FOR_CALLER_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{cte}
          SELECT {cols},
-           {access}{FOR_VIEWER_TAIL}",
-        cte = FOR_VIEWER_CTE.as_str(),
+           {access}{FOR_CALLER_TAIL}",
+        cte = FOR_CALLER_CTE.as_str(),
         cols = cell_columns("c"),
-        access = FOR_VIEWER_ACCESS.as_str(),
+        access = FOR_CALLER_ACCESS.as_str(),
     )
 });
 
-/// [`query_cell_access_for_viewer`]'s statement, built once: the one read's
+/// [`query_cell_access_for_caller`]'s statement, built once: the one read's
 /// CTE and filter, projecting the caller's level alone.
-static CELL_ACCESS_FOR_VIEWER_SQL: LazyLock<String> = LazyLock::new(|| {
+static CELL_ACCESS_FOR_CALLER_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{cte}
-         SELECT {access}{FOR_VIEWER_TAIL}",
-        cte = FOR_VIEWER_CTE.as_str(),
-        access = FOR_VIEWER_ACCESS.as_str(),
+         SELECT {access}{FOR_CALLER_TAIL}",
+        cte = FOR_CALLER_CTE.as_str(),
+        access = FOR_CALLER_ACCESS.as_str(),
     )
 });
 
@@ -299,8 +299,8 @@ fn decode_access(row: &tokio_postgres::Row) -> Result<CellAccess, CellError> {
 /// `None` for a missing or soft-deleted id; a cell the caller can't view
 /// answers its row at [`CellAccess::None`], and the caller masks it as the
 /// miss, so each costs this one query. The caller is a request context,
-/// never a bare [`CellViewer`], so a gate can't read as
-/// [`CellViewer::Unrestricted`], which would be the manager of everything. A
+/// never a bare [`CellCaller`], so a gate can't read as
+/// [`CellCaller::Unrestricted`], which would be the manager of everything. A
 /// caller other than the requester (a context read afresh) passes its own
 /// context.
 ///
@@ -310,29 +310,29 @@ fn decode_access(row: &tokio_postgres::Row) -> Result<CellAccess, CellError> {
 /// `cell_grant` keeps the statement's first snapshot, so a grant revoked
 /// during the wait would still admit.
 ///
-/// Twin of TS `query_cell_for_viewer`.
+/// Twin of TS `query_cell_for_caller`.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure, an unknown `access` text
 /// included.
-pub async fn query_cell_for_viewer<C: GenericClient + ?Sized>(
+pub async fn query_cell_for_caller<C: GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     id: Uuid,
-) -> Result<Option<CellForViewer>, CellError> {
-    let viewer = CellViewer::new(auth);
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+) -> Result<Option<CellForCaller>, CellError> {
+    let caller = CellCaller::new(auth);
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let row = query_opt_prepared(
         client,
-        CELL_FOR_VIEWER_SQL.as_str(),
+        CELL_FOR_CALLER_SQL.as_str(),
         &[&id, is_admin, actor_id, roles, scope_ids],
     )
     .await?;
     let Some(row) = row else {
         return Ok(None);
     };
-    Ok(Some(CellForViewer {
+    Ok(Some(CellForCaller {
         cell: decode_row(&row)?,
         access: decode_access(&row)?,
     }))
@@ -340,32 +340,32 @@ pub async fn query_cell_for_viewer<C: GenericClient + ?Sized>(
 
 /// The caller's [`CellAccess`] on a live cell, without the row.
 ///
-/// [`query_cell_for_viewer`]'s statement projecting the level alone, for a
+/// [`query_cell_for_caller`]'s statement projecting the level alone, for a
 /// decision that already holds the row or needs none of it (the level read
 /// again after a row lock, the grant revoke's `still_admitted`), so it
 /// doesn't fetch `data`, which can reach the cell's size limit.
 ///
 /// `None` for a missing or soft-deleted id, [`CellAccess::None`] for a cell
-/// the caller can't view, as [`query_cell_for_viewer`] answers. The rule
+/// the caller can't view, as [`query_cell_for_caller`] answers. The rule
 /// about a row lock there holds here: run this as its own statement after the
 /// lock.
 ///
-/// Twin of TS `query_cell_access_for_viewer`.
+/// Twin of TS `query_cell_access_for_caller`.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure, an unknown `access` text
 /// included.
-pub async fn query_cell_access_for_viewer<C: GenericClient + ?Sized>(
+pub async fn query_cell_access_for_caller<C: GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     id: Uuid,
 ) -> Result<Option<CellAccess>, CellError> {
-    let viewer = CellViewer::new(auth);
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let caller = CellCaller::new(auth);
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let row = query_opt_prepared(
         client,
-        CELL_ACCESS_FOR_VIEWER_SQL.as_str(),
+        CELL_ACCESS_FOR_CALLER_SQL.as_str(),
         &[&id, is_admin, actor_id, roles, scope_ids],
     )
     .await?;
@@ -481,7 +481,7 @@ pub async fn query_cell_data_bytes<C: GenericClient + ?Sized>(
     Ok(row.get(0))
 }
 
-/// Bulk-load the active cells among `ids` that `viewer` may view, refusing a
+/// Bulk-load the active cells among `ids` that `caller` may view, refusing a
 /// set too large to copy.
 ///
 /// Each occurrence in `ids` counts, so a cell named twice weighs twice — what
@@ -489,14 +489,14 @@ pub async fn query_cell_data_bytes<C: GenericClient + ?Sized>(
 /// jsonb text. `None` when the total passes `data_bytes_max`. One statement
 /// checks the view, weighs, and loads, so no row is loaded past the bound and
 /// none can grow or turn private between the steps. Tombstones, unmatched ids,
-/// and cells the viewer can't view are absent and weigh nothing.
+/// and cells the caller can't view are absent and weigh nothing.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure.
 pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
     client: &C,
-    viewer: &CellViewer<'_>,
+    caller: &CellCaller<'_>,
     ids: &[Uuid],
     data_bytes_max: i64,
 ) -> Result<Option<Vec<CellRow>>, CellError> {
@@ -522,14 +522,14 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
         caller_role_grants = caller_role_grants_cte("$5", "$6"),
         can_view = can_view_cell_sql(
             "c",
-            CellViewerSqlParams {
+            CellCallerSqlParams {
                 is_admin: "$3",
                 actor_id: "$4",
             }
         ),
         cols = cell_columns("cell"),
     );
-    let [is_admin, actor_id, roles, scope_ids] = viewer.sql_params();
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
     let rows = client
         .query(
             &sql,
@@ -604,7 +604,7 @@ pub struct CellGrantLock {
 /// a content write to one cell take turns: a write that read its level before
 /// the change commits first, and one that locks after it reads the changed
 /// level. Two grant changes share it. Read the caller's level as a second
-/// statement after it ([`query_cell_access_for_viewer`]). Twin of
+/// statement after it ([`query_cell_access_for_caller`]). Twin of
 /// `fuz_app`'s `query_cell_lock_for_grant`.
 ///
 /// # Errors
@@ -763,7 +763,7 @@ pub async fn query_cell_delete<C: GenericClient + ?Sized>(
 /// store) lists the whole namespace, where [`query_cell_list`]'s paged
 /// `limit` would silently truncate it.
 ///
-/// Deliberately unfiltered by viewer: a caller reaching for a whole kind has
+/// Deliberately unfiltered by caller: a caller reaching for a whole kind has
 /// already made the authority decision at its own gate. Use
 /// [`query_cell_list`] where the visibility predicate is the point.
 ///
@@ -810,7 +810,7 @@ pub struct CellListParams<'a> {
     /// The caller the visibility predicate binds — one value for the owner,
     /// admin and grant arms, so visibility and grant admission can't
     /// be read for two different callers. The default is anonymous.
-    pub viewer: CellViewer<'a>,
+    pub caller: CellCaller<'a>,
     /// Restrict the result to cells another actor owns that a grant admits
     /// the caller to (`shared_with: 'me'`,
     /// [`cell_shared_with_caller_sql`]); the admin bypass is intentionally
@@ -859,14 +859,14 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
     let visibility = params.visibility.map(CellVisibility::as_str);
     // The caller's `(role, scope_id)` pairs, materialized once per query.
     let caller_role_grants = caller_role_grants_cte("$11", "$12");
-    let viewer_params = CellViewerSqlParams {
+    let caller_params = CellCallerSqlParams {
         is_admin: "$7",
         actor_id: "$8",
     };
     let projection = format!(
         "{cols}, {access} AS access, {micros} AS page_micros",
         cols = cell_columns("c"),
-        access = cell_access_sql("c", viewer_params),
+        access = cell_access_sql("c", caller_params),
         micros = list_page_key_micros_sql(key),
     );
     // The position after, when given, at `$14`–`$15`.
@@ -893,7 +893,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
         cell_shared_with_caller_sql("c", "$8")
     } else {
         // The view rule (`can_view_cell_sql`).
-        can_view_cell_sql("c", viewer_params)
+        can_view_cell_sql("c", caller_params)
     };
     let sql = format!(
         "WITH {caller_role_grants}
@@ -911,7 +911,7 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
          ORDER BY {order}
          LIMIT $9"
     );
-    let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.viewer.sql_params();
+    let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.caller.sql_params();
     let after_micros = params.after.as_ref().map(|p| p.micros);
     let after_id = params.after.as_ref().map(|p| p.id.as_str());
     let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![

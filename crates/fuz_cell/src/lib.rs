@@ -13,7 +13,7 @@
 //! `fuz_cell` is the **storage/authz/DDL** half of the cell layer: the
 //! `CELL_MIGRATIONS` namespace, the `cell_*` query modules, the cell rule in
 //! SQL ([`cell_access_sql`]) and the one read a gate decides on
-//! ([`cell_queries::query_cell_for_viewer`]), and the row/input schema
+//! ([`cell_queries::query_cell_for_caller`]), and the row/input schema
 //! types. It depends
 //! on `fuz_db` / `fuz_auth` / `fuz_http` (the wire-UUID serde adapters) /
 //! `fuz_sys` / serde — **no `fuz_actions`** (audited by `fuz_audit`) — so a
@@ -42,7 +42,7 @@
 //! grant on an owned cell; manage: admin ‖ owner), the rule's SQL forms
 //! ([`cell_access_sql`]: the view predicate the relation lists, `cell_list`,
 //! and `cell_clone` apply before their limit, and the level), the one read
-//! every cell gate decides on ([`cell_queries::query_cell_for_viewer`]). The
+//! every cell gate decides on ([`cell_queries::query_cell_for_caller`]). The
 //! relation lists, the `cell_get` bundle included, keep only edges whose far
 //! end the caller may view, before their limit. The RPC verbs
 //! that build on these live in `fuz_cell_actions`.
@@ -62,7 +62,7 @@ pub mod cell_scope;
 pub mod error;
 pub mod migrations;
 
-pub use cell_access_sql::{CellAccess, CellViewer};
+pub use cell_access_sql::{CellAccess, CellCaller};
 pub use cell_audit_schema::{
     CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditEventRow,
 };

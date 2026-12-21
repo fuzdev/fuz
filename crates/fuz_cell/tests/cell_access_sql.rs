@@ -3,11 +3,11 @@
 //! Every listing form embeds the one read's view text (`can_view_cell_sql`),
 //! so this holds each form's embedding (its binding, liveness clause, joins
 //! and limit placement), not the rule: a mistake in the shared text moves both
-//! sides alike. The stated cases (`cell_for_viewer.rs`, and the role-scope
+//! sides alike. The stated cases (`cell_for_caller.rs`, and the role-scope
 //! cases below) hold the rule itself.
 //!
 //! The relation lists and `cell_list` filter in SQL, before their limit; the
-//! verb gates decide on the one read (`query_cell_for_viewer`). This seeds a
+//! verb gates decide on the one read (`query_cell_for_caller`). This seeds a
 //! matrix — visibility × grant (none, actor-shaped, role-shaped, each at
 //! `viewer` and `editor`) × owner (an actor, system) — links each cell into all
 //! four relation lists, and checks, for every caller kind (anonymous, owner,
@@ -33,7 +33,7 @@ use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::CellAccess;
 use fuz_cell::CellError;
-use fuz_cell::cell_access_sql::CellViewer;
+use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_field_queries::{
     query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
 };
@@ -45,7 +45,7 @@ use fuz_cell::cell_item_queries::{
     query_cell_item_insert, query_cell_item_list_for_child, query_cell_item_list_for_parent,
 };
 use fuz_cell::cell_queries::{
-    CellListParams, query_cell_create, query_cell_delete, query_cell_for_viewer, query_cell_list,
+    CellListParams, query_cell_create, query_cell_delete, query_cell_for_caller, query_cell_list,
     query_cell_load_many_within,
 };
 use fuz_cell::cell_schema::CellVisibility;
@@ -68,7 +68,7 @@ async fn viewable_ids(
 ) -> BTreeSet<Uuid> {
     let mut viewable = BTreeSet::new();
     for id in ids {
-        let read = query_cell_for_viewer(client, auth, *id)
+        let read = query_cell_for_caller(client, auth, *id)
             .await
             .expect("one read");
         if read.is_some_and(|read| read.access != CellAccess::None) {
@@ -254,9 +254,9 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 "{label}: the matrix refuses something"
             );
         }
-        let viewer = CellViewer::new(auth);
+        let caller = CellCaller::new(auth);
         let forward_fields: BTreeSet<Uuid> =
-            query_cell_field_list_for_source(&client, &viewer, source, None, None)
+            query_cell_field_list_for_source(&client, &caller, source, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -264,7 +264,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(forward_fields, expected, "{label}: forward fields");
         let reverse_fields: BTreeSet<Uuid> =
-            query_cell_field_list_for_target(&client, &viewer, target, None, None)
+            query_cell_field_list_for_target(&client, &caller, target, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -275,7 +275,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(reverse_fields, expected, "{label}: reverse fields");
         let forward_items: BTreeSet<Uuid> =
-            query_cell_item_list_for_parent(&client, &viewer, parent, None, None)
+            query_cell_item_list_for_parent(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -283,7 +283,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(forward_items, expected, "{label}: forward items");
         let reverse_items: BTreeSet<Uuid> =
-            query_cell_item_list_for_child(&client, &viewer, child, None, None)
+            query_cell_item_list_for_child(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -299,7 +299,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
             &client,
             &CellListParams {
                 ids: Some(&matrix),
-                viewer: CellViewer::new(auth),
+                caller: CellCaller::new(auth),
                 limit: 1_000,
                 ..CellListParams::default()
             },
@@ -353,7 +353,7 @@ async fn the_view_filter_runs_before_the_limit() {
         .await
         .unwrap();
 
-    let anonymous = CellViewer::new(None);
+    let anonymous = CellCaller::new(None);
     let fields = query_cell_field_list_for_target(&client, &anonymous, target, Some(1), None)
         .await
         .unwrap()
@@ -520,9 +520,9 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
             "{label}: admits"
         );
         assert!(expected.len() < matrix.len(), "{label}: refuses something");
-        let viewer = CellViewer::new(auth);
+        let caller = CellCaller::new(auth);
         let got: BTreeSet<Uuid> =
-            query_cell_field_list_for_source(&client, &viewer, source, None, None)
+            query_cell_field_list_for_source(&client, &caller, source, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -530,7 +530,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: forward fields");
         let got: BTreeSet<Uuid> =
-            query_cell_field_list_for_target(&client, &viewer, target, None, None)
+            query_cell_field_list_for_target(&client, &caller, target, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -541,7 +541,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: reverse fields");
         let got: BTreeSet<Uuid> =
-            query_cell_item_list_for_parent(&client, &viewer, parent, None, None)
+            query_cell_item_list_for_parent(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -549,7 +549,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: forward items");
         let got: BTreeSet<Uuid> =
-            query_cell_item_list_for_child(&client, &viewer, child, None, None)
+            query_cell_item_list_for_child(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -573,7 +573,7 @@ async fn list_ids(
         client,
         &CellListParams {
             ids,
-            viewer: CellViewer::new(Some(viewer)),
+            caller: CellCaller::new(Some(viewer)),
             shared_with_caller_only,
             limit: 1_000,
             ..CellListParams::default()
@@ -702,13 +702,13 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ("admin", Some(&admin)),
     ];
     for (label, auth) in callers {
-        let viewer = CellViewer::new(auth);
+        let caller = CellCaller::new(auth);
         let mut forms: Vec<(&str, BTreeSet<Uuid>)> = Vec::new();
         for shared_with_caller_only in [false, true] {
             let listed = query_cell_list(
                 &client,
                 &CellListParams {
-                    viewer: CellViewer::new(auth),
+                    caller: CellCaller::new(auth),
                     shared_with_caller_only,
                     limit: 1_000,
                     ..CellListParams::default()
@@ -726,14 +726,14 @@ async fn no_listing_form_returns_a_deleted_cell() {
             };
             forms.push((name, listed));
         }
-        let within = query_cell_load_many_within(&client, &viewer, &all, 1_000_000)
+        let within = query_cell_load_many_within(&client, &caller, &all, 1_000_000)
             .await
             .unwrap()
             .expect("within its bound");
         forms.push(("load_many_within", within.iter().map(|c| c.id).collect()));
         forms.push((
             "forward fields",
-            query_cell_field_list_for_source(&client, &viewer, source, None, None)
+            query_cell_field_list_for_source(&client, &caller, source, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -742,7 +742,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "reverse fields",
-            query_cell_field_list_for_target(&client, &viewer, target, None, None)
+            query_cell_field_list_for_target(&client, &caller, target, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -754,7 +754,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "forward items",
-            query_cell_item_list_for_parent(&client, &viewer, parent, None, None)
+            query_cell_item_list_for_parent(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -763,7 +763,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "reverse items",
-            query_cell_item_list_for_child(&client, &viewer, child, None, None)
+            query_cell_item_list_for_child(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -964,10 +964,10 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
         query_cell_item_insert(&client, hub, &format!("p{i:03}"), cell)
             .await
             .unwrap();
-        let caller = scoped_caller_ctx(caller_actor, &[(&c.held.role, scope_id(c.held.scope))]);
-        let viewer = CellViewer::new(Some(&caller));
+        let caller_ctx = scoped_caller_ctx(caller_actor, &[(&c.held.role, scope_id(c.held.scope))]);
+        let caller = CellCaller::new(Some(&caller_ctx));
         let level = async |auth: &RequestActorContext| {
-            query_cell_for_viewer(&client, Some(auth), cell)
+            query_cell_for_caller(&client, Some(auth), cell)
                 .await
                 .unwrap()
                 .expect("a live cell has a row")
@@ -980,7 +980,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
         } else {
             CellAccess::None
         };
-        let got = level(&caller).await;
+        let got = level(&caller_ctx).await;
         if got != want {
             wrong.push(format!("the one read's level: {}: got {got:?}", c.name));
         }
@@ -992,7 +992,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
         let answers = [
             (
                 "cell_list",
-                list_ids(&client, &caller, Some(&[cell]), false)
+                list_ids(&client, &caller_ctx, Some(&[cell]), false)
                     .await
                     .unwrap()
                     .contains(&cell),
@@ -1000,7 +1000,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
             ),
             (
                 "cell_list shared_with",
-                list_ids(&client, &caller, Some(&[cell]), true)
+                list_ids(&client, &caller_ctx, Some(&[cell]), true)
                     .await
                     .unwrap()
                     .contains(&cell),
@@ -1008,7 +1008,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
             ),
             (
                 "load_many_within",
-                query_cell_load_many_within(&client, &viewer, &[cell], 1_000_000)
+                query_cell_load_many_within(&client, &caller, &[cell], 1_000_000)
                     .await
                     .unwrap()
                     .expect("within its bound")
@@ -1018,7 +1018,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
             ),
             (
                 "item_list_for_parent",
-                query_cell_item_list_for_parent(&client, &viewer, hub, None, None)
+                query_cell_item_list_for_parent(&client, &caller, hub, None, None)
                     .await
                     .unwrap()
                     .iter()
@@ -1029,7 +1029,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
                 "grants_for_caller",
                 {
                     let ids: Vec<Uuid> =
-                        query_cell_grants_for_caller_in_cells(&client, &[cell], &viewer)
+                        query_cell_grants_for_caller_in_cells(&client, &[cell], &caller)
                             .await
                             .unwrap()
                             .iter()

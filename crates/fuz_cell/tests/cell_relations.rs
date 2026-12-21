@@ -16,7 +16,7 @@
 mod common;
 
 use common::{fresh_db, seed_actor};
-use fuz_cell::cell_access_sql::CellViewer;
+use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
 use fuz_cell::cell_field_queries::{
     query_cell_field_delete, query_cell_field_list_for_source, query_cell_field_list_for_target,
@@ -214,7 +214,7 @@ async fn grants_for_caller_in_cells_matches_actor_and_role() {
     .expect("role grant");
 
     // The viewer (actor + the teacher@scope role-grant) is admitted to both.
-    let caller = CellViewer::for_actor(viewer, [("teacher", Some(scope))]);
+    let caller = CellCaller::for_actor(viewer, [("teacher", Some(scope))]);
     let matched = query_cell_grants_for_caller_in_cells(&client, &[cell_a, cell_b], &caller)
         .await
         .expect("caller-matched");
@@ -224,7 +224,7 @@ async fn grants_for_caller_in_cells_matches_actor_and_role() {
     let none = query_cell_grants_for_caller_in_cells(
         &client,
         &[cell_a, cell_b],
-        &CellViewer::for_actor(stranger, []),
+        &CellCaller::for_actor(stranger, []),
     )
     .await
     .expect("stranger");
@@ -267,7 +267,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
 
     // Forward list is name-ordered; both targets active.
     let fwd =
-        query_cell_field_list_for_source(&client, &CellViewer::Unrestricted, source, None, None)
+        query_cell_field_list_for_source(&client, &CellCaller::Unrestricted, source, None, None)
             .await
             .expect("list_for_source");
     assert_eq!(fwd.len(), 2);
@@ -276,7 +276,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
 
     // Reverse list: target_a is pointed at by `cover` only now.
     let rev =
-        query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, None, None)
+        query_cell_field_list_for_target(&client, &CellCaller::Unrestricted, target_a, None, None)
             .await
             .expect("list_for_target")
             .into_iter()
@@ -289,7 +289,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
         .await
         .expect("third field");
     let rev_all =
-        query_cell_field_list_for_target(&client, &CellViewer::Unrestricted, target_a, None, None)
+        query_cell_field_list_for_target(&client, &CellCaller::Unrestricted, target_a, None, None)
             .await
             .expect("list_for_target unbounded")
             .into_iter()
@@ -298,7 +298,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
     assert_eq!(rev_all.len(), 2);
     let rev_page = query_cell_field_list_for_target(
         &client,
-        &CellViewer::Unrestricted,
+        &CellCaller::Unrestricted,
         target_a,
         Some(1),
         None,
@@ -320,7 +320,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
         .await
         .expect("soft delete target_b");
     let fwd_after =
-        query_cell_field_list_for_source(&client, &CellViewer::Unrestricted, source, None, None)
+        query_cell_field_list_for_source(&client, &CellCaller::Unrestricted, source, None, None)
             .await
             .expect("list after delete");
     assert_eq!(fwd_after.len(), 1);
@@ -353,7 +353,7 @@ async fn field_forward_list_cursor_and_limit() {
             .expect("set");
     }
     let page =
-        query_cell_field_list_for_source(&client, &CellViewer::Unrestricted, source, Some(2), None)
+        query_cell_field_list_for_source(&client, &CellCaller::Unrestricted, source, Some(2), None)
             .await
             .expect("limited");
     assert_eq!(page.len(), 2);
@@ -362,7 +362,7 @@ async fn field_forward_list_cursor_and_limit() {
     // Cursor: names strictly after "b".
     let next = query_cell_field_list_for_source(
         &client,
-        &CellViewer::Unrestricted,
+        &CellCaller::Unrestricted,
         source,
         Some(2),
         Some("b"),
@@ -394,14 +394,14 @@ async fn item_insert_collision_move_delete() {
     }
 
     // Move a0 → m0 (fresh slot) succeeds, returns the moved row.
-    let moved = query_cell_item_move(&client, &CellViewer::Unrestricted, parent, "a0", "m0")
+    let moved = query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "a0", "m0")
         .await
         .expect("move")
         .expect("row present");
     assert_eq!(moved.position, "m0");
     // Moving a missing source slot → None (raced delete).
     assert!(
-        query_cell_item_move(&client, &CellViewer::Unrestricted, parent, "a0", "z9")
+        query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "a0", "z9")
             .await
             .expect("move missing")
             .is_none()
@@ -421,12 +421,12 @@ async fn item_insert_collision_move_delete() {
     );
 }
 
-/// A move reaches only the slots the forward list shows its viewer: a slot
+/// A move reaches only the slots the forward list shows its caller: a slot
 /// whose child is private to someone else, or soft-deleted, matches nothing —
 /// onto a free key and onto an occupied one alike, so no collision is tried —
-/// while the child's owner and an unrestricted viewer move it.
+/// while the child's owner and an unrestricted caller move it.
 #[tokio::test]
-async fn item_move_reaches_only_slots_the_viewer_lists() {
+async fn item_move_reaches_only_slots_the_caller_lists() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -450,7 +450,7 @@ async fn item_move_reaches_only_slots_the_viewer_lists() {
             .expect("soft delete")
     );
 
-    let stranger_view = CellViewer::for_actor(stranger, []);
+    let stranger_view = CellCaller::for_actor(stranger, []);
     for (from, to) in [("a0", "m0"), ("a0", "b0"), ("c0", "m0"), ("c0", "b0")] {
         assert!(
             query_cell_item_move(&client, &stranger_view, parent, from, to)
@@ -462,7 +462,7 @@ async fn item_move_reaches_only_slots_the_viewer_lists() {
     }
     // the tombstoned child's slot is unreachable even unrestricted
     assert!(
-        query_cell_item_move(&client, &CellViewer::Unrestricted, parent, "c0", "m0")
+        query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "c0", "m0")
             .await
             .expect("tombstoned move")
             .is_none()
@@ -475,7 +475,7 @@ async fn item_move_reaches_only_slots_the_viewer_lists() {
 
     let moved = query_cell_item_move(
         &client,
-        &CellViewer::for_actor(owner, []),
+        &CellCaller::for_actor(owner, []),
         parent,
         "a0",
         "m0",
@@ -484,7 +484,7 @@ async fn item_move_reaches_only_slots_the_viewer_lists() {
     .expect("owner move")
     .expect("row present");
     assert_eq!(moved.child_id, hidden);
-    let moved = query_cell_item_move(&client, &CellViewer::Unrestricted, parent, "m0", "a0")
+    let moved = query_cell_item_move(&client, &CellCaller::Unrestricted, parent, "m0", "a0")
         .await
         .expect("unrestricted move")
         .expect("row present");
@@ -512,7 +512,7 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
         .expect("b");
 
     let items =
-        query_cell_item_list_for_parent(&client, &CellViewer::Unrestricted, parent, None, None)
+        query_cell_item_list_for_parent(&client, &CellCaller::Unrestricted, parent, None, None)
             .await
             .expect("list_for_parent");
     let positions: Vec<&str> = items.iter().map(|i| i.position.as_str()).collect();
@@ -521,7 +521,7 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
     // Cursor + limit.
     let page = query_cell_item_list_for_parent(
         &client,
-        &CellViewer::Unrestricted,
+        &CellCaller::Unrestricted,
         parent,
         Some(1),
         Some("a"),
@@ -533,7 +533,7 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
 
     // Reverse list: child_a is at two positions under one parent.
     let rev =
-        query_cell_item_list_for_child(&client, &CellViewer::Unrestricted, child_a, None, None)
+        query_cell_item_list_for_child(&client, &CellCaller::Unrestricted, child_a, None, None)
             .await
             .expect("list_for_child")
             .into_iter()
@@ -542,7 +542,7 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
     assert_eq!(rev.len(), 2);
     // `limit` caps the reverse list too, oldest item first
     let rev_page =
-        query_cell_item_list_for_child(&client, &CellViewer::Unrestricted, child_a, Some(1), None)
+        query_cell_item_list_for_child(&client, &CellCaller::Unrestricted, child_a, Some(1), None)
             .await
             .expect("list_for_child limited")
             .into_iter()
@@ -556,7 +556,7 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
         .await
         .expect("delete child_b");
     let after =
-        query_cell_item_list_for_parent(&client, &CellViewer::Unrestricted, parent, None, None)
+        query_cell_item_list_for_parent(&client, &CellCaller::Unrestricted, parent, None, None)
             .await
             .expect("list after delete");
     assert_eq!(after.len(), 2);
@@ -591,7 +591,7 @@ async fn load_many_returns_active_only() {
 }
 
 #[tokio::test]
-async fn load_many_within_weighs_each_slot_the_viewer_sees() {
+async fn load_many_within_weighs_each_slot_the_caller_sees() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -603,30 +603,30 @@ async fn load_many_within_weighs_each_slot_the_viewer_sees() {
         .expect("delete");
     let data = query_cell_get(&client, a).await.unwrap().unwrap().data;
     let one = query_cell_data_bytes(&client, &data).await.expect("bytes");
-    let viewer = CellViewer::for_actor(owner, []);
+    let caller = CellCaller::for_actor(owner, []);
     // two slots of `a`, a tombstone, and an unknown id: `a` weighs twice and
     // loads once
     let ids = [a, a, dead, Uuid::new_v4()];
 
-    let at_bound = query_cell_load_many_within(&client, &viewer, &ids, one * 2)
+    let at_bound = query_cell_load_many_within(&client, &caller, &ids, one * 2)
         .await
         .expect("at the bound")
         .expect("the bound is inclusive");
     assert_eq!(at_bound.iter().map(|c| c.id).collect::<Vec<_>>(), [a]);
     assert!(
-        query_cell_load_many_within(&client, &viewer, &ids, one * 2 - 1)
+        query_cell_load_many_within(&client, &caller, &ids, one * 2 - 1)
             .await
             .expect("past the bound")
             .is_none()
     );
     // nothing to load is an empty set, never a refusal
-    for (viewer, ids) in [
-        (&viewer, &[][..]),
-        (&viewer, &[dead][..]),
-        (&CellViewer::for_actor(stranger, []), &[a][..]),
+    for (caller, ids) in [
+        (&caller, &[][..]),
+        (&caller, &[dead][..]),
+        (&CellCaller::for_actor(stranger, []), &[a][..]),
     ] {
         assert!(
-            query_cell_load_many_within(&client, viewer, ids, 0)
+            query_cell_load_many_within(&client, caller, ids, 0)
                 .await
                 .expect("empty")
                 .expect("not a refusal")
@@ -838,8 +838,8 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         (high, "a1".to_owned()),
         (high, "a2".to_owned()),
     ];
-    let viewer = CellViewer::Unrestricted;
-    let items = query_cell_item_list_for_child(&client, &viewer, hub, None, None)
+    let caller = CellCaller::Unrestricted;
+    let items = query_cell_item_list_for_child(&client, &caller, hub, None, None)
         .await
         .expect("list_for_child")
         .into_iter()
@@ -853,7 +853,7 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         expected,
         "items: parent, then position"
     );
-    let fields = query_cell_field_list_for_target(&client, &viewer, hub, None, None)
+    let fields = query_cell_field_list_for_target(&client, &caller, hub, None, None)
         .await
         .expect("list_for_target")
         .into_iter()
