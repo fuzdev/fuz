@@ -308,6 +308,7 @@ mod migration_tables;
 mod password_argon2;
 mod pool_census;
 mod rate_limit_census;
+mod rate_limit_gates;
 mod request_reads_census;
 mod schema_description;
 mod schema_fixture;
@@ -377,6 +378,11 @@ pub use pool_census::{
 pub use rate_limit_census::{
     RATE_LIMIT_CENSUS_SKIPPED_PREFIX, SPINE_RATE_LIMIT_EXEMPTIONS, assert_rate_limit_census,
     check_rate_limit_census, rate_limit_census_requires_class,
+};
+pub use rate_limit_gates::{
+    ACTION_RATE_LIMIT_ENABLED_ENV, ACTION_RATE_LIMIT_MAX_ATTEMPTS_ENV, ActionRateLimitGate,
+    LOGIN_RATE_LIMIT_ENABLED_ENV, action_rate_limit_cap_from_var, action_rate_limit_gate_from_vars,
+    login_rate_limiter_mode_from_vars,
 };
 pub use request_reads_census::{
     Suppression, assert_clippy_configs_disallow_lenient_readers,

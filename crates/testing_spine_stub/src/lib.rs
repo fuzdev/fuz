@@ -489,16 +489,13 @@ pub fn parse_stub_args(args: &[String]) -> Result<StubInvocation, String> {
 struct StubConfig {
     /// `FUZ_RUST_SPINE_STUB_PORT`, below `--port` and above `PORT`.
     port: Option<u16>,
-    /// `FUZ_LOGIN_RATE_LIMIT_ENABLED` — the login limiters' mode.
-    enable_login_rate_limit: bool,
-    /// `FUZ_ACTION_RATE_LIMIT_ENABLED` — see [`build_action_rate_limits`].
-    enable_action_rate_limit: bool,
-    /// `FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS` — replaces every action limiter's
-    /// cap. Refused unless `enable_action_rate_limit` is set.
-    action_rate_limit_max_attempts: Option<u32>,
+    /// The login limiters' mode, from `FUZ_LOGIN_RATE_LIMIT_ENABLED`.
+    login_rate_limiters: fuz_auth::RateLimiterMode,
+    /// The action limiters' mode and cap — see [`build_action_rate_limits`].
+    action_rate_limits: fuz_testing::ActionRateLimitGate,
     /// `FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS` — mounts a budget of this
-    /// many attempts on [`METHOD_RATE_LIMIT_METHOD`]. Refused unless
-    /// `enable_action_rate_limit` is set.
+    /// many attempts on [`METHOD_RATE_LIMIT_METHOD`]. Refused unless the action
+    /// limiters are on.
     action_method_rate_limit_max_attempts: Option<u32>,
     /// `FUZ_AUDIT_SSE_KEEP_ALIVE_MS` — replaces the audit stream's keep-alive
     /// interval ([`fuz_actions::server::AuditSseSpec::keep_alive`]); unset
@@ -523,21 +520,16 @@ impl StubConfig {
         let port = get("FUZ_RUST_SPINE_STUB_PORT")
             .map(|value| fuz_http::parse_port_var("FUZ_RUST_SPINE_STUB_PORT", &value))
             .transpose()?;
-        let enable_action_rate_limit = parse_stringbool(get, "FUZ_ACTION_RATE_LIMIT_ENABLED")?;
+        let action_rate_limits = fuz_testing::action_rate_limit_gate_from_vars(get)?;
         Ok(Self {
             port,
-            enable_login_rate_limit: parse_stringbool(get, "FUZ_LOGIN_RATE_LIMIT_ENABLED")?,
-            action_rate_limit_max_attempts: parse_action_rate_limit_max_attempts(
-                "FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS",
-                get("FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS").as_deref(),
-                enable_action_rate_limit,
-            )?,
-            action_method_rate_limit_max_attempts: parse_action_rate_limit_max_attempts(
+            login_rate_limiters: fuz_testing::login_rate_limiter_mode_from_vars(get)?,
+            action_method_rate_limit_max_attempts: fuz_testing::action_rate_limit_cap_from_var(
+                get,
                 "FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS",
-                get("FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS").as_deref(),
-                enable_action_rate_limit,
+                action_rate_limits.mode,
             )?,
-            enable_action_rate_limit,
+            action_rate_limits,
             audit_sse_keep_alive: parse_timing_ms(
                 "FUZ_AUDIT_SSE_KEEP_ALIVE_MS",
                 get("FUZ_AUDIT_SSE_KEEP_ALIVE_MS").as_deref(),
@@ -553,46 +545,6 @@ impl StubConfig {
             expected_schema_path: get("FUZ_RUST_SPINE_STUB_EXPECTED_SCHEMA_PATH"),
         })
     }
-}
-
-/// Read a stringbool var through the spine parser
-/// ([`fuz_sys::env::parse_stringbool`]). Unset → `false`; an unknown value is
-/// refused so a typo doesn't silently flip behavior.
-fn parse_stringbool(
-    get: &impl Fn(&str) -> Option<String>,
-    name: &str,
-) -> Result<bool, StartupError> {
-    get(name).map_or(Ok(false), |value| {
-        fuz_sys::env::parse_stringbool(&value)
-            .map_err(|e| StartupError::Config(format!("{name}: {e}")))
-    })
-}
-
-/// Parse an optional action-limiter cap var (`FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS`,
-/// `FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS`) against the enable flag. A cap
-/// is a positive integer, and setting one without
-/// `FUZ_ACTION_RATE_LIMIT_ENABLED` is refused — a cap that silently does
-/// nothing would leave a suite asserting a throttle the stub never built.
-fn parse_action_rate_limit_max_attempts(
-    name: &str,
-    raw: Option<&str>,
-    enabled: bool,
-) -> Result<Option<u32>, StartupError> {
-    let Some(raw) = raw else { return Ok(None) };
-    let max_attempts = raw
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| {
-            StartupError::Config(format!("{name}: expected a positive integer, got {raw:?}"))
-        })?;
-    if !enabled {
-        return Err(StartupError::Config(format!(
-            "{name} is set but FUZ_ACTION_RATE_LIMIT_ENABLED is not"
-        )));
-    }
-    Ok(Some(max_attempts))
 }
 
 /// Parse an optional timing var (`FUZ_AUDIT_SSE_KEEP_ALIVE_MS`,
@@ -619,16 +571,6 @@ fn parse_timing_ms(name: &str, raw: Option<&str>) -> Result<Option<Duration>, St
             ))
         })?;
     Ok(Some(interval))
-}
-
-/// The mode a stub `*_ENABLED` flag selects: off by default, so the standard
-/// cross suites never meet a throttle, and the security suites opt in.
-const fn limiter_mode(enabled: bool) -> fuz_auth::RateLimiterMode {
-    if enabled {
-        fuz_auth::RateLimiterMode::Enforced
-    } else {
-        fuz_auth::RateLimiterMode::DisabledForTesting
-    }
 }
 
 /// The method `FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS` puts a budget of its
@@ -767,7 +709,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             // `FUZ_LOGIN_RATE_LIMIT_ENABLED` so the login-security suite drives
             // the 429 wire shape over a real socket while the rest never meet
             // it.
-            rate_limiters: limiter_mode(config.enable_login_rate_limit),
+            rate_limiters: config.login_rate_limiters,
             // Off: the stub is compared against the TS spine test server,
             // which schedules no cleanup, so a sweep here would be a
             // difference the transcripts could see. The sweeps are covered
@@ -781,8 +723,8 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     .await?;
 
     let limits = build_action_rate_limits(
-        limiter_mode(config.enable_action_rate_limit),
-        config.action_rate_limit_max_attempts,
+        config.action_rate_limits.mode,
+        config.action_rate_limits.max_attempts,
         config.action_method_rate_limit_max_attempts,
     );
 
@@ -1521,33 +1463,6 @@ mod tests {
         assert_eq!(error.exit_code(), 2);
     }
 
-    #[test]
-    fn action_rate_limit_max_attempts_parse() {
-        const NAME: &str = "FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS";
-        assert!(matches!(
-            parse_action_rate_limit_max_attempts(NAME, None, false),
-            Ok(None)
-        ));
-        assert!(matches!(
-            parse_action_rate_limit_max_attempts(NAME, Some("3"), true),
-            Ok(Some(3))
-        ));
-        for bad in ["0", "-1", "", "three"] {
-            assert!(
-                matches!(
-                    parse_action_rate_limit_max_attempts(NAME, Some(bad), true),
-                    Err(StartupError::Config(_))
-                ),
-                "{bad:?} should be refused"
-            );
-        }
-        // A cap without the enable flag would do nothing — refused.
-        assert!(matches!(
-            parse_action_rate_limit_max_attempts(NAME, Some("3"), false),
-            Err(StartupError::Config(_))
-        ));
-    }
-
     /// The method budget's cap is its own var, held to the same rules and
     /// the same enable flag.
     #[test]
@@ -1558,7 +1473,7 @@ mod tests {
         ])
         .expect("reads");
         assert_eq!(on.action_method_rate_limit_max_attempts, Some(2));
-        assert_eq!(on.action_rate_limit_max_attempts, None);
+        assert_eq!(on.action_rate_limits.max_attempts, None);
         let error = config(&[("FUZ_ACTION_METHOD_RATE_LIMIT_MAX_ATTEMPTS", "2")])
             .expect_err("refused without the enable flag");
         assert_eq!(error.exit_code(), 2);
