@@ -187,6 +187,24 @@ panic = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+# Line tables keep a panic's file and line; the rest of the debug information
+# is two thirds of a test binary that links the spine.
+[profile.dev]
+debug = "line-tables-only"
+
+# What the DB tests spend their time in, and rarely changes: pglet runs every
+# test's database, and Argon2 (BLAKE2 inside) hashes even at the tests' cost.
+# Optimized, they halve the auth and cell suites.
+[profile.dev.package]
+argon2.opt-level = 2
+blake2.opt-level = 2
+pglet.opt-level = 2
+pglet_core.opt-level = 2
+pglet_server.opt-level = 2
+pglet_sql.opt-level = 2
+pglet_storage.opt-level = 2
+pglet_wire.opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1
