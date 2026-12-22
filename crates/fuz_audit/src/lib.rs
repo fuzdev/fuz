@@ -47,9 +47,9 @@
 //!   are listed. `cargo metadata` carries no lint tables, so this pass reads
 //!   the manifests with a line-based reader that refuses, as a tooling failure,
 //!   any lint-table shape it doesn't understand; the root manifest is read only
-//!   once a member re-declares. A workspace without `[workspace.lints]` doesn't
-//!   check its re-declaring members (the output names them), and a member with
-//!   no `[lints]` at all is named in a note.
+//!   once a member doesn't inherit. A member with no `[lints]` at all fails,
+//!   since no workspace lint reaches it. A workspace without `[workspace.lints]`
+//!   doesn't check its members (the output names the re-declaring ones).
 //!
 //! What it cannot see: a local package outside this workspace that no edge in
 //! the resolved graph reaches (one behind a path dependency's optional edge
@@ -364,7 +364,7 @@ impl AuditReport {
     /// `true` when no production binary reaches a forbidden crate, no local
     /// package declares a release edge to one, no per-crate layering rule is
     /// violated, no test-only feature is enabled on a release edge, and every
-    /// re-declared lint table keeps the workspace's.
+    /// member takes or keeps the workspace's lints.
     #[must_use]
     const fn is_clean(&self) -> bool {
         self.violations.is_empty()
@@ -631,23 +631,11 @@ pub fn run_check_release_cli_with_rules(rules: &AuditRules) -> ExitCode {
         );
     }
 
-    // a member with no `[lints]` takes no lint table at all, which the
-    // lint-table pass can't hold to the workspace's
-    if !report.lint_tables.without_lints.is_empty() {
-        eprintln!(
-            "note: {} workspace member(s) declare no [lints], so no lint table applies to them \
-             and the lint-table check skips them: {}. Add `[lints] workspace = true` unless \
-             this is intended.",
-            report.lint_tables.without_lints.len(),
-            report.lint_tables.without_lints.join(", "),
-        );
-    }
-
     if report.is_clean() {
         println!(
             "OK: no production binary depends on forbidden crates, no local package declares a \
              release edge to one, no crate-layering rule is violated, no test-only feature is \
-             enabled on a release edge, and every re-declared lint table keeps the workspace's"
+             enabled on a release edge, and every member takes or keeps the workspace's lints"
         );
         for (bin, pkg) in &report.scanned {
             println!("  {bin} (package {pkg})");

@@ -197,11 +197,11 @@ line-based reader that fails the audit as a tooling error, never a pass, on a
 lint-table shape it doesn't understand; the shapes it reads and refuses are
 `fuz_audit::lint_tables`'s module doc and `read_lints`'s.
 
-The root manifest is read only once a member re-declares, so a workspace where
-every member inherits never depends on the reader understanding its
+A member with no `[lints]` at all fails, since no workspace lint reaches it.
+The root manifest is read only once a member doesn't inherit, so a workspace
+where every member does never depends on the reader understanding its
 `[workspace.lints]`. A workspace with no `[workspace.lints]` doesn't check its
-re-declaring members (the output names them), and a member with no `[lints]`
-at all is named in a note.
+members (the output names the re-declaring ones).
 
 Exit codes: `0` clean, `65` a policy violation, `69` `cargo metadata`
 unavailable, `70` its output unusable, a manifest or crate root it names

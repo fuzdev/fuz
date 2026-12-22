@@ -5,7 +5,8 @@
 //! from the workspace (in practice one that needs `unsafe`) re-declares every
 //! lint, and a hand-kept copy silently drifts. For every workspace member whose
 //! manifest declares `[lints.<tool>]` tables instead of
-//! `[lints] workspace = true`, the pass checks:
+//! `[lints] workspace = true`, the pass checks what follows. A member with
+//! neither, which no workspace lint reaches, fails.
 //!
 //! - **Tools.** Its set of `[lints.<tool>]` tables equals the workspace's set of
 //!   `[workspace.lints.<tool>]` tables.
@@ -30,11 +31,10 @@
 //! past, not compared.
 //!
 //! Out of scope, and reported as such: a workspace whose root manifest has no
-//! `[workspace.lints]` (its re-declaring members are listed as not checked),
-//! and a member with neither form (no lint table applies to it, which the
-//! audit notes on every run). The root manifest is read only once a member
-//! re-declares, so a workspace where every member inherits never depends on
-//! the reader understanding its `[workspace.lints]`.
+//! `[workspace.lints]` (its re-declaring members are listed as not checked).
+//! The root manifest is read only once a member doesn't inherit, so a workspace
+//! where every member does never depends on the reader understanding its
+//! `[workspace.lints]`.
 //!
 //! `cargo metadata` doesn't expose lint tables, so the manifests are read by a
 //! small line-based reader ([`read_lints`]), not a TOML parser. Comments and
@@ -1051,6 +1051,11 @@ fn skip_char_or_lifetime(text: &str) -> &str {
 /// A re-declaring crate breaking one of the pass's rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LintTableViolation {
+    /// It has no `[lints]` at all, so none of the workspace's lints reach it.
+    Absent {
+        /// The crate.
+        package: String,
+    },
     /// Its tool tables differ from the workspace's.
     Tools {
         /// The crate.
@@ -1112,6 +1117,11 @@ const MIRROR_RULE: &str = "mirror every workspace lint; only `rust.unsafe_code` 
 impl fmt::Display for LintTableViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Absent { package } => write!(
+                f,
+                "crate `{package}` declares no [lints], so no workspace lint applies to it: add \
+                 `[lints] workspace = true`"
+            ),
             Self::Tools {
                 package,
                 missing,
@@ -1211,8 +1221,6 @@ pub struct LintTablesReport {
     pub unchecked: Vec<String>,
     /// The members that take `[lints] workspace = true`.
     pub inheriting: Vec<String>,
-    /// The members with no lint table at all, to which no lint table applies.
-    pub without_lints: Vec<String>,
     /// Every rule broken.
     pub violations: Vec<LintTableViolation>,
 }
@@ -1312,7 +1320,7 @@ pub fn audit_lint_tables(
         .and_then(Value::as_str)
         .ok_or(AuditError::MetadataShape("workspace_root missing"))?;
     let root_manifest = Path::new(root).join("Cargo.toml");
-    // `None` until the first re-declaring member; then the workspace's
+    // `None` until the first member that doesn't inherit; then the workspace's
     // tables, `None` inside when it has no `[workspace.lints]`
     let mut workspace: Option<Option<LintTables>> = None;
 
@@ -1339,15 +1347,12 @@ pub fn audit_lint_tables(
             .and_then(Value::as_str)
             .ok_or(AuditError::MetadataShape("package manifest_path missing"))?;
         let own = match read_manifest_lints(read, Path::new(manifest), LintScope::Package)? {
-            ManifestLints::Absent => {
-                report.without_lints.push(name);
-                continue;
-            }
+            ManifestLints::Absent => None,
             ManifestLints::Inherits => {
                 report.inheriting.push(name);
                 continue;
             }
-            ManifestLints::Tables(own) => own,
+            ManifestLints::Tables(own) => Some(own),
         };
         if workspace.is_none() {
             workspace = Some(
@@ -1357,9 +1362,20 @@ pub fn audit_lint_tables(
                 },
             );
         }
-        let Some(Some(workspace)) = &workspace else {
-            report.unchecked.push(name);
-            continue;
+        let (workspace, own) = match (&workspace, own) {
+            (Some(Some(workspace)), Some(own)) => (workspace, own),
+            (Some(Some(_)), None) => {
+                report
+                    .violations
+                    .push(LintTableViolation::Absent { package: name });
+                continue;
+            }
+            (_, Some(_)) => {
+                report.unchecked.push(name);
+                continue;
+            }
+            // no lints on either side
+            (_, None) => continue,
         };
         let (violations, differences) = compare_tables(&name, workspace, &own);
         report.violations.extend(violations);
@@ -1732,8 +1748,7 @@ mod tests {
                                 pub fn f() {}\n";
 
     /// A workspace of `boundary` (manifest `boundary`, lib root `lib`), an
-    /// inheriting `plain`, and a lint-less `bare`; `root` replaces the
-    /// workspace manifest.
+    /// inheriting `plain`; `root` replaces the workspace manifest.
     fn audit_fixture(root: &str, boundary: &str, lib: &str) -> LintTablesReport {
         audit_files(Some(root), boundary, lib).unwrap()
     }
@@ -1747,7 +1762,7 @@ mod tests {
     ) -> Result<LintTablesReport, AuditError> {
         let metadata = serde_json::json!({
             "workspace_root": "/ws",
-            "workspace_members": ["boundary#0.1.0", "plain#0.1.0", "bare#0.1.0"],
+            "workspace_members": ["boundary#0.1.0", "plain#0.1.0"],
             "packages": [
                 {
                     "name": "boundary",
@@ -1765,12 +1780,6 @@ mod tests {
                     "targets": [],
                 },
                 {
-                    "name": "bare",
-                    "id": "bare#0.1.0",
-                    "manifest_path": "/ws/crates/bare/Cargo.toml",
-                    "targets": [],
-                },
-                {
                     "name": "outside",
                     "id": "outside#0.1.0",
                     "manifest_path": "/elsewhere/Cargo.toml",
@@ -1784,7 +1793,6 @@ mod tests {
             ("/ws/crates/boundary/src/lib.rs", lib),
             ("/ws/crates/boundary/tests/t.rs", "#![allow(unsafe_code)]\n"),
             ("/ws/crates/plain/Cargo.toml", "[lints]\nworkspace = true\n"),
-            ("/ws/crates/bare/Cargo.toml", "[package]\nname = \"bare\"\n"),
         ]
         .into_iter()
         .filter(|&(path, _)| root.is_some() || path != "/ws/Cargo.toml")
@@ -1814,7 +1822,6 @@ mod tests {
             }]
         );
         assert_eq!(report.inheriting, ["plain"]);
-        assert_eq!(report.without_lints, ["bare"]);
     }
 
     #[test]
@@ -1980,11 +1987,24 @@ mod tests {
         assert!(report.checked.is_empty());
         assert_eq!(report.unchecked, ["boundary"]);
         assert_eq!(report.inheriting, ["plain"]);
-        assert_eq!(report.without_lints, ["bare"]);
     }
 
     #[test]
-    fn the_root_manifest_is_read_only_once_a_member_re_declares() {
+    fn a_member_with_no_lints_fails_where_the_workspace_sets_some() {
+        let bare = "[package]\nname = \"boundary\"\n";
+        let report = audit_fixture(WORKSPACE, bare, BOUNDARY_LIB);
+        assert_eq!(
+            report.violations,
+            [LintTableViolation::Absent {
+                package: "boundary".into()
+            }]
+        );
+        let report = audit_fixture("[workspace]\nmembers = []\n", bare, BOUNDARY_LIB);
+        assert!(report.is_clean() && report.unchecked.is_empty());
+    }
+
+    #[test]
+    fn the_root_manifest_is_read_only_once_a_member_does_not_inherit() {
         let unreadable_root = "[workspace.lints.clippy]\nall = {\n";
         let inheriting = "[lints]\nworkspace = true\n";
         // every member inherits: the root's shape, or its absence, never matters
