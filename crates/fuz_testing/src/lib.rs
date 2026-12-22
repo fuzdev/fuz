@@ -337,7 +337,7 @@ pub use credentials::{
     mint_session_cookie, narrowed_scope, resolve_test_credential, testing_auth_gate,
     testing_keyring,
 };
-pub use daemon_token::{init_daemon_token, init_daemon_token_from_env};
+pub use daemon_token::init_daemon_token;
 pub use dispatch::{
     assert_rpc_err, assert_rpc_ok, dispatch_options, handler_context, perform_as,
     perform_with_auth, request_actor_context, rpc_refusal,
@@ -388,8 +388,7 @@ pub use schema_fixture::{
     UPDATE_SCHEMA_READY, assert_expected_schema_fixture, assert_expected_schema_fragment,
 };
 pub use seed::{
-    grant_role, grant_scoped_role, refuse_audit_rows, seed_account_actor,
-    seed_account_actor_with_email, seed_extra_actor,
+    grant_role, grant_scoped_role, refuse_audit_rows, seed_account_actor, seed_extra_actor,
 };
 pub use table_lock::TestingTableLock;
 pub use test_dir::TestDir;

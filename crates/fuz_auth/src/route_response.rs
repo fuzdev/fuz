@@ -26,7 +26,8 @@ struct RateLimitErrorBody {
 
 /// `429` with a `Retry-After` header and
 /// `{ "error": "rate_limit_exceeded", "retry_after": N }`.
-pub(crate) fn rate_limit_exceeded(retry_after: u64) -> Response {
+#[must_use]
+pub fn rate_limit_exceeded(retry_after: u64) -> Response {
     let mut headers = HeaderMap::new();
     if let Ok(val) = retry_after.to_string().parse() {
         headers.insert(axum::http::header::RETRY_AFTER, val);

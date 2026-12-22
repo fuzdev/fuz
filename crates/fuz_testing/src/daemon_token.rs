@@ -111,43 +111,6 @@ pub async fn init_daemon_token(base_dir: &Path) -> std::io::Result<SharedDaemonT
     Ok(Arc::new(RwLock::new(state)))
 }
 
-/// [`init_daemon_token`] driven by an env var naming the base dir, or
-/// `Ok(None)` when that var is unset or empty.
-///
-/// The shape every `testing_*` binary needs: read the consumer's
-/// `*_DAEMON_TOKEN_DIR`, expand a leading `~`, mint the credential, and hand
-/// the handle to the production assembly's `run_app` / `build_router`. Unset
-/// means "no daemon-token auth" — the same state a production binary is in,
-/// so a test binary run without the var behaves like production rather than
-/// half-configured.
-///
-/// The base dir does not need to exist: the token write `create_dir_all`s
-/// the token's parent, which creates `<base_dir>` on the way.
-///
-/// # Errors
-///
-/// Returns the [`init_daemon_token`] I/O error when the var is set but the
-/// credential can't be written, or an `InvalidInput` error when the value
-/// starts with `~` and the home directory is unusable.
-pub async fn init_daemon_token_from_env(
-    var: &str,
-) -> std::io::Result<Option<SharedDaemonTokenState>> {
-    init_daemon_token_from_value(var, std::env::var(var).ok(), fuz_sys::home_dir).await
-}
-
-/// The core of [`init_daemon_token_from_env`], with the variable's value and
-/// the home-directory lookup injected.
-async fn init_daemon_token_from_value(
-    var: &str,
-    value: Option<String>,
-    home_dir: impl FnOnce() -> Result<PathBuf, fuz_sys::HomeDirError>,
-) -> std::io::Result<Option<SharedDaemonTokenState>> {
-    let Some(dir) = daemon_token_dir_from_value(var, value, home_dir)? else {
-        return Ok(None);
-    };
-    init_daemon_token(&dir).await.map(Some)
-}
-
 /// The base dir the env var named `var` gives the daemon token, `~`
 /// expanded, or `None` when the var is unset or empty.
 ///
@@ -182,31 +145,29 @@ mod tests {
 
     use super::*;
 
-    /// A `~` directory with an unusable home is refused before anything is
-    /// written, never a credential under a literal `~` in the cwd. The value
-    /// climbs into `/proc`, so a regression that expands against the real home
-    /// fails to write (a different error kind) rather than planting a
-    /// credential there.
-    #[tokio::test]
-    async fn from_value_refuses_a_tilde_dir_without_a_usable_home() {
-        let value = "~/../../../../../../proc/fuz_testing_unwritable".to_owned();
-        let error = init_daemon_token_from_value("X_DIR", Some(value), || {
+    /// A `~` directory with an unusable home is refused, never read as a
+    /// literal `~` in the cwd.
+    #[test]
+    fn dir_from_value_refuses_a_tilde_dir_without_a_usable_home() {
+        let error = daemon_token_dir_from_value("X_DIR", Some("~/x".to_owned()), || {
             Err(fuz_sys::HomeDirError::Empty)
         })
-        .await
         .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert!(error.to_string().starts_with("X_DIR: "), "{error}");
     }
 
-    #[tokio::test]
-    async fn from_value_reads_an_empty_value_as_unset() {
-        let state = init_daemon_token_from_value("X_DIR", Some(String::new()), || {
-            unreachable!("an empty value never consults the home")
-        })
-        .await
-        .expect("empty is unset");
-        assert!(state.is_none());
+    /// Unset or empty means "no daemon-token auth", the state production is
+    /// in, so a blank value in a harness's env map names no directory.
+    #[test]
+    fn dir_from_value_reads_an_unset_or_empty_value_as_none() {
+        for value in [None, Some(String::new())] {
+            let dir = daemon_token_dir_from_value("X_DIR", value, || {
+                unreachable!("an empty value never consults the home")
+            })
+            .expect("empty is unset");
+            assert!(dir.is_none());
+        }
     }
 
     fn mode_of(path: &Path) -> u32 {
@@ -245,19 +206,5 @@ mod tests {
             .filter(|name| name != "daemon_token")
             .collect();
         assert!(strays.is_empty(), "no temp files left behind: {strays:?}");
-    }
-
-    #[tokio::test]
-    async fn from_env_is_none_when_the_var_is_unset_or_empty() {
-        // Unset means "no daemon-token auth" — the same state production is
-        // in — rather than a half-configured test binary. Empty counts as
-        // unset so a blank value in a harness env map doesn't try to write a
-        // credential into the process CWD.
-        assert!(
-            init_daemon_token_from_env("FUZ_TESTING_DAEMON_TOKEN_DIR_DEFINITELY_UNSET")
-                .await
-                .unwrap()
-                .is_none()
-        );
     }
 }

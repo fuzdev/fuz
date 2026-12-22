@@ -224,6 +224,20 @@ macro_rules! col {
     };
 }
 
+/// Escape LIKE wildcards (`\`, `%`, `_`) so a user-supplied query can't widen
+/// the match. Paired with `ESCAPE '\'` in the SQL.
+#[must_use]
+pub fn escape_like_pattern(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +358,43 @@ mod tests {
             iso8601_timestamp_column("", "created_at"),
             r#"to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')"#,
         );
+    }
+
+    #[test]
+    fn escape_like_passes_plain_text_through() {
+        assert_eq!(escape_like_pattern("alice"), "alice");
+        assert_eq!(escape_like_pattern(""), "");
+    }
+
+    #[test]
+    fn escape_like_escapes_each_metacharacter() {
+        // `%` and `_` are LIKE wildcards; `\` is the escape char itself —
+        // all three must be backslash-escaped so the bound stays a literal
+        // prefix and `ESCAPE '\'` in the SQL interprets them as data.
+        assert_eq!(escape_like_pattern("%"), "\\%");
+        assert_eq!(escape_like_pattern("_"), "\\_");
+        assert_eq!(escape_like_pattern("\\"), "\\\\");
+    }
+
+    #[test]
+    fn escape_like_escapes_wildcards_mixed_with_text() {
+        assert_eq!(escape_like_pattern("a%b_c\\d"), "a\\%b\\_c\\\\d");
+    }
+
+    #[test]
+    fn escape_like_keeps_a_leading_wildcard_literal() {
+        // The threat the escape exists to close: an unescaped `%admin`
+        // would widen the prefix match to a full-LIKE substring scan,
+        // defeating the per-call cap as a binding bound. Escaped, the `%`
+        // is a literal first character, so the match stays prefix-only.
+        assert_eq!(escape_like_pattern("%admin"), "\\%admin");
+        assert_eq!(escape_like_pattern("_dmin"), "\\_dmin");
+    }
+
+    #[test]
+    fn escape_like_leaves_other_punctuation_alone() {
+        // Punctuation that is not a LIKE metacharacter passes through —
+        // only `\ % _` are special.
+        assert_eq!(escape_like_pattern("a.b-c@d"), "a.b-c@d");
     }
 }

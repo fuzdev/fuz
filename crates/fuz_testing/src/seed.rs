@@ -19,7 +19,7 @@ use uuid::Uuid;
 /// single-actor — the shape the authorization phase resolves without an
 /// `acting` selector. Both are stored lowercased, as every creation path
 /// stores a username (the `account_username_lowercase` CHECK requires it). The
-/// account has no email; [`seed_account_actor_with_email`] sets one.
+/// account has no email.
 ///
 /// [`crate::fresh_test_db`] hands a test a migrated database, this seeds the
 /// identity rows nearly every case then needs, and the credential mints
@@ -48,24 +48,6 @@ use uuid::Uuid;
 /// insert fails (a duplicate fixture `username` being the usual cause) — setup
 /// faults a test body can do nothing about — or when `username` contains `@`.
 pub async fn seed_account_actor(pool: &Pool, username: &str) -> (Uuid, Uuid) {
-    insert_account_actor(pool, username, None).await
-}
-
-/// [`seed_account_actor`] with the account's `email` set — for a case that
-/// reads it (an invite's recipient match).
-///
-/// # Panics
-///
-/// As [`seed_account_actor`], and when `email` is already taken.
-pub async fn seed_account_actor_with_email(
-    pool: &Pool,
-    username: &str,
-    email: &str,
-) -> (Uuid, Uuid) {
-    insert_account_actor(pool, username, Some(email)).await
-}
-
-async fn insert_account_actor(pool: &Pool, username: &str, email: Option<&str>) -> (Uuid, Uuid) {
     assert!(
         !username.contains('@'),
         "seed: a username must never contain '@' (the login lookup's email side)"
@@ -74,9 +56,9 @@ async fn insert_account_actor(pool: &Pool, username: &str, email: Option<&str>) 
     let client = pool.get().await.expect("pool.get");
     let account_row = client
         .query_one(
-            "INSERT INTO account (username, email, password_hash) VALUES ($1, $2, 'x') \
+            "INSERT INTO account (username, password_hash) VALUES ($1, 'x') \
              RETURNING id",
-            &[&username, &email],
+            &[&username],
         )
         .await
         .expect("insert account");

@@ -69,7 +69,8 @@ pub use schema_snapshot::{
     SequenceSnapshot, TableSnapshot, query_schema_snapshot,
 };
 pub use sql_helpers::{
-    column_index, iso8601_timestamp_column, iso8601_timestamp_expr, omit_columns, qualify_columns,
+    column_index, escape_like_pattern, iso8601_timestamp_column, iso8601_timestamp_expr,
+    omit_columns, qualify_columns,
 };
 pub use sql_identifier::{assert_valid_sql_identifier, is_valid_sql_identifier};
 pub use status::{
