@@ -239,10 +239,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use fuz_sys::ProcessGroup;
 use fuz_sys::capture::{CappedCapture, read_capped, read_capped_draining};
 use fuz_sys::limits::MAX_CAPTURE_STDERR_SIZE;
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
@@ -418,14 +417,15 @@ async fn eval_module_with(
     // held descriptor is no longer needed
     drop(pinned);
     // declared after `child`, so on a dropped future the group is killed while
-    // the child is still unreaped
-    let mut group = ProcessGroup::of(&child);
+    // the child is still unreaped, and with it everything the child started
+    let mut group = ProcessGroup::new(child.id());
 
     let wall_clock = request.timeout.saturating_add(TIMEOUT_GRACE);
-    let outcome = capture_child(&mut child, &group, request.driver_js, wall_clock).await;
+    let outcome = capture_child(&mut child, &mut group, request.driver_js, wall_clock).await;
     if outcome.is_err() {
-        // a timeout or an IO error leaves the child unreaped: kill its group
-        // first, while its id is still held, then reap
+        // a timeout or a failed reap leaves the child unreaped: kill its group
+        // first, while its id is still held, then reap. An IO error found after
+        // the reap comes with the group disarmed.
         group.kill();
         let _ = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await;
     }
@@ -558,43 +558,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|source| EvalError::Io(std::io::Error::other(source)))
 }
 
-/// The child's process group, killed on [`ProcessGroup::kill`] and, while
-/// armed, on drop: a caller that drops [`eval_module`]'s future mid-eval takes
-/// down everything the child started, not only the child.
-struct ProcessGroup(Option<Pid>);
-
-impl ProcessGroup {
-    /// The group `child` leads (spawned with `process_group(0)`), armed.
-    fn of(child: &Child) -> Self {
-        Self(
-            child
-                .id()
-                .and_then(|id| i32::try_from(id).ok())
-                .map(Pid::from_raw),
-        )
-    }
-
-    /// `SIGKILL` the group, best effort: one already gone is not an error.
-    /// Only while the leader is unreaped, so its id can't have been reused.
-    fn kill(&self) {
-        if let Some(pgid) = self.0 {
-            let _ = killpg(pgid, Signal::SIGKILL);
-        }
-    }
-
-    /// Stop killing the group on drop: the leader is reaped, or about to be.
-    const fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
-/// Why [`capture_child`] returned without a reaped child.
+/// Why [`capture_child`] returned without a capture.
 enum Captured {
     /// The wall clock ran out.
     TimedOut,
@@ -603,12 +567,12 @@ enum Captured {
 }
 
 /// Write the driver to a spawned child's stdin and close it, while capturing
-/// its stdout and stderr, then reap it — all within `wall_clock`. On `Ok` the
-/// child is reaped; on `Err` it may be running still, and the caller kills its
-/// group and reaps it.
+/// its stdout and stderr, then reap it — all within `wall_clock`. Once the child
+/// is reaped `group` is disarmed, on `Ok` always; on `Err` the child may be
+/// running still, and the caller kills its group and reaps it.
 async fn capture_child(
     child: &mut Child,
-    group: &ProcessGroup,
+    group: &mut ProcessGroup,
     driver_js: &str,
     wall_clock: Duration,
 ) -> Result<(CappedCapture, CappedCapture, ExitStatus), Captured> {
@@ -653,6 +617,9 @@ async fn capture_child(
         );
         // Reap before propagating an error so no zombie outlives it.
         let status = child.wait().await?;
+        // its id is free from here on, so neither an error below nor the caller
+        // may signal it
+        group.disarm();
         written?;
         Ok::<_, std::io::Error>((stdout_capture?, stderr_capture?, status))
     })
@@ -697,6 +664,39 @@ mod tests {
             matches!(err, EvalError::ConfigNotFound { .. }),
             "expected ConfigNotFound, got {err:?}"
         );
+    }
+
+    /// Once the child is reaped its id may name another process, so the group is
+    /// disarmed: a kill after the capture reaches nothing, here a grandchild
+    /// still in the group.
+    #[tokio::test]
+    async fn a_reaped_child_leaves_its_group_disarmed() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("spawn sh");
+        let mut group = ProcessGroup::new(child.id());
+        let Ok((stdout, _, status)) =
+            capture_child(&mut child, &mut group, "", Duration::from_secs(30)).await
+        else {
+            panic!("the capture failed");
+        };
+        assert!(status.success(), "{status}");
+        group.kill();
+        drop(group);
+        let grandchild: i32 = String::from_utf8_lossy(&stdout.bytes)
+            .trim()
+            .parse()
+            .expect("the grandchild's pid");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let stat = std::fs::read_to_string(format!("/proc/{grandchild}/stat"));
+        let _ = fuz_sys::send_signal(grandchild, fuz_sys::Signal::SIGKILL);
+        let stat = stat.expect("the grandchild was killed");
+        assert!(!stat.contains(") Z"), "the grandchild was killed: {stat}");
     }
 
     /// The seam between the pin and the spawn: a write to the pinned file there

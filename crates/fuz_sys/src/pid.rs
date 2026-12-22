@@ -1,7 +1,7 @@
-//! PID utilities for daemon lifecycle management
+//! PID utilities: liveness, signals, and the process group a child leads
 
 use nix::errno::Errno;
-use nix::sys::signal::kill;
+use nix::sys::signal::{kill, killpg};
 use nix::unistd::Pid;
 
 /// The typed signal callers pass to [`send_signal`] (re-exported from `nix`
@@ -46,6 +46,50 @@ pub fn send_signal(pid: i32, signal: Signal) -> nix::Result<bool> {
     }
 }
 
+/// The process group a child leads, killed on [`Self::kill`] and, while armed,
+/// on drop: the child, and whatever it started that stayed in the group.
+///
+/// Signal it only while the leader is unreaped, so its id can't have been
+/// reused: declare it after the child, so it drops first, and
+/// [`Self::disarm`] it once the child is reaped.
+#[derive(Debug)]
+#[must_use = "dropping an armed group kills it"]
+pub struct ProcessGroup(Option<Pid>);
+
+impl ProcessGroup {
+    /// The group led by the child `leader_pid` names (`Child::id`), spawned with
+    /// `process_group(0)`. An id of `1` or less names no group.
+    pub fn new(leader_pid: Option<u32>) -> Self {
+        Self(
+            leader_pid
+                .and_then(|id| i32::try_from(id).ok())
+                // `killpg(2)` reads `0` as the caller's own group, and `1` is
+                // `kill(-1)`: every process it may signal.
+                .filter(|&id| id > 1)
+                .map(Pid::from_raw),
+        )
+    }
+
+    /// `SIGKILL` the group, best effort: one already gone is not an error.
+    pub fn kill(&self) {
+        if let Some(pgid) = self.0 {
+            let _ = killpg(pgid, Signal::SIGKILL);
+        }
+    }
+
+    /// Stop killing the group, on drop and on [`Self::kill`]: the leader is
+    /// reaped, or the group is already killed.
+    pub const fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -75,5 +119,50 @@ mod tests {
         let result = send_signal(i32::MAX, Signal::SIGTERM);
         assert!(result.is_ok());
         assert!(!result.unwrap(), "nonexistent pid → Ok(false)");
+    }
+
+    #[test]
+    fn a_process_group_needs_an_id_past_one() {
+        for id in [
+            None,
+            Some(0),
+            Some(1),
+            Some(i32::MAX.unsigned_abs() + 1),
+            Some(u32::MAX),
+        ] {
+            assert_eq!(ProcessGroup::new(id).0, None, "{id:?}");
+        }
+        let mut group = ProcessGroup::new(Some(i32::MAX.unsigned_abs()));
+        assert_eq!(group.0, Some(Pid::from_raw(i32::MAX)));
+        group.disarm();
+        assert_eq!(group.0, None);
+    }
+
+    /// Dropping an armed group kills its leader; a disarmed one is left alone.
+    #[test]
+    fn a_process_group_is_killed_on_drop_while_armed() {
+        use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+        let sleeper = || {
+            std::process::Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .expect("spawn sleep")
+        };
+        let mut child = sleeper();
+        drop(ProcessGroup::new(Some(child.id())));
+        let status = child.wait().expect("reap");
+        assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+
+        let mut child = sleeper();
+        let mut group = ProcessGroup::new(Some(child.id()));
+        group.disarm();
+        group.kill();
+        drop(group);
+        // the first signal to reach it is this one
+        assert_eq!(send_signal(child.id() as i32, Signal::SIGTERM), Ok(true));
+        let status = child.wait().expect("reap");
+        assert_eq!(status.signal(), Some(Signal::SIGTERM as i32));
     }
 }

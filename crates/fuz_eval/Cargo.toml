@@ -21,10 +21,9 @@ serde_json.workspace = true # the envelope; the trust root's package.json reads
 thiserror.workspace = true
 blake3.workspace = true # the gro pin; the driver's hash the envelope must name
 # `fs` (the workspace's) for the pin cache directory's O_DIRECTORY | O_NOFOLLOW
-# open and `signal` for the process-group kill, both already linked through
-# fuz_sys; `user`, this crate's alone, for the passwd lookup of the user `gro`
-# runs as (its home and primary group).
-nix = { workspace = true, features = ["signal", "user"] }
+# open and `user` for the passwd lookup of the user `gro` runs as (its home and
+# primary group), both already linked through fuz_sys.
+nix = { workspace = true, features = ["user"] }
 
 [lints]
 workspace = true

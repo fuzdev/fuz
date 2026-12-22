@@ -123,7 +123,9 @@ refuse a file owned by anyone but the effective uid or root
 (`SecureFileError::UnexpectedOwner`), as ssh's `StrictModes` does, so another
 user able to write the directory can't plant a secret there.
 `fs::sweep_stale_staging_dirs` is the age-gated sweep of crash-leaked staging
-dirs.
+dirs. `ProcessGroup` kills the process group a child leads, on demand and on
+drop, for a caller that spawns with `process_group(0)`: its owner disarms it
+once the child is reaped.
 
 ### `fuz_home`
 

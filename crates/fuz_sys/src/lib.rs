@@ -1,10 +1,11 @@
 //! Generic OS/system primitives for the fuz workspace.
 //!
 //! The reusable, home-agnostic leaf: filesystem helpers, advisory file locks,
-//! TOCTOU-safe secure-file ops, pid liveness and signal sending, randomness,
-//! RFC 3339 timestamps, env parsing, CLI error rendering and argument parsing,
-//! the escaping of untrusted text for a message (`text`), and the user's home
-//! directory (`home_dir`, the one `$HOME` lookup) with its `~` renderings.
+//! TOCTOU-safe secure-file ops, pid liveness and signal sending, the process
+//! group a child leads, randomness, RFC 3339 timestamps, env parsing, CLI error
+//! rendering and argument parsing, the escaping of untrusted text for a message
+//! (`text`), and the user's home directory (`home_dir`, the one `$HOME` lookup)
+//! with its `~` renderings.
 //! Nothing here knows about `~/.fuz` — those conventions live
 //! in `fuz_home`, which depends on this crate. The HTTP spine (`fuz_http` and
 //! everything above it) can depend on `fuz_sys` without inheriting fuz's home
@@ -36,7 +37,7 @@ pub mod tls;
 pub use path::{
     HomeDirError, collapse_tilde, expand_tilde, expand_tilde_checked, home_dir, strip_home,
 };
-pub use pid::{Signal, is_pid_alive, send_signal};
+pub use pid::{ProcessGroup, Signal, is_pid_alive, send_signal};
 pub use time::{is_rfc3339_utc_seconds, rfc3339_now};
 
 //

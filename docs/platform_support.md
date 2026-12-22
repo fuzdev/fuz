@@ -66,11 +66,10 @@ and Linux `/proc` reads. Regenerate the file list with
   unreadable, so SIGHUP keeps its default disposition).
 - **Processes** — `fuz_sys::pid` (`is_pid_alive`: `/proc/<pid>` on Linux, nix
   `kill(pid, None)` on other Unix; `send_signal` for the SIGTERM / SIGKILL
-  `fuz_daemon` sends), `fuz_home::pid` (`/proc/<pid>/comm` for
+  `fuz_daemon` sends; `ProcessGroup`, a `killpg`), `fuz_home::pid` (`/proc/<pid>/comm` for
   `verify_pid_is_fuzd`; fails closed, so without `/proc` every pid reads as
   not-fuzd), and `fuz_eval` (exec of the pinned `gro` through `/proc/self/fd`,
-  its own process group, `killpg`, and under root the uid drop, with its passwd
-  lookup).
+  its own process group, and under root the uid drop, with its passwd lookup).
 - **Linux `/proc` self-uid** — `fuzd_server` (the accept gate's baseline),
   `fuz_eval`'s trust root and pin cache, and `fuzi/src/signal.rs`'s
   inherited-ignore read (all `/proc/self/status`).
