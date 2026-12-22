@@ -293,13 +293,7 @@ mod tests {
         let holder_pid = backend_pid(&holder).await;
         let waiter = tokio::spawn({
             let pool = pool.pool().clone();
-            async move {
-                let client = pool.get().await.expect("pool.get");
-                client
-                    .execute("UPDATE probe SET id = 1 WHERE id = 1", &[])
-                    .await
-                    .expect("the update")
-            }
+            async move { crate::execute_sql(&pool, "UPDATE probe SET id = 1 WHERE id = 1", &[]).await }
         });
         until_lock_waiters(&pool, 1, "the update waits on the held row").await;
         until_blocked_by(&pool, holder_pid, "the update waits on the holder").await;
@@ -336,12 +330,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let pool = DB.open().await;
-        pool.get()
-            .await
-            .expect("pool.get")
-            .execute("INSERT INTO probe VALUES (2)", &[])
-            .await
-            .expect("seed row 2");
+        crate::execute_sql(&pool, "INSERT INTO probe VALUES (2)", &[]).await;
         let mut gate_client = pool.get().await.expect("pool.get");
         let gate = gate_client.transaction().await.expect("begin");
         gate.execute("SELECT id FROM probe WHERE id = 2 FOR UPDATE", &[])
@@ -433,14 +422,7 @@ mod tests {
             ),
             "panics naming the swallowed statement, not another fault: {message}"
         );
-        let count: i64 = pool
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT COUNT(*) FROM probe", &[])
-            .await
-            .expect("count the rows")
-            .get(0);
+        let count: i64 = crate::query_scalar(&pool, "SELECT COUNT(*) FROM probe", &[]).await;
         assert_eq!(count, 0, "the aborted transaction left nothing behind");
     }
 
@@ -479,14 +461,8 @@ mod tests {
             ),
             "panics naming the swallowed statement, not another fault: {message}"
         );
-        let count: i64 = pool
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT COUNT(*) FROM probe WHERE id = 2", &[])
-            .await
-            .expect("count the rows")
-            .get(0);
+        let count: i64 =
+            crate::query_scalar(&pool, "SELECT COUNT(*) FROM probe WHERE id = 2", &[]).await;
         assert_eq!(count, 0, "the aborted transaction left nothing behind");
     }
 

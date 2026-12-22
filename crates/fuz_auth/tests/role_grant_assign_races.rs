@@ -46,13 +46,13 @@ use fuz_auth::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{handler_context, in_tx, race};
+use fuz_testing::{execute_sql, handler_context, in_tx, query_scalar, race};
 use serde_json::{Value, json};
 
 use crate::common;
 use common::{
-    assert_ok, assert_unauthenticated, count, fresh_db, fresh_postgres_db, remove,
-    seed_actor_context, seed_admin_actor, seed_keeper, seed_role_grant_direct,
+    assert_ok, assert_unauthenticated, fresh_db, fresh_postgres_db, remove, seed_actor_context,
+    seed_admin_actor, seed_keeper, seed_role_grant_direct,
 };
 
 /// The admin-grantable role the caller assigns.
@@ -138,7 +138,7 @@ async fn toggle(
 
 /// `recipient`'s unrevoked grants of [`ROLE`].
 async fn active_grants(pool: &Pool, recipient: &RequestActorContext) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM role_grant WHERE actor_id = $1 AND role = $2 AND revoked_at IS NULL",
         &[&recipient.actor.id, &ROLE],
@@ -148,7 +148,7 @@ async fn active_grants(pool: &Pool, recipient: &RequestActorContext) -> i64 {
 
 /// `role_grant_create` success rows targeting `recipient`'s account.
 async fn success_rows(pool: &Pool, recipient: &RequestActorContext) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM audit_log
          WHERE event_type = 'role_grant_create' AND outcome = 'success'
@@ -161,7 +161,7 @@ async fn success_rows(pool: &Pool, recipient: &RequestActorContext) -> i64 {
 /// `role_grant_create` rows of any outcome targeting `recipient`'s account —
 /// a refusal here writes none, failure rows included.
 async fn audit_rows(pool: &Pool, recipient: &RequestActorContext) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM audit_log
          WHERE event_type = 'role_grant_create' AND target_account_id = $1",
@@ -252,15 +252,12 @@ async fn an_assign_authorized_before_its_caller_actor_is_tombstoned_is_refused_w
     let caller = seed_admin_actor(&pool, "race_caller").await;
     let recipient = seed_actor_context(&pool, "race_recipient").await;
     // the actor alone, its account left live — a state no handler produces yet
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-            &[&caller.actor.id],
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+        &[&caller.actor.id],
+    )
+    .await;
     assert_unauthenticated(
         in_tx!(pool, |tx| assign(&pool, &caller, &recipient, false, &tx)),
         "the assign by the tombstoned actor",

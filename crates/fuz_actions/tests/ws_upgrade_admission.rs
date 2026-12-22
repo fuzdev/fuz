@@ -98,8 +98,8 @@ use fuz_realtime::{
 use fuz_testing::{
     TESTING_DAEMON_TOKEN, TESTING_FLOOD_NOTIFICATION_METHOD, TestEngine, TestingDbOptions,
     TestingTableLock, create_testing_flood_notifications_action_spec, daemon_token_state,
-    grant_role, grant_scoped_role, mint_api_token, mint_session_cookie, seed_account_actor,
-    seed_extra_actor, testing_keyring,
+    execute_sql, grant_role, grant_scoped_role, mint_api_token, mint_session_cookie, query_scalar,
+    seed_account_actor, seed_actor, seed_extra_actor, testing_keyring,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -436,15 +436,12 @@ async fn a_held_role_is_admitted_under_the_endpoint_roles() {
 async fn a_revoked_role_is_refused_at_admission_with_4006() {
     let pool = DB.open().await;
     let (account_id, actor_id, resolved) = seed_admin_upgrade(&pool, "ws_role_revoked").await;
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1",
-            &[&actor_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1",
+        &[&actor_id],
+    )
+    .await;
 
     let registry = capped_registry(1);
     let (bystander, _bystander_rx) = live_socket(&registry, account_id);
@@ -587,12 +584,12 @@ async fn a_role_close_during_admission_refuses_the_upgrade_with_4006() {
 async fn a_failing_role_recheck_refuses_the_upgrade_with_1011() {
     let pool = DB.open().await;
     let (_, actor_id, resolved) = seed_admin_upgrade(&pool, "ws_role_recheck_fails").await;
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute("ALTER TABLE role_grant RENAME TO role_grant_gone")
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "ALTER TABLE role_grant RENAME TO role_grant_gone",
+        &[],
+    )
+    .await;
 
     let registry = Arc::new(ConnectionRegistry::new());
     let (outcome, _rx) = admit_admin_gated(&registry, &pool, &resolved, actor_id).await;
@@ -793,18 +790,13 @@ async fn a_recheck_failing_after_the_shutdown_closed_it_is_refused_with_1001() {
         1,
         "the close-all finds it"
     );
-    let terminated: i64 = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(pg_terminate_backend(pid)) FROM pg_locks
-             WHERE NOT granted AND relation = to_regclass('auth_session')",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let terminated: i64 = query_scalar(
+        &pool,
+        "SELECT count(pg_terminate_backend(pid)) FROM pg_locks
+         WHERE NOT granted AND relation = to_regclass('auth_session')",
+        &[],
+    )
+    .await;
     assert_eq!(terminated, 1, "the re-read's backend");
 
     let refusal = tokio::time::timeout(STEP_TIMEOUT, admission)
@@ -851,12 +843,12 @@ async fn a_failing_recheck_query_refuses_the_upgrade() {
 
     let registry = capped_registry(1);
     let (bystander, _bystander_rx) = live_socket(&registry, account_id);
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute("ALTER TABLE auth_session RENAME TO auth_session_gone")
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
+    )
+    .await;
 
     let (outcome, mut rx) = admit(&registry, &pool, &resolved, actor_id).await;
     let refusal = outcome.expect_err("an unchecked credential is not admitted");
@@ -1125,15 +1117,12 @@ async fn a_session_revoked_mid_upgrade_is_closed_with_4001() {
 
     // the revocation commits, and its close runs — against a registry that
     // does not hold the upgrade yet
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "DELETE FROM auth_session WHERE account_id = $1",
-            &[&account_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "DELETE FROM auth_session WHERE account_id = $1",
+        &[&account_id],
+    )
+    .await;
     lock.release().await;
 
     assert_eq!(
@@ -1751,7 +1740,7 @@ async fn acting_as_an_own_actor_upgrades() {
 async fn acting_as_a_foreign_actor_is_refused_actor_not_on_account() {
     let pool = DB.open().await;
     let (account_id, _) = seed_account_actor(&pool, "ws_acting_foreign").await;
-    let (_, foreign_actor) = seed_account_actor(&pool, "ws_acting_foreign_other").await;
+    let foreign_actor = seed_actor(&pool, "ws_acting_foreign_other").await;
     let cookie =
         mint_session_cookie(&pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
     let registry = Arc::new(ConnectionRegistry::new());

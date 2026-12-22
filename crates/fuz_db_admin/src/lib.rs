@@ -1146,18 +1146,10 @@ mod origin_gate_tests {
         headers
     }
 
-    async fn body(response: Response) -> (StatusCode, String) {
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, String::from_utf8(bytes.to_vec()).unwrap())
-    }
-
     /// Each handler answers `Result<Response, Response>`; either arm is the
     /// response.
     async fn answer(result: Result<Response, Response>) -> (StatusCode, String) {
-        body(result.unwrap_or_else(|response| response)).await
+        fuz_testing::response_text(result.unwrap_or_else(|response| response)).await
     }
 
     /// Every route refuses a foreign `Origin` with the flat `forbidden_origin`
@@ -1259,7 +1251,7 @@ mod origin_gate_tests {
             Some("application/json")
         );
         assert_eq!(
-            body(response).await,
+            fuz_testing::response_text(response).await,
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 r#"{"error":"service_unavailable"}"#.to_owned()
@@ -1353,14 +1345,6 @@ mod row_delete_pg_tests {
         }
     }
 
-    /// Consume a success `Response`, returning its JSON body.
-    async fn body_json(resp: Response) -> Value {
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .expect("collect body");
-        serde_json::from_slice(&bytes).expect("json body")
-    }
-
     /// Audit emitter over the scratch pool + a caller with a fixed account
     /// id for attribution assertions. The caller holds no grants, so its
     /// snapshot reconfirm reads nothing: these cases run no gate.
@@ -1385,8 +1369,9 @@ mod row_delete_pg_tests {
 
     /// Consume a denial `Response`, returning its `error` code string.
     async fn error_code(resp: Response) -> String {
-        body_json(resp)
+        fuz_testing::response_json(resp)
             .await
+            .1
             .get("error")
             .and_then(Value::as_str)
             .expect("error field")
@@ -1526,15 +1511,12 @@ mod row_delete_pg_tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(error_code(resp).await, "row_not_found");
 
-        let client = pool.get().await.unwrap();
-        let counts: i64 = client
-            .query_one(
-                "SELECT (SELECT COUNT(*) FROM scratch_uuid) + (SELECT COUNT(*) FROM scratch_int)",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let counts: i64 = fuz_testing::query_scalar(
+            &pool,
+            "SELECT (SELECT COUNT(*) FROM scratch_uuid) + (SELECT COUNT(*) FROM scratch_int)",
+            &[],
+        )
+        .await;
         assert_eq!(counts, 2, "no row deleted by an uncoercible id");
     }
 
@@ -1630,28 +1612,23 @@ mod row_delete_pg_tests {
         .await
         .expect_err("RESTRICT-referenced parent refuses");
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        let body = body_json(resp).await;
+        let body = fuz_testing::response_json(resp).await.1;
         assert_eq!(
             body,
             json!({"error": "foreign_key_violation"}),
             "scrubbed envelope only"
         );
 
-        let client = pool.get().await.unwrap();
-        let count: i64 = client
-            .query_one("SELECT COUNT(*)::bigint FROM scratch_fk_parent", &[])
-            .await
-            .unwrap()
-            .get(0);
+        let count: i64 =
+            fuz_testing::query_scalar(&pool, "SELECT COUNT(*)::bigint FROM scratch_fk_parent", &[])
+                .await;
         assert_eq!(count, 1, "the referenced parent survives");
-        let audited: i64 = client
-            .query_one(
-                "SELECT COUNT(*)::bigint FROM audit_log WHERE event_type = 'db_admin_row_delete'",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let audited: i64 = fuz_testing::query_scalar(
+            &pool,
+            "SELECT COUNT(*)::bigint FROM audit_log WHERE event_type = 'db_admin_row_delete'",
+            &[],
+        )
+        .await;
         assert_eq!(audited, 0, "a refused delete is not audited");
     }
 
@@ -1691,28 +1668,23 @@ mod row_delete_pg_tests {
         .await
         .expect_err("NO ACTION-referenced parent refuses");
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        let body = body_json(resp).await;
+        let body = fuz_testing::response_json(resp).await.1;
         assert_eq!(
             body,
             json!({"error": "foreign_key_violation"}),
             "scrubbed envelope only"
         );
 
-        let client = pool.get().await.unwrap();
-        let count: i64 = client
-            .query_one("SELECT COUNT(*)::bigint FROM scratch_fk_parent", &[])
-            .await
-            .unwrap()
-            .get(0);
+        let count: i64 =
+            fuz_testing::query_scalar(&pool, "SELECT COUNT(*)::bigint FROM scratch_fk_parent", &[])
+                .await;
         assert_eq!(count, 1, "the referenced parent survives");
-        let audited: i64 = client
-            .query_one(
-                "SELECT COUNT(*)::bigint FROM audit_log WHERE event_type = 'db_admin_row_delete'",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let audited: i64 = fuz_testing::query_scalar(
+            &pool,
+            "SELECT COUNT(*)::bigint FROM audit_log WHERE event_type = 'db_admin_row_delete'",
+            &[],
+        )
+        .await;
         assert_eq!(audited, 0, "a refused delete is not audited");
     }
 
@@ -2228,7 +2200,7 @@ mod row_delete_pg_tests {
         let resp = perform_table_detail(&mut client, detail_options("scratch_composite"))
             .await
             .expect("detail succeeds");
-        let body = body_json(resp).await;
+        let body = fuz_testing::response_json(resp).await.1;
         assert_eq!(
             body["primary_key"],
             Value::Null,
@@ -2239,7 +2211,7 @@ mod row_delete_pg_tests {
         let resp = perform_table_detail(&mut client, detail_options("scratch_single"))
             .await
             .expect("detail succeeds");
-        let body = body_json(resp).await;
+        let body = fuz_testing::response_json(resp).await.1;
         assert_eq!(body["primary_key"], json!("id"));
         assert_eq!(body["deletable"], Value::Bool(true));
     }
@@ -2260,7 +2232,7 @@ mod row_delete_pg_tests {
         let resp = perform_table_detail(&mut client, detail_options("scratch_bytea"))
             .await
             .expect("detail succeeds");
-        let body = body_json(resp).await;
+        let body = fuz_testing::response_json(resp).await.1;
         // column metadata stays truthful
         let data_col = body["columns"]
             .as_array()
@@ -2304,7 +2276,7 @@ mod row_delete_pg_tests {
         let resp = perform_table_detail(&mut client, detail_options("scratch_bytea"))
             .await
             .expect("detail succeeds");
-        let body = body_json(resp).await;
+        let body = fuz_testing::response_json(resp).await.1;
         let rows = body["rows"].as_array().unwrap();
         let by_id = |id: &str| {
             rows.iter()
@@ -2375,7 +2347,7 @@ mod row_delete_pg_tests {
             "{what}"
         );
         assert_eq!(
-            body_json(response).await,
+            fuz_testing::response_json(response).await.1,
             json!({"error": "service_unavailable"}),
             "{what}"
         );
@@ -2450,15 +2422,12 @@ mod row_delete_pg_tests {
     /// exactly its one `role_snapshot_refused` row naming the revoked grant.
     async fn assert_a_delete_across_a_revoke_is_refused(other_role: Option<&str>) {
         let pool = DB.postgres_only().open().await;
-        pool.get()
-            .await
-            .unwrap()
-            .execute(
-                "INSERT INTO scratch_single (id, label) VALUES ('target', 't')",
-                &[],
-            )
-            .await
-            .unwrap();
+        fuz_testing::execute_sql(
+            &pool,
+            "INSERT INTO scratch_single (id, label) VALUES ('target', 't')",
+            &[],
+        )
+        .await;
         let (account_id, actor_id) =
             fuz_testing::seed_account_actor(&pool, "db_admin_revoked").await;
         let admin_grant = fuz_testing::grant_role(&pool, actor_id, fuz_auth::ROLE_ADMIN).await;
@@ -2466,7 +2435,7 @@ mod row_delete_pg_tests {
             Some(role) => fuz_testing::grant_role(&pool, actor_id, role).await,
             None => admin_grant,
         };
-        let (_, revoker) = fuz_testing::seed_account_actor(&pool, "db_admin_revoker").await;
+        let revoker = fuz_testing::seed_actor(&pool, "db_admin_revoker").await;
         let cookie = fuz_testing::mint_session_cookie(
             &pool,
             &fuz_testing::testing_keyring(),
@@ -2508,18 +2477,16 @@ mod row_delete_pg_tests {
         played.unwrap();
         let response = deleted.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(response).await, json!({"error": "role_revoked"}));
-        let survivors: i64 = pool
-            .get()
-            .await
-            .unwrap()
-            .query_one(
-                "SELECT count(*) FROM scratch_single WHERE id = 'target'",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        assert_eq!(
+            fuz_testing::response_json(response).await.1,
+            json!({"error": "role_revoked"})
+        );
+        let survivors: i64 = fuz_testing::query_scalar(
+            &pool,
+            "SELECT count(*) FROM scratch_single WHERE id = 'target'",
+            &[],
+        )
+        .await;
         assert_eq!(survivors, 1, "the row survives");
         // the success row rolled back with the delete; the refusal's one row
         // is written on the pool, naming the acting actor
@@ -2571,15 +2538,12 @@ mod row_delete_pg_tests {
     #[tokio::test]
     async fn a_sibling_persona_without_the_role_is_refused() {
         let pool = DB.open().await;
-        pool.get()
-            .await
-            .unwrap()
-            .execute(
-                "INSERT INTO scratch_single (id, label) VALUES ('target', 't')",
-                &[],
-            )
-            .await
-            .unwrap();
+        fuz_testing::execute_sql(
+            &pool,
+            "INSERT INTO scratch_single (id, label) VALUES ('target', 't')",
+            &[],
+        )
+        .await;
         let (account_id, admin_actor) =
             fuz_testing::seed_account_actor(&pool, "db_admin_sibling").await;
         fuz_testing::grant_role(&pool, admin_actor, fuz_auth::ROLE_ADMIN).await;
@@ -2609,22 +2573,18 @@ mod row_delete_pg_tests {
             let response = send(&state, request(method, path, persona)).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
             assert_eq!(
-                body_json(response).await,
+                fuz_testing::response_json(response).await.1,
                 json!({"error": "insufficient_permissions", "required_roles": ["admin"]}),
                 "{method} {path}"
             );
         }
         let survivors = || async {
-            pool.get()
-                .await
-                .unwrap()
-                .query_one(
-                    "SELECT count(*) FROM scratch_single WHERE id = 'target'",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get::<_, i64>(0)
+            fuz_testing::query_scalar::<i64>(
+                &pool,
+                "SELECT count(*) FROM scratch_single WHERE id = 'target'",
+                &[],
+            )
+            .await
         };
         assert_eq!(survivors().await, 1, "the persona's delete deletes nothing");
 
@@ -2634,7 +2594,10 @@ mod row_delete_pg_tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(body_json(response).await, json!({"success": true}));
+        assert_eq!(
+            fuz_testing::response_json(response).await.1,
+            json!({"success": true})
+        );
         assert_eq!(survivors().await, 0, "the admitted actor's delete lands");
     }
 }

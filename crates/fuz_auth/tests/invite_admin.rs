@@ -301,7 +301,7 @@ async fn query_create_invite_refuses_an_inactive_issuer_and_a_duplicate() {
     };
 
     let missing = uuid::Uuid::new_v4();
-    let (_, tombstoned) = fuz_testing::seed_account_actor(&pool, "tombstoned_actor").await;
+    let tombstoned = fuz_testing::seed_actor(&pool, "tombstoned_actor").await;
     assert!(
         query_actor_soft_delete(&client, &tombstoned, None)
             .await
@@ -329,7 +329,7 @@ async fn query_create_invite_refuses_an_inactive_issuer_and_a_duplicate() {
     }
     assert_eq!(invites().await, 0, "nothing inserted");
 
-    let (_, issuer) = fuz_testing::seed_account_actor(&pool, "live_issuer").await;
+    let issuer = fuz_testing::seed_actor(&pool, "live_issuer").await;
     let invite = query_create_invite(&client, None, Some("dup_user"), &issuer)
         .await
         .expect("the first invite");

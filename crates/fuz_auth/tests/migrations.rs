@@ -3,7 +3,7 @@
 
 use fuz_auth::AUTH_MIGRATIONS;
 use fuz_db::{MigrationNamespace, run_migrations};
-use fuz_testing::{TestEngine, TestingDbOptions};
+use fuz_testing::{TestEngine, TestingDbOptions, execute_sql, query_scalar};
 
 /// This suite's database: an **empty** migration list — the tests below drive
 /// `run_migrations` themselves and assert on what it applies, so the fixture
@@ -69,7 +69,6 @@ async fn auth_tables_exist_after_migration() {
         .await
         .expect("migration run");
 
-    let client = pool.get().await.expect("pool.get");
     for table in [
         "account",
         "actor",
@@ -80,17 +79,15 @@ async fn auth_tables_exist_after_migration() {
         "api_token",
         "audit_log",
     ] {
-        let row = client
-            .query_one(
-                "SELECT EXISTS (
+        let exists: bool = query_scalar(
+            &pool,
+            "SELECT EXISTS (
                     SELECT 1 FROM information_schema.tables
                     WHERE table_schema = 'public' AND table_name = $1
                 )",
-                &[&table],
-            )
-            .await
-            .expect("query_one");
-        let exists: bool = row.get(0);
+            &[&table],
+        )
+        .await;
         assert!(exists, "table {table} should exist after migration");
     }
 }
@@ -139,27 +136,23 @@ async fn api_token_scope_migration_grandfathers_existing_tokens() {
     run_migrations(&pool, &[pre_scope_chain])
         .await
         .expect("prefix migration run");
-    let client = pool.get().await.expect("pool.get");
 
     // A token minted before the `api_token_scope` migration: no scope, because
     // the column does not exist yet.
     let account_id = uuid::Uuid::new_v4();
-    client
-        .execute(
-            "INSERT INTO account (id, username, password_hash) VALUES ($1, $2, 'x')",
-            &[&account_id, &"legacy-holder"],
-        )
-        .await
-        .expect("seed account");
-    client
-        .execute(
-            "INSERT INTO api_token (id, account_id, name, token_hash)
-             VALUES ('tok_legacy', $1, 'pre-scope token', 'legacy-hash')",
-            &[&account_id],
-        )
-        .await
-        .expect("seed pre-scope token");
-    drop(client);
+    execute_sql(
+        &pool,
+        "INSERT INTO account (id, username, password_hash) VALUES ($1, $2, 'x')",
+        &[&account_id, &"legacy-holder"],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "INSERT INTO api_token (id, account_id, name, token_hash)
+         VALUES ('tok_legacy', $1, 'pre-scope token', 'legacy-hash')",
+        &[&account_id],
+    )
+    .await;
 
     // Run the full chain: the outstanding tail replays, in order, starting
     // with the one under test.
@@ -243,15 +236,13 @@ async fn account_username_lowercase_migration_refuses_a_mixed_case_row() {
     run_migrations(&pool, &[prefix])
         .await
         .expect("prefix migration run");
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "INSERT INTO account (username, password_hash) VALUES ('lower_holder', 'x'), ('Mixed_Holder', 'x')",
-            &[],
-        )
-        .await
-        .expect("seed accounts");
-    drop(client);
+    execute_sql(
+        &pool,
+        "INSERT INTO account (username, password_hash) \
+         VALUES ('lower_holder', 'x'), ('Mixed_Holder', 'x')",
+        &[],
+    )
+    .await;
 
     // a mixed-case row fails the CHECK as it is added
     let err = run_migrations(&pool, &[AUTH_MIGRATIONS])
@@ -267,23 +258,17 @@ async fn account_username_lowercase_migration_refuses_a_mixed_case_row() {
         Some("23514"),
         "check_violation: {err}"
     );
-    let client = pool.get().await.expect("pool.get");
-    let applied: i64 = client
-        .query_one(
-            "SELECT count(*) FROM schema_version WHERE namespace = 'fuz_auth' AND name = 'account_username_lowercase'",
-            &[],
-        )
-        .await
-        .expect("tracker read")
-        .get(0);
+    let applied: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM schema_version \
+         WHERE namespace = 'fuz_auth' AND name = 'account_username_lowercase'",
+        &[],
+    )
+    .await;
     assert_eq!(applied, 0, "the failed migration is not recorded");
 
     // lowercased, the chain applies
-    client
-        .execute("UPDATE account SET username = lower(username)", &[])
-        .await
-        .expect("lowercase the rows");
-    drop(client);
+    execute_sql(&pool, "UPDATE account SET username = lower(username)", &[]).await;
     let results = run_migrations(&pool, &[AUTH_MIGRATIONS])
         .await
         .expect("migration run after lowercasing");
@@ -352,19 +337,15 @@ async fn drop_provenance_stamp_foreign_keys_drops_only_the_stamps() {
     run_migrations(&pool, &[prefix])
         .await
         .expect("prefix migration run");
-    let (_, granter) = fuz_testing::seed_account_actor(&pool, "stamp_granter").await;
-    let (_, grantee) = fuz_testing::seed_account_actor(&pool, "stamp_grantee").await;
-    let client = pool.get().await.expect("pool.get");
-    let grant: uuid::Uuid = client
-        .query_one(
-            "INSERT INTO role_grant (actor_id, role, granted_by) VALUES ($1, 'stamp_role', $2)
-             RETURNING id",
-            &[&grantee, &granter],
-        )
-        .await
-        .expect("seed a stamped grant")
-        .get(0);
-    drop(client);
+    let granter = fuz_testing::seed_actor(&pool, "stamp_granter").await;
+    let grantee = fuz_testing::seed_actor(&pool, "stamp_grantee").await;
+    let grant: uuid::Uuid = query_scalar(
+        &pool,
+        "INSERT INTO role_grant (actor_id, role, granted_by) VALUES ($1, 'stamp_role', $2)
+         RETURNING id",
+        &[&grantee, &granter],
+    )
+    .await;
     let fk = |t: &str, c: &str, r: &str| (t.to_owned(), c.to_owned(), r.to_owned());
     let stamps = [
         fk("actor", "deleted_by", "actor"),
@@ -401,16 +382,18 @@ async fn drop_provenance_stamp_foreign_keys_drops_only_the_stamps() {
         "a grant's holder keeps its foreign key"
     );
 
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute("DELETE FROM account WHERE username = 'stamp_granter'", &[])
-        .await
-        .expect("purge the granter");
-    let granted_by: Option<uuid::Uuid> = client
-        .query_one("SELECT granted_by FROM role_grant WHERE id = $1", &[&grant])
-        .await
-        .expect("grant read")
-        .get(0);
+    execute_sql(
+        &pool,
+        "DELETE FROM account WHERE username = 'stamp_granter'",
+        &[],
+    )
+    .await;
+    let granted_by: Option<uuid::Uuid> = query_scalar(
+        &pool,
+        "SELECT granted_by FROM role_grant WHERE id = $1",
+        &[&grant],
+    )
+    .await;
     assert_eq!(
         granted_by,
         Some(granter),

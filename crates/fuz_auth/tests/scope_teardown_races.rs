@@ -66,13 +66,15 @@ use fuz_auth::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{TestDb, handler_context, in_tx, race, until_blocked_by_or};
+use fuz_testing::{
+    TestDb, execute_sql, handler_context, in_tx, query_scalar, race, until_blocked_by_or,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::common;
 use common::{
-    AnyScope, assert_ok, count, fresh_postgres_db, remove, seed_actor_context, seed_admin_actor,
+    AnyScope, assert_ok, fresh_postgres_db, remove, seed_actor_context, seed_admin_actor,
     seed_keeper, seed_role_grant_direct,
 };
 
@@ -122,19 +124,19 @@ impl OfferCreateAuthorize for ScopeTableAuthorize {
 
 /// The fixture's scope table, and a fresh live scope in it.
 async fn create_scope(pool: &Pool) -> Uuid {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "CREATE TABLE IF NOT EXISTS scope_race_scope (id uuid PRIMARY KEY)",
-            &[],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "CREATE TABLE IF NOT EXISTS scope_race_scope (id uuid PRIMARY KEY)",
+        &[],
+    )
+    .await;
     let id = Uuid::new_v4();
-    client
-        .execute("INSERT INTO scope_race_scope (id) VALUES ($1)", &[&id])
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "INSERT INTO scope_race_scope (id) VALUES ($1)",
+        &[&id],
+    )
+    .await;
     id
 }
 
@@ -187,7 +189,7 @@ async fn teardown(
 
 /// Unrevoked grants at `scope_id`.
 async fn active_grants(pool: &Pool, scope_id: Uuid) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM role_grant WHERE scope_id = $1 AND revoked_at IS NULL",
         &[&scope_id],
@@ -197,7 +199,7 @@ async fn active_grants(pool: &Pool, scope_id: Uuid) -> i64 {
 
 /// Pending offers at `scope_id`.
 async fn pending_offers(pool: &Pool, scope_id: Uuid) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM role_grant_offer
          WHERE scope_id = $1 AND accepted_at IS NULL AND declined_at IS NULL
@@ -209,7 +211,7 @@ async fn pending_offers(pool: &Pool, scope_id: Uuid) -> i64 {
 
 /// Grants and offers at `scope_id`, of any state.
 async fn rows_at(pool: &Pool, scope_id: Uuid) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT (SELECT COUNT(*) FROM role_grant WHERE scope_id = $1)
               + (SELECT COUNT(*) FROM role_grant_offer WHERE scope_id = $1)",
@@ -220,7 +222,7 @@ async fn rows_at(pool: &Pool, scope_id: Uuid) -> i64 {
 
 /// Audit rows of `event_type` and `outcome` naming `scope_id` in their metadata.
 async fn audit_rows(pool: &Pool, event_type: &str, outcome: &str, scope_id: Uuid) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM audit_log
          WHERE event_type = $1 AND outcome = $2 AND metadata->>'scope_id' = $3",
@@ -869,7 +871,7 @@ async fn cascade_reaching(
 
 /// Pending offers to `account_id` at `scope_id`.
 async fn pending_offers_to(pool: &Pool, account_id: Uuid, scope_id: Uuid) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM role_grant_offer
          WHERE to_account_id = $1 AND scope_id = $2 AND accepted_at IS NULL
@@ -881,7 +883,7 @@ async fn pending_offers_to(pool: &Pool, account_id: Uuid, scope_id: Uuid) -> i64
 
 /// Whether `offer_id` is still pending.
 async fn offer_pending(pool: &Pool, offer_id: Uuid) -> bool {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM role_grant_offer
          WHERE id = $1 AND accepted_at IS NULL AND declined_at IS NULL

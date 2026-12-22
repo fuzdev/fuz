@@ -28,26 +28,31 @@
 //!   ([`assert_column_projections`], [`assert_expected_schema_fixture`],
 //!   [`assert_expected_schema_fragment`], [`assert_schema_description`],
 //!   [`migration_created_tables`], [`assert_migration_sql_hashes`]).
-//! - **Fixtures** — the seeding ([`seed_account_actor`], [`grant_role`],
-//!   [`refuse_audit_rows`]), the credential mints ([`mint_session_cookie`],
-//!   [`mint_api_token`], [`resolve_test_credential`]), and [`TestDir`], a
-//!   temp directory removed on drop.
+//! - **Fixtures** — the seeding ([`seed_account_actor`], [`seed_actor`],
+//!   [`grant_role`], [`refuse_audit_rows`]), one statement on a checkout of its
+//!   own ([`query_scalar`], [`execute_sql`]), the credential mints
+//!   ([`mint_session_cookie`], [`mint_api_token`],
+//!   [`resolve_test_credential`]), and [`TestDir`], a temp directory removed on
+//!   drop.
 //! - **Races** — [`TestingTableLock`], the lock-wait observers
 //!   ([`until_lock_waiters`], [`until_blocked_by`]), and the [`in_tx!`] and
 //!   [`race!`] macros, which commit as the dispatcher does
 //!   ([`commit_as_dispatcher`]).
 //! - **Doubles and the dispatcher harness** — [`RecordingConnectionCloser`],
 //!   [`InertActionPeer`], [`MemoryBootstrapTokenStore`],
-//!   [`dispatch_options`], [`perform_as`],
+//!   [`dispatch_options`], [`perform_as`], [`perform_call`],
 //!   [`assert_rpc_ok`], [`assert_rpc_err`].
 //! - **Logs** — [`LogCapture`], the `tracing` events a test triggers on its
 //!   thread, each a [`CapturedEvent`] (level, target, message, fields).
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_spine_run_options`],
 //!   [`testing_standard_specs`], [`testing_action_manifest_factory`], the
 //!   `_testing_*` specs,
-//!   [`assert_strict_server_argv`]) and an in-process router test's core
-//!   ([`test_app_backend`], [`inert_app_backend`], and [`census_app_backend`],
-//!   the one-client core the pool census and id seeding run on).
+//!   [`assert_strict_server_argv`]), a server's own boot in a test
+//!   ([`testing_server_vars`], [`testing_boot_options`]), and an in-process
+//!   router test's core ([`test_app_backend`], [`inert_app_backend`], and
+//!   [`census_app_backend`], the one-client core the pool census and id seeding
+//!   run on) with its request and response ([`rpc_request`],
+//!   [`response_json`], [`response_text`]).
 //! - **The request-reads census** —
 //!   [`assert_clippy_configs_disallow_lenient_readers`] and its siblings.
 //! - **The rate census** — [`assert_rate_limit_census`].
@@ -97,8 +102,9 @@
 //! [`dispatch_options`] builds the dispatcher's options over a registry with
 //! inert side channels; [`perform_as`] mints and resolves a real credential for
 //! an account ([`crate::resolve_test_credential`]) and dispatches one call as
-//! it; [`perform_with_auth`] dispatches with a credential the test resolved
-//! itself, or none. [`assert_rpc_ok`], [`assert_rpc_err`], and
+//! it; [`perform_call`] dispatches an [`RpcCall`]: a credential the test
+//! resolved itself, or none, and where the test is about them, the client's
+//! address and its connection. [`assert_rpc_ok`], [`assert_rpc_err`], and
 //! [`rpc_refusal`] read the result. Below the dispatcher,
 //! [`request_actor_context`] and [`handler_context`] build what a handler
 //! receives, for a test that calls a spine handler phase directly in a
@@ -106,7 +112,9 @@
 //!
 //! Each call carries what an HTTP request does: request id `1`, a fresh
 //! [`fuz_realtime::SignalToken`], no span, the HTTP no-op notify, and no
-//! client IP or connection id.
+//! client IP or connection id unless its [`RpcCall`] names them. Without an
+//! address every call spends one shared bucket of an IP-keyed limiter, so a
+//! test of a per-IP budget names two.
 //!
 //! ## The request-reads census
 //!
@@ -298,6 +306,7 @@ mod daemon_token;
 mod dispatch;
 mod doubles;
 mod fresh_db;
+mod http_exchange;
 mod id_access_census;
 mod id_seeding;
 mod list_paging_census;
@@ -313,6 +322,7 @@ mod request_reads_census;
 mod schema_description;
 mod schema_fixture;
 mod seed;
+mod sql;
 mod table_lock;
 mod test_dir;
 mod testing_action_manifest;
@@ -332,7 +342,7 @@ mod testing_schema_snapshot;
 mod testing_server;
 mod testing_shorten_credential_expiry;
 
-pub use column_guard::assert_column_projections;
+pub use column_guard::{assert_column_projections, projection_tables};
 pub use credentials::{
     TESTING_ALLOWED_ORIGIN, TESTING_DAEMON_TOKEN, daemon_token_state, mint_api_token,
     mint_session_cookie, narrowed_scope, resolve_test_credential, testing_auth_gate,
@@ -340,8 +350,8 @@ pub use credentials::{
 };
 pub use daemon_token::init_daemon_token;
 pub use dispatch::{
-    assert_rpc_err, assert_rpc_ok, dispatch_options, handler_context, perform_as,
-    perform_with_auth, request_actor_context, rpc_refusal,
+    RpcCall, RpcResult, assert_rpc_err, assert_rpc_ok, dispatch_options, handler_context,
+    perform_as, perform_call, request_actor_context, rpc_refusal,
 };
 pub use doubles::{
     InertActionPeer, MemoryBootstrapTokenStore, RecordingConnectionCloser,
@@ -351,6 +361,7 @@ pub use fresh_db::{
     FUZ_TEST_POSTGRES_URL, SUITE_NAME_LENGTH_MAX, TestDb, TestEngine, TestingDbOptions,
     budgeted_pool, fresh_test_db,
 };
+pub use http_exchange::{response_json, response_text, rpc_request};
 pub use id_access_census::{
     ID_ACCESS_CENSUS_SKIPPED_PREFIX, assert_id_access_census, check_id_access_census,
 };
@@ -394,8 +405,10 @@ pub use schema_fixture::{
     UPDATE_SCHEMA_READY, assert_expected_schema_fixture, assert_expected_schema_fragment,
 };
 pub use seed::{
-    grant_role, grant_scoped_role, refuse_audit_rows, seed_account_actor, seed_extra_actor,
+    grant_role, grant_scoped_role, refuse_audit_rows, seed_account_actor, seed_actor,
+    seed_extra_actor,
 };
+pub use sql::{execute_sql, query_scalar};
 pub use table_lock::TestingTableLock;
 pub use test_dir::TestDir;
 pub use testing_action_manifest::create_testing_action_manifest_action_spec;
@@ -425,7 +438,8 @@ pub use testing_server::{
     TESTING_STANDARD_BACKDOOR_METHODS, TestAppBackendOptions, assert_strict_server_argv,
     census_app_backend, inert_app_backend, require_daemon_token, require_daemon_token_from_env,
     test_app_backend, testing_action_manifest_factory, testing_backend_options,
-    testing_reset_specs, testing_spine_run_options, testing_standard_specs, truncate_reset_state,
+    testing_boot_options, testing_reset_specs, testing_server_vars, testing_spine_run_options,
+    testing_standard_specs, truncate_reset_state,
 };
 pub use testing_shorten_credential_expiry::create_testing_shorten_credential_expiry_action_spec;
 

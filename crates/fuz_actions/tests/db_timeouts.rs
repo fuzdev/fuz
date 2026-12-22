@@ -15,7 +15,7 @@ use fuz_auth::{AUTH_MIGRATIONS, AuthSpec, CredentialGate};
 use fuz_db::Pool;
 use fuz_http::{InputShape, JsonrpcErrorCode};
 use fuz_testing::{
-    TestEngine, TestingDbOptions, dispatch_options, perform_with_auth, resolve_test_credential,
+    RpcCall, TestEngine, TestingDbOptions, dispatch_options, perform_call, resolve_test_credential,
     seed_account_actor,
 };
 use serde_json::json;
@@ -75,7 +75,7 @@ async fn a_timed_out_statement_is_the_503_from_an_action_and_the_route_helpers()
             write("broken_read", "SELECT 1 FROM absent"),
         ],
     );
-    let error = perform_with_auth(&options, "held_write", json!({}), Some(&auth))
+    let error = perform_call(&options, RpcCall::new("held_write", json!({}), Some(&auth)))
         .await
         .expect_err("the lock is held");
     assert_eq!(error.code, JsonrpcErrorCode::ServiceUnavailable);
@@ -83,9 +83,12 @@ async fn a_timed_out_statement_is_the_503_from_an_action_and_the_route_helpers()
     assert!(error.data.is_none());
     // the control: any other failed statement keeps its 500 (a read, since on
     // pglet a write waits for the holder before it looks its table up)
-    let error = perform_with_auth(&options, "broken_read", json!({}), Some(&auth))
-        .await
-        .expect_err("no such table");
+    let error = perform_call(
+        &options,
+        RpcCall::new("broken_read", json!({}), Some(&auth)),
+    )
+    .await
+    .expect_err("no such table");
     assert_eq!(error.code, JsonrpcErrorCode::InternalError);
     assert_eq!(error.message, "write failed");
 

@@ -100,9 +100,10 @@ use fuz_realtime::{
     audit_stream_router, register_audit_sse_listener,
 };
 use fuz_testing::{
-    TestEngine, TestingArgon2idHasher, TestingDbOptions, TestingTableLock, grant_role,
-    grant_scoped_role, mint_api_token, mint_session_cookie, narrowed_scope, refuse_audit_rows,
-    seed_account_actor, seed_extra_actor, testing_keyring,
+    TestEngine, TestingArgon2idHasher, TestingDbOptions, TestingTableLock, execute_sql, grant_role,
+    grant_scoped_role, mint_api_token, mint_session_cookie, narrowed_scope, query_scalar,
+    refuse_audit_rows, response_json, response_text, seed_account_actor, seed_actor,
+    seed_extra_actor, testing_keyring,
 };
 use serde_json::json;
 use tower::ServiceExt; // for `oneshot`
@@ -173,13 +174,6 @@ async fn assert_body_ends(mut body: axum::body::BodyDataStream, what: &str) {
     );
 }
 
-async fn body_json(response: Response) -> serde_json::Value {
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-}
-
 /// A seeded admin account plus a session cookie for it.
 struct AdminFixture {
     cookie: String,
@@ -217,7 +211,10 @@ async fn an_unknown_query_key_is_refused_before_auth() {
 
     let response = get_stream_at(router, &format!("{STREAM_PATH}?foo=bar"), &[]).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(response).await["error"], "invalid_query_params");
+    assert_eq!(
+        response_json(response).await.1["error"],
+        "invalid_query_params"
+    );
 }
 
 /// A present-but-malformed selector is a client error, not a silently ignored
@@ -238,7 +235,10 @@ async fn a_malformed_acting_selector_is_refused() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(response).await["error"], "invalid_query_params");
+    assert_eq!(
+        response_json(response).await.1["error"],
+        "invalid_query_params"
+    );
 }
 
 /// A multi-actor account must **pick** — 400 with the available list, never a
@@ -258,7 +258,7 @@ async fn a_multi_actor_account_must_pick_an_acting_actor() {
     let router = audit_stream_router(state(pool.clone(), keyring, &registry));
     let response = get_stream(router, &[(header::COOKIE, admin.cookie)]).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = body_json(response).await;
+    let body = response_json(response).await.1;
     assert_eq!(body["error"], "actor_required");
     assert_eq!(
         body["available"].as_array().map(Vec::len),
@@ -311,7 +311,7 @@ async fn acting_as_a_persona_without_the_role_is_refused() {
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        body_json(response).await["error"],
+        response_json(response).await.1["error"],
         "insufficient_permissions"
     );
     assert_eq!(registry.count(), 0);
@@ -326,7 +326,7 @@ async fn a_foreign_acting_actor_is_refused_opaquely() {
     let keyring = keyring();
     let registry = Arc::new(SseRegistry::new());
     let admin = seed_admin(&pool, &keyring, "admin_foreign").await;
-    let (_, stranger_actor) = seed_account_actor(&pool, "stranger").await;
+    let stranger_actor = seed_actor(&pool, "stranger").await;
 
     let router = audit_stream_router(state(pool.clone(), keyring, &registry));
     let response = get_stream_at(
@@ -336,7 +336,7 @@ async fn a_foreign_acting_actor_is_refused_opaquely() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = body_json(response).await;
+    let body = response_json(response).await.1;
     assert_eq!(body["error"], "actor_not_on_account");
     assert!(
         body.get("available").is_none(),
@@ -415,7 +415,7 @@ async fn a_full_scope_bearer_is_refused_at_the_credential_gate() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        body_json(response).await,
+        response_json(response).await.1,
         json!({
             "error": "credential_type_required",
             "required_credential_types": ["session"],
@@ -450,7 +450,7 @@ async fn the_credential_gate_precedes_the_scope_gate() {
     .await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = body_json(response).await;
+    let body = response_json(response).await.1;
     assert_eq!(
         body["error"], "credential_type_required",
         "the channel gate answers first: {body}"
@@ -478,7 +478,7 @@ async fn the_credential_gate_precedes_the_role_gate() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        body_json(response).await["error"],
+        response_json(response).await.1["error"],
         "credential_type_required"
     );
 }
@@ -498,7 +498,7 @@ async fn a_session_without_the_role_is_still_refused_on_role_grounds() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        body_json(response).await,
+        response_json(response).await.1,
         json!({"error": "insufficient_permissions", "required_roles": [ROLE_ADMIN]}),
     );
 }
@@ -525,12 +525,12 @@ async fn a_failed_credential_read_answers_the_500() {
     let keyring = keyring();
     let registry = Arc::new(SseRegistry::new());
     let admin = seed_admin(&pool, &keyring, "admin_read_fails").await;
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute("ALTER TABLE auth_session RENAME TO auth_session_gone")
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
+    )
+    .await;
 
     let router = audit_stream_router(state(pool.clone(), keyring, &registry));
     let response = get_stream(router, &[(header::COOKIE, admin.cookie)]).await;
@@ -543,10 +543,7 @@ async fn a_failed_credential_read_answers_the_500() {
             .and_then(|v| v.to_str().ok()),
         Some("text/plain; charset=UTF-8")
     );
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(&bytes[..], b"Internal Server Error");
+    assert_eq!(response_text(response).await.1, "Internal Server Error");
     assert_eq!(registry.count(), 0, "no stream opened");
 }
 
@@ -572,10 +569,10 @@ async fn a_failed_route_checkout_answers_the_503() {
             .and_then(|v| v.to_str().ok()),
         Some("application/json")
     );
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(&bytes[..], br#"{"error":"service_unavailable"}"#);
+    assert_eq!(
+        response_text(response).await.1,
+        r#"{"error":"service_unavailable"}"#
+    );
     assert_eq!(registry.count(), 0, "no stream opened");
 }
 
@@ -660,15 +657,12 @@ async fn a_bearer_stream_on_a_widened_gate_ends_when_its_token_expires() {
 
     let admin = seed_admin(&pool, &keyring, "admin_expiring").await;
     let minted = mint_api_token(&pool, admin.account_id, &TokenScopeDocument::full()).await;
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE api_token SET expires_at = NOW() + INTERVAL '2 seconds' WHERE id = $1",
-            &[&minted.id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE api_token SET expires_at = NOW() + INTERVAL '2 seconds' WHERE id = $1",
+        &[&minted.id],
+    )
+    .await;
 
     let mut widened = state(pool.clone(), keyring, &registry);
     widened.credential_gate = CredentialGate::Any;
@@ -701,16 +695,12 @@ const ORIGIN: &str = "http://localhost:5173";
 const CURRENT_PASSWORD: &str = "current-password-0123";
 
 async fn audit_row_count(pool: &Pool, event_type: &str) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = $1",
-            &[&event_type],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = $1",
+        &[&event_type],
+    )
+    .await
 }
 
 /// A consumer's assembly of the two surfaces under test: the audit stream
@@ -883,15 +873,12 @@ async fn set_current_password(pool: &Pool, account_id: Uuid) {
         .hash(CURRENT_PASSWORD.to_owned())
         .await
         .unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE account SET password_hash = $1 WHERE id = $2",
-            &[&hash.as_str(), &account_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "UPDATE account SET password_hash = $1 WHERE id = $2",
+        &[&hash.as_str(), &account_id],
+    )
+    .await;
 }
 
 /// POST `/login` as a browser would and return the new session's `Cookie`
@@ -1092,18 +1079,12 @@ async fn logout_closes_only_its_session(username: &str, handler_closes: HandlerC
     let response = post_account(&h, "/logout", &admin.cookie, Body::empty()).await;
     assert_eq!(response.status(), StatusCode::OK, "logout");
 
-    let metadata: Option<String> = h
-        .pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT metadata::text FROM audit_log WHERE event_type = 'logout'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let metadata: Option<String> = query_scalar(
+        &h.pool,
+        "SELECT metadata::text FROM audit_log WHERE event_type = 'logout'",
+        &[],
+    )
+    .await;
     let metadata: serde_json::Value = serde_json::from_str(&metadata.unwrap()).unwrap();
     assert_eq!(metadata, json!({"session_id": logged_out}));
 
@@ -1178,16 +1159,12 @@ async fn the_auth_cleanup_sweep_closes_an_expired_sessions_connections() {
 
     // The first session expires under its open connections. Expiry alone
     // ends nothing: nothing rereads the row.
-    h.pool
-        .get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE auth_session SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
-            &[expiring],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "UPDATE auth_session SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
+        &[expiring],
+    )
+    .await;
     assert_eq!(h.registry.count(), 2);
     assert!(h.ws.is_registered(expiring_ws.id));
 
@@ -1347,21 +1324,17 @@ async fn a_session_revoked_during_the_request_opens_no_stream() {
     let h = revocation_harness(pool.clone(), &keyring);
 
     let stalled = stall_at_the_gate(&h, &admin.cookie).await;
-    h.pool
-        .get()
-        .await
-        .unwrap()
-        .execute(
-            "DELETE FROM auth_session WHERE account_id = $1",
-            &[&admin.account_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "DELETE FROM auth_session WHERE account_id = $1",
+        &[&admin.account_id],
+    )
+    .await;
     let response = stalled.resume().await;
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        body_json(response).await["error"],
+        response_json(response).await.1["error"],
         "authentication_required"
     );
     assert_eq!(
@@ -1385,21 +1358,17 @@ async fn an_actor_deleted_during_the_request_opens_no_stream() {
     let h = revocation_harness(pool.clone(), &keyring);
 
     let stalled = stall_at_the_re_read(&h, &admin.cookie).await;
-    h.pool
-        .get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-            &[&admin.actor_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+        &[&admin.actor_id],
+    )
+    .await;
     let response = stalled.resume().await;
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        body_json(response).await["error"],
+        response_json(response).await.1["error"],
         "authentication_required"
     );
     assert_eq!(
@@ -1422,21 +1391,17 @@ async fn a_role_lost_during_the_request_opens_no_stream() {
     let h = revocation_harness(pool.clone(), &keyring);
 
     let stalled = stall_at_the_re_read(&h, &admin.cookie).await;
-    h.pool
-        .get()
-        .await
-        .unwrap()
-        .execute(
-            "DELETE FROM role_grant WHERE actor_id = $1",
-            &[&admin.actor_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "DELETE FROM role_grant WHERE actor_id = $1",
+        &[&admin.actor_id],
+    )
+    .await;
     let response = stalled.resume().await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        body_json(response).await,
+        response_json(response).await.1,
         json!({"error": "insufficient_permissions", "required_roles": [ROLE_ADMIN]}),
     );
     assert_eq!(h.registry.count(), 0);
@@ -1487,13 +1452,12 @@ async fn a_failing_recheck_opens_no_stream() {
     let h = revocation_harness(pool.clone(), &keyring);
 
     let stalled = stall_at_the_gate(&h, &admin.cookie).await;
-    h.pool
-        .get()
-        .await
-        .unwrap()
-        .batch_execute("ALTER TABLE auth_session RENAME TO auth_session_gone")
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
+    )
+    .await;
     let response = stalled.resume().await;
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -1573,7 +1537,7 @@ async fn the_gates_answer_their_refusals_during_a_shutdown() {
     let response = get(cookie).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        body_json(response).await,
+        response_json(response).await.1,
         json!({"error": "insufficient_permissions", "required_roles": [ROLE_ADMIN]}),
     );
 
@@ -1581,21 +1545,21 @@ async fn the_gates_answer_their_refusals_during_a_shutdown() {
     seed_extra_actor(&pool, multi.account_id, "second_persona_shutdown").await;
     let response = get(multi.cookie).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(response).await["error"], "actor_required");
+    assert_eq!(response_json(response).await.1["error"], "actor_required");
 
     let actorless = seed_admin(&pool, &keyring, "admin_actorless_shutdown").await;
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-            &[&actorless.actor_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+        &[&actorless.actor_id],
+    )
+    .await;
     let response = get(actorless.cookie).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(body_json(response).await["error"], "no_actors_on_account");
+    assert_eq!(
+        response_json(response).await.1["error"],
+        "no_actors_on_account"
+    );
 
     assert_eq!(h.registry.pending_count(), 0, "none was registered");
 }
@@ -1642,22 +1606,10 @@ async fn a_recheck_failing_after_the_shutdown_answers_the_connect_comment() {
     let admin = seed_admin(&pool, &keyring, "admin_recheck_fails_shutdown").await;
     let h = revocation_harness(pool.clone(), &keyring);
     let break_the_actor_read = || async {
-        h.pool
-            .get()
-            .await
-            .unwrap()
-            .batch_execute("ALTER TABLE actor RENAME TO actor_gone")
-            .await
-            .unwrap();
+        execute_sql(&h.pool, "ALTER TABLE actor RENAME TO actor_gone", &[]).await;
     };
     let restore_the_actor_read = || async {
-        h.pool
-            .get()
-            .await
-            .unwrap()
-            .batch_execute("ALTER TABLE actor_gone RENAME TO actor")
-            .await
-            .unwrap();
+        execute_sql(&h.pool, "ALTER TABLE actor_gone RENAME TO actor", &[]).await;
     };
 
     let stalled = stall_at_the_re_read(&h, &admin.cookie).await;
@@ -1703,13 +1655,7 @@ async fn a_recheck_failing_after_a_revocation_is_a_500() {
             .close_connections(&ConnectionCloseTarget::Account(admin.account_id)),
         1
     );
-    h.pool
-        .get()
-        .await
-        .unwrap()
-        .batch_execute("ALTER TABLE actor RENAME TO actor_gone")
-        .await
-        .unwrap();
+    execute_sql(&h.pool, "ALTER TABLE actor RENAME TO actor_gone", &[]).await;
     let response = stalled.resume().await;
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);

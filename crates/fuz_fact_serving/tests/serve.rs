@@ -42,8 +42,9 @@ use fuz_db::Pool;
 use fuz_fact::{FACT_MIGRATIONS, mint_fact_file_url};
 use fuz_fact_serving::{FactServingRouteState, bare_fact_router, cell_fact_router};
 use fuz_testing::{
-    TESTING_DAEMON_TOKEN, TestEngine, TestingDbOptions, grant_role, grant_scoped_role,
-    mint_api_token, narrowed_scope, seed_account_actor, seed_extra_actor, testing_keyring,
+    TESTING_DAEMON_TOKEN, TestEngine, TestingDbOptions, execute_sql, grant_role, grant_scoped_role,
+    mint_api_token, narrowed_scope, query_scalar, response_json, response_text, seed_account_actor,
+    seed_actor, seed_extra_actor, testing_keyring,
 };
 use tower::ServiceExt; // for `oneshot`
 use uuid::Uuid;
@@ -120,46 +121,39 @@ fn daemon_token_state(keeper_account_id: Uuid) -> (SharedDaemonTokenState, Strin
 /// cell id.
 async fn seed_cell(pool: &Pool, visibility: &str, refs: &[&str], created_by: Option<Uuid>) -> Uuid {
     let refs_vec: Vec<String> = refs.iter().map(|s| (*s).to_owned()).collect();
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(
-            "INSERT INTO cell (data, visibility, refs, created_by)
-             VALUES ('{}'::jsonb, $1::text, $2::text[], $3) RETURNING id",
-            &[&visibility, &refs_vec, &created_by],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO cell (data, visibility, refs, created_by)
+         VALUES ('{}'::jsonb, $1::text, $2::text[], $3) RETURNING id",
+        &[&visibility, &refs_vec, &created_by],
+    )
+    .await
 }
 
 /// Seed an embedded fact (bytes live in the row).
 async fn seed_embedded_fact(pool: &Pool, hash: &ContentHash, bytes: &[u8], content_type: &str) {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "INSERT INTO fact (hash, bytes, content_type, size) VALUES ($1, $2, $3, $4)",
-            &[
-                &hash.to_prefixed(),
-                &bytes,
-                &content_type,
-                &i64::try_from(bytes.len()).expect("size fits i64"),
-            ],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "INSERT INTO fact (hash, bytes, content_type, size) VALUES ($1, $2, $3, $4)",
+        &[
+            &hash.to_prefixed(),
+            &bytes,
+            &content_type,
+            &i64::try_from(bytes.len()).expect("size fits i64"),
+        ],
+    )
+    .await;
 }
 
 /// Seed an external fact (`file:<shard>/<rest>` URL, bytes off-row).
 async fn seed_external_fact(pool: &Pool, hash: &ContentHash, content_type: &str) -> String {
     let url = mint_fact_file_url(hash).expect("mint file url");
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
-            &[&hash.to_prefixed(), &url, &content_type, &123_i64],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
+        &[&hash.to_prefixed(), &url, &content_type, &123_i64],
+    )
+    .await;
     url
 }
 
@@ -218,20 +212,6 @@ fn hash_of(data: &[u8]) -> ContentHash {
 /// `fuz_app`'s params middleware emits for a `spec.params` mismatch.
 const INVALID_ROUTE_PARAMS_BODY: &str = r#"{"error":"invalid_route_params"}"#;
 
-/// The response body as JSON, for asserting a denial's body alongside its
-/// status.
-async fn body_json(response: Response) -> serde_json::Value {
-    serde_json::from_str(&body_string(response).await).expect("a JSON denial body")
-}
-
-/// Collect a response body as a `String`.
-async fn body_string(response: Response) -> String {
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
 // -- Cell-scoped route: hash parse + 404-mask + edge check ------------------
 
 /// The off-grammar `{hash}` spellings both routes refuse, where the TS
@@ -262,7 +242,7 @@ async fn cell_fact_malformed_hash_is_400() {
         let response = get(router.clone(), &uri, None).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{hash}");
         assert_eq!(
-            body_string(response).await,
+            response_text(response).await.1,
             INVALID_ROUTE_PARAMS_BODY,
             "{hash}"
         );
@@ -293,7 +273,7 @@ async fn cell_fact_uppercase_hex_of_a_served_hash_is_400() {
     );
     let response = get(router, &uppercase, None).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_string(response).await, INVALID_ROUTE_PARAMS_BODY);
+    assert_eq!(response_text(response).await.1, INVALID_ROUTE_PARAMS_BODY);
 }
 
 #[tokio::test]
@@ -315,7 +295,7 @@ async fn cell_fact_malformed_cell_id_is_400() {
         let response = get(router.clone(), &uri, None).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{cell_id}");
         assert_eq!(
-            body_string(response).await,
+            response_text(response).await.1,
             INVALID_ROUTE_PARAMS_BODY,
             "{cell_id}"
         );
@@ -468,9 +448,10 @@ async fn cell_fact_unviewable_cell_answers_alike_whatever_it_references() {
         let cell_id = seed_cell(&pool, "private", &[&hash.to_prefixed()], Some(owner)).await;
         let cookie = mint_session_cookie(&pool, &keyring, other_account).await;
         if break_grants {
-            execute(
+            execute_sql(
                 &pool,
                 "ALTER TABLE cell_grant RENAME COLUMN level TO level_gone",
+                &[],
             )
             .await;
         }
@@ -480,7 +461,7 @@ async fn cell_fact_unviewable_cell_answers_alike_whatever_it_references() {
             let uri = format!("/api/cells/{cell_id}/facts/{}", asked.to_prefixed());
             let response = get(router.clone(), &uri, Some(&cookie)).await;
             let status = response.status();
-            answers.push((status, body_string(response).await));
+            answers.push((status, response_text(response).await.1));
         }
         let expected_status = if break_grants {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -774,7 +755,7 @@ async fn bare_fact_no_credentials_is_401() {
     // to answer a bare status with no body at all, and every case on both
     // spines asserted only the code — so nothing saw it.
     assert_eq!(
-        body_json(response).await["error"],
+        response_json(response).await.1["error"],
         "authentication_required"
     );
 }
@@ -791,7 +772,7 @@ async fn bare_fact_non_admin_is_403() {
     let uri = format!("/api/facts/{}", hash.to_prefixed());
     let response = get(router, &uri, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = body_json(response).await;
+    let body = response_json(response).await.1;
     assert_eq!(body["error"], "insufficient_permissions");
     assert_eq!(body["required_roles"][0], ROLE_ADMIN);
 }
@@ -851,7 +832,7 @@ async fn bare_fact_refused_checkout_is_503() {
         Some("application/json")
     );
     assert_eq!(
-        body_string(response).await,
+        response_text(response).await.1,
         r#"{"error":"service_unavailable"}"#
     );
 }
@@ -884,7 +865,7 @@ async fn bare_fact_multi_actor_admin_requires_acting() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = body_json(response).await;
+    let body = response_json(response).await.1;
     assert_eq!(body["error"], "actor_required");
     assert_eq!(body["available"].as_array().map(Vec::len), Some(2));
 
@@ -907,14 +888,14 @@ async fn bare_fact_foreign_acting_actor_is_400_opaquely() {
     seed_embedded_fact(&pool, &hash, b"admin-bytes", "text/plain").await;
     let (account, admin_actor) = seed_account_actor(&pool, "admin_foreign").await;
     grant_role(&pool, admin_actor, ROLE_ADMIN).await;
-    let (_, stranger_actor) = seed_account_actor(&pool, "stranger_actor").await;
+    let stranger_actor = seed_actor(&pool, "stranger_actor").await;
     let cookie = mint_session_cookie(&pool, &keyring, account).await;
 
     let router = bare_fact_router(state(pool.clone(), keyring, None));
     let uri = format!("/api/facts/{}?acting={stranger_actor}", hash.to_prefixed());
     let response = get(router, &uri, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = body_json(response).await;
+    let body = response_json(response).await.1;
     assert_eq!(body["error"], "actor_not_on_account");
     assert!(body.get("available").is_none());
 }
@@ -931,7 +912,7 @@ async fn bare_fact_malformed_hash_is_400() {
         // Ahead of the 401, like the params gate on the cell-scoped route.
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{hash}");
         assert_eq!(
-            body_string(response).await,
+            response_text(response).await.1,
             INVALID_ROUTE_PARAMS_BODY,
             "{hash}"
         );
@@ -1011,12 +992,6 @@ async fn bare_fact_nameless_query_pair_is_ignored_and_serves_200() {
 /// The flat 500 both routes answer for a failure of their own, byte for byte.
 const INTERNAL_ERROR_BODY: &str = r#"{"error":"internal_error"}"#;
 
-/// Run one statement against the suite database — here, the DDL that breaks
-/// the single read a case is about.
-async fn execute(pool: &Pool, sql: &str) {
-    pool.get().await.unwrap().execute(sql, &[]).await.unwrap();
-}
-
 /// `Some(description)` unless `response` is the flat 500: status,
 /// `Content-Type`, and body.
 async fn internal_error_mismatch(response: Response) -> Option<String> {
@@ -1026,7 +1001,7 @@ async fn internal_error_mismatch(response: Response) -> Option<String> {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let body = body_string(response).await;
+    let body = response_text(response).await.1;
     let matches = status == StatusCode::INTERNAL_SERVER_ERROR
         && content_type.as_deref() == Some("application/json")
         && body == INTERNAL_ERROR_BODY;
@@ -1048,7 +1023,7 @@ async fn cell_fact_internal_failures_answer_the_flat_500_body() {
         let pool = DB.open().await;
         let hash = hash_of(b"cell-read-fails");
         let cell_id = seed_cell(&pool, "public", &[&hash.to_prefixed()], None).await;
-        execute(&pool, "ALTER TABLE cell RENAME TO cell_gone").await;
+        execute_sql(&pool, "ALTER TABLE cell RENAME TO cell_gone", &[]).await;
         let router = cell_fact_router(state(pool.clone(), keyring(), None));
         let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
         if let Some(m) = internal_error_mismatch(get(router, &uri, None).await).await {
@@ -1062,7 +1037,7 @@ async fn cell_fact_internal_failures_answer_the_flat_500_body() {
         let hash = hash_of(b"meta-read-fails");
         seed_embedded_fact(&pool, &hash, b"meta-read-fails", "text/plain").await;
         let cell_id = seed_cell(&pool, "public", &[&hash.to_prefixed()], None).await;
-        execute(&pool, "ALTER TABLE fact RENAME TO fact_gone").await;
+        execute_sql(&pool, "ALTER TABLE fact RENAME TO fact_gone", &[]).await;
         let router = cell_fact_router(state(pool.clone(), keyring(), None));
         let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
         if let Some(m) = internal_error_mismatch(get(router, &uri, None).await).await {
@@ -1077,7 +1052,12 @@ async fn cell_fact_internal_failures_answer_the_flat_500_body() {
         let hash = hash_of(b"bytes-read-fails");
         seed_embedded_fact(&pool, &hash, b"bytes-read-fails", "text/plain").await;
         let cell_id = seed_cell(&pool, "public", &[&hash.to_prefixed()], None).await;
-        execute(&pool, "ALTER TABLE fact RENAME COLUMN bytes TO bytes_gone").await;
+        execute_sql(
+            &pool,
+            "ALTER TABLE fact RENAME COLUMN bytes TO bytes_gone",
+            &[],
+        )
+        .await;
         let router = cell_fact_router(state(pool.clone(), keyring(), None));
         let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
         if let Some(m) = internal_error_mismatch(get(router, &uri, None).await).await {
@@ -1121,7 +1101,7 @@ async fn cell_fact_referenced_hash_with_no_fact_row_is_404() {
     let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
     let response = get(router, &uri, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_string(response).await, "");
+    assert_eq!(response_text(response).await.1, "");
 }
 
 #[tokio::test]
@@ -1140,7 +1120,7 @@ async fn cell_fact_external_file_absent_is_404() {
     let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
     let response = get(router, &uri, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_string(response).await, "");
+    assert_eq!(response_text(response).await.1, "");
 }
 
 #[tokio::test]
@@ -1157,17 +1137,13 @@ async fn cell_fact_external_url_of_another_fact_is_404() {
         .await
         .unwrap();
     let hash = hash_of(b"bytes this row claims");
-    {
-        let client = pool.get().await.unwrap();
-        for (h, url) in [(&other, &other_url), (&hash, &other_url)] {
-            client
-                .execute(
-                    "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
-                    &[&h.to_prefixed(), url, &"text/plain", &21_i64],
-                )
-                .await
-                .unwrap();
-        }
+    for (h, url) in [(&other, &other_url), (&hash, &other_url)] {
+        execute_sql(
+            &pool,
+            "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
+            &[&h.to_prefixed(), url, &"text/plain", &21_i64],
+        )
+        .await;
     }
     let cell_id = seed_cell(
         &pool,
@@ -1194,7 +1170,7 @@ async fn cell_fact_external_url_of_another_fact_is_404() {
         let response = get(router, &uri, None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(response.headers().get("x-accel-redirect").is_none());
-        assert_eq!(body_string(response).await, "");
+        assert_eq!(response_text(response).await.1, "");
     }
 }
 
@@ -1218,7 +1194,7 @@ async fn bare_fact_internal_failures_answer_the_flat_500_body() {
         let (account, actor) = seed_account_actor(&pool, "bare_admin").await;
         grant_role(&pool, actor, ROLE_ADMIN).await;
         let cookie = mint_session_cookie(&pool, &keyring, account).await;
-        execute(&pool, ddl).await;
+        execute_sql(&pool, ddl, &[]).await;
         let router = bare_fact_router(state(pool.clone(), keyring, None));
         let uri = format!("/api/facts/{}", hash.to_prefixed());
         if let Some(m) = internal_error_mismatch(get(router, &uri, Some(&cookie)).await).await {
@@ -1262,9 +1238,10 @@ async fn a_failed_credential_read_answers_the_500_on_both_routes() {
         StatusCode::OK
     );
 
-    execute(
+    execute_sql(
         &pool,
         "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
     )
     .await;
     for (label, router, uri) in [("cell", cell, &cell_uri), ("bare", bare, &bare_uri)] {
@@ -1283,7 +1260,7 @@ async fn a_failed_credential_read_answers_the_500_on_both_routes() {
             "{label}"
         );
         assert_eq!(
-            body_string(response).await,
+            response_text(response).await.1,
             "Internal Server Error",
             "{label}"
         );
@@ -1321,7 +1298,7 @@ async fn cell_fact_failed_caller_reads_answer_the_flat_500_body() {
             "{label}"
         );
 
-        execute(&pool, ddl).await;
+        execute_sql(&pool, ddl, &[]).await;
         if let Some(m) = internal_error_mismatch(get(router, &uri, Some(&cookie)).await).await {
             mismatches.push(format!("{label}: {m}"));
         }

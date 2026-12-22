@@ -39,8 +39,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_testing::{
-    TESTING_DAEMON_TOKEN, daemon_token_state, mint_api_token, mint_session_cookie, narrowed_scope,
-    seed_account_actor, seed_extra_actor, testing_keyring,
+    TESTING_DAEMON_TOKEN, daemon_token_state, execute_sql, mint_api_token, mint_session_cookie,
+    narrowed_scope, seed_account_actor, seed_extra_actor, testing_keyring,
 };
 
 use crate::common;
@@ -115,14 +115,12 @@ async fn session_headers(pool: &Pool, keyring: &Keyring, account_id: uuid::Uuid)
 /// Soft-delete (tombstone) one actor — only `deleted_at` matters to the
 /// active-actor filter.
 async fn tombstone_actor(pool: &Pool, actor_id: uuid::Uuid) {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-            &[&actor_id],
-        )
-        .await
-        .expect("tombstone actor");
+    execute_sql(
+        pool,
+        "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+        &[&actor_id],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -294,12 +292,7 @@ async fn a_failed_read_past_the_lookup_ends_the_walk() {
     let ddl = |sql: &'static str| {
         let pool = pool.clone();
         async move {
-            pool.get()
-                .await
-                .expect("pool.get")
-                .batch_execute(sql)
-                .await
-                .expect("fault DDL");
+            execute_sql(&pool, sql, &[]).await;
         }
     };
 
@@ -379,12 +372,7 @@ async fn a_failed_caller_read_past_the_walk_is_a_fault() {
             .expect("the single-actor account resolves");
         assert_eq!(ctx.actor.id, actor_id, "{label}");
 
-        pool.get()
-            .await
-            .expect("pool.get")
-            .batch_execute(ddl)
-            .await
-            .expect("fault DDL");
+        execute_sql(&pool, ddl, &[]).await;
         let gate = gate(&pool, &keyring, None);
         let origin = gate.check_origin(&headers).expect("no foreign origin");
         assert!(

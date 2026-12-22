@@ -659,14 +659,8 @@ mod tests {
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
             .map(|v| v.to_str().expect("content-type is ascii").to_owned());
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body collects");
-        (
-            status,
-            content_type,
-            String::from_utf8(bytes.to_vec()).expect("body is utf-8"),
-        )
+        let (_, body) = fuz_testing::response_text(response).await;
+        (status, content_type, body)
     }
 
     async fn get_body(router: axum::Router, uri: &str) -> (StatusCode, String) {
@@ -691,14 +685,7 @@ mod tests {
             )
             .await
             .expect("router responds");
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body collects");
-        (
-            status,
-            String::from_utf8(bytes.to_vec()).expect("body is utf-8"),
-        )
+        fuz_testing::response_text(response).await
     }
 
     /// Both routes refuse a foreign `Origin` with the flat `forbidden_origin`

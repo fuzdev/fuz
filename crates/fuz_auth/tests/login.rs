@@ -64,7 +64,9 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_http::ClientIp;
-use fuz_testing::{RecordingConnectionCloser, unreachable_pool};
+use fuz_testing::{
+    RecordingConnectionCloser, execute_sql, query_scalar, response_text, unreachable_pool,
+};
 
 use crate::common;
 use common::{fresh_db, fresh_postgres_db};
@@ -185,15 +187,12 @@ async fn call_login(
 /// username) and return its id. The `RecordingHasher` makes the stored hash's
 /// *value* the assertion target, so it's a literal here, not a real Argon2 string.
 async fn seed_account_with_hash(pool: &Pool, username: &str, password_hash: &str) -> uuid::Uuid {
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one(
-            "INSERT INTO account (username, password_hash) VALUES ($1, $2) RETURNING id",
-            &[&username, &password_hash],
-        )
-        .await
-        .expect("insert account");
-    row.get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO account (username, password_hash) VALUES ($1, $2) RETURNING id",
+        &[&username, &password_hash],
+    )
+    .await
 }
 
 /// Seed an `account` row with a chosen email + `password_hash` and return its
@@ -205,15 +204,12 @@ async fn seed_account_with_email_and_hash(
     email: &str,
     password_hash: &str,
 ) -> uuid::Uuid {
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one(
-            "INSERT INTO account (username, email, password_hash) VALUES ($1, $2, $3) RETURNING id",
-            &[&username, &email, &password_hash],
-        )
-        .await
-        .expect("insert account");
-    row.get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO account (username, email, password_hash) VALUES ($1, $2, $3) RETURNING id",
+        &[&username, &email, &password_hash],
+    )
+    .await
 }
 
 // -- Pre-DB guards (no Postgres) --------------------------------------------
@@ -299,13 +295,6 @@ async fn login_scans_then_charges_then_parses() {
     let (hasher, verify_hashes) = RecordingHasher::new("unused");
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let state = build_state(unreachable_pool(), hasher, audit, None, None);
-    let read = |response: Response| async move {
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        (status, String::from_utf8(bytes.to_vec()).unwrap())
-    };
     let over_cap = Bytes::from(format!(
         r#"{{"username":"alice","password":[{}]}}"#,
         vec!["0"; fuz_http::MAX_JSON_TOKENS].join(",")
@@ -317,7 +306,7 @@ async fn login_scans_then_charges_then_parses() {
         .unwrap();
     let response = login_handler(State(state.clone()), None, json_headers(), over_cap).await;
     assert_eq!(
-        read(response).await,
+        response_text(response).await,
         (
             StatusCode::BAD_REQUEST,
             r#"{"error":"invalid_json_body"}"#.to_owned()
@@ -326,7 +315,7 @@ async fn login_scans_then_charges_then_parses() {
     let body = login_body("alice", "valid-password-123");
     let response = login_handler(State(state.clone()), None, json_headers(), body.clone()).await;
     assert_eq!(
-        read(response).await,
+        response_text(response).await,
         (
             StatusCode::SERVICE_UNAVAILABLE,
             r#"{"error":"service_unavailable"}"#.to_owned()
@@ -362,10 +351,11 @@ async fn login_answers_invalid_json_body_for_a_non_object_body() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body:?}");
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body collects");
-        assert_eq!(&bytes[..], br#"{"error":"invalid_json_body"}"#, "{body:?}");
+        assert_eq!(
+            response_text(response).await.1,
+            r#"{"error":"invalid_json_body"}"#,
+            "{body:?}"
+        );
     }
     assert!(
         verify_hashes.lock().unwrap().is_empty(),
@@ -554,15 +544,12 @@ async fn login_by_email_case_insensitively_resolves_account() {
         "email lookup must resolve the real account (verify its stored hash, not the dummy)"
     );
 
-    let client = pool.get().await.expect("pool.get");
-    let session_count: i64 = client
-        .query_one(
-            "SELECT COUNT(*) FROM auth_session WHERE account_id = $1",
-            &[&alice_id],
-        )
-        .await
-        .expect("session count")
-        .get(0);
+    let session_count: i64 = query_scalar(
+        &pool,
+        "SELECT COUNT(*) FROM auth_session WHERE account_id = $1",
+        &[&alice_id],
+    )
+    .await;
     assert_eq!(session_count, 1, "exactly one session row created");
 }
 
@@ -1083,15 +1070,12 @@ async fn login_beyond_the_cap_evicts_the_oldest_sessions() {
 /// and keeps the assertion on the durable state, which is what the cap
 /// governs.
 async fn newest_session_hash(pool: &Pool, account_id: &uuid::Uuid) -> String {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one(
-            "SELECT id FROM auth_session WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1",
-            &[account_id],
-        )
-        .await
-        .expect("newest session")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT id FROM auth_session WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1",
+        &[account_id],
+    )
+    .await
 }
 
 /// A `ConnectionCloser` that, when asked to close a session, counts that
@@ -1111,16 +1095,12 @@ impl CommitProbingCloser {
         // multi-thread runtime.
         let seen = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                pool.get()
-                    .await
-                    .unwrap()
-                    .query_one(
-                        "SELECT count(*) FROM auth_session WHERE id = $1",
-                        &[&session_hash],
-                    )
-                    .await
-                    .unwrap()
-                    .get::<_, i64>(0)
+                query_scalar::<i64>(
+                    &pool,
+                    "SELECT count(*) FROM auth_session WHERE id = $1",
+                    &[&session_hash],
+                )
+                .await
             })
         });
         self.seen_at_close.lock().unwrap().push(seen);
@@ -1204,18 +1184,16 @@ async fn login_failed_commit_closes_the_evicted_session_anyway() {
     );
     // a deferred trigger on the eviction's DELETE: every statement passes, the
     // `COMMIT` fails
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute(
-            "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN RAISE EXCEPTION 'injected commit fault'; END $$; \
-             CREATE CONSTRAINT TRIGGER refuse_commit AFTER DELETE ON auth_session \
-             DEFERRABLE INITIALLY DEFERRED \
-             FOR EACH ROW EXECUTE FUNCTION refuse_commit();",
-        )
-        .await
-        .expect("trigger installs");
+    execute_sql(
+        &pool,
+        "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'injected commit fault'; END $$; \
+         CREATE CONSTRAINT TRIGGER refuse_commit AFTER DELETE ON auth_session \
+         DEFERRABLE INITIALLY DEFERRED \
+         FOR EACH ROW EXECUTE FUNCTION refuse_commit();",
+        &[],
+    )
+    .await;
 
     let response = call_login(&state, Some("9.9.9.9"), "alice", "correct-password").await;
 
@@ -1453,15 +1431,12 @@ fn success_limited_state(
 }
 
 async fn login_audit_row_count(pool: &Pool) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'login'",
-            &[],
-        )
-        .await
-        .expect("count audit rows")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = 'login'",
+        &[],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -1586,14 +1561,12 @@ impl PasswordHasher for ChangingHasher {
     ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
         let pool = self.pool.clone();
         async move {
-            let client = pool.get().await.expect("pool.get");
-            client
-                .execute(
-                    "UPDATE account SET password_hash = 'changed-mid-verify'",
-                    &[],
-                )
-                .await
-                .expect("change the hash");
+            execute_sql(
+                &pool,
+                "UPDATE account SET password_hash = 'changed-mid-verify'",
+                &[],
+            )
+            .await;
             Ok(true)
         }
         .boxed()
@@ -1764,12 +1737,12 @@ async fn login_mint_failure_leaves_the_success_bucket_uncharged() {
         login_success_rate_limiter: Some(Arc::clone(&success_limiter)),
         ..build_state(pool.clone(), hasher, audit, None, None)
     };
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute("ALTER TABLE auth_session RENAME TO auth_session_gone")
-        .await
-        .expect("rename");
+    execute_sql(
+        &pool,
+        "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
+    )
+    .await;
 
     let response = call_login(&state, Some("10.0.0.48"), "alice", "correct-password").await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);

@@ -33,8 +33,8 @@ use fuz_db::{ActionDb, Pool};
 use fuz_http::{BackgroundWrites, CancellationToken, InputShape, ServeShutdown};
 use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{
-    RecordingConnectionCloser, TestEngine, TestingArgon2idHasher, TestingDbOptions,
-    mint_session_cookie, seed_account_actor, testing_keyring,
+    RecordingConnectionCloser, TestEngine, TestingArgon2idHasher, TestingDbOptions, execute_sql,
+    mint_session_cookie, query_scalar, seed_account_actor, testing_keyring,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -212,19 +212,14 @@ fn rpc_group(dispatch: fuz_actions::ActionDispatch) -> fuz_http::RouteGroup {
 async fn until_committing(pool: &Pool) {
     tokio::time::timeout(STEP_TIMEOUT, async {
         loop {
-            let committing: i64 = pool
-                .get()
-                .await
-                .unwrap()
-                .query_one(
-                    "SELECT count(*) FROM pg_stat_activity \
-                     WHERE datname = current_database() AND state = 'active' \
-                     AND query = 'COMMIT'",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get(0);
+            let committing: i64 = query_scalar(
+                pool,
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND state = 'active' \
+                 AND query = 'COMMIT'",
+                &[],
+            )
+            .await;
             if committing > 0 {
                 return;
             }
@@ -257,13 +252,7 @@ async fn until(what: &str, check: impl Fn() -> bool + Send + Sync) {
 }
 
 async fn slow_commit_rows(pool: &Pool) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one("SELECT count(*) FROM slow_commit", &[])
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(pool, "SELECT count(*) FROM slow_commit", &[]).await
 }
 
 /// The dispatch's effect runs, its row is committed, and the tracker drains.
@@ -285,19 +274,14 @@ async fn assert_finished(pool: &Pool, probe: &Probe, writes: &BackgroundWrites) 
 async fn assert_rolled_back(pool: &Pool, probe: &Probe, writes: &BackgroundWrites) {
     tokio::time::timeout(STEP_TIMEOUT, async {
         loop {
-            let open: i64 = pool
-                .get()
-                .await
-                .unwrap()
-                .query_one(
-                    "SELECT count(*) FROM pg_stat_activity \
-                     WHERE datname = current_database() \
-                     AND state LIKE 'idle in transaction%'",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get(0);
+            let open: i64 = query_scalar(
+                pool,
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                 AND state LIKE 'idle in transaction%'",
+                &[],
+            )
+            .await;
             if open == 0 {
                 return;
             }
@@ -613,16 +597,12 @@ impl AccountServer {
 
 /// How many `outcome = 'success'` rows `event_type` has.
 async fn success_rows(pool: &Pool, event_type: &str) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = $1 AND outcome = 'success'",
-            &[&event_type],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = $1 AND outcome = 'success'",
+        &[&event_type],
+    )
+    .await
 }
 
 /// Store the hash of `password` on the account.
@@ -631,15 +611,12 @@ async fn set_password(pool: &Pool, account_id: uuid::Uuid, password: &str) {
         .hash(password.to_owned())
         .await
         .unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE account SET password_hash = $1 WHERE id = $2",
-            &[&hash.as_str(), &account_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "UPDATE account SET password_hash = $1 WHERE id = $2",
+        &[&hash.as_str(), &account_id],
+    )
+    .await;
 }
 
 /// `POST /logout` dropped by its client while its commit is in flight: the
@@ -688,17 +665,12 @@ async fn a_password_change_dropped_mid_commit_still_closes_the_account() {
         .await;
 
     assert_eq!(success_rows(&pool, "password_change").await, 1);
-    let sessions: i64 = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM auth_session WHERE account_id = $1",
-            &[&account_id],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let sessions: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM auth_session WHERE account_id = $1",
+        &[&account_id],
+    )
+    .await;
     assert_eq!(sessions, 0, "the change revoked every session");
 }
 

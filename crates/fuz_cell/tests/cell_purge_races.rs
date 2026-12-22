@@ -17,7 +17,9 @@ use fuz_auth::account_queries::query_purge_account;
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{query_cell_create, query_cell_get, query_cell_update};
-use fuz_testing::{grant_role, seed_account_actor, until_lock_waiters, until_lock_waiters_or};
+use fuz_testing::{
+    grant_role, seed_account_actor, seed_actor, until_lock_waiters, until_lock_waiters_or,
+};
 use serde_json::json;
 
 /// An owner's first edit of their own cell across their purge: both commit.
@@ -132,7 +134,7 @@ async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
 async fn a_cell_grant_by_a_purged_granter_is_written() {
     let pool = fresh_db().await;
     let (granter_account, granter) = seed_account_actor(&pool, "cell_race_granter").await;
-    let (_, grantee) = seed_account_actor(&pool, "cell_race_grantee").await;
+    let grantee = seed_actor(&pool, "cell_race_grantee").await;
     let client = pool.get().await.unwrap();
     let cell = query_cell_create(
         &client,

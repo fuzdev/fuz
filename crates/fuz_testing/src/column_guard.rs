@@ -42,3 +42,22 @@ pub async fn assert_column_projections(pool: &Pool, registries: &[ColumnProjecti
     let mismatches = column_projection_mismatches_merged(&live, registries);
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+/// Every table `registries` name, the exempt ones included, in their order.
+///
+/// For the domain tables a `_testing_reset` empties
+/// ([`crate::truncate_reset_state`]): [`assert_column_projections`] holds the
+/// registries to the live tables, so a new table can't be left out of the
+/// reset. Pass the server's own domain registries alone, not the list the
+/// guard takes: the spine's name the migration tracker and the auth tables,
+/// which a reset keeps or clears itself.
+#[must_use]
+pub fn projection_tables(registries: &[ColumnProjections]) -> Vec<&'static str> {
+    registries
+        .iter()
+        .flat_map(|registry| {
+            let projected = registry.projections.iter().map(|(table, _)| *table);
+            projected.chain(registry.exempt.iter().copied())
+        })
+        .collect()
+}

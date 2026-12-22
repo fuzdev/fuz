@@ -73,6 +73,15 @@ pub async fn seed_account_actor(pool: &Pool, username: &str) -> (Uuid, Uuid) {
     (account_id, actor_row.get(0))
 }
 
+/// [`seed_account_actor`], returning the actor's id alone.
+///
+/// # Panics
+///
+/// As [`seed_account_actor`].
+pub async fn seed_actor(pool: &Pool, username: &str) -> Uuid {
+    seed_account_actor(pool, username).await.1
+}
+
 /// Seed a second `actor` on an existing account and return its id — the
 /// multi-actor fixture the acting-selector and account-deletion cases need.
 ///
@@ -166,13 +175,9 @@ pub async fn refuse_audit_rows(pool: &Pool, event_types: &[AuditEventType]) {
         .map(|t| format!("'{}'", t.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute(&format!(
-            "ALTER TABLE audit_log ADD CONSTRAINT refuse_revocation_audit \
-             CHECK (event_type NOT IN ({list})) NOT VALID"
-        ))
-        .await
-        .expect("add the audit-refusing CHECK constraint");
+    let sql = format!(
+        "ALTER TABLE audit_log ADD CONSTRAINT refuse_revocation_audit \
+         CHECK (event_type NOT IN ({list})) NOT VALID"
+    );
+    crate::execute_sql(pool, &sql, &[]).await;
 }

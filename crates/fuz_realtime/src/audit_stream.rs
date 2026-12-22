@@ -512,11 +512,7 @@ mod tests {
             .oneshot(request.body(Body::empty()).expect("request builds"))
             .await
             .expect("router responds");
-        let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body collects");
-        (status, String::from_utf8(bytes.to_vec()).expect("utf-8"))
+        fuz_testing::response_text(response).await
     }
 
     /// The stream refuses a foreign `Origin` with the flat `forbidden_origin`
@@ -565,13 +561,9 @@ mod tests {
             ),
         ] {
             let response = recheck_refusal(recheck, ROLE_ADMIN).expect("refused");
-            assert_eq!(response.status(), status, "{recheck:?}");
-            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .expect("body collects");
             assert_eq!(
-                std::str::from_utf8(&bytes).expect("utf-8"),
-                body,
+                fuz_testing::response_text(response).await,
+                (status, body.to_owned()),
                 "{recheck:?}"
             );
         }

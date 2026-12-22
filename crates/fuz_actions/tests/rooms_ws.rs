@@ -31,7 +31,7 @@ use fuz_realtime::{
     ConnectionRegistry, EvictReason, RealtimeScope, RoomEvictTarget, RoomId, RoomRegistry,
     RoomRegistryOptions,
 };
-use fuz_testing::{TestEngine, TestingDbOptions, seed_account_actor};
+use fuz_testing::{TestEngine, TestingDbOptions, execute_sql, seed_account_actor};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -614,16 +614,12 @@ async fn a_revoke_before_the_authorizer_reads_leaves_no_seat() {
         .await
         .expect("the join reaches its authorizer");
     // the dispatcher loaded the grant before the handler; revoke it now
-    let revoked = pool
-        .get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND revoked_at IS NULL",
-            &[&actor_id],
-        )
-        .await
-        .unwrap();
+    let revoked = execute_sql(
+        &pool,
+        "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND revoked_at IS NULL",
+        &[&actor_id],
+    )
+    .await;
     assert_eq!(revoked, 1);
     server.authorize.release.notify_one();
     let response = a.response(join).await;

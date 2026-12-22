@@ -58,8 +58,9 @@ use fuz_db::Pool;
 use fuz_http::InputShape;
 use fuz_realtime::ConnectionIdentity;
 use fuz_testing::{
-    TestDb, TestEngine, TestingDbOptions, dispatch_options, grant_role, grant_scoped_role,
-    perform_as, perform_with_auth, refuse_audit_rows, rpc_refusal, seed_account_actor,
+    RpcCall, RpcResult, TestDb, TestEngine, TestingDbOptions, dispatch_options, execute_sql,
+    grant_role, grant_scoped_role, perform_as, perform_call, query_scalar, refuse_audit_rows,
+    rpc_refusal, seed_account_actor, seed_actor,
 };
 use serde_json::{Value, json};
 
@@ -373,7 +374,7 @@ async fn run(
     params: Value,
     account: Option<&AccountRow>,
     credential_type: Option<CredentialType>,
-) -> Result<ActionOutput, fuz_http::JsonrpcError> {
+) -> RpcResult {
     // A real credential on the account, resolved through the walk. These cases
     // exercise the dispatch pipeline (tx boundary, audit, rollback), not the
     // scope axis — a full-scope credential keeps the scope gate transparent.
@@ -383,7 +384,7 @@ async fn run(
         (Some(account), Some(credential_type)) => {
             perform_as(options, method, params, account.id, credential_type).await
         }
-        (None, None) => perform_with_auth(options, method, params, None).await,
+        (None, None) => perform_call(options, RpcCall::new(method, params, None)).await,
         _ => panic!("an account and its credential type come together"),
     }
 }
@@ -403,16 +404,11 @@ async fn seed_account(pool: &Pool, username: &str, roles: &[&str]) -> AccountRow
 }
 
 async fn count(pool: &Pool, table: &str) -> i64 {
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(&format!("SELECT count(*) FROM {table}"), &[])
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(pool, &format!("SELECT count(*) FROM {table}"), &[]).await
 }
 
 #[track_caller]
-fn assert_status(result: &Result<ActionOutput, fuz_http::JsonrpcError>, expected: StatusCode) {
+fn assert_status(result: &RpcResult, expected: StatusCode) {
     assert_eq!(
         rpc_refusal(result).0,
         expected,
@@ -712,17 +708,12 @@ async fn a_scoped_admin_cannot_escalate_or_reach_admin_actions() {
     )
     .await;
     assert_status(&assign, StatusCode::FORBIDDEN);
-    let global_grants: i64 = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM role_grant WHERE actor_id = $1 AND scope_id IS NULL",
-            &[&actor_id],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let global_grants: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM role_grant WHERE actor_id = $1 AND scope_id IS NULL",
+        &[&actor_id],
+    )
+    .await;
     assert_eq!(global_grants, 0, "no global grant was written");
 
     // Every admin-gated spine verb refuses it, reads and writes alike.
@@ -1263,10 +1254,8 @@ impl CommitProbingCloser {
         // The closer is sync (`ConnectionCloser` runs on the emit fan-out);
         // `block_in_place` lets it read the DB from a multi-thread runtime.
         let seen = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async move {
-                let client = pool.get().await.unwrap();
-                client.query_one(&sql, &[]).await.unwrap().get::<_, i64>(0)
-            })
+            tokio::runtime::Handle::current()
+                .block_on(async move { query_scalar::<i64>(&pool, &sql, &[]).await })
         });
         self.seen_at_close.lock().unwrap().push(seen);
         0
@@ -1493,19 +1482,17 @@ async fn revocations_close_connections_after_the_transaction_commits() {
 /// clock's.
 async fn seed_capped_tokens(pool: &Pool, account_id: uuid::Uuid) -> Vec<String> {
     let cap = fuz_auth::account_action_specs::DEFAULT_MAX_TOKENS;
-    let client = pool.get().await.unwrap();
     let mut ids = Vec::new();
     for i in 0..cap {
         let id = seed_token(pool, account_id).await;
         let minutes_ago = i32::try_from(cap - i).unwrap();
-        client
-            .execute(
-                "UPDATE api_token SET created_at = NOW() - make_interval(mins => $2)
-                 WHERE id = $1",
-                &[&id, &minutes_ago],
-            )
-            .await
-            .unwrap();
+        execute_sql(
+            pool,
+            "UPDATE api_token SET created_at = NOW() - make_interval(mins => $2)
+             WHERE id = $1",
+            &[&id, &minutes_ago],
+        )
+        .await;
         ids.push(id);
     }
     ids
@@ -1589,22 +1576,18 @@ async fn a_token_mint_past_the_cap_closes_the_evicted_tokens_connections() {
     )
     .await;
 
-    let client = pool.get().await.unwrap();
-    let remaining: i64 = client
-        .query_one(&tokens_of(user.id), &[])
-        .await
-        .unwrap()
-        .get(0);
+    let remaining: i64 = query_scalar(&pool, &tokens_of(user.id), &[]).await;
     assert_eq!(
         remaining,
         fuz_auth::account_action_specs::DEFAULT_MAX_TOKENS,
         "the mint stays within the cap"
     );
-    let oldest_rows: i64 = client
-        .query_one("SELECT count(*) FROM api_token WHERE id = $1", &[oldest])
-        .await
-        .unwrap()
-        .get(0);
+    let oldest_rows: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM api_token WHERE id = $1",
+        &[oldest],
+    )
+    .await;
     assert_eq!(oldest_rows, 0, "the oldest token was evicted");
 
     let drained = async { while oldest_stream.next().await.is_some() {} };
@@ -1684,12 +1667,7 @@ async fn a_revocation_whose_in_tx_audit_write_fails_is_rolled_back() {
     .await;
     assert_status(&result, StatusCode::INTERNAL_SERVER_ERROR);
 
-    let client = pool.get().await.unwrap();
-    let sessions: i64 = client
-        .query_one(&sessions_of(user.id), &[])
-        .await
-        .unwrap()
-        .get(0);
+    let sessions: i64 = query_scalar(&pool, &sessions_of(user.id), &[]).await;
     // the seeded session and the one the call authenticated with
     assert_eq!(sessions, 2, "the revocation rolled back with its audit row");
     assert_eq!(sse.count(), 1, "a still-valid session's stream stays open");
@@ -1705,18 +1683,18 @@ async fn a_revocation_whose_in_tx_audit_write_fails_is_rolled_back() {
 /// that ran `operation` on `table` — every statement passes, the commit step
 /// fails. Both are spliced in as SQL, so pass only fixed test constants.
 async fn refuse_commit_after(pool: &Pool, operation: &str, table: &str) {
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(&format!(
+    execute_sql(
+        pool,
+        &format!(
             "CREATE OR REPLACE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'injected commit fault'; END $$; \
              CREATE CONSTRAINT TRIGGER refuse_commit_{table} AFTER {operation} ON {table} \
              DEFERRABLE INITIALLY DEFERRED \
              FOR EACH ROW EXECUTE FUNCTION refuse_commit();"
-        ))
-        .await
-        .unwrap();
+        ),
+        &[],
+    )
+    .await;
 }
 
 /// **A revocation whose commit step fails still closes.** A `COMMIT` refused
@@ -1831,7 +1809,7 @@ async fn a_failed_checkout_answers_service_unavailable_at_every_phase() {
             pool: fuz_testing::budgeted_pool(h.pool.url(), budget),
             ..h.options.clone()
         };
-        let error = perform_with_auth(&options, method, json!({}), auth)
+        let error = perform_call(&options, RpcCall::new(method, json!({}), auth))
             .await
             .expect_err(phase);
         assert_eq!(
@@ -1849,15 +1827,7 @@ async fn a_failed_checkout_answers_service_unavailable_at_every_phase() {
             "{phase}: no handler ran"
         );
     }
-    let probes: i64 = h
-        .pool
-        .get()
-        .await
-        .unwrap()
-        .query_one("SELECT count(*) FROM probe", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let probes: i64 = query_scalar(&h.pool, "SELECT count(*) FROM probe", &[]).await;
     assert_eq!(probes, 0, "nothing was written");
 }
 
@@ -2019,7 +1989,7 @@ async fn an_assign_across_a_revoke_of_the_callers_admin_grant_is_refused() {
     let pool = DB.postgres_only().open().await;
     let options = plain_auth_spec_options(&pool);
     let (admin, grant) = seed_admin_with_grant(&pool, "revoked_admin").await;
-    let (_, revoker) = seed_account_actor(&pool, "revoker").await;
+    let revoker = seed_actor(&pool, "revoker").await;
     let (recipient, _) = seed_account_actor(&pool, "recipient").await;
     let (played, assign, _) = fuz_testing::race!(
         &pool,
@@ -2039,18 +2009,13 @@ async fn an_assign_across_a_revoke_of_the_callers_admin_grant_is_refused() {
         (StatusCode::FORBIDDEN, Some(fuz_http::ROLE_REVOKED_REASON)),
         "{assign:?}"
     );
-    let minted: i64 = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM role_grant rg JOIN actor act ON act.id = rg.actor_id \
-             WHERE act.account_id = $1",
-            &[&recipient],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let minted: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM role_grant rg JOIN actor act ON act.id = rg.actor_id \
+         WHERE act.account_id = $1",
+        &[&recipient],
+    )
+    .await;
     assert_eq!(minted, 0, "no grant minted to the recipient");
     // the success row rolled back with the grant; the refusal's one row is
     // written on the pool
@@ -2075,7 +2040,7 @@ async fn an_account_delete_across_a_revoke_of_the_callers_admin_grant_is_refused
     let pool = DB.postgres_only().open().await;
     let options = plain_auth_spec_options(&pool);
     let (admin, grant) = seed_admin_with_grant(&pool, "revoked_deleter").await;
-    let (_, revoker) = seed_account_actor(&pool, "revoker").await;
+    let revoker = seed_actor(&pool, "revoker").await;
     let (target, _) = seed_account_actor(&pool, "target").await;
     let (played, deleted, _) = fuz_testing::race!(
         &pool,
@@ -2095,17 +2060,12 @@ async fn an_account_delete_across_a_revoke_of_the_callers_admin_grant_is_refused
         (StatusCode::FORBIDDEN, Some(fuz_http::ROLE_REVOKED_REASON)),
         "{deleted:?}"
     );
-    let live: i64 = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM account WHERE id = $1 AND deleted_at IS NULL",
-            &[&target],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let live: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM account WHERE id = $1 AND deleted_at IS NULL",
+        &[&target],
+    )
+    .await;
     assert_eq!(live, 1, "the target is not deleted");
     options.audit.drain_inflight().await;
     assert!(audit_outcomes(&pool, "account_delete").await.is_empty());
@@ -2129,14 +2089,12 @@ async fn a_self_revoke_through_the_dispatcher_commits() {
     let options = plain_auth_spec_options(&pool);
     let (admin, grant) = seed_admin_with_grant(&pool, "self_revoker").await;
     seed_admin_with_grant(&pool, "other_admin").await;
-    let actor_id: uuid::Uuid = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one("SELECT actor_id FROM role_grant WHERE id = $1", &[&grant])
-        .await
-        .unwrap()
-        .get(0);
+    let actor_id: uuid::Uuid = query_scalar(
+        &pool,
+        "SELECT actor_id FROM role_grant WHERE id = $1",
+        &[&grant],
+    )
+    .await;
     let revoked = run(
         &options,
         "role_grant_revoke",
@@ -2146,16 +2104,11 @@ async fn a_self_revoke_through_the_dispatcher_commits() {
     )
     .await;
     assert!(revoked.is_ok(), "{revoked:?}");
-    let revoked_by: Option<uuid::Uuid> = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT revoked_by FROM role_grant WHERE id = $1 AND revoked_at IS NOT NULL",
-            &[&grant],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let revoked_by: Option<uuid::Uuid> = query_scalar(
+        &pool,
+        "SELECT revoked_by FROM role_grant WHERE id = $1 AND revoked_at IS NOT NULL",
+        &[&grant],
+    )
+    .await;
     assert_eq!(revoked_by, Some(actor_id), "the revoke committed");
 }

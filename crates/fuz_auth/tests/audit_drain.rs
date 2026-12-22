@@ -8,11 +8,6 @@
 //! aborted-before-it-ran case needs no row and is a unit test beside the
 //! emitter.
 
-#![expect(
-    clippy::expect_used,
-    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
-)]
-
 use crate::common;
 
 use std::sync::Arc;
@@ -20,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fuz_auth::{AuditEmitter, AuditEventType, AuditListenerFn, AuditLogInput};
+use fuz_testing::query_scalar;
 
 #[tokio::test]
 async fn a_panicking_listener_still_settles_the_drain() {
@@ -59,16 +55,12 @@ async fn a_panicking_listener_still_settles_the_drain() {
 
 /// Count the rows of `event_type` in `audit_log`.
 async fn rows_of(pool: &fuz_db::Pool, event_type: &str) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = $1",
-            &[&event_type],
-        )
-        .await
-        .expect("count")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = $1",
+        &[&event_type],
+    )
+    .await
 }
 
 /// A pool write waits for the emitter's own checkout bound, not the pool's:

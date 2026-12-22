@@ -24,7 +24,7 @@ use fuz_auth::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{handler_context, seed_extra_actor};
+use fuz_testing::{execute_sql, handler_context, seed_extra_actor};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -295,15 +295,13 @@ async fn an_admin_revoke_of_one_actor_sticks_for_the_accounts_other_actor() {
 async fn an_expiry_does_not_stick() {
     let h = Harness::new().await;
     let caller = seed_actor_context(&h.pool, "expiry_caller").await;
-    let client = h.pool.get().await.unwrap();
-    client
-        .execute(
-            "INSERT INTO role_grant (actor_id, role, revoked_at, revoked_reason)
-             VALUES ($1, $2, NOW(), 'expired')",
-            &[&caller.actor.id, &ROLE],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "INSERT INTO role_grant (actor_id, role, revoked_at, revoked_reason)
+         VALUES ($1, $2, NOW(), 'expired')",
+        &[&caller.actor.id, &ROLE],
+    )
+    .await;
     assert_changed(
         h.toggle(&caller, true).await,
         true,
@@ -333,19 +331,19 @@ async fn a_purged_revokers_revoke_still_sticks() {
     assert_changed(h.toggle(&caller, true).await, true, true, "enable");
     let grant = h.active_grant(caller.actor.id).await.unwrap();
     h.admin_revoke(&admin, caller.actor.id, grant).await;
-    let client = h.pool.get().await.unwrap();
     // the stamps carry no foreign key: the revoker's rows go, its stamp stays
-    client
-        .execute(
-            "DELETE FROM role_grant WHERE actor_id = $1",
-            &[&admin.actor.id],
-        )
-        .await
-        .unwrap();
-    client
-        .execute("DELETE FROM actor WHERE id = $1", &[&admin.actor.id])
-        .await
-        .unwrap();
+    execute_sql(
+        &h.pool,
+        "DELETE FROM role_grant WHERE actor_id = $1",
+        &[&admin.actor.id],
+    )
+    .await;
+    execute_sql(
+        &h.pool,
+        "DELETE FROM actor WHERE id = $1",
+        &[&admin.actor.id],
+    )
+    .await;
     assert_revoked_refusal(h.toggle(&caller, true).await, "the enable");
 }
 

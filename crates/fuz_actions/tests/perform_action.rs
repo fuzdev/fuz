@@ -32,6 +32,7 @@ use fuz_actions::{
 };
 use fuz_auth::AuthSpec;
 use fuz_http::InputShape;
+use fuz_testing::{response_json, response_text};
 use serde_json::Value;
 
 fn no_op_handler() -> ActionHandler {
@@ -243,11 +244,8 @@ async fn both_rpc_handlers_refuse_a_foreign_origin_first() {
         axum::http::HeaderValue::from_static("https://evil.example"),
     );
     let read = |response: axum::response::Response| async move {
-        let status = response.status().as_u16();
-        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        (status, String::from_utf8(bytes.to_vec()).unwrap())
+        let (status, body) = response_text(response).await;
+        (status.as_u16(), body)
     };
     let forbidden = (403, r#"{"error":"forbidden_origin"}"#.to_owned());
 
@@ -366,11 +364,8 @@ async fn dispatch_over_http(
         .oneshot(request)
         .await
         .unwrap();
-    let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    let (status, body) = response_json(response).await;
+    (status.as_u16(), body)
 }
 
 #[tokio::test]
@@ -420,11 +415,8 @@ async fn post_raw_over_http(
         .oneshot(request)
         .await
         .unwrap();
-    let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    let (status, body) = response_json(response).await;
+    (status.as_u16(), body)
 }
 
 /// **The `POST /rpc` body decodes as the REST bodies do** — the twin reads
@@ -544,10 +536,10 @@ async fn a_failed_credential_checkout_answers_the_503_not_an_anonymous_call() {
             .map(|v| v.to_str().unwrap().to_owned()),
         Some("application/json".to_owned())
     );
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(&bytes[..], br#"{"error":"service_unavailable"}"#);
+    assert_eq!(
+        response_text(response).await.1,
+        r#"{"error":"service_unavailable"}"#
+    );
 }
 
 /// **The WS path serves `GET` alone, gates first.** Composed through the
@@ -659,10 +651,10 @@ async fn a_failed_credential_checkout_refuses_the_ws_upgrade_with_the_503() {
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), 503);
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(&bytes[..], br#"{"error":"service_unavailable"}"#);
+    assert_eq!(
+        response_text(response).await.1,
+        r#"{"error":"service_unavailable"}"#
+    );
 }
 
 /// A registry with one read (`whoami`) any account may call, for the budget
@@ -690,11 +682,8 @@ async fn rpc_over_http(
         .oneshot(request)
         .await
         .unwrap();
-    let status = response.status().as_u16();
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    let (status, body) = response_text(response).await;
+    (status.as_u16(), body)
 }
 
 fn post(body: impl Into<String>) -> axum::http::Request<axum::body::Body> {

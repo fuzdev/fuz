@@ -13,7 +13,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fuz_http::{READY_ANSWER_TTL, ReadyRouteState, ready_router};
-use fuz_testing::{TestEngine, TestingDbOptions};
+use fuz_testing::{TestEngine, TestingDbOptions, execute_sql};
 use http_body_util::BodyExt;
 use tower::ServiceExt; // for `oneshot`
 
@@ -102,12 +102,7 @@ async fn one_check_answers_for_a_while() {
     });
     let (status, _) = request_ready(router.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute("ALTER TABLE ready_http_probe DROP COLUMN name")
-        .await
-        .unwrap();
+    execute_sql(&pool, "ALTER TABLE ready_http_probe DROP COLUMN name", &[]).await;
 
     tokio::time::pause();
     let (status, _) = request_ready(router.clone()).await;

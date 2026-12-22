@@ -14,7 +14,7 @@ use fuz_auth::actor_queries::{
     query_create_role_grant, query_keeper_account_id, query_role_grant_lock_active,
 };
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
-use fuz_testing::seed_account_actor;
+use fuz_testing::{seed_account_actor, seed_actor};
 
 use crate::common;
 use common::fresh_db;
@@ -40,7 +40,7 @@ async fn revoke_state(
 #[tokio::test]
 async fn grant_over_expired_row_revokes_it_and_inserts_fresh() {
     let pool = fresh_db().await;
-    let (_, actor_id) = seed_account_actor(&pool, "expired_regrant").await;
+    let actor_id = seed_actor(&pool, "expired_regrant").await;
     let client = pool.get().await.expect("pool.get");
     let past = SystemTime::now() - Duration::from_secs(60);
     let expired =
@@ -67,7 +67,7 @@ async fn grant_over_expired_row_revokes_it_and_inserts_fresh() {
 #[tokio::test]
 async fn grant_over_unexpired_row_returns_same_row() {
     let pool = fresh_db().await;
-    let (_, actor_id) = seed_account_actor(&pool, "unexpired_regrant").await;
+    let actor_id = seed_actor(&pool, "unexpired_regrant").await;
     let client = pool.get().await.expect("pool.get");
     let future = SystemTime::now() + Duration::from_secs(3600);
     let first = query_create_role_grant(
@@ -110,7 +110,7 @@ async fn grant_teacher(
 #[tokio::test]
 async fn expired_row_revoke_touches_only_its_own_slot() {
     let pool = fresh_db().await;
-    let (_, actor_id) = seed_account_actor(&pool, "expired_scoped_regrant").await;
+    let actor_id = seed_actor(&pool, "expired_scoped_regrant").await;
     let client = pool.get().await.expect("pool.get");
     let scope_a = uuid::Uuid::new_v4();
     let scope_b = uuid::Uuid::new_v4();
@@ -146,7 +146,7 @@ async fn expired_row_revoke_touches_only_its_own_slot() {
 #[tokio::test]
 async fn scoped_keeper_grant_does_not_resolve_keeper() {
     let pool = fresh_db().await;
-    let (_, scoped_actor) = seed_account_actor(&pool, "scoped_keeper").await;
+    let scoped_actor = seed_actor(&pool, "scoped_keeper").await;
     let client = pool.get().await.expect("pool.get");
     let scope_id = uuid::Uuid::new_v4();
     query_create_role_grant(
@@ -190,8 +190,8 @@ async fn scoped_keeper_grant_does_not_resolve_keeper() {
 #[tokio::test]
 async fn the_lock_stands_active_grants_and_the_actors_own_revoke_in_this_transaction() {
     let pool = fresh_db().await;
-    let (_, actor) = seed_account_actor(&pool, "snapshot_self").await;
-    let (_, other) = seed_account_actor(&pool, "snapshot_other").await;
+    let actor = seed_actor(&pool, "snapshot_self").await;
+    let other = seed_actor(&pool, "snapshot_other").await;
     let mut client = pool.get().await.expect("pool.get");
     let mut grants = Vec::new();
     for role in [

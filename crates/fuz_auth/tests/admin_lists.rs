@@ -9,7 +9,7 @@ use fuz_auth::admin_action_specs::{
 use fuz_auth::audit_log_queries::AUDIT_LOG_LIST_LIMIT_MAX;
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID};
 use fuz_http::JsonrpcErrorCode;
-use fuz_testing::{handler_context, seed_account_actor};
+use fuz_testing::{execute_sql, handler_context, seed_account_actor, seed_actor};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -25,8 +25,8 @@ async fn admin_account_list_returns_seeded_accounts_and_grantable_roles() {
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
     let ctx = handler_context(&auth, &audit);
-    let (_, _) = seed_account_actor(&pool, "user_one").await;
-    let (_, _) = seed_account_actor(&pool, "user_two").await;
+    seed_actor(&pool, "user_one").await;
+    seed_actor(&pool, "user_two").await;
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch("admin_account_list", &json!({}), &ctx, &client)
@@ -259,16 +259,13 @@ async fn admin_session_list_returns_active_sessions_with_usernames() {
     let (acct_one, _) = seed_account_actor(&pool, "alice").await;
 
     // Seed an active session for alice.
-    let session_client = pool.get().await.expect("pool.get");
-    session_client
-        .execute(
-            "INSERT INTO auth_session (id, account_id, expires_at)
-             VALUES ('session-hash-alice', $1, NOW() + INTERVAL '30 days')",
-            &[&acct_one],
-        )
-        .await
-        .expect("insert session");
-    drop(session_client);
+    execute_sql(
+        &pool,
+        "INSERT INTO auth_session (id, account_id, expires_at)
+         VALUES ('session-hash-alice', $1, NOW() + INTERVAL '30 days')",
+        &[&acct_one],
+    )
+    .await;
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch("admin_session_list", &json!({}), &ctx, &client)
@@ -297,18 +294,15 @@ async fn admin_session_list_excludes_expired() {
     let ctx = handler_context(&auth, &audit);
     let (acct_one, _) = seed_account_actor(&pool, "alice").await;
 
-    let session_client = pool.get().await.expect("pool.get");
     // Already-expired row should be hidden by the `expires_at > NOW()`
     // filter.
-    session_client
-        .execute(
-            "INSERT INTO auth_session (id, account_id, expires_at)
-             VALUES ('session-hash-expired', $1, NOW() - INTERVAL '1 day')",
-            &[&acct_one],
-        )
-        .await
-        .expect("insert expired session");
-    drop(session_client);
+    execute_sql(
+        &pool,
+        "INSERT INTO auth_session (id, account_id, expires_at)
+         VALUES ('session-hash-expired', $1, NOW() - INTERVAL '1 day')",
+        &[&acct_one],
+    )
+    .await;
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch("admin_session_list", &json!({}), &ctx, &client)

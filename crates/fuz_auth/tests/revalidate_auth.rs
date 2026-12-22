@@ -54,7 +54,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_testing::{
-    TESTING_DAEMON_TOKEN, daemon_token_state, mint_api_token, mint_session_cookie, testing_keyring,
+    TESTING_DAEMON_TOKEN, daemon_token_state, execute_sql, mint_api_token, mint_session_cookie,
+    query_scalar, testing_keyring,
 };
 use uuid::Uuid;
 
@@ -116,16 +117,12 @@ async fn resolve_api_token(pool: &Pool, account_id: Uuid) -> ResolvedAuth {
 
 /// Whether `api_token.last_used_at` is set on `token_id`.
 async fn token_was_touched(pool: &Pool, token_id: &str) -> bool {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT last_used_at IS NOT NULL FROM api_token WHERE id = $1",
-            &[&token_id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT last_used_at IS NOT NULL FROM api_token WHERE id = $1",
+        &[&token_id],
+    )
+    .await
 }
 
 /// Run the re-check on a fresh autocommit client.
@@ -134,16 +131,6 @@ async fn is_live(pool: &Pool, resolved: &ResolvedAuth) -> bool {
     revalidate_resolved_auth(&client, resolved)
         .await
         .expect("the re-check query runs")
-}
-
-/// Run one statement on a pooled client.
-async fn execute(pool: &Pool, sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
-    pool.get()
-        .await
-        .unwrap()
-        .execute(sql, params)
-        .await
-        .unwrap();
 }
 
 fn session_hash(resolved: &ResolvedAuth) -> &str {
@@ -190,7 +177,7 @@ async fn an_expired_session_does_not_revalidate() {
     let (account_id, _) = fuz_testing::seed_account_actor(&pool, "session_expired").await;
     let resolved = resolve_session(&pool, account_id).await;
 
-    execute(
+    execute_sql(
         &pool,
         "UPDATE auth_session SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
         &[&session_hash(&resolved)],
@@ -209,7 +196,7 @@ async fn a_session_now_owned_by_another_account_does_not_revalidate() {
     let (other_id, _) = fuz_testing::seed_account_actor(&pool, "session_other").await;
     let resolved = resolve_session(&pool, account_id).await;
 
-    execute(
+    execute_sql(
         &pool,
         "UPDATE auth_session SET account_id = $2 WHERE id = $1",
         &[&session_hash(&resolved), &other_id],
@@ -278,7 +265,7 @@ async fn an_expired_api_token_does_not_revalidate() {
     let (account_id, _) = fuz_testing::seed_account_actor(&pool, "token_expired").await;
     let resolved = resolve_api_token(&pool, account_id).await;
 
-    execute(
+    execute_sql(
         &pool,
         "UPDATE api_token SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
         &[&token_id(&resolved)],
@@ -295,7 +282,7 @@ async fn an_api_token_now_owned_by_another_account_does_not_revalidate() {
     let (other_id, _) = fuz_testing::seed_account_actor(&pool, "token_other").await;
     let resolved = resolve_api_token(&pool, account_id).await;
 
-    execute(
+    execute_sql(
         &pool,
         "UPDATE api_token SET account_id = $2 WHERE id = $1",
         &[&token_id(&resolved), &other_id],
@@ -392,7 +379,7 @@ async fn the_recheck_does_not_touch_the_api_token() {
     let pool = common::fresh_db().await;
     let (account_id, _) = fuz_testing::seed_account_actor(&pool, "token_untouched").await;
     let resolved = resolve_api_token(&pool, account_id).await;
-    execute(
+    execute_sql(
         &pool,
         "UPDATE api_token SET last_used_at = NULL, last_used_ip = NULL WHERE id = $1",
         &[&token_id(&resolved)],
@@ -418,16 +405,12 @@ async fn the_recheck_leaves_the_session_row_unchanged() {
     let (account_id, _) = fuz_testing::seed_account_actor(&pool, "session_untouched").await;
     let resolved = resolve_session(&pool, account_id).await;
     let row = || async {
-        pool.get()
-            .await
-            .unwrap()
-            .query_one(
-                "SELECT auth_session::text FROM auth_session WHERE id = $1",
-                &[&session_hash(&resolved)],
-            )
-            .await
-            .unwrap()
-            .get::<_, String>(0)
+        query_scalar::<String>(
+            &pool,
+            "SELECT auth_session::text FROM auth_session WHERE id = $1",
+            &[&session_hash(&resolved)],
+        )
+        .await
     };
 
     let before = row().await;

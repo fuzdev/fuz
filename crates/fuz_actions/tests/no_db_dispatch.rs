@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
+use fuz_actions::perform_action::PerformActionOptions;
 use fuz_actions::{
     ActionRegistry, ActionSpec, HEARTBEAT_METHOD, PEER_PING_METHOD, heartbeat_action_spec,
     peer_ping_action_spec,
@@ -25,7 +25,7 @@ use fuz_realtime::{
     ActionPeer, ConnectionId, ConnectionIdentity, ConnectionRegistry, connection_channel,
 };
 use fuz_testing::{
-    InertActionPeer, TestEngine, TestingDbOptions, dispatch_options, perform_with_auth,
+    InertActionPeer, RpcCall, TestEngine, TestingDbOptions, dispatch_options, perform_call,
     resolve_test_credential, seed_account_actor,
 };
 use serde_json::{Value, json};
@@ -113,24 +113,11 @@ fn connection_id() -> ConnectionId {
 }
 
 async fn ask(options: &PerformActionOptions, method: &str, auth: Option<&ResolvedAuth>) {
-    let request_id = json!(1);
-    let signal = fuz_realtime::SignalToken::new();
-    let span = tracing::Span::none();
-    let _ = perform_action(
-        PerformActionInput {
-            method,
-            params: json!({}),
-            request_id: &request_id,
-            auth,
-            client_ip: None,
-            connection_id: Some(connection_id()),
-            notify: &fuz_realtime::http_no_op_notify,
-            signal: &signal,
-            log: &span,
-        },
-        options,
-    )
-    .await;
+    let call = RpcCall {
+        connection_id: Some(connection_id()),
+        ..RpcCall::new(method, json!({}), auth)
+    };
+    let _ = perform_call(options, call).await;
 }
 
 async fn account(pool: &Pool, username: &str) -> ResolvedAuth {
@@ -147,7 +134,7 @@ async fn unanswered_requests_leave_the_pool_to_other_accounts() {
     let options = Arc::new(pool_of_one(db.url(), silent));
 
     // Connect first, so the timed reads are one query each.
-    perform_with_auth(&options, "read", json!({}), Some(&auth))
+    perform_call(&options, RpcCall::new("read", json!({}), Some(&auth)))
         .await
         .unwrap();
 
@@ -165,7 +152,7 @@ async fn unanswered_requests_leave_the_pool_to_other_accounts() {
     for method in ["read", "actor_read"] {
         let read = tokio::time::timeout(
             PROMPT,
-            perform_with_auth(&options, method, json!({}), Some(&auth)),
+            perform_call(&options, RpcCall::new(method, json!({}), Some(&auth))),
         )
         .await
         .expect("the read doesn't wait on them");
@@ -186,7 +173,10 @@ async fn no_db_calls_answer_on_an_exhausted_pool() {
 
     let heartbeat = tokio::time::timeout(
         PROMPT,
-        perform_with_auth(&options, HEARTBEAT_METHOD, Value::Null, Some(&auth)),
+        perform_call(
+            &options,
+            RpcCall::new(HEARTBEAT_METHOD, Value::Null, Some(&auth)),
+        ),
     )
     .await
     .expect("heartbeat takes no client");
@@ -195,7 +185,7 @@ async fn no_db_calls_answer_on_an_exhausted_pool() {
     // No socket: the handler's own refusal, so it ran.
     let refused = tokio::time::timeout(
         PROMPT,
-        perform_with_auth(&options, PEER_PING_METHOD, json!({}), None),
+        perform_call(&options, RpcCall::new(PEER_PING_METHOD, json!({}), None)),
     )
     .await
     .expect("peer/ping takes no client")
@@ -207,7 +197,7 @@ async fn no_db_calls_answer_on_an_exhausted_pool() {
 
     tokio::time::timeout(
         HELD_WAIT,
-        perform_with_auth(&options, "read", json!({}), Some(&auth)),
+        perform_call(&options, RpcCall::new("read", json!({}), Some(&auth))),
     )
     .await
     .expect_err("the control waits for the held client");
@@ -251,7 +241,7 @@ async fn post_commit_effects_run_with_the_client_returned() {
         ..base.clone()
     };
     for (count, method) in [(1, "write"), (2, "read")] {
-        perform_with_auth(&options, method, json!({}), None)
+        perform_call(&options, RpcCall::new(method, json!({}), None))
             .await
             .unwrap();
         assert_eq!(ran.load(Ordering::SeqCst), count, "{method}");

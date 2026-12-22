@@ -1233,9 +1233,13 @@ modules are private and its API is the crate root, one path per item
   held transaction against a second call; both commit as the dispatcher does
   (`commit_as_dispatcher`, over `commit_checked`), so a call that swallows a
   failed statement panics there instead of answering `Ok`.
+- One statement on a checkout of its own: `query_scalar` (one row's one
+  column) and `execute_sql` (the rows affected; several statements when it takes
+  no parameters). A failure panics with the caller's location, the SQL, and
+  the whole error chain.
 - Fixtures and doubles: the seeding (`seed_account_actor`, its `_with_email`
-  form, `seed_extra_actor`, `grant_role` / `grant_scoped_role` returning the
-  grant id, `refuse_audit_rows` over `AuditEventType`), the credential mints
+  form, `seed_actor` for the actor's id alone, `seed_extra_actor`,
+  `grant_role` / `grant_scoped_role` returning the grant id, `refuse_audit_rows` over `AuditEventType`), the credential mints
   (`mint_session_cookie`, `mint_api_token`, `resolve_test_credential`),
   `unreachable_pool` over `UNREACHABLE_DATABASE_URL`, `budgeted_pool`,
   `RecordingConnectionCloser`, `InertActionPeer` (a client that never
@@ -1246,8 +1250,10 @@ modules are private and its API is the crate root, one path per item
   target, message, fields) — what a test pins a log line with.
 - The dispatcher harness, for a suite that drives `perform_action` without a
   transport: `dispatch_options` (inert side channels over a spec list),
-  `perform_as` (a fresh credential for an account) and `perform_with_auth`,
-  read with `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`.
+  `perform_as` (a fresh credential for an account) and `perform_call` (an
+  `RpcCall`: a credential resolved by the test, or none, and optionally a
+  client IP and a connection id), their `RpcResult` read with
+  `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`.
 - A `testing_*` server's toolkit wiring: `testing_spine_run_options` (over
   `testing_backend_options` — the test hasher, limiters off — on
   `AuthCleanupSchedule::DEFAULT`), `require_daemon_token_from_env` and
@@ -1261,7 +1267,13 @@ modules are private and its API is the crate root, one path per item
   `_testing_action_manifest`, and `TESTING_STANDARD_BACKDOOR_METHODS`, what
   the two mount (`fuz_app`'s `RUST_STANDARD_TESTING_BACKDOOR_METHODS` is its
   twin); and `assert_strict_server_argv`, the strict command line a
-  `testing_*` binary keeps. `testing_spine_stub` mounts the kit too. For in-process router tests, `test_app_backend` builds a spine core
+  `testing_*` binary keeps. `testing_spine_stub` mounts the kit too.
+  `projection_tables` is a server's own tables for that reset, read off the
+  `ColumnProjections` its columns guard holds to the live schema. A test that
+  boots a server's router reads its env from `testing_server_vars` and takes
+  its backend options from `testing_boot_options`. For in-process router tests,
+  `rpc_request` builds the JSON-RPC `POST`, `response_json` and
+  `response_text` read the answer, `test_app_backend` builds a spine core
   over `TestAppBackendOptions` (the allowlist, a lazy pool's URL and size,
   the limiters, a bootstrap token path), `inert_app_backend` is its form
   without a database, and `census_app_backend` its one-client form over a

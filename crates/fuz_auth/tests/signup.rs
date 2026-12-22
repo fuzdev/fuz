@@ -16,6 +16,7 @@ use fuz_db::Pool;
 
 use crate::common;
 use common::{fresh_db, fresh_postgres_db};
+use fuz_testing::{execute_sql, query_scalar};
 
 fn build_options(pool: Pool) -> SignupOptions {
     let hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2idHasher::new());
@@ -38,26 +39,21 @@ fn build_options(pool: Pool) -> SignupOptions {
 }
 
 async fn enable_open_signup(pool: &Pool) {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE app_settings SET open_signup = true WHERE id = 1",
-            &[],
-        )
-        .await
-        .expect("update app_settings");
+    execute_sql(
+        pool,
+        "UPDATE app_settings SET open_signup = true WHERE id = 1",
+        &[],
+    )
+    .await;
 }
 
 async fn seed_invite(pool: &Pool, email: Option<&str>, username: Option<&str>) -> uuid::Uuid {
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one(
-            "INSERT INTO invite (email, username) VALUES ($1, $2) RETURNING id",
-            &[&email, &username],
-        )
-        .await
-        .expect("insert invite");
-    row.get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO invite (email, username) VALUES ($1, $2) RETURNING id",
+        &[&email, &username],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -217,12 +213,12 @@ async fn signup_succeeds_with_matching_invite_and_claims_it() {
     .await
     .expect("invite-gated signup");
 
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one("SELECT claimed_by FROM invite WHERE id = $1", &[&invite_id])
-        .await
-        .expect("invite read");
-    let claimed_by: Option<uuid::Uuid> = row.get(0);
+    let claimed_by: Option<uuid::Uuid> = query_scalar(
+        &pool,
+        "SELECT claimed_by FROM invite WHERE id = $1",
+        &[&invite_id],
+    )
+    .await;
     assert_eq!(claimed_by, Some(success.account.id));
 }
 
@@ -234,17 +230,15 @@ async fn signup_refuses_when_the_invite_claim_misses() {
     // A row trigger that skips every `invite` UPDATE: the claim matches no
     // row inside the signup tx, the state a broken FOR UPDATE invariant
     // would leave.
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute(
-            "CREATE FUNCTION skip_invite_update() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN RETURN NULL; END $$; \
-             CREATE TRIGGER skip_invite_update BEFORE UPDATE ON invite \
-             FOR EACH ROW EXECUTE FUNCTION skip_invite_update();",
-        )
-        .await
-        .expect("trigger DDL runs");
+    execute_sql(
+        &pool,
+        "CREATE FUNCTION skip_invite_update() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RETURN NULL; END $$; \
+         CREATE TRIGGER skip_invite_update BEFORE UPDATE ON invite \
+         FOR EACH ROW EXECUTE FUNCTION skip_invite_update();",
+        &[],
+    )
+    .await;
     let options = build_options(pool.clone());
 
     let err = signup_handler(
@@ -267,29 +261,28 @@ async fn signup_refuses_when_the_invite_claim_misses() {
     ));
 
     options.audit.drain_inflight().await;
-    let client = pool.get().await.expect("pool.get");
-    let accounts: i64 = client
-        .query_one("SELECT count(*) FROM account WHERE username = 'alice'", &[])
-        .await
-        .expect("account count")
-        .get(0);
+    let accounts: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM account WHERE username = 'alice'",
+        &[],
+    )
+    .await;
     assert_eq!(accounts, 0, "the account rolled back");
-    let claimed_by: Option<uuid::Uuid> = client
-        .query_one("SELECT claimed_by FROM invite WHERE id = $1", &[&invite_id])
-        .await
-        .expect("invite read")
-        .get(0);
+    let claimed_by: Option<uuid::Uuid> = query_scalar(
+        &pool,
+        "SELECT claimed_by FROM invite WHERE id = $1",
+        &[&invite_id],
+    )
+    .await;
     assert_eq!(claimed_by, None);
-    let metadata_text: String = client
-        .query_one(
-            "SELECT metadata::text FROM audit_log
-             WHERE event_type = 'signup' AND outcome = 'failure'
-             ORDER BY seq DESC LIMIT 1",
-            &[],
-        )
-        .await
-        .expect("audit row")
-        .get(0);
+    let metadata_text: String = query_scalar(
+        &pool,
+        "SELECT metadata::text FROM audit_log
+         WHERE event_type = 'signup' AND outcome = 'failure'
+         ORDER BY seq DESC LIMIT 1",
+        &[],
+    )
+    .await;
     let metadata: serde_json::Value =
         serde_json::from_str(&metadata_text).expect("parse audit metadata");
     assert_eq!(
@@ -312,18 +305,16 @@ async fn signup_audits_a_failed_commit_as_internal_error() {
     let invite_id = seed_invite(&pool, None, Some("alice")).await;
     // A deferred constraint trigger that raises at commit: every statement in
     // the signup tx succeeds and the `COMMIT` itself fails.
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute(
-            "CREATE FUNCTION fail_account_commit() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN RAISE EXCEPTION 'commit refused'; END $$; \
-             CREATE CONSTRAINT TRIGGER fail_account_commit AFTER INSERT ON account \
-             DEFERRABLE INITIALLY DEFERRED \
-             FOR EACH ROW EXECUTE FUNCTION fail_account_commit();",
-        )
-        .await
-        .expect("trigger DDL runs");
+    execute_sql(
+        &pool,
+        "CREATE FUNCTION fail_account_commit() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'commit refused'; END $$; \
+         CREATE CONSTRAINT TRIGGER fail_account_commit AFTER INSERT ON account \
+         DEFERRABLE INITIALLY DEFERRED \
+         FOR EACH ROW EXECUTE FUNCTION fail_account_commit();",
+        &[],
+    )
+    .await;
     let ip_limiter = ip_limiter_of(1);
     let account_limiter = Arc::new(RateLimiter::new(RateLimiterOptions {
         max_attempts: 1,
@@ -806,18 +797,15 @@ async fn signup_creates_session_row() {
     .expect("signup ok");
 
     let token_hash = hash_session_token(&success.session_token);
-    let client = pool.get().await.expect("pool.get");
     // `auth_session.id` is the blake3 token-hash itself (TEXT PRIMARY KEY
     // per `migrations/full_auth_schema.sql`); there is no separate
     // `token_hash` column on this table.
-    let row = client
-        .query_one(
-            "SELECT account_id FROM auth_session WHERE id = $1",
-            &[&token_hash.as_str()],
-        )
-        .await
-        .expect("session row");
-    let account_id: uuid::Uuid = row.get(0);
+    let account_id: uuid::Uuid = query_scalar(
+        &pool,
+        "SELECT account_id FROM auth_session WHERE id = $1",
+        &[&token_hash.as_str()],
+    )
+    .await;
     assert_eq!(account_id, success.account.id);
 }
 
@@ -1304,14 +1292,12 @@ impl PasswordHasher for ClosingHasher {
     > {
         let pool = self.pool.clone();
         Box::pin(async move {
-            let client = pool.get().await.expect("pool.get");
-            client
-                .execute(
-                    "UPDATE app_settings SET open_signup = false WHERE id = 1",
-                    &[],
-                )
-                .await
-                .expect("close signup");
+            execute_sql(
+                &pool,
+                "UPDATE app_settings SET open_signup = false WHERE id = 1",
+                &[],
+            )
+            .await;
             Ok(fuz_auth::HashedPassword::new(format!("h:{password}")))
         })
     }
@@ -1355,24 +1341,17 @@ async fn signup_closed_during_its_hash_needs_an_invite() {
         ),
         "{err:?}"
     );
-    let client = pool.get().await.expect("pool.get");
-    let accounts: i64 = client
-        .query_one("SELECT COUNT(*) FROM account", &[])
-        .await
-        .expect("account count")
-        .get(0);
+    let accounts: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM account", &[]).await;
     assert_eq!(accounts, 0, "no account");
     // the refusal is recorded as an invite-gated one: no `open_signup` flag
     options.audit.drain_inflight().await;
-    let metadata: String = client
-        .query_one(
-            "SELECT metadata::text FROM audit_log
-             WHERE event_type = 'signup' AND outcome = 'failure'",
-            &[],
-        )
-        .await
-        .expect("failure row")
-        .get(0);
+    let metadata: String = query_scalar(
+        &pool,
+        "SELECT metadata::text FROM audit_log
+         WHERE event_type = 'signup' AND outcome = 'failure'",
+        &[],
+    )
+    .await;
     let metadata: serde_json::Value = serde_json::from_str(&metadata).expect("metadata json");
     assert_eq!(metadata["reason"], "no_match", "{metadata}");
     assert!(metadata.get("open_signup").is_none(), "{metadata}");
@@ -1386,12 +1365,12 @@ async fn signup_closed_during_its_hash_spends_a_matching_invite() {
     let success = signup_handler(&options, None, signup_input("closed_mid_hash"))
         .await
         .expect("the invite admits it");
-    let client = pool.get().await.expect("pool.get");
-    let claimed_by: Option<uuid::Uuid> = client
-        .query_one("SELECT claimed_by FROM invite WHERE id = $1", &[&invite_id])
-        .await
-        .expect("invite read")
-        .get(0);
+    let claimed_by: Option<uuid::Uuid> = query_scalar(
+        &pool,
+        "SELECT claimed_by FROM invite WHERE id = $1",
+        &[&invite_id],
+    )
+    .await;
     assert_eq!(claimed_by, Some(success.account.id));
 }
 
@@ -1461,15 +1440,12 @@ async fn signup_refused_at_password_admission_charges_nothing_and_writes_no_row(
         "account bucket"
     );
     options.audit.drain_inflight().await;
-    let client = pool.get().await.expect("pool.get");
-    let rows: i64 = client
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'signup'",
-            &[],
-        )
-        .await
-        .expect("audit count")
-        .get(0);
+    let rows: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = 'signup'",
+        &[],
+    )
+    .await;
     assert_eq!(rows, 0, "no audit row");
 }
 
@@ -1499,17 +1475,12 @@ async fn deny_releasing_the_client(pool: &Pool) -> SignupError {
 
     let started = std::time::Instant::now();
     loop {
-        let rows: i64 = pool
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one(
-                "SELECT count(*) FROM audit_log WHERE event_type = 'signup' AND outcome = 'failure'",
-                &[],
-            )
-            .await
-            .expect("count")
-            .get(0);
+        let rows: i64 = query_scalar(
+            pool,
+            "SELECT count(*) FROM audit_log WHERE event_type = 'signup' AND outcome = 'failure'",
+            &[],
+        )
+        .await;
         if rows > 0 {
             break;
         }

@@ -15,7 +15,7 @@
 
 use crate::common;
 
-use common::{fresh_db, seed_actor};
+use common::fresh_db;
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
 use fuz_cell::cell_field_queries::{
@@ -36,6 +36,7 @@ use fuz_cell::cell_queries::{
     query_cell_load_many, query_cell_load_many_within,
 };
 use fuz_db::{Pool, is_pg_unique_violation};
+use fuz_testing::seed_actor;
 use serde_json::json;
 use uuid::Uuid;
 

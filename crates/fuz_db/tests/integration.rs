@@ -22,7 +22,7 @@ use fuz_db::{
     query_opt_prepared, query_ready_columns, query_schema_snapshot, run_migrations,
     sqlstate_in_chain,
 };
-use fuz_testing::{LogCapture, TestEngine, TestingDbOptions};
+use fuz_testing::{LogCapture, TestEngine, TestingDbOptions, execute_sql, query_scalar};
 
 /// A bare database: no migration chain, no tracker.
 const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -80,12 +80,12 @@ async fn query_opt_prepared_prepares_once_per_connection() {
 async fn commit_checked_commits_a_healthy_transaction() {
     let pool = DB.open().await;
 
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute("CREATE TABLE tx_commit_test (id INTEGER PRIMARY KEY)")
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "CREATE TABLE tx_commit_test (id INTEGER PRIMARY KEY)",
+        &[],
+    )
+    .await;
 
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
@@ -98,12 +98,7 @@ async fn commit_checked_commits_a_healthy_transaction() {
     commit_checked(tx).await.unwrap();
     drop(client);
 
-    let client = pool.get().await.unwrap();
-    let count: i64 = client
-        .query_one("SELECT COUNT(*) FROM tx_commit_test", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let count: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM tx_commit_test", &[]).await;
     assert_eq!(count, 2);
 }
 
@@ -111,12 +106,12 @@ async fn commit_checked_commits_a_healthy_transaction() {
 async fn transaction_rolls_back_when_an_error_drops_it() {
     let pool = DB.open().await;
 
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute("CREATE TABLE tx_rollback_test (id INTEGER PRIMARY KEY)")
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "CREATE TABLE tx_rollback_test (id INTEGER PRIMARY KEY)",
+        &[],
+    )
+    .await;
 
     // The production shape: `?` returns early on the failed statement, and the
     // dropped transaction rolls back — no commit is attempted.
@@ -137,12 +132,7 @@ async fn transaction_rolls_back_when_an_error_drops_it() {
     };
     assert!(is_pg_unique_violation(source));
 
-    let client = pool.get().await.unwrap();
-    let count: i64 = client
-        .query_one("SELECT COUNT(*) FROM tx_rollback_test", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let count: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM tx_rollback_test", &[]).await;
     assert_eq!(count, 0, "rollback should leave the table empty");
 }
 
@@ -152,12 +142,12 @@ async fn a_healthy_transaction_dropped_before_commit_rolls_back() {
     // so only the drop's rollback keeps the insert from persisting.
     let pool = DB.open().await;
 
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute("CREATE TABLE tx_drop_test (id INTEGER PRIMARY KEY)")
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "CREATE TABLE tx_drop_test (id INTEGER PRIMARY KEY)",
+        &[],
+    )
+    .await;
 
     async fn insert_then_bail(pool: &Pool) -> Result<(), DbError> {
         let mut client = pool.get().await?;
@@ -173,14 +163,8 @@ async fn a_healthy_transaction_dropped_before_commit_rolls_back() {
         "expected the bail, got {result:?}"
     );
 
-    let client = pool.get().await.unwrap();
-    let count: i64 = client
-        .query_one("SELECT COUNT(*) FROM tx_drop_test", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let count: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM tx_drop_test", &[]).await;
     assert_eq!(count, 0, "the dropped transaction should roll back");
-    drop(client);
 }
 
 #[tokio::test]
@@ -190,12 +174,12 @@ async fn commit_checked_refuses_a_transaction_a_swallowed_error_aborted() {
     // the checked commit reports it instead, and nothing persists.
     let pool = DB.open().await;
 
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute("CREATE TABLE tx_aborted_test (id INTEGER PRIMARY KEY)")
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "CREATE TABLE tx_aborted_test (id INTEGER PRIMARY KEY)",
+        &[],
+    )
+    .await;
 
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
@@ -217,12 +201,7 @@ async fn commit_checked_refuses_a_transaction_a_swallowed_error_aborted() {
         Some(&tokio_postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
     );
 
-    let client = pool.get().await.unwrap();
-    let count: i64 = client
-        .query_one("SELECT COUNT(*) FROM tx_aborted_test", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let count: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM tx_aborted_test", &[]).await;
     assert_eq!(count, 0, "the aborted transaction left nothing behind");
 }
 
@@ -234,16 +213,14 @@ async fn commit_checked_reports_a_commit_time_constraint_failure() {
     // checked commit surfaces it as `DbError::CommitFailed`, never `Ok`.
     let pool = DB.postgres_only().open().await;
 
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute(
-            "CREATE TABLE tx_deferred_parent (id INTEGER PRIMARY KEY);
-             CREATE TABLE tx_deferred_child (parent_id INTEGER
-                 REFERENCES tx_deferred_parent (id) DEFERRABLE INITIALLY DEFERRED)",
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "CREATE TABLE tx_deferred_parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE tx_deferred_child (parent_id INTEGER
+             REFERENCES tx_deferred_parent (id) DEFERRABLE INITIALLY DEFERRED)",
+        &[],
+    )
+    .await;
 
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
@@ -261,12 +238,7 @@ async fn commit_checked_reports_a_commit_time_constraint_failure() {
     };
     assert_eq!(classify_pg_error(&source), PgErrorKind::ForeignKeyViolation);
 
-    let client = pool.get().await.unwrap();
-    let count: i64 = client
-        .query_one("SELECT COUNT(*) FROM tx_deferred_child", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let count: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM tx_deferred_child", &[]).await;
     assert_eq!(count, 0, "the failed commit left nothing behind");
 }
 
@@ -1025,14 +997,12 @@ async fn schema_snapshot_is_deterministic_and_shaped() {
 /// Seed one `schema_version` row directly — a tracker history the runner would
 /// never write (a renamed or binary-older chain, a `sequence` near the maximum).
 async fn seed_tracker_row(pool: &Pool, namespace: &str, name: &str, sequence: i32) {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "INSERT INTO schema_version (namespace, name, sequence) VALUES ($1, $2, $3)",
-            &[&namespace, &name, &sequence],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "INSERT INTO schema_version (namespace, name, sequence) VALUES ($1, $2, $3)",
+        &[&namespace, &name, &sequence],
+    )
+    .await;
 }
 
 /// The tracker's `(name, sequence)` rows for `namespace`, sequence-ascending.
@@ -1166,12 +1136,12 @@ async fn query_db_status_reads_each_namespace_from_the_tracker() {
     // The clean namespace migrates for real, which also creates the tracker.
     let clean_ns = MigrationNamespace::new("fuz_db_test_status_clean", CLEAN);
     run_migrations(&pool, &[clean_ns]).await.unwrap();
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute("INSERT INTO status_widget (id) VALUES (1), (2), (3)")
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "INSERT INTO status_widget (id) VALUES (1), (2), (3)",
+        &[],
+    )
+    .await;
     seed_tracker_row(&pool, "fuz_db_test_status_pending", "m0", 0).await;
     seed_tracker_row(&pool, "fuz_db_test_status_diverged", "cell_v0", 0).await;
     for (sequence, name) in (0..).zip(["m0", "m1", "m2_unknown"]) {
@@ -1776,10 +1746,6 @@ async fn has_checksum_column(pool: &Pool) -> bool {
         .get("e")
 }
 
-async fn execute(pool: &Pool, sql: &str) {
-    pool.get().await.unwrap().batch_execute(sql).await.unwrap();
-}
-
 #[tokio::test]
 async fn every_apply_records_its_checksum_and_a_second_boot_writes_nothing() {
     let db = DB.open().await;
@@ -1864,9 +1830,10 @@ async fn a_row_without_a_checksum_passes_and_is_never_given_one() {
     run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
         .await
         .unwrap();
-    execute(
+    execute_sql(
         pool,
         "UPDATE schema_version SET checksum = NULL WHERE name = 'm1'",
+        &[],
     )
     .await;
     run_migrations(pool, &[MigrationNamespace::new(SUM_NS, EDITED)])
@@ -1887,7 +1854,7 @@ async fn old_tracker(pool: &Pool) {
     run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
         .await
         .unwrap();
-    execute(pool, "ALTER TABLE schema_version DROP COLUMN checksum").await;
+    execute_sql(pool, "ALTER TABLE schema_version DROP COLUMN checksum", &[]).await;
 }
 
 /// The hand steps of `fuz_app/docs/migrations.md` § Accept an edited migration,
@@ -1898,13 +1865,14 @@ async fn a_checksum_set_by_hand_is_the_text_the_row_is_accepted_as() {
     let pool: &Pool = &db;
     old_tracker(pool).await;
     let accepted = migration_checksum(EDITED[1].sql);
-    execute(
+    execute_sql(
         pool,
         &format!(
             "ALTER TABLE schema_version ADD COLUMN IF NOT EXISTS checksum TEXT;
              UPDATE schema_version SET checksum = '{accepted}'
              WHERE namespace = '{SUM_NS}' AND name = 'm1'"
         ),
+        &[],
     )
     .await;
     run_migrations(pool, &[MigrationNamespace::new(SUM_NS, EDITED)])
@@ -1926,10 +1894,11 @@ async fn another_schemas_tracker_does_not_stand_in_for_this_ones_column() {
     let db = DB.postgres_only().open().await;
     let pool: &Pool = &db;
     old_tracker(pool).await;
-    execute(
+    execute_sql(
         pool,
         "CREATE SCHEMA migrate_other;
          CREATE TABLE migrate_other.schema_version (checksum TEXT)",
+        &[],
     )
     .await;
     run_migrations(pool, &[MigrationNamespace::new(SUM_NS, EDITED)])
@@ -1958,7 +1927,7 @@ async fn a_tracker_without_the_column_reads_and_gains_it_from_a_runner() {
     run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
         .await
         .unwrap();
-    execute(pool, "ALTER TABLE schema_version DROP COLUMN checksum").await;
+    execute_sql(pool, "ALTER TABLE schema_version DROP COLUMN checksum", &[]).await;
     let ns = MigrationNamespace::new(SUM_NS, EDITED);
 
     let status = query_db_status(pool, &[ns]).await.unwrap();
@@ -2015,7 +1984,7 @@ async fn two_boots_add_the_column_at_once_behind_a_chain_holding_the_tracker() {
     let pool: &Pool = &db;
     let ns = MigrationNamespace::new(SUM_NS, RAN);
     run_migrations(pool, &[ns]).await.unwrap();
-    execute(pool, "ALTER TABLE schema_version DROP COLUMN checksum").await;
+    execute_sql(pool, "ALTER TABLE schema_version DROP COLUMN checksum", &[]).await;
 
     let mut client = pool.get().await.unwrap();
     let holder = client.transaction().await.unwrap();

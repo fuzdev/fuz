@@ -24,6 +24,11 @@ use fuz_db::Pool;
 use parking_lot::RwLock;
 use uuid::Uuid;
 
+/// The fixture cookie key, as an env var spells it.
+pub fn testing_cookie_key() -> String {
+    "k".repeat(MIN_KEY_LENGTH)
+}
+
 /// A fixture [`Keyring`] — a single key of [`MIN_KEY_LENGTH`] `k`s, the
 /// shortest key [`Keyring::new`] accepts. Cookies signed with it verify
 /// against it and nothing else, which is all any suite needs.
@@ -34,7 +39,7 @@ use uuid::Uuid;
 /// [`Keyring::new`] accepts.
 #[must_use]
 pub fn testing_keyring() -> Keyring {
-    Keyring::new(&"k".repeat(MIN_KEY_LENGTH)).expect("a minimum-length key builds a keyring")
+    Keyring::new(&testing_cookie_key()).expect("a minimum-length key builds a keyring")
 }
 
 /// The one origin a [`testing_auth_gate`] allows — loopback, so it is never a

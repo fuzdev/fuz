@@ -64,8 +64,8 @@ use fuz_auth::{AdminOfferAuthorize, InviteCreateError, RoleGrantOfferActionSpecs
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
 use fuz_testing::{
-    TestDb, handler_context, in_tx, race, seed_account_actor, until_lock_waiters,
-    until_lock_waiters_or,
+    TestDb, execute_sql, handler_context, in_tx, query_scalar, race, seed_account_actor,
+    seed_actor, until_lock_waiters, until_lock_waiters_or,
 };
 use serde_json::{Value, json};
 
@@ -148,32 +148,24 @@ async fn delete(f: &Fixture, account_id: uuid::Uuid) {
     .expect("account_delete");
 }
 
-async fn count(pool: &Pool, sql: &str, id: uuid::Uuid) -> i64 {
-    let client = pool.get().await.unwrap();
-    client.query_one(sql, &[&id]).await.unwrap().get(0)
-}
-
 /// Pending offers to the recipient or from the grantor.
 async fn pending_offers(f: &Fixture) -> i64 {
-    let client = f.pool.get().await.unwrap();
-    client
-        .query_one(
-            "SELECT COUNT(*) FROM role_grant_offer
-             WHERE (to_account_id = $1 OR from_actor_id = $2)
-               AND accepted_at IS NULL AND declined_at IS NULL
-               AND retracted_at IS NULL AND superseded_at IS NULL",
-            &[&f.recipient, &f.grantor.actor.id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        &f.pool,
+        "SELECT COUNT(*) FROM role_grant_offer
+         WHERE (to_account_id = $1 OR from_actor_id = $2)
+           AND accepted_at IS NULL AND declined_at IS NULL
+           AND retracted_at IS NULL AND superseded_at IS NULL",
+        &[&f.recipient, &f.grantor.actor.id],
+    )
+    .await
 }
 
 async fn invites(f: &Fixture) -> i64 {
-    count(
+    query_scalar::<i64>(
         &f.pool,
         "SELECT COUNT(*) FROM invite WHERE created_by = $1",
-        f.issuer.actor.id,
+        &[&f.issuer.actor.id],
     )
     .await
 }
@@ -488,12 +480,12 @@ async fn an_offer_between_two_admins_and_a_third_admins_delete_never_deadlock() 
         let (deleted, created) = tokio::join!(delete, offer_then_release);
         deleted.expect("the third admin's delete");
         created.expect("the offer");
-        let pending = count(
+        let pending = query_scalar::<i64>(
             &f.pool,
             "SELECT COUNT(*) FROM role_grant_offer
              WHERE to_account_id = $1 AND accepted_at IS NULL AND declined_at IS NULL
                AND retracted_at IS NULL AND superseded_at IS NULL",
-            recipient.account.id,
+            &[&recipient.account.id],
         )
         .await;
         assert_eq!(pending, 1, "the offer is pending");
@@ -737,16 +729,13 @@ async fn an_admin_offer_accept_sent_across_a_removal_of_its_grantor_is_refused()
             "the accept is refused, not failed ({removal}): {refused:?}"
         );
 
-        let client = f.pool.get().await.unwrap();
-        let conferred: i64 = client
-            .query_one(
-                "SELECT COUNT(*) FROM role_grant rg JOIN actor act ON act.id = rg.actor_id
-                 WHERE act.account_id = $1 AND rg.role = $2",
-                &[&recipient.account.id, &ROLE_ADMIN],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let conferred: i64 = query_scalar(
+            &f.pool,
+            "SELECT COUNT(*) FROM role_grant rg JOIN actor act ON act.id = rg.actor_id
+             WHERE act.account_id = $1 AND rg.role = $2",
+            &[&recipient.account.id, &ROLE_ADMIN],
+        )
+        .await;
         assert_eq!(conferred, 0, "no admin grant conferred ({removal})");
     }
 }
@@ -773,20 +762,18 @@ async fn insert_offer(
     scope_id: Option<uuid::Uuid>,
     expired: bool,
 ) {
-    let client = pool.get().await.unwrap();
     let scope_kind: Option<&str> = scope_id.map(|_| "lock_scope");
     let expiry = if expired { "-1 hour" } else { "1 day" };
-    client
-        .execute(
-            &format!(
-                "INSERT INTO role_grant_offer
-                   (id, from_actor_id, to_account_id, role, scope_kind, scope_id, expires_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '{expiry}')"
-            ),
-            &[&id, &from_actor, &to_account, &role, &scope_kind, &scope_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        &format!(
+            "INSERT INTO role_grant_offer
+               (id, from_actor_id, to_account_id, role, scope_kind, scope_id, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '{expiry}')"
+        ),
+        &[&id, &from_actor, &to_account, &role, &scope_kind, &scope_id],
+    )
+    .await;
 }
 
 /// Insert an active grant, `scope_id` set or global.
@@ -797,17 +784,14 @@ async fn insert_grant(
     scope_id: Option<uuid::Uuid>,
     granted_by: Option<uuid::Uuid>,
 ) -> uuid::Uuid {
-    let client = pool.get().await.unwrap();
     let scope_kind: Option<&str> = scope_id.map(|_| "lock_scope");
-    client
-        .query_one(
-            "INSERT INTO role_grant (actor_id, role, scope_kind, scope_id, granted_by)
-             VALUES ($1, $2, $3, $4, $5) RETURNING id",
-            &[&actor, &role, &scope_kind, &scope_id, &granted_by],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO role_grant (actor_id, role, scope_kind, scope_id, granted_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        &[&actor, &role, &scope_kind, &scope_id, &granted_by],
+    )
+    .await
 }
 
 /// `(accepted, superseded)` of an offer.
@@ -873,8 +857,8 @@ macro_rules! against_held {
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
 async fn two_sibling_accepts_take_turns_at_the_recipient() {
     let pool = fresh_postgres_db().await;
-    let (_, g1) = seed_account_actor(&pool, "lo_sib_g1").await;
-    let (_, g2) = seed_account_actor(&pool, "lo_sib_g2").await;
+    let g1 = seed_actor(&pool, "lo_sib_g1").await;
+    let g2 = seed_actor(&pool, "lo_sib_g2").await;
     let (r_account, r_actor) = seed_account_actor(&pool, "lo_sib_r").await;
     let ids = ascending_ids(2);
     let (sent, played) = (ids[0], ids[1]);
@@ -993,12 +977,12 @@ async fn an_accept_across_a_purge_of_a_recipient_whose_actor_granted_the_grantor
         matches!(result, Err(RoleGrantOfferError::RecipientNotActive)),
         "the accept by the purged recipient is refused: {result:?}"
     );
-    let client = pool.get().await.unwrap();
-    let granted_by: Option<uuid::Uuid> = client
-        .query_one("SELECT granted_by FROM role_grant WHERE id = $1", &[&grant])
-        .await
-        .unwrap()
-        .get(0);
+    let granted_by: Option<uuid::Uuid> = query_scalar(
+        &pool,
+        "SELECT granted_by FROM role_grant WHERE id = $1",
+        &[&grant],
+    )
+    .await;
     assert_eq!(
         granted_by,
         Some(r.1),
@@ -1024,15 +1008,12 @@ async fn the_expiry_sweep_takes_its_offers_in_id_order() {
     let ids = ascending_ids(2);
     let (low, high) = (ids[0], ids[1]);
     insert_offer(&pool, high, first, x, LOCK_ORDER_ROLE, None, true).await;
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE role_grant_offer SET expires_at = expires_at - INTERVAL '1 hour' WHERE id = $1",
-            &[&high],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE role_grant_offer SET expires_at = expires_at - INTERVAL '1 hour' WHERE id = $1",
+        &[&high],
+    )
+    .await;
     insert_offer(&pool, low, second, x, LOCK_ORDER_ROLE, None, true).await;
     let result = against_held!(
         &pool,
@@ -1060,7 +1041,7 @@ async fn the_expiry_sweep_takes_its_offers_in_id_order() {
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
 async fn a_revoke_locks_its_offers_before_its_grant() {
     let pool = fresh_postgres_db().await;
-    let (_, g) = seed_account_actor(&pool, "lo_rv_g").await;
+    let g = seed_actor(&pool, "lo_rv_g").await;
     let (r_account, r_actor) = seed_account_actor(&pool, "lo_rv_r").await;
     let held_grant = insert_grant(&pool, r_actor, LOCK_ORDER_ROLE, None, None).await;
     let offer_id = ascending_ids(1)[0];
@@ -1085,7 +1066,7 @@ async fn a_revoke_locks_its_offers_before_its_grant() {
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
 async fn a_scope_teardown_locks_its_offers_before_its_grants() {
     let pool = fresh_postgres_db().await;
-    let (_, g) = seed_account_actor(&pool, "lo_sc_g").await;
+    let g = seed_actor(&pool, "lo_sc_g").await;
     let (r_account, r_actor) = seed_account_actor(&pool, "lo_sc_r").await;
     let scope_id = uuid::Uuid::new_v4();
     insert_grant(&pool, r_actor, LOCK_ORDER_ROLE, Some(scope_id), None).await;
@@ -1126,23 +1107,20 @@ async fn a_scope_teardown_locks_its_offers_before_its_grants() {
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
 async fn a_scope_teardown_locks_its_grants_in_id_order() {
     let pool = fresh_postgres_db().await;
-    let (_, a) = seed_account_actor(&pool, "lo_sco_grant_a").await;
-    let (_, b) = seed_account_actor(&pool, "lo_sco_grant_b").await;
+    let a = seed_actor(&pool, "lo_sco_grant_a").await;
+    let b = seed_actor(&pool, "lo_sco_grant_b").await;
     let (lower_actor, higher_actor) = if a < b { (a, b) } else { (b, a) };
     let scope_id = uuid::Uuid::new_v4();
     let ids = ascending_ids(2);
     let (low, high) = (ids[0], ids[1]);
     for (id, actor) in [(high, lower_actor), (low, higher_actor)] {
-        pool.get()
-            .await
-            .unwrap()
-            .execute(
-                "INSERT INTO role_grant (id, actor_id, role, scope_kind, scope_id)
-                 VALUES ($1, $2, $3, 'lock_scope', $4)",
-                &[&id, &actor, &LOCK_ORDER_ROLE, &scope_id],
-            )
-            .await
-            .unwrap();
+        execute_sql(
+            &pool,
+            "INSERT INTO role_grant (id, actor_id, role, scope_kind, scope_id)
+             VALUES ($1, $2, $3, 'lock_scope', $4)",
+            &[&id, &actor, &LOCK_ORDER_ROLE, &scope_id],
+        )
+        .await;
     }
     let result = against_held!(
         &pool,
@@ -1191,12 +1169,12 @@ async fn a_revoke_takes_its_revokees_account_before_its_offers() {
     );
     let revoked = result.unwrap_or_else(|e| panic!("the revoke: {e}"));
     assert!(revoked.is_some(), "the grant is revoked");
-    let pending = count(
+    let pending = query_scalar::<i64>(
         &pool,
         "SELECT COUNT(*) FROM role_grant_offer
          WHERE to_account_id = $1 AND accepted_at IS NULL AND declined_at IS NULL
            AND retracted_at IS NULL AND superseded_at IS NULL",
-        r_account,
+        &[&r_account],
     )
     .await;
     assert_eq!(pending, 0, "no offer to the revokee left pending");
@@ -1321,7 +1299,7 @@ async fn an_admins_revoke_of_a_grant_they_granted_across_their_purge_both_commit
     let admin = seed_actor_context(&pool, "purged_admin").await;
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
     let own = insert_grant(&pool, admin.actor.id, LOCK_ORDER_ROLE, None, None).await;
-    let (_, grantee) = seed_account_actor(&pool, "purged_admins_grantee").await;
+    let grantee = seed_actor(&pool, "purged_admins_grantee").await;
     let granted = insert_grant(&pool, grantee, LOCK_ORDER_ROLE, None, Some(admin.actor.id)).await;
 
     let (purged, revoked) = pinned!(
@@ -1392,55 +1370,49 @@ async fn two_purges_whose_accounts_rows_cross_both_commit() {
         let z = seed_account_actor(&pool, "crossed_z").await;
         let ids = ascending_ids(2);
         let (from_x, from_z) = (ids[0], ids[1]);
-        let client = pool.get().await.unwrap();
         let pin = if shape == "invites" {
             for (id, issuer, claimer, name) in [
                 (from_x, x.1, z.0, "crossed_iz"),
                 (from_z, z.1, x.0, "crossed_ix"),
             ] {
-                client
-                    .execute(
-                        "INSERT INTO invite (id, username, created_by, claimed_by, claimed_at)
-                         VALUES ($1, $2, $3, $4, NOW())",
-                        &[&id, &name, &issuer, &claimer],
-                    )
-                    .await
-                    .unwrap();
+                execute_sql(
+                    &pool,
+                    "INSERT INTO invite (id, username, created_by, claimed_by, claimed_at)
+                     VALUES ($1, $2, $3, $4, NOW())",
+                    &[&id, &name, &issuer, &claimer],
+                )
+                .await;
             }
             format!("SELECT id FROM invite WHERE id = '{from_x}' FOR UPDATE")
         } else {
             for (id, from, to) in [(from_x, x.1, z), (from_z, z.1, x)] {
                 insert_offer(&pool, id, from, to.0, LOCK_ORDER_ROLE, None, false).await;
                 if shape == "accepted" {
-                    client
-                        .execute(
-                            "INSERT INTO role_grant (id, actor_id, role, granted_by, source_offer_id)
-                             VALUES ($1, $2, $3, $4, $1)",
-                            &[&id, &to.1, &LOCK_ORDER_ROLE, &from],
-                        )
-                        .await
-                        .unwrap();
-                    client
-                        .execute(
-                            "UPDATE role_grant_offer SET accepted_at = NOW(), resulting_role_grant_id = $1
-                             WHERE id = $1",
-                            &[&id],
-                        )
-                        .await
-                        .unwrap();
+                    execute_sql(
+                        &pool,
+                        "INSERT INTO role_grant (id, actor_id, role, granted_by, source_offer_id)
+                         VALUES ($1, $2, $3, $4, $1)",
+                        &[&id, &to.1, &LOCK_ORDER_ROLE, &from],
+                    )
+                    .await;
+                    execute_sql(
+                        &pool,
+                        "UPDATE role_grant_offer \
+                         SET accepted_at = NOW(), resulting_role_grant_id = $1 WHERE id = $1",
+                        &[&id],
+                    )
+                    .await;
                 } else {
-                    client
-                        .execute(
-                            "UPDATE role_grant_offer SET declined_at = NOW() WHERE id = $1",
-                            &[&id],
-                        )
-                        .await
-                        .unwrap();
+                    execute_sql(
+                        &pool,
+                        "UPDATE role_grant_offer SET declined_at = NOW() WHERE id = $1",
+                        &[&id],
+                    )
+                    .await;
                 }
             }
             format!("SELECT id FROM role_grant_offer WHERE id = '{from_x}' FOR UPDATE")
         };
-        drop(client);
 
         let (first, second) = pinned!(
             &pool,
@@ -1450,10 +1422,10 @@ async fn two_purges_whose_accounts_rows_cross_both_commit() {
         );
         first.unwrap_or_else(|e| panic!("the first purge ({shape}): {e:?}"));
         second.unwrap_or_else(|e| panic!("the second purge ({shape}): {e:?}"));
-        let left = count(
+        let left = query_scalar::<i64>(
             &pool,
             "SELECT COUNT(*) FROM account WHERE id = $1 OR username = 'crossed_x'",
-            z.0,
+            &[&z.0],
         )
         .await;
         assert_eq!(left, 0, "both purged ({shape})");
@@ -1521,13 +1493,13 @@ async fn a_removal_whose_target_turns_the_last_admin_is_refused(method: &str) {
         Some(ERROR_CANNOT_DELETE_LAST_ADMIN),
         "{method}"
     );
-    let admins = count(
+    let admins = query_scalar::<i64>(
         &pool,
         "SELECT COUNT(*) FROM role_grant rg JOIN actor act ON act.id = rg.actor_id
          JOIN account a ON a.id = act.account_id
          WHERE rg.role = 'admin' AND rg.scope_id IS NULL AND rg.revoked_at IS NULL
            AND a.deleted_at IS NULL AND a.id = $1",
-        target_account,
+        &[&target_account],
     )
     .await;
     assert_eq!(admins, 1, "the last admin stands ({method})");

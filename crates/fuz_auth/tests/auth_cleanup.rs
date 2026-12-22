@@ -52,7 +52,8 @@ use fuz_auth::{
 use fuz_db::Pool;
 use fuz_http::Upkeep as _;
 use fuz_testing::{
-    RecordingConnectionCloser, seed_account_actor, seed_extra_actor, until_lock_waiters,
+    RecordingConnectionCloser, execute_sql, query_scalar, seed_account_actor, seed_actor,
+    seed_extra_actor, until_lock_waiters,
 };
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -72,7 +73,7 @@ struct Accounts {
 }
 
 async fn seed_accounts(pool: &Pool) -> Accounts {
-    let (_, grantor_actor_id) = seed_account_actor(pool, "cleanup_grantor").await;
+    let grantor_actor_id = seed_actor(pool, "cleanup_grantor").await;
     let (recipient_account_id, recipient_actor_id) =
         seed_account_actor(pool, "cleanup_recipient").await;
     let (recipient_account_id_2, _) = seed_account_actor(pool, "cleanup_recipient_2").await;
@@ -149,17 +150,15 @@ fn options_with_closer(pool: &Pool) -> (AuthCleanupOptions, Arc<RecordingConnect
 /// Seed `auth_session` rows: `(id, account_id, expired)`, an expired one an
 /// hour past its `expires_at` and a live one an hour short of it.
 async fn seed_sessions(pool: &Pool, sessions: &[(&str, Uuid, bool)]) {
-    let client = pool.get().await.unwrap();
     for (id, account_id, expired) in sessions {
-        client
-            .execute(
-                "INSERT INTO auth_session (id, account_id, expires_at)
-                 VALUES ($1, $2, CASE WHEN $3 THEN NOW() - INTERVAL '1 hour'
-                                      ELSE NOW() + INTERVAL '1 hour' END)",
-                &[id, account_id, expired],
-            )
-            .await
-            .unwrap();
+        execute_sql(
+            pool,
+            "INSERT INTO auth_session (id, account_id, expires_at)
+             VALUES ($1, $2, CASE WHEN $3 THEN NOW() - INTERVAL '1 hour'
+                                  ELSE NOW() + INTERVAL '1 hour' END)",
+            &[id, account_id, expired],
+        )
+        .await;
     }
 }
 
@@ -231,14 +230,12 @@ async fn stamped_offer_ids(pool: &Pool) -> Vec<Uuid> {
 }
 
 async fn backdate_expiry(pool: &Pool, offer_id: Uuid) {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE role_grant_offer SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
-            &[&offer_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "UPDATE role_grant_offer SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
+        &[&offer_id],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -399,37 +396,31 @@ async fn terminal_offers_past_their_expiry_are_never_stamped() {
         );
     }
     let grant_id = seed_role_grant_direct(&pool, a.recipient_actor_id, "teacher", None).await;
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE role_grant_offer SET accepted_at = NOW(), resulting_role_grant_id = $2
-             WHERE id = $1",
-            &[&ids[0], &grant_id],
-        )
-        .await
-        .unwrap();
-    client
-        .execute(
-            "UPDATE role_grant_offer SET declined_at = NOW(), decline_reason = 'no' WHERE id = $1",
-            &[&ids[1]],
-        )
-        .await
-        .unwrap();
-    client
-        .execute(
-            "UPDATE role_grant_offer SET retracted_at = NOW() WHERE id = $1",
-            &[&ids[2]],
-        )
-        .await
-        .unwrap();
-    client
-        .execute(
-            "UPDATE role_grant_offer SET superseded_at = NOW() WHERE id = $1",
-            &[&ids[3]],
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "UPDATE role_grant_offer SET accepted_at = NOW(), resulting_role_grant_id = $2
+         WHERE id = $1",
+        &[&ids[0], &grant_id],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "UPDATE role_grant_offer SET declined_at = NOW(), decline_reason = 'no' WHERE id = $1",
+        &[&ids[1]],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "UPDATE role_grant_offer SET retracted_at = NOW() WHERE id = $1",
+        &[&ids[2]],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "UPDATE role_grant_offer SET superseded_at = NOW() WHERE id = $1",
+        &[&ids[3]],
+    )
+    .await;
 
     let (options, events) = options_recording(&pool);
     assert_eq!(
@@ -645,27 +636,25 @@ async fn a_session_sweep_whose_commit_fails_still_closes_and_the_next_pass_retri
     let (options, closer) = options_with_closer(&pool);
 
     // deferred, so the DELETE succeeds and the COMMIT is what fails
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute(
-            "CREATE FUNCTION cleanup_test_refuse_commit() RETURNS trigger AS $$
-               BEGIN RAISE EXCEPTION 'synthetic commit failure'; END;
-             $$ LANGUAGE plpgsql;
-             CREATE CONSTRAINT TRIGGER cleanup_test_refuse_commit
-               AFTER DELETE ON auth_session DEFERRABLE INITIALLY DEFERRED
-               FOR EACH ROW EXECUTE FUNCTION cleanup_test_refuse_commit();",
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "CREATE FUNCTION cleanup_test_refuse_commit() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'synthetic commit failure'; END;
+         $$ LANGUAGE plpgsql;
+         CREATE CONSTRAINT TRIGGER cleanup_test_refuse_commit
+           AFTER DELETE ON auth_session DEFERRABLE INITIALLY DEFERRED
+           FOR EACH ROW EXECUTE FUNCTION cleanup_test_refuse_commit();",
+        &[],
+    )
+    .await;
     let failed = cleanup_expired_sessions(&options).await;
-    client
-        .batch_execute(
-            "DROP TRIGGER cleanup_test_refuse_commit ON auth_session;
-             DROP FUNCTION cleanup_test_refuse_commit();",
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "DROP TRIGGER cleanup_test_refuse_commit ON auth_session;
+         DROP FUNCTION cleanup_test_refuse_commit();",
+        &[],
+    )
+    .await;
 
     assert!(failed.is_err(), "the commit failure propagates");
     assert_eq!(
@@ -720,16 +709,12 @@ impl ConnectionCloser for CommitProbingCloser {
         // multi-thread runtime.
         let seen = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
-                pool.get()
-                    .await
-                    .unwrap()
-                    .query_one(
-                        "SELECT count(*) FROM auth_session WHERE id = $1",
-                        &[&session_id],
-                    )
-                    .await
-                    .unwrap()
-                    .get::<_, i64>(0)
+                query_scalar::<i64>(
+                    &pool,
+                    "SELECT count(*) FROM auth_session WHERE id = $1",
+                    &[&session_id],
+                )
+                .await
             })
         });
         self.seen_at_close
@@ -857,26 +842,24 @@ async fn a_failed_audit_insert_rolls_the_stamps_back() {
     .await;
     let (options, events) = options_recording(&pool);
 
-    let client = pool.get().await.unwrap();
-    client
-        .batch_execute(
-            "CREATE FUNCTION cleanup_test_refuse_audit() RETURNS trigger AS $$
-               BEGIN RAISE EXCEPTION 'synthetic audit failure'; END;
-             $$ LANGUAGE plpgsql;
-             CREATE TRIGGER cleanup_test_refuse_audit BEFORE INSERT ON audit_log
-               FOR EACH ROW EXECUTE FUNCTION cleanup_test_refuse_audit();",
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "CREATE FUNCTION cleanup_test_refuse_audit() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'synthetic audit failure'; END;
+         $$ LANGUAGE plpgsql;
+         CREATE TRIGGER cleanup_test_refuse_audit BEFORE INSERT ON audit_log
+           FOR EACH ROW EXECUTE FUNCTION cleanup_test_refuse_audit();",
+        &[],
+    )
+    .await;
     let failed = cleanup_expired_role_grant_offers(&options).await;
-    client
-        .batch_execute(
-            "DROP TRIGGER cleanup_test_refuse_audit ON audit_log;
-             DROP FUNCTION cleanup_test_refuse_audit();",
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "DROP TRIGGER cleanup_test_refuse_audit ON audit_log;
+         DROP FUNCTION cleanup_test_refuse_audit();",
+        &[],
+    )
+    .await;
 
     assert!(failed.is_err(), "the audit failure propagates");
     assert!(
@@ -975,12 +958,12 @@ async fn listeners_fire_only_after_the_commit() {
         let sink = Arc::clone(&sink);
         let pool = listener_pool.clone();
         Box::pin(async move {
-            let client = pool.get().await.unwrap();
-            let audit_rows: i64 = client
-                .query_one("SELECT count(*) FROM audit_log WHERE id = $1", &[&event.id])
-                .await
-                .unwrap()
-                .get(0);
+            let audit_rows: i64 = query_scalar(
+                &pool,
+                "SELECT count(*) FROM audit_log WHERE id = $1",
+                &[&event.id],
+            )
+            .await;
             let offer_id: Uuid = event
                 .metadata
                 .as_ref()
@@ -988,14 +971,12 @@ async fn listeners_fire_only_after_the_commit() {
                 .and_then(serde_json::Value::as_str)
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .expect("offer_id in metadata");
-            let stamped: bool = client
-                .query_one(
-                    "SELECT expire_audited_at IS NOT NULL FROM role_grant_offer WHERE id = $1",
-                    &[&offer_id],
-                )
-                .await
-                .unwrap()
-                .get(0);
+            let stamped: bool = query_scalar(
+                &pool,
+                "SELECT expire_audited_at IS NOT NULL FROM role_grant_offer WHERE id = $1",
+                &[&offer_id],
+            )
+            .await;
             sink.lock().push((audit_rows == 1, stamped));
         })
     }));
@@ -1352,14 +1333,10 @@ async fn run_auth_cleanup_reports_the_audit_rows_it_deleted_and_touches_nothing_
         .concat(),
     );
     let counts = |pool: Pool| async move {
-        let client = pool.get().await.unwrap();
         let mut counts = Vec::new();
         for table in ["account", "actor", "auth_session", "role_grant_offer"] {
-            let count: i64 = client
-                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
-                .await
-                .unwrap()
-                .get(0);
+            let count: i64 =
+                query_scalar(&pool, &format!("SELECT count(*) FROM {table}"), &[]).await;
             counts.push((table, count));
         }
         counts

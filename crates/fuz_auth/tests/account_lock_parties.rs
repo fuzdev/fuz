@@ -16,7 +16,6 @@
 //! `src/test/auth/account_queries.lock_live_parties.db.test.ts`.
 
 #![expect(
-    clippy::unwrap_used,
     clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
@@ -24,7 +23,7 @@
 use fuz_auth::account_queries::{LockedParties, query_account_lock_live_parties};
 use fuz_db::Pool;
 use fuz_testing::{
-    backend_pid, in_tx, race, seed_account_actor, seed_extra_actor, until_blocked_by,
+    backend_pid, execute_sql, in_tx, race, seed_account_actor, seed_extra_actor, until_blocked_by,
 };
 use uuid::Uuid;
 
@@ -63,25 +62,21 @@ async fn soft_delete(
 }
 
 async fn soft_delete_actor(pool: &Pool, actor_id: Uuid) {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-            &[&actor_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+        &[&actor_id],
+    )
+    .await;
 }
 
 async fn set_created_at(pool: &Pool, actor_id: Uuid, created_at: &str) {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE actor SET created_at = $2::text::timestamptz WHERE id = $1",
-            &[&actor_id, &created_at],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "UPDATE actor SET created_at = $2::text::timestamptz WHERE id = $1",
+        &[&actor_id, &created_at],
+    )
+    .await;
 }
 
 #[tokio::test]

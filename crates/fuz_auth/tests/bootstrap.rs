@@ -49,7 +49,9 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_sys::secure_file::BurnOutcome;
-use fuz_testing::{LogCapture, MemoryBootstrapTokenStore};
+use fuz_testing::{
+    LogCapture, MemoryBootstrapTokenStore, execute_sql, query_scalar, response_json,
+};
 use tracing::Level;
 use uuid::Uuid;
 
@@ -165,12 +167,7 @@ fn input(token: &str, username: &str, password: &str) -> BootstrapInput {
 
 /// `COUNT(*)` over the `account` table — the one-account invariant guard.
 async fn account_count(pool: &Pool) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one("SELECT COUNT(*) FROM account", &[])
-        .await
-        .expect("account count")
-        .get(0)
+    query_scalar(pool, "SELECT COUNT(*) FROM account", &[]).await
 }
 
 /// `COUNT(*)` over `bootstrap` failure audit rows.
@@ -178,16 +175,13 @@ async fn account_count(pool: &Pool) -> i64 {
 /// Drain the emitter before calling this for a negative assertion — see
 /// `build_options`.
 async fn bootstrap_failure_count(pool: &Pool) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one(
-            "SELECT COUNT(*) FROM audit_log
-             WHERE event_type = 'bootstrap' AND outcome = 'failure'",
-            &[],
-        )
-        .await
-        .expect("bootstrap failure count")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT COUNT(*) FROM audit_log
+         WHERE event_type = 'bootstrap' AND outcome = 'failure'",
+        &[],
+    )
+    .await
 }
 
 /// Read the latest `bootstrap` failure audit row's `metadata.error`, once
@@ -195,18 +189,15 @@ async fn bootstrap_failure_count(pool: &Pool) -> i64 {
 /// awaited by the handler.
 async fn latest_bootstrap_failure_error(options: &BootstrapOptions) -> String {
     options.audit.drain_inflight().await;
-    let client = options.pool.get().await.expect("pool.get");
-    let row = client
-        .query_one(
-            "SELECT metadata::text FROM audit_log
-             WHERE event_type = 'bootstrap' AND outcome = 'failure'
-             ORDER BY seq DESC LIMIT 1",
-            &[],
-        )
-        .await
-        .expect("audit row");
-    let metadata: serde_json::Value =
-        serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(0)).expect("metadata json");
+    let metadata: String = query_scalar(
+        &options.pool,
+        "SELECT metadata::text FROM audit_log
+         WHERE event_type = 'bootstrap' AND outcome = 'failure'
+         ORDER BY seq DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).expect("metadata json");
     metadata
         .get("error")
         .and_then(|v| v.as_str())
@@ -976,22 +967,17 @@ const TOKEN: &str = "correct-token-0123456789abcdefghij";
 
 /// `bootstrap_lock.bootstrapped` as committed.
 async fn lock_bootstrapped(pool: &Pool) -> bool {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one("SELECT bootstrapped FROM bootstrap_lock WHERE id = 1", &[])
-        .await
-        .expect("lock row")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT bootstrapped FROM bootstrap_lock WHERE id = 1",
+        &[],
+    )
+    .await
 }
 
 /// `COUNT(*)` over `auth_session`.
 async fn session_count(pool: &Pool) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one("SELECT COUNT(*) FROM auth_session", &[])
-        .await
-        .expect("session count")
-        .get(0)
+    query_scalar(pool, "SELECT COUNT(*) FROM auth_session", &[]).await
 }
 
 /// The burn runs after the lock UPDATE (the row is locked when it runs) and
@@ -1111,15 +1097,12 @@ async fn a_token_already_gone_at_the_burn_counts_as_burned() {
 #[tokio::test]
 async fn the_lock_race_loser_burns_nothing_writes_nothing_and_is_not_charged() {
     let pool = fresh_db().await;
-    pool.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
-            &[],
-        )
-        .await
-        .expect("flip the lock");
+    execute_sql(
+        &pool,
+        "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
+        &[],
+    )
+    .await;
     let available = Arc::new(AtomicBool::new(true));
     let (token_store, burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let limiter = Arc::new(RateLimiter::new(RateLimiterOptions {
@@ -1232,12 +1215,7 @@ async fn availability_refuses_a_missing_lock_row() {
         is_bootstrap_available(&pool, Some(&path)).await.unwrap(),
         "control"
     );
-    pool.get()
-        .await
-        .expect("pool.get")
-        .execute("DELETE FROM bootstrap_lock", &[])
-        .await
-        .expect("delete the lock row");
+    execute_sql(&pool, "DELETE FROM bootstrap_lock", &[]).await;
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
 }
 
@@ -1251,15 +1229,12 @@ async fn availability_is_closed_on_a_bootstrapped_database_with_a_token_file() {
     let path = dir.path().join("secret_bootstrap_token");
     std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    pool.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
-            &[],
-        )
-        .await
-        .expect("flip the lock");
+    execute_sql(
+        &pool,
+        "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
+        &[],
+    )
+    .await;
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
 }
 
@@ -1336,15 +1311,12 @@ async fn a_request_dropped_at_the_burn_still_commits() {
 #[tokio::test]
 async fn a_failed_insert_burns_nothing() {
     let pool = fresh_db().await;
-    pool.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO account (username, password_hash) VALUES ('keeper', 'hash')",
-            &[],
-        )
-        .await
-        .expect("pre-insert the username");
+    execute_sql(
+        &pool,
+        "INSERT INTO account (username, password_hash) VALUES ('keeper', 'hash')",
+        &[],
+    )
+    .await;
     let (token_store, burned) = MemoryBootstrapTokenStore::with_token(TOKEN.as_bytes());
     let store_probe = Arc::clone(&token_store);
     let options = build_options(
@@ -1405,15 +1377,12 @@ async fn the_limiter_charges_refusals_and_not_a_success() {
         ),
     ];
     for (store, still_allowed, label) in cases {
-        pool.get()
-            .await
-            .expect("pool.get")
-            .execute(
-                "UPDATE bootstrap_lock SET bootstrapped = false WHERE id = 1",
-                &[],
-            )
-            .await
-            .expect("reopen the lock");
+        execute_sql(
+            &pool,
+            "UPDATE bootstrap_lock SET bootstrapped = false WHERE id = 1",
+            &[],
+        )
+        .await;
         let limiter = one_attempt_limiter();
         let mut options = build_options(
             pool.clone(),
@@ -1486,10 +1455,7 @@ async fn an_exhausted_limiter_answers_the_429() {
         .unwrap()
         .parse()
         .expect("an integer of seconds");
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let (_, body) = response_json(response).await;
     assert_eq!(
         body,
         serde_json::json!({"error": "rate_limit_exceeded", "retry_after": retry_after})
@@ -1536,7 +1502,6 @@ async fn the_boot_report_logs_each_state_at_its_level() {
     let pool = fresh_db().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("secret_bootstrap_token");
-    let client = pool.get().await.expect("pool.get");
     let log = LogCapture::start();
 
     // open window, no file: a warning with the reason
@@ -1544,13 +1509,12 @@ async fn the_boot_report_logs_each_state_at_its_level() {
     assert_eq!(log.take_at(Level::WARN).len(), 1, "unreadable: one warning");
 
     // bootstrapped, no file: info only
-    client
-        .execute(
-            "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
-            &[],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
+        &[],
+    )
+    .await;
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
     let warnings = log.at(Level::WARN);
     assert!(warnings.is_empty(), "{warnings:#?}");
@@ -1572,10 +1536,7 @@ async fn the_boot_report_logs_each_state_at_its_level() {
     );
 
     // the lock row gone: an error, whatever the file
-    client
-        .execute("DELETE FROM bootstrap_lock", &[])
-        .await
-        .unwrap();
+    execute_sql(&pool, "DELETE FROM bootstrap_lock", &[]).await;
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
     assert_eq!(
         log.take_at(Level::ERROR).len(),

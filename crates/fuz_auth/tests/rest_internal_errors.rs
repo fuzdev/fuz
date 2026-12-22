@@ -73,7 +73,9 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_http::{BackgroundWrites, ClientIp};
-use fuz_testing::{MemoryBootstrapTokenStore, seed_account_actor};
+use fuz_testing::{
+    MemoryBootstrapTokenStore, execute_sql, query_scalar, response_text, seed_account_actor,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -186,15 +188,12 @@ impl PasswordHasher for SupersedingHasher {
         let pool = self.pool.clone();
         let account_id = self.account_id;
         async move {
-            pool.get()
-                .await
-                .expect("pool.get")
-                .execute(
-                    "UPDATE account SET password_hash = $1 WHERE id = $2",
-                    &[&SUPERSEDING_HASH, &account_id],
-                )
-                .await
-                .expect("the concurrent change commits");
+            execute_sql(
+                &pool,
+                "UPDATE account SET password_hash = $1 WHERE id = $2",
+                &[&SUPERSEDING_HASH, &account_id],
+            )
+            .await;
             Ok(HashedPassword::new(STUB_HASH.to_owned()))
         }
         .boxed()
@@ -320,16 +319,6 @@ fn pool_refusing_first_checkout(url: &str) -> Pool {
         .expect("first-refusing pool builds")
 }
 
-/// Run fault-injecting DDL on the suite's database.
-async fn execute(pool: &Pool, sql: &str) {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute(sql)
-        .await
-        .expect("fault DDL runs");
-}
-
 /// Make every `operation` (`DELETE`, `UPDATE`, …) on `table` fail, leaving
 /// reads of it working.
 ///
@@ -338,7 +327,7 @@ async fn execute(pool: &Pool, sql: &str) {
 /// request already names, where no rename can fail the one without the other.
 /// Both arguments are spliced in as SQL, so pass only fixed test constants.
 async fn refuse_statement(pool: &Pool, operation: &str, table: &str) {
-    execute(
+    execute_sql(
         pool,
         &format!(
             "CREATE FUNCTION refuse_statement() RETURNS trigger LANGUAGE plpgsql AS \
@@ -346,6 +335,7 @@ async fn refuse_statement(pool: &Pool, operation: &str, table: &str) {
              CREATE TRIGGER refuse_statement BEFORE {operation} ON {table} \
              FOR EACH STATEMENT EXECUTE FUNCTION refuse_statement();"
         ),
+        &[],
     )
     .await;
 }
@@ -357,7 +347,7 @@ async fn refuse_statement(pool: &Pool, operation: &str, table: &str) {
 /// the transaction commits. Both are spliced in as SQL, so pass only fixed
 /// test constants.
 async fn refuse_commit(pool: &Pool, operation: &str, table: &str) {
-    execute(
+    execute_sql(
         pool,
         &format!(
             "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS \
@@ -366,6 +356,7 @@ async fn refuse_commit(pool: &Pool, operation: &str, table: &str) {
              DEFERRABLE INITIALLY DEFERRED \
              FOR EACH ROW EXECUTE FUNCTION refuse_commit();"
         ),
+        &[],
     )
     .await;
 }
@@ -644,7 +635,6 @@ async fn send(
     }
     .expect("request builds");
     let response = router.oneshot(request).await.expect("router responds");
-    let status = response.status();
     let content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
@@ -653,14 +643,12 @@ async fn send(
         .headers()
         .get(header::SET_COOKIE)
         .map(|v| v.to_str().expect("set-cookie is ascii").to_owned());
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body collects");
+    let (status, body) = response_text(response).await;
     Reply {
         status,
         content_type,
         set_cookie,
-        body: String::from_utf8(bytes.to_vec()).expect("body is utf-8"),
+        body,
     }
 }
 
@@ -829,9 +817,10 @@ async fn status_credential_checkout_failure_answers_the_503_and_ends_the_walk() 
 async fn status_credential_query_failure_answers_the_text_500() {
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "status_walk_query").await;
-    execute(
+    execute_sql(
         &pool,
         "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
     )
     .await;
     let reply = get_status(account_routes(pool.clone()), &cookie).await;
@@ -854,9 +843,10 @@ async fn status_account_summary_failure_answers_the_flat_500() {
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "status_summary").await;
     // The summary projects `email_verified`; the credential read does not.
-    execute(
+    execute_sql(
         &pool,
         "ALTER TABLE account RENAME COLUMN email_verified TO email_verified_gone",
+        &[],
     )
     .await;
     let reply = get_status(account_routes(pool.clone()), &cookie).await;
@@ -867,7 +857,7 @@ async fn status_account_summary_failure_answers_the_flat_500() {
 async fn status_actor_resolution_failure_answers_the_flat_500() {
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "status_actor").await;
-    execute(&pool, "ALTER TABLE actor RENAME TO actor_gone").await;
+    execute_sql(&pool, "ALTER TABLE actor RENAME TO actor_gone", &[]).await;
     let reply = get_status(account_routes(pool.clone()), &cookie).await;
     assert_flat_500(&reply);
 }
@@ -877,7 +867,12 @@ async fn status_role_grant_read_failure_answers_the_flat_500() {
     // A single-actor account, so the persona resolves and its grants are read.
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "status_grants").await;
-    execute(&pool, "ALTER TABLE role_grant RENAME TO role_grant_gone").await;
+    execute_sql(
+        &pool,
+        "ALTER TABLE role_grant RENAME TO role_grant_gone",
+        &[],
+    )
+    .await;
     let reply = get_status(account_routes(pool.clone()), &cookie).await;
     assert_flat_500(&reply);
 }
@@ -913,7 +908,7 @@ async fn login_trims_the_js_whitespace_set() {
 #[tokio::test]
 async fn login_account_lookup_failure_answers_the_flat_500() {
     let pool = fresh_db().await;
-    execute(&pool, "ALTER TABLE account RENAME TO account_gone").await;
+    execute_sql(&pool, "ALTER TABLE account RENAME TO account_gone", &[]).await;
     let reply = post_login(account_routes(pool.clone()), "anyone").await;
     assert_flat_500(&reply);
 }
@@ -924,9 +919,10 @@ async fn login_session_creation_failure_answers_the_flat_500() {
     // request reaches the session insert — into a table that is gone.
     let pool = fresh_db().await;
     seed_account_actor(&pool, "login_session").await;
-    execute(
+    execute_sql(
         &pool,
         "ALTER TABLE auth_session RENAME TO auth_session_gone",
+        &[],
     )
     .await;
     let reply = post_login(account_routes(pool.clone()), "login_session").await;
@@ -1023,9 +1019,10 @@ async fn password_account_lookup_failure_answers_the_flat_500() {
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "password_lookup").await;
     // The lookup projects `password_hash`; the credential read does not.
-    execute(
+    execute_sql(
         &pool,
         "ALTER TABLE account RENAME COLUMN password_hash TO password_hash_gone",
+        &[],
     )
     .await;
     let reply = post_password(account_routes(pool.clone()), &cookie).await;
@@ -1071,9 +1068,10 @@ async fn password_update_failure_answers_the_flat_500() {
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "password_update").await;
     // The UPDATE sets `updated_at`; no read before it names the column.
-    execute(
+    execute_sql(
         &pool,
         "ALTER TABLE account RENAME COLUMN updated_at TO updated_at_gone",
+        &[],
     )
     .await;
     let reply = post_password(account_routes(pool.clone()), &cookie).await;
@@ -1097,7 +1095,7 @@ async fn password_token_revocation_failure_answers_the_flat_500() {
     // Nothing before the token revocation touches `api_token` on a session.
     let pool = fresh_db().await;
     let (_, _, cookie) = seed_session(&pool, "password_tokens").await;
-    execute(&pool, "ALTER TABLE api_token RENAME TO api_token_gone").await;
+    execute_sql(&pool, "ALTER TABLE api_token RENAME TO api_token_gone", &[]).await;
     let reply = post_password(account_routes(pool.clone()), &cookie).await;
     assert_flat_500(&reply);
 }
@@ -1690,19 +1688,16 @@ async fn post_raw(
     }
     let request = request.body(Body::from(body)).expect("request builds");
     let response = router.oneshot(request).await.expect("router responds");
-    let status = response.status();
     let content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
         .map(|v| v.to_str().expect("content-type is ascii").to_owned());
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body collects");
+    let (status, body) = response_text(response).await;
     Reply {
         status,
         content_type,
         set_cookie: None,
-        body: String::from_utf8(bytes.to_vec()).expect("body is utf-8"),
+        body,
     }
 }
 
@@ -1775,16 +1770,12 @@ fn assert_credential_read_500(reply: &Reply) {
 
 /// The `last_used_at` of the API token `token_id`.
 async fn token_last_used_at(pool: &Pool, token_id: &str) -> Option<String> {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT last_used_at::text FROM api_token WHERE id = $1",
-            &[&token_id],
-        )
-        .await
-        .expect("the token row reads")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT last_used_at::text FROM api_token WHERE id = $1",
+        &[&token_id],
+    )
+    .await
 }
 
 /// A credential checkout that fails is not "no credential": the walk stops
@@ -2384,44 +2375,32 @@ async fn password_dropped_mid_verify_costs_an_attempt_on_each_bucket() {
 
 /// How many `audit_log` rows of `event_type` a separate connection reads.
 async fn audit_rows(pool: &Pool, event_type: &str) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = $1",
-            &[&event_type],
-        )
-        .await
-        .expect("audit count")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = $1",
+        &[&event_type],
+    )
+    .await
 }
 
 /// How many sessions `account_id` holds.
 async fn session_count(pool: &Pool, account_id: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM auth_session WHERE account_id = $1",
-            &[&account_id],
-        )
-        .await
-        .expect("session count")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM auth_session WHERE account_id = $1",
+        &[&account_id],
+    )
+    .await
 }
 
 /// How many accounts are named `username`.
 async fn account_count(pool: &Pool, username: &str) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM account WHERE username = $1",
-            &[&username],
-        )
-        .await
-        .expect("account count")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM account WHERE username = $1",
+        &[&username],
+    )
+    .await
 }
 
 /// A refused `login` row mints no session and sets no cookie.
@@ -2461,9 +2440,10 @@ async fn logout_refused_audit_row_ends_no_session_and_closes_nothing() {
 #[tokio::test]
 async fn signup_refused_audit_row_creates_no_account() {
     let pool = fresh_db().await;
-    execute(
+    execute_sql(
         &pool,
         "UPDATE app_settings SET open_signup = true WHERE id = 1",
+        &[],
     )
     .await;
     fuz_testing::refuse_audit_rows(&pool, &[fuz_auth::AuditEventType::Signup]).await;
@@ -2512,14 +2492,12 @@ async fn bootstrap_refused_audit_row_creates_nothing_and_keeps_the_token() {
 
     assert_flat_500(&reply);
     assert_eq!(account_count(&pool, "keeper").await, 0);
-    let bootstrapped: bool = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one("SELECT bootstrapped FROM bootstrap_lock WHERE id = 1", &[])
-        .await
-        .expect("bootstrap_lock row")
-        .get(0);
+    let bootstrapped: bool = query_scalar(
+        &pool,
+        "SELECT bootstrapped FROM bootstrap_lock WHERE id = 1",
+        &[],
+    )
+    .await;
     assert!(!bootstrapped, "the lock is not flipped");
     assert!(
         !store.burned.load(Ordering::SeqCst),

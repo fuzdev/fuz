@@ -12,7 +12,7 @@ use fuz_auth::account_queries::{
     query_account_lock_live_parties, query_account_lock_verified, query_account_soft_delete,
     query_update_account_password,
 };
-use fuz_testing::seed_account_actor;
+use fuz_testing::{query_scalar, seed_account_actor};
 use tokio_postgres::error::SqlState;
 
 use crate::common;
@@ -25,17 +25,12 @@ async fn key_share_blocks_only_the_purge() {
     let (account, actor) = seed_account_actor(&pool, "key_share_held").await;
     let (other, _) = seed_account_actor(&pool, "key_share_other").await;
 
-    let password_hash: String = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT password_hash FROM account WHERE id = $1",
-            &[&account],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let password_hash: String = query_scalar(
+        &pool,
+        "SELECT password_hash FROM account WHERE id = $1",
+        &[&account],
+    )
+    .await;
 
     let mut holder_client = pool.get().await.unwrap();
     let holder = holder_client.transaction().await.unwrap();

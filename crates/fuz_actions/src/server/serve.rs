@@ -402,11 +402,11 @@ mod tests {
     /// The env for a boot with no database over `origins`, the wildcard
     /// flag as given.
     fn boot_only_env(origins: &str, flag: Option<&str>) -> BaseServerEnv {
+        let vars = fuz_testing::testing_server_vars(None);
         BaseServerEnv::from_vars(&|k| match k {
             "FUZ_ALLOWED_ORIGINS" => Some(origins.to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
             "FUZ_ALLOW_ORIGIN_WILDCARDS" => flag.map(str::to_owned),
-            _ => None,
+            _ => vars(k),
         })
         .expect("the env reads")
     }

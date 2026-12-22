@@ -12,15 +12,16 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
+use fuz_actions::ActionSpec;
+use fuz_actions::perform_action::PerformActionOptions;
 use fuz_actions::server::AppBackend;
-use fuz_actions::{ActionOutput, ActionSpec};
 use fuz_auth::{AuthAxis, AuthSpec, CredentialGate, CredentialType, ResolvedAuth};
 use fuz_db::Pool;
-use fuz_http::{InputShape, JsonrpcError, JsonrpcErrorCode};
-use fuz_realtime::{ActionPeer, ConnectionId, ConnectionIdentity, ConnectionRegistry, SignalToken};
+use fuz_http::{InputShape, JsonrpcErrorCode};
+use fuz_realtime::{ActionPeer, ConnectionIdentity, ConnectionRegistry, SignalToken};
 use serde_json::{Value, json};
 
+use crate::dispatch::{RpcCall, RpcResult};
 use crate::doubles::InertActionPeer;
 use crate::rate_limit_census::{RATE_LIMIT_CENSUS_SKIPPED_PREFIX, has_reason};
 
@@ -290,7 +291,7 @@ impl CallOffense {
 /// How one censused call ended.
 pub enum CensusedCall {
     /// It answered within the deadline, and the pool settled after.
-    Answered(Result<ActionOutput, JsonrpcError>),
+    Answered(RpcResult),
     /// It asked its client while the pool could still hand one out: no
     /// offense, and no answer (the call is dropped at the ask).
     Asked,
@@ -346,13 +347,14 @@ impl CensusRig {
             .add_connection(sender, ConnectionIdentity::default(), SignalToken::new())
             .id;
         let asked = self.peer.asked();
-        let mut call = tokio::spawn(dispatch(
-            Arc::clone(&self.options),
-            method,
-            params,
-            auth,
-            connection_id,
-        ));
+        let options = Arc::clone(&self.options);
+        let mut call = tokio::spawn(async move {
+            let call = RpcCall {
+                connection_id: Some(connection_id),
+                ..RpcCall::new(method, params, auth.as_ref())
+            };
+            crate::perform_call(&options, call).await
+        });
         let (ended, answered) = tokio::select! {
             biased;
             result = &mut call => {
@@ -446,35 +448,6 @@ async fn credential(pool: &Pool, index: usize, auth: &AuthSpec) -> Option<Resolv
             .expect("a validated gate admits a credential type"),
     };
     Some(crate::resolve_test_credential(pool, account_id, credential_type).await)
-}
-
-/// Perform one censused call.
-async fn dispatch(
-    options: Arc<PerformActionOptions>,
-    method: &'static str,
-    params: Value,
-    auth: Option<ResolvedAuth>,
-    connection_id: ConnectionId,
-) -> Result<ActionOutput, JsonrpcError> {
-    let request_id = json!(1);
-    let signal = SignalToken::new();
-    let span = tracing::Span::none();
-    let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
-    perform_action(
-        PerformActionInput {
-            method,
-            params,
-            request_id: &request_id,
-            auth: auth.as_ref(),
-            client_ip: None,
-            connection_id: Some(connection_id),
-            notify,
-            signal: &signal,
-            log: &span,
-        },
-        &options,
-    )
-    .await
 }
 
 /// A well-formed v4 UUID no row holds.

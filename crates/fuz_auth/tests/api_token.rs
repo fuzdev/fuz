@@ -35,6 +35,7 @@ use fuz_auth::{
     generate_api_token,
     token_scope::{MAX_TOKEN_SCOPE_BYTES, TokenScope, TokenScopeDocument},
 };
+use fuz_testing::query_scalar;
 use serde_json::{Value, json};
 
 /// Build an `AccountActionContext` over a seeded account row — the
@@ -167,12 +168,12 @@ async fn mint_with_ttl_lifetime_stores_a_bounded_expiry() {
 
     // The stored row carries the bound (read as SystemTime for arithmetic).
     let id = result.get("id").and_then(Value::as_str).expect("token id");
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one("SELECT expires_at FROM api_token WHERE id = $1", &[&id])
-        .await
-        .expect("read row");
-    let stored: Option<SystemTime> = row.get(0);
+    let stored: Option<SystemTime> = query_scalar(
+        &pool,
+        "SELECT expires_at FROM api_token WHERE id = $1",
+        &[&id],
+    )
+    .await;
     let stored = stored.expect("stored expires_at must be non-NULL");
     let lower = before + Duration::from_hours(29 * 24);
     let upper = before + Duration::from_hours(31 * 24);
@@ -205,12 +206,12 @@ async fn mint_with_eternal_lifetime_stores_null() {
     );
 
     let id = result.get("id").and_then(Value::as_str).expect("token id");
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one("SELECT expires_at FROM api_token WHERE id = $1", &[&id])
-        .await
-        .expect("read row");
-    let stored: Option<SystemTime> = row.get(0);
+    let stored: Option<SystemTime> = query_scalar(
+        &pool,
+        "SELECT expires_at FROM api_token WHERE id = $1",
+        &[&id],
+    )
+    .await;
     assert!(stored.is_none(), "eternal token stores NULL expires_at");
 }
 

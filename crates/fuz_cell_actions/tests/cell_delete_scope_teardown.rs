@@ -38,8 +38,8 @@ use fuz_cell_actions::{CellSpecSetOptions, ERROR_CELL_NOT_FOUND, build_cell_spec
 use fuz_db::{ActionDb, Pool};
 use fuz_http::JsonrpcError;
 use fuz_testing::{
-    TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, perform_as, rpc_refusal,
-    seed_account_actor,
+    TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, perform_as, query_scalar,
+    rpc_refusal, seed_account_actor, seed_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -166,27 +166,17 @@ async fn grant_revocation(pool: &Pool, grant_id: Uuid) -> Option<(Option<Uuid>, 
 
 /// Whether an offer is superseded.
 async fn offer_superseded(pool: &Pool, offer_id: Uuid) -> bool {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT superseded_at IS NOT NULL FROM role_grant_offer WHERE id = $1",
-            &[&offer_id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT superseded_at IS NOT NULL FROM role_grant_offer WHERE id = $1",
+        &[&offer_id],
+    )
+    .await
 }
 
 /// The newest audit seq — the rows a case writes come after it.
 async fn audit_seq(pool: &Pool) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one("SELECT COALESCE(max(seq), 0) FROM audit_log", &[])
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(pool, "SELECT COALESCE(max(seq), 0) FROM audit_log", &[]).await
 }
 
 /// Every audit row after `seq`, in order, as
@@ -336,7 +326,7 @@ async fn deleting_a_scope_cell_tears_its_scope_down() {
 async fn deleting_a_cell_that_is_no_cell_backed_scope_revokes_nothing() {
     let pool = DB.open().await;
     let (owner, owner_actor) = seed_account_actor(&pool, "no_teardown_owner").await;
-    let (_, member) = seed_account_actor(&pool, "no_teardown_member").await;
+    let member = seed_actor(&pool, "no_teardown_member").await;
     let (recipient, _) = seed_account_actor(&pool, "no_teardown_recipient").await;
     let cell_backed = options(&pool, CellScopeExists::new(SCOPE_KIND));
     let not_over_cells = options(&pool, NotOverCells);
@@ -383,9 +373,9 @@ async fn deleting_a_cell_that_is_no_cell_backed_scope_revokes_nothing() {
 async fn a_refused_delete_tears_nothing_down() {
     let pool = DB.open().await;
     let options = options(&pool, CellScopeExists::new(SCOPE_KIND));
-    let (_, owner_actor) = seed_account_actor(&pool, "refused_owner").await;
+    let owner_actor = seed_actor(&pool, "refused_owner").await;
     let (stranger, _) = seed_account_actor(&pool, "refused_stranger").await;
-    let (_, member) = seed_account_actor(&pool, "refused_member").await;
+    let member = seed_actor(&pool, "refused_member").await;
     let (recipient, _) = seed_account_actor(&pool, "refused_recipient").await;
     let space = seed_cell(&pool, Some(SCOPE_KIND), None, owner_actor).await;
     let grant = seed_grant(&pool, member, Some(space)).await;
@@ -420,7 +410,7 @@ async fn an_editor_grant_cannot_delete_a_scope_cell() {
     let options = options(&pool, CellScopeExists::new(SCOPE_KIND));
     let (owner, owner_actor) = seed_account_actor(&pool, "editor_teardown_owner").await;
     let (editor, editor_actor) = seed_account_actor(&pool, "editor_teardown_editor").await;
-    let (_, member) = seed_account_actor(&pool, "editor_teardown_member").await;
+    let member = seed_actor(&pool, "editor_teardown_member").await;
     let (recipient, _) = seed_account_actor(&pool, "editor_teardown_recipient").await;
     let space = seed_cell(&pool, Some(SCOPE_KIND), None, owner_actor).await;
     assert_rpc_ok(
@@ -494,7 +484,7 @@ async fn deleting_an_already_deleted_scope_cell_revokes_nothing() {
     let pool = DB.open().await;
     let options = options(&pool, CellScopeExists::new(SCOPE_KIND));
     let (owner, owner_actor) = seed_account_actor(&pool, "redelete_owner").await;
-    let (_, member) = seed_account_actor(&pool, "redelete_member").await;
+    let member = seed_actor(&pool, "redelete_member").await;
     let space = seed_cell(&pool, Some(SCOPE_KIND), None, owner_actor).await;
     let delete = || {
         perform_as(

@@ -70,6 +70,54 @@ pub fn testing_backend_options(
     }
 }
 
+/// The backend options a test boots a server's own router with, where
+/// [`testing_backend_options`] is what a `testing_*` binary runs on.
+///
+/// [`crate::TestingArgon2idHasher`], no daemon token, and no auth cleanup, with
+/// the limiters built through `rate_limiters`: `Enforced` as in production, for
+/// a test a limiter's answer belongs in, and `DisabledForTesting` for one it
+/// would get in the way of.
+#[must_use]
+pub fn testing_boot_options(rate_limiters: fuz_auth::RateLimiterMode) -> SpineBackendOptions {
+    SpineBackendOptions {
+        rate_limiters,
+        ..SpineBackendOptions::production(
+            Arc::new(crate::TestingArgon2idHasher::new()),
+            fuz_auth::AuthCleanupSchedule::Off,
+        )
+    }
+}
+
+/// The environment a test boots a server from, for its `from_vars`.
+///
+/// Over `database_url`: the key [`crate::testing_keyring`] signs with, so a
+/// minted cookie resolves, [`crate::TESTING_ALLOWED_ORIGIN`] alone allowed, and
+/// no trusted proxies, so the test's peer is the client. `None` is the boot-only
+/// environment, with neither a database nor a cookie key.
+///
+/// A server with vars of its own, or a test of one of these, matches its own
+/// names first and falls through to this:
+///
+/// ```ignore
+/// let vars = testing_server_vars(Some(db.url()));
+/// AppEnv::from_vars(&|k| match k {
+///     "APP_FACTS_DIR" => Some(facts_dir.clone()),
+///     _ => vars(k),
+/// })
+/// ```
+pub fn testing_server_vars(database_url: Option<&str>) -> impl Fn(&str) -> Option<String> + use<> {
+    let database_url = database_url.map(str::to_owned);
+    move |name| match name {
+        "DATABASE_URL" => database_url.clone(),
+        "SECRET_FUZ_COOKIE_KEYS" => database_url
+            .is_some()
+            .then(crate::credentials::testing_cookie_key),
+        "FUZ_ALLOWED_ORIGINS" => Some(crate::TESTING_ALLOWED_ORIGIN.to_owned()),
+        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+        _ => None,
+    }
+}
+
 /// The run options a `testing_*` binary serves with.
 ///
 /// [`testing_backend_options`] on the production auth cleanup schedule
@@ -314,7 +362,7 @@ impl TestAppBackendOptions<'static> {
 pub fn test_app_backend(spec: &AppBackendSpec, options: TestAppBackendOptions<'_>) -> AppBackend {
     let env = fuz_http::BaseServerEnv {
         database_url: Some(options.database_url.to_owned()),
-        cookie_keys: Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
+        cookie_keys: Some(crate::credentials::testing_cookie_key()),
         host: None,
         port: None,
         allowed_origins: options.allowed_origins,
@@ -327,14 +375,7 @@ pub fn test_app_backend(spec: &AppBackendSpec, options: TestAppBackendOptions<'_
     build_app_backend_with_pool_size(
         &env,
         spec,
-        &SpineBackendOptions {
-            rate_limiters: options.rate_limiters,
-            // never served on a schedule: nothing to sweep beside
-            ..SpineBackendOptions::production(
-                Arc::new(crate::TestingArgon2idHasher::new()),
-                fuz_auth::AuthCleanupSchedule::Off,
-            )
-        },
+        &testing_boot_options(options.rate_limiters),
         options.pool_max_size,
     )
     .expect("a test core builds without connecting")
@@ -435,6 +476,16 @@ pub fn assert_strict_server_argv(bin_path: &str, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_booted_from_the_test_vars_resolves_a_minted_cookie() {
+        let vars = testing_server_vars(Some("postgres://unused"));
+        let key = vars("SECRET_FUZ_COOKIE_KEYS").expect("a cookie key");
+        let server = fuz_auth::keyring::Keyring::new(&key).expect("a keyring");
+        let signed = crate::testing_keyring().sign("session");
+        assert_eq!(server.verify(&signed), Some(("session".to_owned(), 0)));
+        assert_eq!(testing_server_vars(None)("SECRET_FUZ_COOKIE_KEYS"), None);
+    }
 
     #[tokio::test]
     async fn an_unset_daemon_token_dir_refuses_to_start() {

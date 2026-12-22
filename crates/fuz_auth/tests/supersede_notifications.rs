@@ -35,7 +35,7 @@ use fuz_auth::{
     default_expiry_from_now, query_role_grant_offer_create,
 };
 use fuz_db::ActionDb;
-use fuz_testing::seed_account_actor;
+use fuz_testing::{seed_account_actor, seed_actor};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -146,7 +146,7 @@ impl Observed {
 async fn a_sibling_accept_tells_each_siblings_grantor() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_a) = seed_account_actor(&pool, "grantor_a").await;
+    let grantor_a = seed_actor(&pool, "grantor_a").await;
     let (grantor_b_account, grantor_b) = seed_account_actor(&pool, "grantor_b").await;
     fuz_testing::grant_role(&pool, grantor_a, ROLE_ADMIN).await;
     fuz_testing::grant_role(&pool, grantor_b, ROLE_ADMIN).await;

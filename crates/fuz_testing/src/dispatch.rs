@@ -22,6 +22,7 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_http::JsonrpcError;
+use fuz_realtime::ConnectionId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -49,8 +50,75 @@ pub fn dispatch_options(pool: &Pool, specs: Vec<ActionSpec>) -> PerformActionOpt
     }
 }
 
-/// Dispatch `method` with `params` as `account_id`, over a fresh full-scope
-/// credential of `credential_type` resolved through the credential walk.
+/// A dispatched call's outcome.
+pub type RpcResult = Result<ActionOutput, JsonrpcError>;
+
+/// One call for [`perform_call`].
+///
+/// [`Self::new`] sends no client address and no connection, as [`perform_as`]
+/// does; a test about either sets the field with the struct-update syntax
+/// (`RpcCall { client_ip: Some("203.0.113.7"), ..RpcCall::new(method, params, None) }`).
+#[derive(Debug, Clone)]
+pub struct RpcCall<'a> {
+    /// The method dispatched.
+    pub method: &'a str,
+    /// Its params, unvalidated.
+    pub params: Value,
+    /// A credential the test resolved itself
+    /// ([`crate::resolve_test_credential`]), or `None` for an unauthenticated
+    /// call.
+    pub auth: Option<&'a ResolvedAuth>,
+    /// The caller's address. Every call without one shares a single bucket of
+    /// an IP-keyed limiter, so a test of a per-IP budget names two addresses.
+    pub client_ip: Option<&'a str>,
+    /// The WebSocket the call arrived on.
+    pub connection_id: Option<ConnectionId>,
+}
+
+impl<'a> RpcCall<'a> {
+    /// `method` with `params` under `auth`, from no known address, over no
+    /// connection.
+    #[must_use]
+    pub const fn new(method: &'a str, params: Value, auth: Option<&'a ResolvedAuth>) -> Self {
+        Self {
+            method,
+            params,
+            auth,
+            client_ip: None,
+            connection_id: None,
+        }
+    }
+}
+
+/// Dispatch `call`.
+///
+/// # Errors
+///
+/// The dispatcher's refusal, or the handler's error.
+pub async fn perform_call(options: &PerformActionOptions, call: RpcCall<'_>) -> RpcResult {
+    let RpcCall {
+        method,
+        params,
+        auth,
+        client_ip,
+        connection_id,
+    } = call;
+    let input = PerformActionInput {
+        method,
+        params,
+        request_id: &json!(1),
+        auth,
+        client_ip: client_ip.map(str::to_owned),
+        connection_id,
+        notify: &fuz_realtime::http_no_op_notify,
+        signal: &fuz_realtime::SignalToken::new(),
+        log: &tracing::Span::none(),
+    };
+    perform_action(input, options).await
+}
+
+/// [`perform_call`] as `account_id`, over a fresh full-scope credential of
+/// `credential_type` resolved through the credential walk.
 ///
 /// # Errors
 ///
@@ -66,39 +134,9 @@ pub async fn perform_as(
     params: Value,
     account_id: Uuid,
     credential_type: CredentialType,
-) -> Result<ActionOutput, JsonrpcError> {
+) -> RpcResult {
     let auth = crate::resolve_test_credential(&options.pool, account_id, credential_type).await;
-    perform_with_auth(options, method, params, Some(&auth)).await
-}
-
-/// Dispatch `method` with `params` under `auth` — a credential the test
-/// resolved itself, or `None` for an unauthenticated call.
-///
-/// # Errors
-///
-/// The dispatcher's refusal, or the handler's error.
-pub async fn perform_with_auth(
-    options: &PerformActionOptions,
-    method: &str,
-    params: Value,
-    auth: Option<&ResolvedAuth>,
-) -> Result<ActionOutput, JsonrpcError> {
-    let request_id = json!(1);
-    let signal = fuz_realtime::SignalToken::new();
-    let span = tracing::Span::none();
-    let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
-    let input = PerformActionInput {
-        method,
-        params,
-        request_id: &request_id,
-        auth,
-        client_ip: None,
-        connection_id: None,
-        notify,
-        signal: &signal,
-        log: &span,
-    };
-    perform_action(input, options).await
+    perform_call(options, RpcCall::new(method, params, Some(&auth))).await
 }
 
 /// The success payload of a dispatched call, as its envelope's `result`
@@ -109,7 +147,7 @@ pub async fn perform_with_auth(
 /// When the call failed, naming its status and error, or its output doesn't
 /// render.
 #[track_caller]
-pub fn assert_rpc_ok(result: Result<ActionOutput, JsonrpcError>) -> Value {
+pub fn assert_rpc_ok(result: RpcResult) -> Value {
     match result {
         Ok(output) => output.to_value().expect("the output renders"),
         Err(error) => {
@@ -126,7 +164,7 @@ pub fn assert_rpc_ok(result: Result<ActionOutput, JsonrpcError>) -> Value {
 ///
 /// When the call succeeded.
 #[track_caller]
-pub fn rpc_refusal(result: &Result<ActionOutput, JsonrpcError>) -> (StatusCode, Option<&str>) {
+pub fn rpc_refusal(result: &RpcResult) -> (StatusCode, Option<&str>) {
     match result {
         Err(error) => (
             fuz_http::error_code_to_http_status(error.code),
@@ -146,11 +184,7 @@ pub fn rpc_refusal(result: &Result<ActionOutput, JsonrpcError>) -> (StatusCode, 
 ///
 /// When the call succeeded, or was refused with another status or reason.
 #[track_caller]
-pub fn assert_rpc_err(
-    result: &Result<ActionOutput, JsonrpcError>,
-    status: StatusCode,
-    reason: &str,
-) {
+pub fn assert_rpc_err(result: &RpcResult, status: StatusCode, reason: &str) {
     assert_eq!(
         rpc_refusal(result),
         (status, Some(reason)),

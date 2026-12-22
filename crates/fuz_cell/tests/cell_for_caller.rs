@@ -17,7 +17,7 @@
 
 use crate::common;
 
-use common::{fresh_db, seed_actor};
+use common::fresh_db;
 use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantRow};
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
@@ -25,6 +25,7 @@ use fuz_cell::cell_queries::{
     query_cell_access_for_caller, query_cell_create, query_cell_delete, query_cell_for_caller,
 };
 use fuz_cell::{CellAccess, CellVisibility};
+use fuz_testing::seed_actor;
 use serde_json::json;
 use uuid::Uuid;
 

@@ -49,6 +49,7 @@ use fuz_auth::{
     generate_api_token, generate_session_token,
 };
 use fuz_db::{Pool, create_pool};
+use fuz_testing::response_text;
 use uuid::Uuid;
 
 /// A daemon-token state with `current_token` and an optional bound keeper.
@@ -99,10 +100,10 @@ async fn assert_unavailable_response(response: axum::response::Response) {
         response.headers().get(axum::http::header::CONTENT_TYPE),
         Some(&axum::http::HeaderValue::from_static("application/json")),
     );
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body, &br#"{"error":"service_unavailable"}"#[..]);
+    assert_eq!(
+        response_text(response).await.1,
+        r#"{"error":"service_unavailable"}"#
+    );
 }
 
 /// Assert `response` is a failed credential query's: the TS twin's unhandled
@@ -118,10 +119,7 @@ async fn assert_fault_response(response: axum::response::Response) {
             "text/plain; charset=UTF-8"
         )),
     );
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body, CREDENTIAL_READ_FAULT_BODY.as_bytes());
+    assert_eq!(response_text(response).await.1, CREDENTIAL_READ_FAULT_BODY);
     assert_eq!(CREDENTIAL_READ_FAULT_BODY, "Internal Server Error");
 }
 
@@ -364,10 +362,10 @@ async fn a_public_context_fault_answers_by_phase() {
         response.status(),
         axum::http::StatusCode::INTERNAL_SERVER_ERROR
     );
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body, &br#"{"error":"internal_error"}"#[..]);
+    assert_eq!(
+        response_text(response).await.1,
+        r#"{"error":"internal_error"}"#
+    );
 }
 
 #[tokio::test]

@@ -32,6 +32,7 @@ use fuz_auth::{
     AccountActionContext, AccountRow, ActorSearchActionSpecs, AuditEmitter, ConnectionCloser,
     NoopAuditPostCommit, ROLE_ADMIN, RequestContext,
 };
+use fuz_testing::{execute_sql, query_scalar};
 use serde_json::{Value, json};
 
 /// Build the account-grain context `actor_search` dispatches under.
@@ -128,7 +129,7 @@ async fn seed_caller(pool: &fuz_db::Pool, username: &str) -> (RequestContext, uu
 }
 
 async fn seed_member(pool: &fuz_db::Pool, username: &str, scope: uuid::Uuid) -> uuid::Uuid {
-    let (_, actor_id) = fuz_testing::seed_account_actor(pool, username).await;
+    let actor_id = fuz_testing::seed_actor(pool, username).await;
     seed_scoped_grant(pool, actor_id, scope).await;
     actor_id
 }
@@ -138,8 +139,7 @@ async fn seed_scoped_grant(pool: &fuz_db::Pool, actor_id: uuid::Uuid, scope: uui
 }
 
 async fn run_sql(pool: &fuz_db::Pool, sql: &str, id: uuid::Uuid) {
-    let client = pool.get().await.expect("pool.get");
-    let changed = client.execute(sql, &[&id]).await.expect("setup sql");
+    let changed = execute_sql(pool, sql, &[&id]).await;
     assert_eq!(changed, 1, "the setup statement must hit its row: {sql}");
 }
 
@@ -276,16 +276,12 @@ async fn reach_is_account_grain_and_a_global_grant_is_no_scope() {
         );
     }
 
-    let client = pool.get().await.expect("pool.get");
-    let second: uuid::Uuid = client
-        .query_one(
-            "INSERT INTO actor (account_id, name) VALUES ($1, 'second') RETURNING id",
-            &[&auth.account.id],
-        )
-        .await
-        .expect("second actor")
-        .get(0);
-    drop(client);
+    let second: uuid::Uuid = query_scalar(
+        &pool,
+        "INSERT INTO actor (account_id, name) VALUES ($1, 'second') RETURNING id",
+        &[&auth.account.id],
+    )
+    .await;
     seed_scoped_grant(&pool, second, scope).await;
     let ids = result_ids(&search(&pool, &auth, &params).await.expect("search"));
     assert_eq!(ids, [member.to_string()]);

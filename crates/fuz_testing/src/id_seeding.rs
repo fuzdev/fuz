@@ -196,8 +196,8 @@ impl IdSeedingContext<'_> {
     ///
     /// When the call fails, naming it.
     pub async fn call(&self, caller: &IdSeedingAccount, method: &str, params: Value) -> Value {
-        match crate::perform_with_auth(self.rig.options(), method, params, Some(&caller.auth)).await
-        {
+        let call = crate::RpcCall::new(method, params, Some(&caller.auth));
+        match crate::perform_call(self.rig.options(), call).await {
             Ok(output) => output.to_value().expect("the output renders"),
             Err(error) => panic!("id seeding: {method} failed while seeding: {error:?}"),
         }
@@ -1405,16 +1405,16 @@ mod tests {
         .await;
         let scratch = ScratchTables::read(&db).await;
         assert_eq!(scratch.0, ["a_parent", "b_child", "c_pinned"]);
-        let client = db.get().await.unwrap();
-        client
-            .batch_execute(
-                "INSERT INTO a_parent VALUES (1);
-                 INSERT INTO b_child VALUES (1, 1);
-                 INSERT INTO c_pinned VALUES (1);
-                 INSERT INTO kept VALUES (2, 1);",
-            )
-            .await
-            .unwrap();
+
+        crate::execute_sql(
+            &db,
+            "INSERT INTO a_parent VALUES (1);
+             INSERT INTO b_child VALUES (1, 1);
+             INSERT INTO c_pinned VALUES (1);
+             INSERT INTO kept VALUES (2, 1);",
+            &[],
+        )
+        .await;
         scratch.clear(&db).await;
         for (table, rows) in [
             ("a_parent", 0),
@@ -1422,11 +1422,8 @@ mod tests {
             ("c_pinned", 1),
             ("kept", 2),
         ] {
-            let count: i64 = client
-                .query_one(&format!("SELECT count(*) FROM {table}"), &[])
-                .await
-                .unwrap()
-                .get(0);
+            let count: i64 =
+                crate::query_scalar(&db, &format!("SELECT count(*) FROM {table}"), &[]).await;
             assert_eq!(count, rows, "{table}");
         }
     }

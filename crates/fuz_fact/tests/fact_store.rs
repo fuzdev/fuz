@@ -17,6 +17,7 @@ use fuz_fact::{
     fact_disk_path, mint_fact_file_url, query_orphan_facts_delete, query_orphan_facts_list,
     write_fact_atomic,
 };
+use fuz_testing::{execute_sql, seed_actor};
 
 #[tokio::test]
 async fn put_embedded_then_get_round_trips() {
@@ -177,23 +178,21 @@ const ATTACHMENT_REFERENCES: &[FactReferenceColumn] = &[
 
 /// Create the tables [`ATTACHMENT_REFERENCES`] names.
 async fn create_reference_tables(pool: &fuz_db::Pool) {
-    pool.get()
-        .await
-        .unwrap()
-        .batch_execute(
-            "CREATE TABLE attachment ( \
-               id SERIAL PRIMARY KEY, \
-               hash TEXT NOT NULL REFERENCES fact(hash) ON DELETE RESTRICT \
-             ); \
-             CREATE INDEX idx_attachment_hash ON attachment (hash); \
-             CREATE TABLE avatar ( \
-               id SERIAL PRIMARY KEY, \
-               image_hash TEXT REFERENCES fact(hash) ON DELETE RESTRICT \
-             ); \
-             CREATE INDEX idx_avatar_image_hash ON avatar (image_hash);",
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "CREATE TABLE attachment ( \
+           id SERIAL PRIMARY KEY, \
+           hash TEXT NOT NULL REFERENCES fact(hash) ON DELETE RESTRICT \
+         ); \
+         CREATE INDEX idx_attachment_hash ON attachment (hash); \
+         CREATE TABLE avatar ( \
+           id SERIAL PRIMARY KEY, \
+           image_hash TEXT REFERENCES fact(hash) ON DELETE RESTRICT \
+         ); \
+         CREATE INDEX idx_avatar_image_hash ON avatar (image_hash);",
+        &[],
+    )
+    .await;
 }
 
 /// The orphan hashes the preview samples under `references`, sorted.
@@ -420,15 +419,12 @@ async fn a_sweep_leaves_a_referenced_fact_unlocked() {
     let store = PgFactStore::new(pool.clone());
     let attached = store.put(b"attached", system_put()).await.unwrap();
     age_fact_rows(&pool).await;
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "INSERT INTO attachment (hash) VALUES ($1)",
-            &[&attached.to_prefixed()],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "INSERT INTO attachment (hash) VALUES ($1)",
+        &[&attached.to_prefixed()],
+    )
+    .await;
 
     let mut sweep_client = pool.get().await.unwrap();
     let sweep = sweep_client.transaction().await.unwrap();
@@ -436,15 +432,13 @@ async fn a_sweep_leaves_a_referenced_fact_unlocked() {
         .await
         .unwrap();
     assert!(swept.is_empty(), "{swept:?}");
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "SELECT hash FROM fact WHERE hash = $1 FOR KEY SHARE NOWAIT",
-            &[&attached.to_prefixed()],
-        )
-        .await
-        .expect("the sweep holds no lock on a referenced fact");
+    // fails at once if the sweep, still open, holds the fact's row
+    execute_sql(
+        &pool,
+        "SELECT hash FROM fact WHERE hash = $1 FOR KEY SHARE NOWAIT",
+        &[&attached.to_prefixed()],
+    )
+    .await;
     sweep.commit().await.unwrap();
 }
 
@@ -501,15 +495,13 @@ async fn a_reference_insert_waits_out_a_sweep_and_fails_its_foreign_key() {
 /// Backdate every `fact` and `fact_holder` row two days, so each reads as
 /// past a one-hour grace cutoff.
 async fn age_fact_rows(pool: &fuz_db::Pool) {
-    let client = pool.get().await.unwrap();
     for table in ["fact", "fact_holder"] {
-        client
-            .execute(
-                &format!("UPDATE {table} SET created_at = NOW() - INTERVAL '2 days'"),
-                &[],
-            )
-            .await
-            .unwrap();
+        execute_sql(
+            pool,
+            &format!("UPDATE {table} SET created_at = NOW() - INTERVAL '2 days'"),
+            &[],
+        )
+        .await;
     }
 }
 
@@ -554,8 +546,8 @@ async fn orphan_cutoff_keeps_a_fact_put_within_the_window() {
     // A dedup put adds no `fact` row, so `fact.created_at` stays old; the
     // holder row's `created_at` is what marks the fact as recently put.
     let pool = fresh_db().await;
-    let (_, alice) = fuz_testing::seed_account_actor(&pool, "alice").await;
-    let (_, bob) = fuz_testing::seed_account_actor(&pool, "bob").await;
+    let alice = seed_actor(&pool, "alice").await;
+    let bob = seed_actor(&pool, "bob").await;
     let store = PgFactStore::new(pool.clone());
     let reuploaded = store.put(b"re-uploaded", held_put(alice)).await.unwrap();
     let repeated = store.put(b"repeated", held_put(alice)).await.unwrap();
@@ -634,14 +626,12 @@ fn cas_path(facts_dir: &Path, hash: &ContentHash) -> PathBuf {
 /// path. Writes the URL as given, which the store's own writers never do for
 /// anything but `file:<shard>/<rest>`.
 async fn seed_external_row(pool: &fuz_db::Pool, hash: &ContentHash, external_url: &str, size: i64) {
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
-            &[&hash.to_prefixed(), &external_url, &"text/plain", &size],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
+        &[&hash.to_prefixed(), &external_url, &"text/plain", &size],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -831,8 +821,8 @@ async fn held_by(pool: &fuz_db::Pool, actor: uuid::Uuid) -> Vec<String> {
 #[tokio::test]
 async fn put_records_the_holder_on_insert_and_on_a_dedup_hit() {
     let pool = fresh_db().await;
-    let (_, first) = fuz_testing::seed_account_actor(&pool, "first").await;
-    let (_, second) = fuz_testing::seed_account_actor(&pool, "second").await;
+    let first = seed_actor(&pool, "first").await;
+    let second = seed_actor(&pool, "second").await;
     let facts_dir = tempfile::tempdir().unwrap();
     let store = disk_store(pool.clone(), facts_dir.path());
 
@@ -878,18 +868,14 @@ async fn put_records_the_holder_on_insert_and_on_a_dedup_hit() {
 async fn holder_rows_cascade_with_the_actor_and_the_fact() {
     let pool = fresh_db().await;
     let (account, actor) = fuz_testing::seed_account_actor(&pool, "leaver").await;
-    let (_, keeper) = fuz_testing::seed_account_actor(&pool, "keeper").await;
+    let keeper = seed_actor(&pool, "keeper").await;
     let store = PgFactStore::new(pool.clone());
     let kept = store.put(b"kept", held_put(actor)).await.unwrap();
     store.put(b"kept", held_put(keeper)).await.unwrap();
     let dropped = store.put(b"dropped", held_put(keeper)).await.unwrap();
 
     // Deleting the account deletes its actor, and the actor's possession with it.
-    let client = pool.get().await.unwrap();
-    client
-        .execute("DELETE FROM account WHERE id = $1", &[&account])
-        .await
-        .unwrap();
+    execute_sql(&pool, "DELETE FROM account WHERE id = $1", &[&account]).await;
     assert_eq!(held_by(&pool, actor).await, NONE_HELD);
     assert!(store.has(&kept).await.unwrap(), "the fact itself stays");
 
@@ -905,11 +891,7 @@ async fn concurrent_puts_of_new_bytes_record_every_holder() {
     let pool = fresh_db().await;
     let mut actors = Vec::new();
     for i in 0..8 {
-        actors.push(
-            fuz_testing::seed_account_actor(&pool, &format!("racer{i}"))
-                .await
-                .1,
-        );
+        actors.push(seed_actor(&pool, &format!("racer{i}")).await);
     }
     let facts_dir = tempfile::tempdir().unwrap();
     for round in 0..5u8 {

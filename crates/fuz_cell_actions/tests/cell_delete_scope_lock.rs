@@ -38,8 +38,8 @@ use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
 use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
 use fuz_db::Pool;
 use fuz_testing::{
-    TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, perform_as, race,
-    seed_account_actor,
+    TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, perform_as, query_scalar, race,
+    seed_account_actor, seed_actor,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -84,16 +84,12 @@ fn options(pool: &Pool, scope_registered: bool) -> PerformActionOptions {
 
 /// Unrevoked grants at `scope_id`.
 async fn active_grants(pool: &Pool, scope_id: Uuid) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM role_grant WHERE scope_id = $1 AND revoked_at IS NULL",
-            &[&scope_id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM role_grant WHERE scope_id = $1 AND revoked_at IS NULL",
+        &[&scope_id],
+    )
+    .await
 }
 
 /// Race a delete of a `space` cell against an uncommitted scoped grant at it;
@@ -102,7 +98,7 @@ async fn race_delete_across_grant(scope_registered: bool) -> i64 {
     let pool = DB.postgres_only().open().await;
     let options = options(&pool, scope_registered);
     let (owner, owner_actor) = seed_account_actor(&pool, "scope_lock_owner").await;
-    let (_, grantee_actor) = seed_account_actor(&pool, "scope_lock_grantee").await;
+    let grantee_actor = seed_actor(&pool, "scope_lock_grantee").await;
     let space = query_cell_create(
         &pool.get().await.unwrap(),
         &json!({}),
@@ -124,17 +120,12 @@ async fn race_delete_across_grant(scope_registered: bool) -> i64 {
     granted.expect("the grant");
     assert!(waited, "the delete waits on the grant's scope lock");
     assert_rpc_ok(deleted);
-    let live: bool = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT deleted_at IS NULL FROM cell WHERE id = $1",
-            &[&space],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let live: bool = query_scalar(
+        &pool,
+        "SELECT deleted_at IS NULL FROM cell WHERE id = $1",
+        &[&space],
+    )
+    .await;
     assert!(!live, "the cell is deleted");
     active_grants(&pool, space).await
 }

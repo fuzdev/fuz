@@ -112,8 +112,9 @@ use fuz_db::{ActionDb, Pool};
 use fuz_fact::{FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_delete};
 use fuz_http::JsonrpcError;
 use fuz_testing::{
-    TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, grant_role, grant_scoped_role,
-    perform_as, race, rpc_refusal, seed_account_actor, seed_extra_actor,
+    RpcResult, TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, execute_sql,
+    grant_role, grant_scoped_role, perform_as, query_scalar, race, rpc_refusal, seed_account_actor,
+    seed_extra_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -257,25 +258,19 @@ async fn run(
     method: &str,
     params: Value,
     account: &AccountRow,
-) -> Result<fuz_actions::ActionOutput, JsonrpcError> {
+) -> RpcResult {
     perform_as(options, method, params, account.id, CredentialType::Session).await
 }
 
 /// The `(status, data.reason)` of a refused call.
 #[track_caller]
-fn refusal(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> (u16, String) {
+fn refusal(result: &RpcResult) -> (u16, String) {
     let (status, reason) = rpc_refusal(result);
     (status.as_u16(), reason.unwrap_or("").to_owned())
 }
 
 async fn count_cells(pool: &Pool) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one("SELECT count(*) FROM cell", &[])
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(pool, "SELECT count(*) FROM cell", &[]).await
 }
 
 /// `cell_list` refuses an out-of-range page — `limit` below 1 or past
@@ -378,21 +373,18 @@ async fn cell_list_pages_by_cursor() {
     }
     // every row at one instant, so the id alone orders them, and an edit at
     // that same instant on two of them, so `updated_at` ties too
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE cell SET created_at = '2026-01-01T00:00:00.123456Z' WHERE id = ANY($1::uuid[])",
-            &[&ids],
-        )
-        .await
-        .unwrap();
-    client
-        .execute(
-            "UPDATE cell SET updated_at = '2026-01-01T00:00:00.123456Z' WHERE id = ANY($1::uuid[])",
-            &[&ids[..2].to_vec()],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE cell SET created_at = '2026-01-01T00:00:00.123456Z' WHERE id = ANY($1::uuid[])",
+        &[&ids],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "UPDATE cell SET updated_at = '2026-01-01T00:00:00.123456Z' WHERE id = ANY($1::uuid[])",
+        &[&ids[..2].to_vec()],
+    )
+    .await;
     let mut by_id_desc = ids.clone();
     by_id_desc.sort_unstable();
     by_id_desc.reverse();
@@ -667,17 +659,15 @@ async fn a_cell_answers_updated_by_and_grant_count_by_level() {
 /// Insert `count` audit rows naming `cell` under `cell_id`, the key every
 /// cell mutation's envelope carries.
 async fn insert_cell_audit_rows(pool: &Pool, actor: Uuid, cell: Uuid, count: usize) {
-    let client = pool.get().await.unwrap();
     let metadata = json!({ "cell_id": cell }).to_string();
     for _ in 0..count {
-        client
-            .execute(
-                "INSERT INTO audit_log (event_type, outcome, actor_id, metadata)
-                 VALUES ('cell_field_set', 'success', $1, $2::text::jsonb)",
-                &[&actor, &metadata],
-            )
-            .await
-            .unwrap();
+        execute_sql(
+            pool,
+            "INSERT INTO audit_log (event_type, outcome, actor_id, metadata)
+             VALUES ('cell_field_set', 'success', $1, $2::text::jsonb)",
+            &[&actor, &metadata],
+        )
+        .await;
     }
 }
 
@@ -926,8 +916,7 @@ async fn cell_data_of_the_wrong_type_is_refused_before_any_cell_check() {
         json!({"summary": {}}),
         json!({"summary": false}),
     ];
-    let assert_invalid_params = |result: Result<fuz_actions::ActionOutput, JsonrpcError>,
-                                 label: &str| match result {
+    let assert_invalid_params = |result: RpcResult, label: &str| match result {
         Err(error) => {
             let status = fuz_http::error_code_to_http_status(error.code);
             assert_eq!(status.as_u16(), 400, "{label}");
@@ -1099,32 +1088,26 @@ async fn cell_clone_runs_the_create_authorizer() {
 
 /// Put `child` at `count` positions under `parent`, past the RPC budget.
 async fn seed_items(pool: &Pool, parent: Uuid, child: Uuid, prefix: &str, count: i32) {
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "INSERT INTO cell_member (list_id, position, member_id)
-             SELECT $1, $2::text || lpad(n::text, 6, '0') || '1', $3
-             FROM generate_series(1, $4::int) AS n",
-            &[&parent, &prefix, &child, &count],
-        )
-        .await
-        .expect("seed members");
+    execute_sql(
+        pool,
+        "INSERT INTO cell_member (list_id, position, member_id)
+         SELECT $1, $2::text || lpad(n::text, 6, '0') || '1', $3
+         FROM generate_series(1, $4::int) AS n",
+        &[&parent, &prefix, &child, &count],
+    )
+    .await;
 }
 
 /// Point `count` fields of `source` named `<prefix>000001`… at `target`.
 async fn seed_fields(pool: &Pool, source: Uuid, target: Uuid, prefix: &str, count: i32) {
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "INSERT INTO cell_field (source_id, name, target_id)
-             SELECT $1, $2::text || lpad(n::text, 6, '0'), $3
-             FROM generate_series(1, $4::int) AS n",
-            &[&source, &prefix, &target, &count],
-        )
-        .await
-        .expect("seed fields");
+    execute_sql(
+        pool,
+        "INSERT INTO cell_field (source_id, name, target_id)
+         SELECT $1, $2::text || lpad(n::text, 6, '0'), $3
+         FROM generate_series(1, $4::int) AS n",
+        &[&source, &prefix, &target, &count],
+    )
+    .await;
 }
 
 /// `cell_get`'s bundle counts the edges the caller may view (the twin's
@@ -1242,16 +1225,13 @@ async fn cell_clone_refuses_past_its_bounds() {
 
     let fielded = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
     let seed_fields = async |prefix: &str, count: i32| {
-        pool.get()
-            .await
-            .unwrap()
-            .execute(
-                "INSERT INTO cell_field (source_id, name, target_id)
-                 SELECT $1, $2::text || n::text, $3 FROM generate_series(1, $4::int) AS n",
-                &[&fielded, &prefix, &child, &count],
-            )
-            .await
-            .expect("seed fields");
+        execute_sql(
+            &pool,
+            "INSERT INTO cell_field (source_id, name, target_id)
+             SELECT $1, $2::text || n::text, $3 FROM generate_series(1, $4::int) AS n",
+            &[&fielded, &prefix, &child, &count],
+        )
+        .await;
     };
     seed_fields("a", limit).await;
     assert_rpc_ok(clone(fielded, false, &owner).await);
@@ -1606,16 +1586,12 @@ async fn a_revoke_waits_on_a_content_write_holding_the_cells_row() {
     );
     let grant_id = granted["grant"]["id"].clone();
     let grants = || async {
-        pool.get()
-            .await
-            .unwrap()
-            .query_one(
-                "SELECT count(*) FROM cell_grant WHERE cell_id = $1",
-                &[&cell],
-            )
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
+        query_scalar::<i64>(
+            &pool,
+            "SELECT count(*) FROM cell_grant WHERE cell_id = $1",
+            &[&cell],
+        )
+        .await
     };
 
     // the editor's content write, holding the cell's row past its level read
@@ -1675,25 +1651,22 @@ async fn a_revoke_waits_on_a_content_write_holding_the_cells_row() {
         "the owner still manages"
     );
     assert_eq!(grants().await, 0, "the revoke landed after the write");
-    let label: String = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one("SELECT data->>'label' FROM cell WHERE id = $1", &[&cell])
-        .await
-        .unwrap()
-        .get(0);
+    let label: String = query_scalar(
+        &pool,
+        "SELECT data->>'label' FROM cell WHERE id = $1",
+        &[&cell],
+    )
+    .await;
     assert_eq!(label, "v1", "the write landed first");
 }
 
 async fn cell_revision(pool: &Pool, cell: Uuid) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one("SELECT revision::int8 FROM cell WHERE id = $1", &[&cell])
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT revision::int8 FROM cell WHERE id = $1",
+        &[&cell],
+    )
+    .await
 }
 
 /// `cell_grant_revoke`'s `still_admitted` recompute reads the remaining
@@ -1739,7 +1712,7 @@ async fn self_revoke_with_a_remaining_role_grant_is_still_admitted() {
     assert_eq!(revoked["still_admitted"], json!(true));
 }
 
-fn status_of(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> u16 {
+fn status_of(result: &RpcResult) -> u16 {
     match result {
         Err(error) => {
             let status = fuz_http::error_code_to_http_status(error.code);
@@ -1796,7 +1769,7 @@ async fn seed_cell_with_data(
 }
 
 /// The whole wire error of a refused call, for comparing two refusals.
-fn refusal_body(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> (u16, Value) {
+fn refusal_body(result: &RpcResult) -> (u16, Value) {
     match result {
         Err(error) => {
             let status = fuz_http::error_code_to_http_status(error.code);
@@ -1823,7 +1796,7 @@ async fn refs_created_by(pool: &Pool, created_by: Uuid) -> Vec<Vec<String>> {
 
 const NOT_HELD: (u16, &str) = (403, "cell_ref_not_held");
 
-fn not_held(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> bool {
+fn not_held(result: &RpcResult) -> bool {
     refusal(result) == (NOT_HELD.0, NOT_HELD.1.to_owned())
 }
 
@@ -1935,29 +1908,23 @@ async fn sweep_orphans_past_an_hour(pool: &Pool) -> Vec<String> {
 /// Backdate every `fact` and `fact_holder` row two days, past the sweep's
 /// one-hour cutoff.
 async fn age_fact_rows(pool: &Pool) {
-    let client = pool.get().await.unwrap();
     for table in ["fact", "fact_holder"] {
-        client
-            .execute(
-                &format!("UPDATE {table} SET created_at = NOW() - INTERVAL '2 days'"),
-                &[],
-            )
-            .await
-            .unwrap();
+        execute_sql(
+            pool,
+            &format!("UPDATE {table} SET created_at = NOW() - INTERVAL '2 days'"),
+            &[],
+        )
+        .await;
     }
 }
 
 async fn fact_exists(pool: &Pool, hash: &str) -> bool {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM fact WHERE hash = $1)",
-            &[&hash],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT EXISTS (SELECT 1 FROM fact WHERE hash = $1)",
+        &[&hash],
+    )
+    .await
 }
 
 /// A write admitting a ref to an old orphan, then held before its cell
@@ -2480,20 +2447,13 @@ impl CellGrantCreateAuthorize for CountingGrantAuthorize {
 }
 
 async fn count_grant_rows(pool: &Pool) -> (i64, i64) {
-    let client = pool.get().await.unwrap();
-    let grants: i64 = client
-        .query_one("SELECT count(*) FROM cell_grant", &[])
-        .await
-        .unwrap()
-        .get(0);
-    let audits: i64 = client
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_grant_create'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let grants: i64 = query_scalar(pool, "SELECT count(*) FROM cell_grant", &[]).await;
+    let audits: i64 = query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = 'cell_grant_create'",
+        &[],
+    )
+    .await;
     (grants, audits)
 }
 
@@ -2812,14 +2772,8 @@ async fn a_steward_revoke_fences_the_delete_to_the_judged_level() {
     // the hook's UPDATE rode the request transaction, so the refusal rolled it
     // back with everything else
     let id: Uuid = grant_id.as_str().unwrap().parse().unwrap();
-    let level: String = pool
-        .get()
-        .await
-        .unwrap()
-        .query_one("SELECT level FROM cell_grant WHERE id = $1", &[&id])
-        .await
-        .unwrap()
-        .get(0);
+    let level: String =
+        query_scalar(&pool, "SELECT level FROM cell_grant WHERE id = $1", &[&id]).await;
     assert_eq!(level, "viewer", "the hook's level change rolled back");
 }
 
@@ -2953,7 +2907,7 @@ fn actor_grant(cell: Uuid, actor_id: Uuid) -> Value {
 
 /// A refusal's whole wire body (`code`, `message`, and `data` when present).
 #[track_caller]
-fn refusal_wire(result: &Result<fuz_actions::ActionOutput, JsonrpcError>) -> Value {
+fn refusal_wire(result: &RpcResult) -> Value {
     match result {
         Err(error) => serde_json::to_value(error).unwrap(),
         Ok(output) => panic!("expected a refusal, got Ok: {output:?}"),
@@ -3159,16 +3113,12 @@ async fn item_slots(pool: &Pool, parent: Uuid) -> Vec<(String, Uuid)> {
 
 /// The count of `cell_member_move` audit rows.
 async fn count_move_audits(pool: &Pool) -> i64 {
-    pool.get()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'cell_member_move'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = 'cell_member_move'",
+        &[],
+    )
+    .await
 }
 
 /// `cell_member_move` reaches only the slots forward `cell_member_list` shows: an
@@ -3309,15 +3259,12 @@ async fn item_move_reaches_only_listed_slots() {
 
 /// Insert one `cell_member` row by SQL.
 async fn insert_item(pool: &Pool, parent: Uuid, position: &str, child: Uuid) {
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "INSERT INTO cell_member (list_id, position, member_id) VALUES ($1, $2, $3)",
-            &[&parent, &position, &child],
-        )
-        .await
-        .expect("insert member");
+    execute_sql(
+        pool,
+        "INSERT INTO cell_member (list_id, position, member_id) VALUES ($1, $2, $3)",
+        &[&parent, &position, &child],
+    )
+    .await;
 }
 
 /// Every page of a relation list under `params`, following `next_cursor`,
@@ -3396,15 +3343,12 @@ async fn relation_lists_page_by_cursor() {
     }
     let hidden_parent = seed_cell(&pool, "list", CellVisibility::Private, owner_actor).await;
     insert_item(&pool, hidden_parent, "a0", child).await;
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE cell_member SET created_at = '2026-01-01T00:00:00Z' WHERE member_id = $1",
-            &[&child],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE cell_member SET created_at = '2026-01-01T00:00:00Z' WHERE member_id = $1",
+        &[&child],
+    )
+    .await;
     // `parent` itself holds `child` too, at the same instant
     parents.push(parent);
     parents.sort_unstable();
@@ -3543,15 +3487,13 @@ async fn cell_grant_list_pages_by_cursor() {
         );
         grantees.push(actor);
     }
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE cell_grant SET created_at = '2026-01-01T00:00:00Z' WHERE actor_id = ANY($1::uuid[])",
-            &[&grantees[..3].to_vec()],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "UPDATE cell_grant SET created_at = '2026-01-01T00:00:00Z' \
+         WHERE actor_id = ANY($1::uuid[])",
+        &[&grantees[..3].to_vec()],
+    )
+    .await;
     let actor = |g: &Value| g["actor_id"].as_str().unwrap().to_owned();
     let (pages, cursors) = relation_pages(
         &options,

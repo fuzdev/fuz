@@ -42,7 +42,8 @@ pub enum TestEngine {
 /// Per-suite parameters for [`fresh_test_db`].
 ///
 /// `Copy` and const-constructible, so a suite declares one `const` and a
-/// Postgres-only test derives its own with [`TestingDbOptions::postgres_only`].
+/// test that differs derives its own ([`TestingDbOptions::postgres_only`],
+/// [`TestingDbOptions::bare`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TestingDbOptions<'a> {
     /// The suite's name (`fuz_auth`, `fuz_db_status`): the stem of each
@@ -73,6 +74,17 @@ impl TestingDbOptions<'_> {
     pub const fn postgres_only(self) -> Self {
         Self {
             engine: TestEngine::Postgres,
+            ..self
+        }
+    }
+
+    /// These options with nothing migrated and no `setup_sql`, for a test whose
+    /// boot runs the chain itself.
+    #[must_use]
+    pub const fn bare(self) -> Self {
+        Self {
+            migrations: &[],
+            setup_sql: None,
             ..self
         }
     }
@@ -643,20 +655,8 @@ mod tests {
         let a = fresh_test_db(OPTIONS).await;
         let b = fresh_test_db(OPTIONS).await;
         assert_ne!(a.url(), b.url());
-        a.get()
-            .await
-            .expect("pool.get")
-            .batch_execute("INSERT INTO probe VALUES (1)")
-            .await
-            .expect("insert into a");
-        let count: i64 = b
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM probe", &[])
-            .await
-            .expect("count b")
-            .get(0);
+        crate::execute_sql(&a, "INSERT INTO probe VALUES (1)", &[]).await;
+        let count: i64 = crate::query_scalar(&b, "SELECT count(*) FROM probe", &[]).await;
         assert_eq!(count, 0, "b sees none of a's rows");
     }
 
@@ -682,13 +682,7 @@ mod tests {
     }
 
     async fn count_probe(pool: &Pool) -> i64 {
-        pool.get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM probe", &[])
-            .await
-            .expect("count probe")
-            .get(0)
+        crate::query_scalar(pool, "SELECT count(*) FROM probe", &[]).await
     }
 
     #[tokio::test]
@@ -698,12 +692,7 @@ mod tests {
         );
         let (_a_server, a) = fork_of(&options).await;
         let (_b_server, b) = fork_of(&options).await;
-        a.get()
-            .await
-            .expect("pool.get")
-            .batch_execute("INSERT INTO probe VALUES (1)")
-            .await
-            .expect("insert into a");
+        crate::execute_sql(&a, "INSERT INTO probe VALUES (1)", &[]).await;
         assert_eq!(count_probe(&a).await, 1);
         assert_eq!(count_probe(&b).await, 0, "b sees none of a's rows");
         let base = setup_pool(&pglet_url(pglet_base(&options).await)).await;
@@ -807,12 +796,7 @@ mod tests {
             .map(|i| {
                 tokio::spawn(async move {
                     let (server, pool) = fork_of(&OPTIONS).await;
-                    pool.get()
-                        .await
-                        .expect("pool.get")
-                        .execute("INSERT INTO probe VALUES ($1)", &[&i])
-                        .await
-                        .expect("insert");
+                    crate::execute_sql(&pool, "INSERT INTO probe VALUES ($1)", &[&i]).await;
                     let count = count_probe(&pool).await;
                     drop(pool);
                     drop(server);

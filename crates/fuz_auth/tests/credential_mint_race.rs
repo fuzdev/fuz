@@ -60,7 +60,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_testing::{
-    backend_pid, handler_context, in_tx, race, seed_account_actor, until_blocked_by,
+    backend_pid, execute_sql, handler_context, in_tx, query_scalar, race, seed_account_actor,
+    until_blocked_by,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -215,55 +216,44 @@ async fn change_password(state: &AccountRouteState, cookie: &str) -> Answer {
 /// Seed the account the races are about, its password `OLD_PASSWORD`.
 async fn seed_victim(pool: &Pool) -> uuid::Uuid {
     let (account_id, _actor_id) = seed_account_actor(pool, "victim").await;
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE account SET password_hash = $1 WHERE id = $2",
-            &[&stored_hash(OLD_PASSWORD), &account_id],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        "UPDATE account SET password_hash = $1 WHERE id = $2",
+        &[&stored_hash(OLD_PASSWORD), &account_id],
+    )
+    .await;
     account_id
 }
 
 async fn session_count(pool: &Pool, account_id: &uuid::Uuid) -> i64 {
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(
-            "SELECT COUNT(*) FROM auth_session WHERE account_id = $1",
-            &[account_id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT COUNT(*) FROM auth_session WHERE account_id = $1",
+        &[account_id],
+    )
+    .await
 }
 
 async fn token_count(pool: &Pool, account_id: &uuid::Uuid) -> i64 {
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(
-            "SELECT COUNT(*) FROM api_token WHERE account_id = $1",
-            &[account_id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT COUNT(*) FROM api_token WHERE account_id = $1",
+        &[account_id],
+    )
+    .await
 }
 
 /// How many failed-login rows name `account_id`, once every failure row in
 /// flight has landed — login spawns them, never awaiting one.
 async fn failed_login_rows(state: &AccountRouteState, account_id: &uuid::Uuid) -> i64 {
     state.audit.drain_inflight().await;
-    let client = state.gate.pool.get().await.unwrap();
-    client
-        .query_one(
-            "SELECT COUNT(*) FROM audit_log
-             WHERE event_type = 'login' AND outcome = 'failure' AND account_id = $1",
-            &[account_id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        &state.gate.pool,
+        "SELECT COUNT(*) FROM audit_log
+         WHERE event_type = 'login' AND outcome = 'failure' AND account_id = $1",
+        &[account_id],
+    )
+    .await
 }
 
 /// An admin context, its admin grant in hand (the tests dispatch past the
@@ -1254,11 +1244,12 @@ async fn a_token_minted_by_a_session_later_logged_out_keeps_working() {
     token_create(&pool, account_id, &session_hash)
         .await
         .unwrap();
-    let client = pool.get().await.unwrap();
-    client
-        .execute("DELETE FROM auth_session WHERE id = $1", &[&session_hash])
-        .await
-        .unwrap();
+    execute_sql(
+        &pool,
+        "DELETE FROM auth_session WHERE id = $1",
+        &[&session_hash],
+    )
+    .await;
     assert_eq!(
         token_count(&pool, &account_id).await,
         1,

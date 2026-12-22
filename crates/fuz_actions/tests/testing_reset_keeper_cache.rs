@@ -34,9 +34,10 @@ use fuz_auth::{AUTH_MIGRATIONS, SESSION_COOKIE_NAME, SharedDaemonTokenState};
 use fuz_db::ActionDb;
 use fuz_db::Pool;
 use fuz_testing::{
-    BoxFutureResetResult, ResetStateFn, TESTING_DAEMON_TOKEN, TestDb, TestEngine,
+    BoxFutureResetResult, ResetStateFn, RpcCall, TESTING_DAEMON_TOKEN, TestDb, TestEngine,
     TestingArgon2idHasher, TestingDbOptions, TestingResetOptions, create_testing_reset_action_spec,
-    daemon_token_state, dispatch_options, perform_with_auth, seed_account_actor, testing_keyring,
+    daemon_token_state, dispatch_options, execute_sql, perform_call, query_scalar,
+    seed_account_actor, testing_keyring,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -136,7 +137,11 @@ async fn reset_with(
     .await
     .expect("the fixture sends no foreign origin")
     .expect("the daemon token resolves to the cached keeper");
-    perform_with_auth(&h.options, "_testing_reset", params, Some(&resolved)).await
+    perform_call(
+        &h.options,
+        RpcCall::new("_testing_reset", params, Some(&resolved)),
+    )
+    .await
 }
 
 /// The seeded keeper's account id from a successful reset's response.
@@ -150,15 +155,12 @@ fn seeded_keeper_id(result: Result<fuz_actions::ActionOutput, fuz_http::JsonrpcE
 }
 
 async fn account_exists(pool: &Pool, id: Uuid) -> bool {
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM account WHERE id = $1)",
-            &[&id],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT EXISTS (SELECT 1 FROM account WHERE id = $1)",
+        &[&id],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -222,27 +224,18 @@ async fn domain_reset_runs_before_the_auth_wipe() {
     };
     let value = output.to_value().expect("render reset output");
     let actor_id = Uuid::parse_str(value["actor"]["id"].as_str().expect("actor.id")).expect("uuid");
-    {
-        let client = h.pool.get().await.unwrap();
-        client
-            .execute(
-                "INSERT INTO domain_row (actor_id) VALUES ($1)",
-                &[&actor_id],
-            )
-            .await
-            .unwrap();
-    }
+    execute_sql(
+        &h.pool,
+        "INSERT INTO domain_row (actor_id) VALUES ($1)",
+        &[&actor_id],
+    )
+    .await;
 
     let second = reset(&h).await;
     assert!(
         second.is_ok(),
         "the domain wipe clears the restricting row before the actor delete, got {second:?}"
     );
-    let client = h.pool.get().await.unwrap();
-    let remaining: i64 = client
-        .query_one("SELECT COUNT(*) FROM domain_row", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let remaining: i64 = query_scalar(&h.pool, "SELECT COUNT(*) FROM domain_row", &[]).await;
     assert_eq!(remaining, 0, "the domain row went with the reset");
 }

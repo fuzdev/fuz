@@ -27,7 +27,10 @@ use fuz_actions::server::{
 use fuz_auth::AUTH_MIGRATIONS;
 use fuz_db::Pool;
 use fuz_http::BaseServerEnv;
-use fuz_testing::{TestEngine, TestingArgon2idHasher, TestingDbOptions};
+use fuz_testing::{
+    TestEngine, TestingDbOptions, execute_sql, query_scalar, testing_boot_options,
+    testing_server_vars,
+};
 use tower::ServiceExt;
 
 const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -46,40 +49,23 @@ const SPEC: AppBackendSpec = AppBackendSpec {
 };
 
 fn env_at(url: &str) -> BaseServerEnv {
-    BaseServerEnv::from_vars(&|k| match k {
-        "DATABASE_URL" => Some(url.to_owned()),
-        "SECRET_FUZ_COOKIE_KEYS" => Some("server-boot-cookie-key-0123456789abcdef".to_owned()),
-        "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-        _ => None,
-    })
-    .expect("the env reads")
+    BaseServerEnv::from_vars(&testing_server_vars(Some(url))).expect("the env reads")
 }
 
 /// Off: these suites hold the auth tables' locks and count their rows, and
 /// the cleanup's own suite (`fuz_auth`'s `tests/auth_cleanup.rs`) covers the
 /// sweeps.
 fn options() -> SpineBackendOptions {
-    SpineBackendOptions {
-        rate_limiters: fuz_auth::RateLimiterMode::DisabledForTesting,
-        ..SpineBackendOptions::production(
-            Arc::new(TestingArgon2idHasher::new()),
-            fuz_auth::AuthCleanupSchedule::Off,
-        )
-    }
+    testing_boot_options(fuz_auth::RateLimiterMode::DisabledForTesting)
 }
 
 async fn has_schema_version(pool: &Pool) -> bool {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT to_regclass('public.schema_version') IS NOT NULL",
-            &[],
-        )
-        .await
-        .expect("probe schema_version")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT to_regclass('public.schema_version') IS NOT NULL",
+        &[],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -161,19 +147,13 @@ async fn refuses_a_database_not_at_read_committed_before_migrating() {
     ensure_read_committed(&pool)
         .await
         .expect("the Postgres default passes");
-    let client = pool.get().await.expect("pool.get");
-    let name: String = client
-        .query_one("SELECT current_database()", &[])
-        .await
-        .expect("read the database name")
-        .get(0);
-    client
-        .batch_execute(&format!(
-            "ALTER DATABASE {name} SET default_transaction_isolation = 'repeatable read'"
-        ))
-        .await
-        .expect("set the database default");
-    drop(client);
+    let name: String = query_scalar(&pool, "SELECT current_database()", &[]).await;
+    execute_sql(
+        &pool,
+        &format!("ALTER DATABASE {name} SET default_transaction_isolation = 'repeatable read'"),
+        &[],
+    )
+    .await;
 
     // new connections see the database-level setting
     let result = create_app_backend(&env_at(pool.url()), &SPEC, options()).await;
@@ -295,17 +275,12 @@ async fn shutdown_waits_for_a_failure_row_still_being_written() {
     .expect("a clean end");
 
     assert_eq!(emitter.inflight_count(), 0, "nothing was given up on");
-    let rows: i64 = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM audit_log WHERE event_type = 'login' AND outcome = 'failure'",
-            &[],
-        )
-        .await
-        .expect("count the rows")
-        .get(0);
+    let rows: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM audit_log WHERE event_type = 'login' AND outcome = 'failure'",
+        &[],
+    )
+    .await;
     assert_eq!(rows, 1, "the failure row landed before the serve returned");
     assert_eq!(
         released.await.expect("the lock was released"),

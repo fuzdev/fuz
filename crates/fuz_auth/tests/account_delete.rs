@@ -25,7 +25,8 @@ use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
 use fuz_auth::{CredentialGate, CredentialType, credential_type_required};
 use fuz_http::JsonrpcErrorCode;
 use fuz_testing::{
-    backend_pid, handler_context, seed_account_actor, seed_extra_actor, until_blocked_by_or,
+    backend_pid, handler_context, seed_account_actor, seed_actor, seed_extra_actor,
+    until_blocked_by_or,
 };
 use serde_json::{Value, json};
 
@@ -979,8 +980,8 @@ async fn account_delete_supersedes_the_offers_made_to_the_account() {
     let client = pool.get().await.expect("pool.get");
     let (recipient, recipient_actor) = seed_account_actor(&pool, "incoming_recipient").await;
     let (bystander, _) = seed_account_actor(&pool, "incoming_bystander").await;
-    let (_, grantor_a) = seed_account_actor(&pool, "incoming_grantor_a").await;
-    let (_, grantor_b) = seed_account_actor(&pool, "incoming_grantor_b").await;
+    let grantor_a = seed_actor(&pool, "incoming_grantor_a").await;
+    let grantor_b = seed_actor(&pool, "incoming_grantor_b").await;
     let by_account = offer_from(&client, grantor_a, recipient).await;
     let by_actor = fuz_auth::query_role_grant_offer_create(
         &client,
@@ -1055,7 +1056,7 @@ async fn query_role_grant_offer_supersede_incoming_ends_the_accounts_pending_off
     let (grantor_account, grantor_actor) = seed_account_actor(&pool, "q_incoming_grantor").await;
     let pending = offer_from(&client, grantor_actor, recipient).await;
     let control = offer_from(&client, grantor_actor, bystander).await;
-    let (_, other_grantor) = seed_account_actor(&pool, "q_incoming_other_grantor").await;
+    let other_grantor = seed_actor(&pool, "q_incoming_other_grantor").await;
     let declined = offer_from(&client, other_grantor, recipient).await;
     fuz_auth::role_grant_offer_queries::query_role_grant_offer_decline(
         &client,
@@ -1115,8 +1116,8 @@ async fn a_cascade_returns_its_offers_oldest_first() {
     let pool = fresh_db().await;
     let mut client = pool.get().await.expect("pool.get");
     let (recipient, _) = seed_account_actor(&pool, "order_recipient").await;
-    let (_, second_grantor) = seed_account_actor(&pool, "order_second").await;
-    let (_, first_grantor) = seed_account_actor(&pool, "order_first").await;
+    let second_grantor = seed_actor(&pool, "order_second").await;
+    let first_grantor = seed_actor(&pool, "order_first").await;
     let first = offer_from(&client, first_grantor, recipient).await;
     let second = offer_from(&client, second_grantor, recipient).await;
     // the refresh rewrites `first`'s row last; its `created_at` stays
@@ -1228,8 +1229,8 @@ async fn account_removal_deletes_the_accounts_unclaimed_invites() {
 async fn query_invite_delete_unclaimed_by_creators_deletes_only_those() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, issuer) = seed_account_actor(&pool, "q_invite_issuer").await;
-    let (_, other) = seed_account_actor(&pool, "q_invite_other").await;
+    let issuer = seed_actor(&pool, "q_invite_issuer").await;
+    let other = seed_actor(&pool, "q_invite_other").await;
     let mine = fuz_auth::query_create_invite(&client, None, Some("q_mine"), &issuer)
         .await
         .expect("invite")

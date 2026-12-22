@@ -37,7 +37,9 @@ use fuz_auth::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{TestDb, TestEngine, TestingDbOptions, handler_context, seed_account_actor};
+use fuz_testing::{
+    TestDb, TestEngine, TestingDbOptions, handler_context, query_scalar, seed_account_actor,
+};
 use serde_json::{Value, json};
 
 /// This suite's database: the auth chain, no scratch DDL.
@@ -170,16 +172,13 @@ pub async fn seed_actor_context(pool: &Pool, username: &str) -> RequestActorCont
 /// Seed a plain account (no actor) with a given username and optional
 /// email. Returns the account id.
 pub async fn seed_account(pool: &Pool, username: &str, email: Option<&str>) -> uuid::Uuid {
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one(
-            "INSERT INTO account (username, password_hash, email)
-             VALUES ($1, 'x', $2) RETURNING id",
-            &[&username, &email],
-        )
-        .await
-        .expect("insert account");
-    row.get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO account (username, password_hash, email)
+         VALUES ($1, 'x', $2) RETURNING id",
+        &[&username, &email],
+    )
+    .await
 }
 
 /// Seed an `audit_log` row directly, bypassing the emitter. Used by
@@ -201,27 +200,24 @@ pub async fn seed_audit_log_row(
     target_actor_id: Option<uuid::Uuid>,
     metadata: Option<Value>,
 ) -> uuid::Uuid {
-    let client = pool.get().await.expect("pool.get");
     let metadata_text = metadata.map(|v| v.to_string());
-    let row = client
-        .query_one(
-            "INSERT INTO audit_log (event_type, outcome, actor_id, account_id,
-                                    target_account_id, target_actor_id, metadata)
-             VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb)
-             RETURNING id",
-            &[
-                &event_type,
-                &outcome,
-                &actor_id,
-                &account_id,
-                &target_account_id,
-                &target_actor_id,
-                &metadata_text,
-            ],
-        )
-        .await
-        .expect("insert audit_log");
-    row.get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO audit_log (event_type, outcome, actor_id, account_id,
+                                target_account_id, target_actor_id, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb)
+         RETURNING id",
+        &[
+            &event_type,
+            &outcome,
+            &actor_id,
+            &account_id,
+            &target_account_id,
+            &target_actor_id,
+            &metadata_text,
+        ],
+    )
+    .await
 }
 
 /// Seed a `role_grant` row directly (no offer/accept flow). Used by
@@ -233,16 +229,13 @@ pub async fn seed_role_grant_direct(
     role: &str,
     granted_by: Option<uuid::Uuid>,
 ) -> uuid::Uuid {
-    let client = pool.get().await.expect("pool.get");
-    let row = client
-        .query_one(
-            "INSERT INTO role_grant (actor_id, role, granted_by)
-             VALUES ($1, $2, $3) RETURNING id",
-            &[&actor_id, &role, &granted_by],
-        )
-        .await
-        .expect("insert role_grant");
-    row.get(0)
+    query_scalar(
+        pool,
+        "INSERT INTO role_grant (actor_id, role, granted_by)
+         VALUES ($1, $2, $3) RETURNING id",
+        &[&actor_id, &role, &granted_by],
+    )
+    .await
 }
 
 /// Push an in-memory global grant of `role` with `id` onto `auth` — the
@@ -308,19 +301,6 @@ pub async fn remove(
         json!({ "account_id": account_id })
     };
     admin_dispatch(method, &params, &ctx, tx).await
-}
-
-pub async fn count(
-    pool: &Pool,
-    sql: &str,
-    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one(sql, params)
-        .await
-        .expect("the count")
-        .get(0)
 }
 
 pub fn assert_unauthenticated(result: Result<Value, JsonrpcError>, label: &str) {

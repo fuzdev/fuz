@@ -15,7 +15,6 @@
 //! following the row is the DB-relative read.
 
 #![expect(
-    clippy::unwrap_used,
     clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
@@ -34,7 +33,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_testing::{
-    TESTING_DAEMON_TOKEN, daemon_token_state, mint_api_token, mint_session_cookie, testing_keyring,
+    TESTING_DAEMON_TOKEN, daemon_token_state, execute_sql, mint_api_token, mint_session_cookie,
+    testing_keyring,
 };
 
 const DAY: Duration = Duration::from_hours(24);
@@ -71,15 +71,12 @@ fn assert_deadline_in(resolved: &ResolvedAuth, remaining: Duration) {
 }
 
 async fn set_expiry(pool: &Pool, table: &str, interval: &str) {
-    pool.get()
-        .await
-        .unwrap()
-        .execute(
-            &format!("UPDATE {table} SET expires_at = NOW() + INTERVAL '{interval}'"),
-            &[],
-        )
-        .await
-        .unwrap();
+    execute_sql(
+        pool,
+        &format!("UPDATE {table} SET expires_at = NOW() + INTERVAL '{interval}'"),
+        &[],
+    )
+    .await;
 }
 
 /// A session's deadline is the earlier of its cookie and its row: the

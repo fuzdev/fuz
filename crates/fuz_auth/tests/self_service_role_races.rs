@@ -33,13 +33,13 @@ use fuz_auth::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::JsonrpcError;
-use fuz_testing::{handler_context, in_tx, race};
+use fuz_testing::{execute_sql, handler_context, in_tx, query_scalar, race};
 use serde_json::{Value, json};
 
 use crate::common;
 use common::{
-    assert_ok, assert_unauthenticated, count, fresh_db, fresh_postgres_db, remove,
-    seed_actor_context, seed_admin_actor, seed_keeper, seed_role_grant_direct, with_grant,
+    assert_ok, assert_unauthenticated, fresh_db, fresh_postgres_db, remove, seed_actor_context,
+    seed_admin_actor, seed_keeper, seed_role_grant_direct, with_grant,
 };
 
 /// The self-service-eligible role the caller toggles.
@@ -102,7 +102,7 @@ async fn admin_revoke(
 
 /// `auth`'s unrevoked grants of [`ROLE`].
 async fn active_grants(pool: &Pool, auth: &RequestActorContext) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM role_grant WHERE actor_id = $1 AND role = $2 AND revoked_at IS NULL",
         &[&auth.actor.id, &ROLE],
@@ -112,7 +112,7 @@ async fn active_grants(pool: &Pool, auth: &RequestActorContext) -> i64 {
 
 /// Success rows of `event_type` naming `auth`'s account.
 async fn success_rows(pool: &Pool, auth: &RequestActorContext, event_type: &str) -> i64 {
-    count(
+    query_scalar::<i64>(
         pool,
         "SELECT COUNT(*) FROM audit_log
          WHERE event_type = $1 AND outcome = 'success' AND account_id = $2",
@@ -327,15 +327,12 @@ async fn an_admins_enable_and_another_admins_removal_commit_in_either_order(meth
     // the other order, against a third admin's removal; the caller's context
     // holds no grant of the role, so its enable writes again once disabled
     let third = seed_admin_actor(&pool, "race_third_admin").await;
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
-            &[&caller.actor.id, &ROLE],
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
+        &[&caller.actor.id, &ROLE],
+    )
+    .await;
     let (removed, toggled, waited) = race!(
         &pool,
         first: |held| remove(&pool, &keeper, method, third.account.id, &held),
@@ -418,15 +415,12 @@ async fn an_admins_enable_and_an_accept_of_the_admin_offer_it_made_commit_in_eit
     assert!(waited, "the accept waits on its grantor's row");
     assert_ok(&accepted, "the accept");
 
-    let client = pool.get().await.unwrap();
-    client
-        .execute(
-            "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
-            &[&caller.actor.id, &ROLE],
-        )
-        .await
-        .unwrap();
-    drop(client);
+    execute_sql(
+        &pool,
+        "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
+        &[&caller.actor.id, &ROLE],
+    )
+    .await;
     let second_offer = offer().await;
     let (accepted, toggled, waited) = race!(
         &pool,
@@ -501,17 +495,12 @@ async fn an_admin_revoke_waiting_on_an_enable_commits_after_it_and_sticks() {
         "the enable's grant stands"
     );
 
-    let held = {
-        let client = pool.get().await.unwrap();
-        client
-            .query_one(
-                "SELECT id FROM role_grant WHERE actor_id = $1 AND role = $2 AND revoked_at IS NULL",
-                &[&second.actor.id, &ROLE],
-            )
-            .await
-            .unwrap()
-            .get(0)
-    };
+    let held = query_scalar(
+        &pool,
+        "SELECT id FROM role_grant WHERE actor_id = $1 AND role = $2 AND revoked_at IS NULL",
+        &[&second.actor.id, &ROLE],
+    )
+    .await;
     let second_holding = with_grant(second.clone(), ROLE, held);
     assert_ok(
         &in_tx!(pool, |tx| toggle(&pool, &second_holding, false, &tx)),

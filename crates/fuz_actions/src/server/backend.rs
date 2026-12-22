@@ -750,19 +750,31 @@ mod tests {
         build_keyring(Some("0123456789abcdef0123456789abcdef")).expect("a long key builds");
     }
 
-    /// The env for a boot over `origins`, with the wildcard flag as given, and
-    /// a database URL nothing answers at (port 1): a boot that gets past the
-    /// allowlist fails reaching the database.
+    /// Nothing answers here (port 1).
+    const UNANSWERED_URL: &str = "postgres://spine:spine@127.0.0.1:1/unused";
+
+    fn env() -> BaseServerEnv {
+        BaseServerEnv::from_vars(&fuz_testing::testing_server_vars(Some(UNANSWERED_URL)))
+            .expect("the env reads")
+    }
+
+    /// [`env`] over `origins`, with the wildcard flag as given: a boot that
+    /// gets past the allowlist fails reaching the database.
     fn wildcard_env(origins: &str, flag: Option<&str>) -> BaseServerEnv {
+        let vars = fuz_testing::testing_server_vars(Some(UNANSWERED_URL));
         BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
             "FUZ_ALLOWED_ORIGINS" => Some(origins.to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
             "FUZ_ALLOW_ORIGIN_WILDCARDS" => flag.map(str::to_owned),
-            _ => None,
+            _ => vars(k),
         })
         .expect("the env reads")
+    }
+
+    fn options() -> SpineBackendOptions {
+        SpineBackendOptions::production(
+            Arc::new(fuz_auth::Argon2idHasher::new()),
+            AuthCleanupSchedule::Off,
+        )
     }
 
     async fn boot(env: &BaseServerEnv, gates: BrowserGateSpec) -> StartupError {
@@ -773,16 +785,7 @@ mod tests {
             audit_sse: None,
             browser_gates: gates,
         };
-        match create_app_backend(
-            env,
-            &spec,
-            SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                AuthCleanupSchedule::Off,
-            ),
-        )
-        .await
-        {
+        match create_app_backend(env, &spec, options()).await {
             Ok(_) => panic!("nothing answers at the database URL"),
             Err(error) => error,
         }
@@ -842,7 +845,7 @@ mod tests {
 
     #[test]
     fn the_backend_stack_options_carry_the_host_gate() {
-        let env = wildcard_env("http://localhost", None);
+        let env = env();
         for host_gate in [false, true] {
             let spec = AppBackendSpec {
                 session_cookie_name: "__Host-spine_test_session",
@@ -854,15 +857,8 @@ mod tests {
                     ..BrowserGateSpec::DEFAULT
                 },
             };
-            let backend = build_app_backend(
-                &env,
-                &spec,
-                &SpineBackendOptions::production(
-                    Arc::new(fuz_auth::Argon2idHasher::new()),
-                    AuthCleanupSchedule::Off,
-                ),
-            )
-            .expect("the core builds without the database");
+            let backend = build_app_backend(&env, &spec, &options())
+                .expect("the core builds without the database");
             assert_eq!(backend.stack_options().host_gate, host_gate);
         }
     }
@@ -872,7 +868,7 @@ mod tests {
     /// nothing mounted by hand.
     #[test]
     fn the_backend_stack_options_carry_the_cookie_clear_hook() {
-        let env = wildcard_env("http://localhost", None);
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -880,15 +876,8 @@ mod tests {
             audit_sse: None,
             browser_gates: BrowserGateSpec::DEFAULT,
         };
-        let backend = build_app_backend(
-            &env,
-            &spec,
-            &SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                AuthCleanupSchedule::Off,
-            ),
-        )
-        .expect("the core builds without the database");
+        let backend = build_app_backend(&env, &spec, &options())
+            .expect("the core builds without the database");
         let hook = backend
             .stack_options()
             .cookie_clear
@@ -912,7 +901,7 @@ mod tests {
     /// boot-only router, over `StackOptions::without_backend`, carries none.
     #[tokio::test]
     async fn a_router_over_the_backend_options_carries_the_serve_duties() {
-        let env = wildcard_env("http://localhost", None);
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -920,15 +909,8 @@ mod tests {
             audit_sse: None,
             browser_gates: BrowserGateSpec::DEFAULT,
         };
-        let backend = build_app_backend(
-            &env,
-            &spec,
-            &SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                AuthCleanupSchedule::Off,
-            ),
-        )
-        .expect("the core builds without the database");
+        let backend = build_app_backend(&env, &spec, &options())
+            .expect("the core builds without the database");
         let live = super::super::boot_only_router("duties_test_server", &backend.stack_options());
         assert!(live.has_serve_duties());
         let bare = super::super::boot_only_router(
@@ -944,7 +926,7 @@ mod tests {
     /// does a retention of zero days or past the cap, on either outcome.
     #[test]
     fn the_auth_cleanup_schedule_decides_the_duties_upkeep() {
-        let env = wildcard_env("http://localhost", None);
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -1021,7 +1003,7 @@ mod tests {
     /// boot, before the pool or the keyring is built.
     #[test]
     fn a_session_cookie_name_that_is_no_cookie_name_refuses_the_boot() {
-        let env = wildcard_env("http://localhost", None);
+        let env = env();
         for session_cookie_name in ["", "has space", "a=b", "semi;colon"] {
             let spec = AppBackendSpec {
                 session_cookie_name,
@@ -1030,15 +1012,8 @@ mod tests {
                 audit_sse: None,
                 browser_gates: BrowserGateSpec::DEFAULT,
             };
-            let error = build_app_backend(
-                &env,
-                &spec,
-                &SpineBackendOptions::production(
-                    Arc::new(fuz_auth::Argon2idHasher::new()),
-                    AuthCleanupSchedule::Off,
-                ),
-            )
-            .expect_err("the name is refused");
+            let error =
+                build_app_backend(&env, &spec, &options()).expect_err("the name is refused");
             assert!(
                 matches!(&error, StartupError::Config(message) if message.contains("cookie-name")),
                 "{session_cookie_name:?}: {error:?}"
@@ -1050,7 +1025,7 @@ mod tests {
     /// naming the rule; the prefixed default builds.
     #[tokio::test]
     async fn a_session_cookie_name_without_the_host_prefix_refuses_the_boot() {
-        let env = wildcard_env("http://localhost", None);
+        let env = env();
         let build = |session_cookie_name| {
             let spec = AppBackendSpec {
                 session_cookie_name,
@@ -1059,14 +1034,7 @@ mod tests {
                 audit_sse: None,
                 browser_gates: BrowserGateSpec::DEFAULT,
             };
-            build_app_backend(
-                &env,
-                &spec,
-                &SpineBackendOptions::production(
-                    Arc::new(fuz_auth::Argon2idHasher::new()),
-                    AuthCleanupSchedule::Off,
-                ),
-            )
+            build_app_backend(&env, &spec, &options())
         };
         let Err(StartupError::Config(message)) = build("fuz_session") else {
             panic!("an unprefixed name builds");
@@ -1093,14 +1061,11 @@ mod tests {
     /// other's.
     #[tokio::test]
     async fn the_checkout_vars_bound_the_pool_and_the_audit_emitter() {
+        let vars = fuz_testing::testing_server_vars(Some(UNANSWERED_URL));
         let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://spine:spine@127.0.0.1:1/unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
             "FUZ_DB_CHECKOUT_TIMEOUT_MS" => Some("250".to_owned()),
             "FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS" => Some("700".to_owned()),
-            _ => None,
+            _ => vars(k),
         })
         .expect("the env reads");
         let spec = AppBackendSpec {
@@ -1110,15 +1075,8 @@ mod tests {
             audit_sse: None,
             browser_gates: BrowserGateSpec::DEFAULT,
         };
-        let backend = build_app_backend(
-            &env,
-            &spec,
-            &SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                AuthCleanupSchedule::Off,
-            ),
-        )
-        .expect("the core builds without the database");
+        let backend = build_app_backend(&env, &spec, &options())
+            .expect("the core builds without the database");
         let request = Some(Duration::from_millis(250));
         let timeouts = backend.pool.timeouts();
         assert_eq!(
@@ -1147,14 +1105,8 @@ mod tests {
             "postgres://spine:spine@{}/spine_unused",
             silent.local_addr().expect("has an address")
         );
-        let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some(url.clone()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
+        let env = BaseServerEnv::from_vars(&fuz_testing::testing_server_vars(Some(&url)))
+            .expect("the env reads");
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -1162,15 +1114,8 @@ mod tests {
             audit_sse: None,
             browser_gates: BrowserGateSpec::DEFAULT,
         };
-        let backend = build_app_backend(
-            &env,
-            &spec,
-            &SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                AuthCleanupSchedule::Off,
-            ),
-        )
-        .expect("the core builds without the database");
+        let backend = build_app_backend(&env, &spec, &options())
+            .expect("the core builds without the database");
 
         // the gate rides the emitter's tracker, so one drain covers both
         assert!(Arc::ptr_eq(
@@ -1207,14 +1152,7 @@ mod tests {
     async fn a_revoked_stream_receives_its_revocation_row_then_ends() {
         use futures::StreamExt;
 
-        let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -1222,15 +1160,8 @@ mod tests {
             audit_sse: Some(AuditSseSpec::DEFAULT),
             browser_gates: BrowserGateSpec::DEFAULT,
         };
-        let backend = build_app_backend(
-            &env,
-            &spec,
-            &SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                AuthCleanupSchedule::Off,
-            ),
-        )
-        .expect("the core builds without the database");
+        let backend = build_app_backend(&env, &spec, &options())
+            .expect("the core builds without the database");
         register_audit_listeners(&backend);
 
         let sse = backend.audit_sse.as_ref().expect("the stream is mounted");
@@ -1296,14 +1227,7 @@ mod tests {
             )
         }
 
-        let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://unused@127.0.0.1:1/unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
+        let env = env();
         let build = |keep_alive| {
             build_app_backend(
                 &env,
@@ -1314,10 +1238,7 @@ mod tests {
                     audit_sse: Some(AuditSseSpec { keep_alive }),
                     browser_gates: BrowserGateSpec::DEFAULT,
                 },
-                &SpineBackendOptions::production(
-                    Arc::new(fuz_auth::Argon2idHasher::new()),
-                    AuthCleanupSchedule::Off,
-                ),
+                &options(),
             )
         };
 
@@ -1365,14 +1286,7 @@ mod tests {
     /// that raises it gets its bound, and the testing mode builds none.
     #[test]
     fn the_login_ip_limiter_takes_its_bound_from_the_options() {
-        let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -1390,10 +1304,7 @@ mod tests {
                         max_attempts,
                         ..fuz_auth::DEFAULT_LOGIN_IP_RATE_LIMIT
                     },
-                    ..SpineBackendOptions::production(
-                        Arc::new(fuz_auth::Argon2idHasher::new()),
-                        AuthCleanupSchedule::Off,
-                    )
+                    ..options()
                 },
             )
             .expect("the core builds without the database")
@@ -1417,14 +1328,7 @@ mod tests {
     /// filling it leaves the failure bucket untouched.
     #[test]
     fn the_login_success_limiter_is_built_through_the_mode() {
-        let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -1438,10 +1342,7 @@ mod tests {
                 &spec,
                 &SpineBackendOptions {
                     rate_limiters,
-                    ..SpineBackendOptions::production(
-                        Arc::new(fuz_auth::Argon2idHasher::new()),
-                        AuthCleanupSchedule::Off,
-                    )
+                    ..options()
                 },
             )
             .expect("the core builds without the database")
@@ -1479,14 +1380,7 @@ mod tests {
     /// `DisabledForTesting` — the testing binaries' posture.
     #[test]
     fn the_bootstrap_route_gets_its_limiter_through_the_mode() {
-        let env = BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some("postgres://localhost:1/spine_unused".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("0123456789abcdef0123456789abcdef".to_owned()),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
+        let env = env();
         let spec = AppBackendSpec {
             session_cookie_name: "__Host-spine_test_session",
             migration_namespaces: &[],
@@ -1500,10 +1394,7 @@ mod tests {
                 &spec,
                 &SpineBackendOptions {
                     rate_limiters,
-                    ..SpineBackendOptions::production(
-                        Arc::new(fuz_auth::Argon2idHasher::new()),
-                        AuthCleanupSchedule::Off,
-                    )
+                    ..options()
                 },
             )
             .expect("the core builds without the database");

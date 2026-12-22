@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use common::{fresh_db, seed_actor};
+use common::fresh_db;
 use fuz_cell::CellVisibility;
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_queries::{
@@ -17,6 +17,7 @@ use fuz_cell::cell_queries::{
     query_cell_update,
 };
 use fuz_db::is_pg_unique_violation;
+use fuz_testing::seed_actor;
 use serde_json::json;
 
 /// `visibility` is one of two states: the column check `cell_visibility_check`

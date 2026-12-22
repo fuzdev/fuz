@@ -4,8 +4,7 @@
 
 use fuz_auth::AUTH_MIGRATIONS;
 use fuz_cell::CELL_MIGRATIONS;
-use fuz_db::Pool;
-use fuz_testing::{TestDb, TestEngine, TestingDbOptions, seed_account_actor};
+use fuz_testing::{TestDb, TestEngine, TestingDbOptions};
 
 /// This suite's database: the crate's full DDL surface in FK order — auth first (`cell` FKs into
 /// `actor`), then cell.
@@ -24,14 +23,4 @@ pub async fn fresh_db() -> TestDb {
 /// [`fresh_db`] on PostgreSQL alone, for a test of what only PostgreSQL has.
 pub async fn fresh_postgres_db() -> TestDb {
     DB.postgres_only().open().await
-}
-
-/// Seed an `account` + `actor` pair and return the actor id — the value
-/// `created_by` / `updated_by` FK into.
-///
-/// Drops the account id from `fuz_testing::seed_account_actor`: no cell test
-/// needs account-grain identity, so the narrower return keeps the callsites to
-/// one binding.
-pub async fn seed_actor(pool: &Pool, username: &str) -> uuid::Uuid {
-    seed_account_actor(pool, username).await.1
 }

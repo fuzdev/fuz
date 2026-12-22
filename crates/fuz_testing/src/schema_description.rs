@@ -381,12 +381,7 @@ mod tests {
         let file = description_file(&planted);
 
         let db = ODD_DB.open().await;
-        db.get()
-            .await
-            .expect("pool.get")
-            .batch_execute("DROP INDEX p_expr")
-            .await
-            .expect("drop the index");
+        crate::execute_sql(&db, "DROP INDEX p_expr", &[]).await;
 
         let index = "index p.p_expr valid=t ready=t CREATE INDEX p_expr ON public.p USING btree (lower(t) DESC)";
         assert_eq!(

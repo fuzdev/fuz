@@ -28,7 +28,10 @@ use fuz_auth::{
 };
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{handler_context, seed_account_actor, seed_extra_actor, until_lock_waiters};
+use fuz_testing::{
+    execute_sql, handler_context, query_scalar, seed_account_actor, seed_actor, seed_extra_actor,
+    until_lock_waiters,
+};
 use serde_json::{Value, json};
 
 /// Dispatch an offer verb with the builtin registry and the default
@@ -181,7 +184,7 @@ async fn count_grants(
 async fn role_grant_offer_create_succeeds_with_minimal_input() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
 
     let offer = query_role_grant_offer_create(
@@ -288,10 +291,10 @@ async fn role_grant_offer_create_rejects_self_target() {
 async fn role_grant_offer_create_rejects_actor_account_mismatch() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     // The "wrong" actor — lives on a different account than `recipient_account`.
-    let (_, stranger_actor) = seed_account_actor(&pool, "stranger").await;
+    let stranger_actor = seed_actor(&pool, "stranger").await;
 
     let err = query_role_grant_offer_create(
         &client,
@@ -411,7 +414,7 @@ async fn role_grant_offer_create_answers_a_deleted_recipient_as_a_missing_one() 
     );
 
     // The self-target check comes first, whatever actor is named.
-    let (_, live_actor) = seed_account_actor(&pool, "self_target_stranger").await;
+    let live_actor = seed_actor(&pool, "self_target_stranger").await;
     let self_target = refuse(
         "role_grant_offer_create",
         json!({ "to_account_id": admin.account.id, "to_actor_id": live_actor, "role": "admin" }),
@@ -481,7 +484,7 @@ async fn tombstone(
 async fn the_create_query_refuses_a_recipient_that_is_not_an_active_account() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor) = seed_account_actor(&pool, "query_grantor").await;
+    let grantor = seed_actor(&pool, "query_grantor").await;
     let (deleted, deleted_actor) = seed_account_actor(&pool, "query_deleted").await;
     tombstone(&client, deleted, deleted_actor).await;
     let (actorless, actorless_actor) = seed_account_actor(&pool, "query_actorless").await;
@@ -511,7 +514,7 @@ async fn the_create_query_refuses_a_recipient_that_is_not_an_active_account() {
     }
 
     let (recipient, _) = seed_account_actor(&pool, "query_recipient").await;
-    let (_, stranger_actor) = seed_account_actor(&pool, "query_stranger").await;
+    let stranger_actor = seed_actor(&pool, "query_stranger").await;
     let gone_actor = seed_extra_actor(&pool, recipient, "gone").await;
     fuz_auth::actor_queries::query_actor_soft_delete(&client, &gone_actor, None)
         .await
@@ -561,7 +564,7 @@ async fn the_create_query_refuses_a_grantor_that_is_not_an_active_account() {
     let (recipient, _) = seed_account_actor(&pool, "query_recipient_of_gone").await;
     let (deleted, deleted_actor) = seed_account_actor(&pool, "query_grantor_deleted").await;
     tombstone(&client, deleted, deleted_actor).await;
-    let (_, tombstoned_actor) = seed_account_actor(&pool, "query_grantor_actor_gone").await;
+    let tombstoned_actor = seed_actor(&pool, "query_grantor_actor_gone").await;
     fuz_auth::actor_queries::query_actor_soft_delete(&client, &tombstoned_actor, None)
         .await
         .expect("actor soft delete");
@@ -597,7 +600,7 @@ async fn the_create_query_refuses_a_grantor_that_is_not_an_active_account() {
 async fn role_grant_offer_create_upserts_existing_pending() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
 
     let first = query_role_grant_offer_create(
@@ -643,7 +646,7 @@ async fn role_grant_offer_create_upserts_existing_pending() {
 async fn accept_offer_creates_role_grant_and_marks_offer_accepted() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     // a builtin-role offer needs a grantor who still holds a global admin
     fuz_testing::grant_role(&pool, grantor_actor, ROLE_ADMIN).await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
@@ -709,7 +712,7 @@ async fn accept_offer_creates_role_grant_and_marks_offer_accepted() {
 async fn accept_offer_over_expired_grant_mints_fresh_grant() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
     let past = SystemTime::now() - Duration::from_secs(60);
     let expired = query_create_role_grant(
@@ -780,7 +783,7 @@ async fn accept_offer_over_expired_grant_mints_fresh_grant() {
 async fn accept_offer_idempotent_on_second_call() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     // a builtin-role offer needs a grantor who still holds a global admin
     fuz_testing::grant_role(&pool, grantor_actor, ROLE_ADMIN).await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
@@ -833,7 +836,7 @@ async fn accept_offer_idempotent_on_second_call() {
 async fn accept_offer_rejects_terminal_offer() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
 
     let offer = query_role_grant_offer_create(
@@ -880,7 +883,7 @@ async fn accept_offer_rejects_terminal_offer() {
 async fn accept_offer_rejects_expired_offer() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
 
     let offer = query_role_grant_offer_create(
@@ -928,7 +931,7 @@ async fn accept_offer_rejects_expired_offer() {
 async fn accept_offer_rejects_wrong_actor_on_actor_targeted_offer() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     // a builtin-role offer needs a grantor who still holds a global admin
     fuz_testing::grant_role(&pool, grantor_actor, ROLE_ADMIN).await;
     let (recipient_account, primary_actor) = seed_account_actor(&pool, "primary").await;
@@ -987,7 +990,7 @@ async fn decline_offer_rejects_wrong_actor_on_actor_targeted_offer() {
 
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let (recipient_account, primary_actor) = seed_account_actor(&pool, "primary").await;
     let secondary_actor = seed_extra_actor(&pool, recipient_account, "secondary").await;
 
@@ -1080,7 +1083,7 @@ async fn accept_offer_supersedes_sibling_pending_offers() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let (grantor_a_account, grantor_a_actor) = seed_account_actor(&pool, "grantor_a").await;
-    let (_, grantor_b_actor) = seed_account_actor(&pool, "grantor_b").await;
+    let grantor_b_actor = seed_actor(&pool, "grantor_b").await;
     // a builtin-role offer needs a grantor who still holds a global admin
     fuz_testing::grant_role(&pool, grantor_a_actor, ROLE_ADMIN).await;
     fuz_testing::grant_role(&pool, grantor_b_actor, ROLE_ADMIN).await;
@@ -1621,7 +1624,7 @@ async fn decline_and_revoke_audit_metadata_omit_an_absent_reason() {
     // a second active admin, so the revokee's grant isn't the last admin's
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
     let admin_ctx = handler_context(&admin, &audit);
-    let (_, revokee_actor) = seed_account_actor(&pool, "revokee").await;
+    let revokee_actor = seed_actor(&pool, "revokee").await;
     for reason in [None, Some("cleanup")] {
         let role_grant_id =
             seed_role_grant_direct(&pool, revokee_actor, ROLE_ADMIN, Some(admin.actor.id)).await;
@@ -2036,7 +2039,7 @@ async fn role_grant_offer_create_refuses_a_scoped_builtin_role() {
 async fn accept_refuses_a_legacy_scoped_builtin_offer() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
 
     // The query layer has no builtin guard on create (the verb does), so it
@@ -2189,7 +2192,7 @@ async fn offering_a_builtin_role_requires_a_global_admin_caller() {
 async fn accepting_a_builtin_offer_rechecks_the_grantor() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     fuz_testing::grant_scoped_role(
         &pool,
         grantor_actor,
@@ -2261,7 +2264,7 @@ async fn accepting_a_builtin_offer_rechecks_the_grantor() {
 async fn accept_refuses_a_keeper_offer_even_from_a_global_admin() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "grantor").await;
+    let grantor_actor = seed_actor(&pool, "grantor").await;
     fuz_testing::grant_role(&pool, grantor_actor, ROLE_ADMIN).await;
     let recipient = seed_actor_context(&pool, "recipient").await;
     let offer_id = offer_directly(&client, grantor_actor, recipient.account.id, "keeper").await;
@@ -2339,7 +2342,7 @@ async fn accept_rechecks_every_grantor_branch() {
         ),
     ];
     for (label, lapse) in cases {
-        let (_, grantor_actor) = seed_account_actor(&pool, &format!("grantor_{label}")).await;
+        let grantor_actor = seed_actor(&pool, &format!("grantor_{label}")).await;
         fuz_testing::grant_role(&pool, grantor_actor, ROLE_ADMIN).await;
         let (recipient_account, recipient_actor) =
             seed_account_actor(&pool, &format!("recipient_{label}")).await;
@@ -2383,7 +2386,7 @@ async fn accept_rechecks_every_grantor_branch() {
 async fn accept_of_an_app_role_offer_rechecks_the_default_policy() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "teacher").await;
+    let grantor_actor = seed_actor(&pool, "teacher").await;
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "student").await;
     let offer_id = offer_directly(&client, grantor_actor, recipient_account, "student").await;
 
@@ -2448,7 +2451,7 @@ impl OfferCreateAuthorize for ReauthorizeOnly {
 async fn accept_asks_reauthorize_against_the_grantors_current_grants() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
-    let (_, grantor_actor) = seed_account_actor(&pool, "lead").await;
+    let grantor_actor = seed_actor(&pool, "lead").await;
     let held = seed_role_grant_direct(&pool, grantor_actor, "student", None).await;
     let (first_account, first_actor) = seed_account_actor(&pool, "first").await;
     let (second_account, second_actor) = seed_account_actor(&pool, "second").await;
@@ -2887,7 +2890,7 @@ async fn role_grant_revoke_guards_the_keeper_and_the_last_admin() {
     };
 
     // the keeper, the only admin: the keeper guard answers first
-    let (_, keeper_actor) = seed_account_actor(&pool, "the_keeper").await;
+    let keeper_actor = seed_actor(&pool, "the_keeper").await;
     seed_role_grant_direct(&pool, keeper_actor, ROLE_KEEPER, None).await;
     let keeper_admin = seed_role_grant_direct(&pool, keeper_actor, ROLE_ADMIN, None).await;
     let err = revoke(keeper_actor, keeper_admin)
@@ -2907,7 +2910,7 @@ async fn role_grant_revoke_guards_the_keeper_and_the_last_admin() {
         )
         .await
         .expect("tombstone the keeper");
-    let (_, sole_actor) = seed_account_actor(&pool, "sole_admin").await;
+    let sole_actor = seed_actor(&pool, "sole_admin").await;
     let sole_admin = seed_role_grant_direct(&pool, sole_actor, ROLE_ADMIN, None).await;
     let err = revoke(sole_actor, sole_admin)
         .await
@@ -2917,7 +2920,7 @@ async fn role_grant_revoke_guards_the_keeper_and_the_last_admin() {
     assert!(active(sole_admin).await);
 
     // a second active admin lifts the last-admin guard
-    let (_, second_actor) = seed_account_actor(&pool, "second_admin").await;
+    let second_actor = seed_actor(&pool, "second_admin").await;
     seed_role_grant_direct(&pool, second_actor, ROLE_ADMIN, None).await;
     revoke(sole_actor, sole_admin)
         .await
@@ -3029,9 +3032,9 @@ async fn cross_revokes_of_the_last_two_admins_serialize() {
     // the caller holds admin in memory only: the DB's admins are seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let admin_ctx = handler_context(&admin, &audit);
-    let (_, one_actor) = seed_account_actor(&pool, "cross_admin_one").await;
+    let one_actor = seed_actor(&pool, "cross_admin_one").await;
     let one_admin = seed_role_grant_direct(&pool, one_actor, ROLE_ADMIN, None).await;
-    let (_, two_actor) = seed_account_actor(&pool, "cross_admin_two").await;
+    let two_actor = seed_actor(&pool, "cross_admin_two").await;
     let two_admin = seed_role_grant_direct(&pool, two_actor, ROLE_ADMIN, None).await;
 
     // hold both grants so each revoke parks inside the guard's locked count
@@ -3093,15 +3096,12 @@ async fn cross_revokes_of_the_last_two_admins_serialize() {
     assert_eq!(refusal.code, JsonrpcErrorCode::Forbidden, "{refusal:?}");
     assert_eq!(reason(refusal), ERROR_CANNOT_REVOKE_LAST_ADMIN);
 
-    let client = pool.get().await.expect("pool.get");
-    let active: i64 = client
-        .query_one(
-            "SELECT count(*) FROM role_grant WHERE id = ANY($1) AND revoked_at IS NULL",
-            &[&vec![one_admin, two_admin]],
-        )
-        .await
-        .expect("active grants")
-        .get(0);
+    let active: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM role_grant WHERE id = ANY($1) AND revoked_at IS NULL",
+        &[&vec![one_admin, two_admin]],
+    )
+    .await;
     assert_eq!(active, 1, "one admin grant survives");
 }
 
@@ -3318,14 +3318,12 @@ async fn a_revoke_across_an_undelete_counts_the_revokees_other_admin_actor() {
     let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
     let other_actor = seed_extra_actor(&pool, target_account, "two_actor_admin_b").await;
     let other_admin = seed_role_grant_direct(&pool, other_actor, ROLE_ADMIN, None).await;
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
-            &[&target_account],
-        )
-        .await
-        .expect("tombstone the target");
+    execute_sql(
+        &pool,
+        "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+        &[&target_account],
+    )
+    .await;
 
     let mut held_client = pool.get().await.expect("pool.get");
     let held = held_client.transaction().await.expect("begin");
@@ -3349,14 +3347,12 @@ async fn a_revoke_across_an_undelete_counts_the_revokees_other_admin_actor() {
     .expect("the revoke completes");
 
     revoked.expect("the other actor's grant keeps the revokee counted");
-    let other_active: bool = client
-        .query_one(
-            "SELECT revoked_at IS NULL FROM role_grant WHERE id = $1",
-            &[&other_admin],
-        )
-        .await
-        .expect("grant")
-        .get(0);
+    let other_active: bool = query_scalar(
+        &pool,
+        "SELECT revoked_at IS NULL FROM role_grant WHERE id = $1",
+        &[&other_admin],
+    )
+    .await;
     assert!(other_active, "the other actor's grant stands");
 }
 
@@ -3375,14 +3371,12 @@ async fn a_revoke_of_a_tombstoned_admin_takes_the_admins_rows_before_its_revokee
     seed_role_grant_direct(&pool, live_actor, ROLE_ADMIN, None).await;
     let (target_account, target_actor) = seed_account_actor(&pool, "tombstoned_admin").await;
     let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
-            &[&target_account],
-        )
-        .await
-        .expect("tombstone the target");
+    execute_sql(
+        &pool,
+        "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+        &[&target_account],
+    )
+    .await;
 
     let mut held_client = pool.get().await.expect("pool.get");
     let held = held_client.transaction().await.expect("begin");
