@@ -26,7 +26,8 @@
 //!   fork per test or a PostgreSQL database of its own; [`budgeted_pool`] and
 //!   [`unreachable_pool`] for checkout faults; the schema guards
 //!   ([`assert_column_projections`], [`assert_expected_schema_fixture`],
-//!   [`assert_expected_schema_fragment`], [`migration_created_tables`]).
+//!   [`assert_expected_schema_fragment`], [`migration_created_tables`],
+//!   [`assert_migration_sql_hashes`]).
 //! - **Fixtures** — the seeding ([`seed_account_actor`], [`grant_role`],
 //!   [`refuse_audit_rows`]), the credential mints ([`mint_session_cookie`],
 //!   [`mint_api_token`], [`resolve_test_credential`]), and [`TestDir`], a
@@ -302,6 +303,7 @@ mod id_seeding;
 mod list_paging_census;
 mod lock_wait;
 mod log_capture;
+mod migration_sql_hashes;
 mod migration_tables;
 mod password_argon2;
 mod pool_census;
@@ -364,6 +366,7 @@ pub use lock_wait::{
     until_blocked_by, until_blocked_by_or, until_lock_waiters, until_lock_waiters_or,
 };
 pub use log_capture::{CapturedEvent, LogCapture};
+pub use migration_sql_hashes::assert_migration_sql_hashes;
 pub use migration_tables::migration_created_tables;
 pub use password_argon2::{TESTING_DUMMY_HASH, TestingArgon2idHasher};
 pub use pool_census::{

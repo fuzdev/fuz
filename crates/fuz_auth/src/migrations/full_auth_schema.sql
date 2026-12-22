@@ -1,10 +1,3 @@
--- fuz_auth: initial DDL.
--- Mirrors fuz_app's `src/lib/auth/auth_ddl.ts` + `audit_log_ddl.ts`.
-
--- `deleted_at` is the soft-delete tombstone (delete = soft, purge = hard).
--- Auth resolution treats a non-null `deleted_at` as absent; username/email
--- unique indexes stay unconditional so a soft-deleted identity stays
--- reserved (no reuse).
 CREATE TABLE IF NOT EXISTS account (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   username TEXT UNIQUE NOT NULL,
@@ -19,6 +12,8 @@ CREATE TABLE IF NOT EXISTS account (
   deleted_by UUID
 );
 
+-- Neither identity index is partial on `deleted_at`: a soft-deleted account keeps
+-- its email and username reserved.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_account_email
   ON account (LOWER(email)) WHERE email IS NOT NULL;
 
@@ -38,9 +33,7 @@ CREATE TABLE IF NOT EXISTS actor (
 
 CREATE INDEX IF NOT EXISTS idx_actor_account ON actor(account_id);
 
--- Functional index on LOWER(actor.name) supporting case-insensitive
--- prefix search by actor_search (LOWER(name) LIKE LOWER(query) || '%').
--- text_pattern_ops keeps the LIKE-prefix pattern index-eligible.
+-- `text_pattern_ops` serves a `LIKE` prefix match.
 CREATE INDEX IF NOT EXISTS idx_actor_name_lower
   ON actor (LOWER(name) text_pattern_ops);
 
@@ -123,15 +116,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_invite_username_unclaimed
 CREATE INDEX IF NOT EXISTS idx_invite_claimed
   ON invite (claimed_at);
 
--- audit_log: parallels fuz_app's AUDIT_LOG_SCHEMA from auth/audit_log_ddl.ts.
--- target_actor_id is parallel to target_account_id for actor-grain events;
--- both nullable. The four identity columns are plain UUID with NO FK: an
--- audit log is an append-only historical record, not a live relational
--- entity, and `ON DELETE SET NULL` erased the very attribution the log
--- exists to preserve. With soft-delete as the default the rows stay and the
--- ids JOIN-resolve; on a hard purge the raw id survives instead of nulling,
--- and the purge audit event snapshots the identity into metadata
--- (delete = soft, purge = hard).
+-- The identity columns have no foreign keys: a row keeps the ids it was
+-- written with after a purge.
 CREATE TABLE IF NOT EXISTS audit_log (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   seq BIGSERIAL NOT NULL,

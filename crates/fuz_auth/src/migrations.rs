@@ -27,71 +27,149 @@
 //! Dev/test DBs (no long-lived data) may still drop + re-bootstrap freely.
 //!
 //! **Every entry is twinned with `fuz_app`'s `AUTH_MIGRATIONS` at the same
-//! position**, and the two names must match byte for byte: the
-//! `_testing_migration_tracker` parity gate compares the
-//! `(namespace, name, sequence)` rows both spines record, and a divergence
-//! there breaks the swap-freely invariant (a consumer pointing either
-//! implementation at one database). Append on both sides in the same change,
-//! so no entry below repeats the rule.
+//! position**, its name and its SQL text byte for byte: one text runs on both
+//! spines, and the `_testing_migration_tracker` parity gate compares the
+//! `(namespace, name, sequence)` rows both record, so a consumer can point
+//! either implementation at one database. The `.sql` files are copies of
+//! `fuz_app`'s, held to the hashes both repos keep
+//! (`fuz_testing::assert_migration_sql_hashes`). Append on both sides in the
+//! same change, so no entry below repeats the rule. The files hold only the
+//! comments their statements need; why an entry exists is documented here.
 
 use fuz_db::{Migration, MigrationNamespace};
 
 /// Reserved namespace name — matches [`fuz_db::RESERVED_NAMESPACES`].
 pub const AUTH_MIGRATIONS_NAMESPACE: &str = "fuz_auth";
 
-/// Initial DDL: identity tables (`account`, `actor`, `role_grant`),
-/// sessions, bootstrap lock, app settings, API tokens, audit log.
+/// The base schema: `account`, `actor`, `role_grant`, `auth_session`,
+/// `bootstrap_lock`, `app_settings`, `api_token`, `invite` and `audit_log`,
+/// with their indexes and the two single-row seeds. Later entries change some
+/// of it, so a column, index or foreign key here may be gone by the end of the
+/// chain.
 ///
-/// Uses `IF NOT EXISTS` defensively, but the identity tracker enforces
-/// run-once semantics — the body executes exactly once per database, which
-/// is exactly why it is **frozen**: a column added here never reaches an
-/// already-bootstrapped DB. Add columns via an appended `Migration`, never
-/// by editing this file. See the module doc.
+/// - `account.deleted_at` / `actor.deleted_at` are the soft-delete tombstone
+///   (delete = soft, purge = hard), which auth resolution treats as absent. The
+///   username and email unique indexes stay unconditional, so a soft-deleted
+///   identity stays reserved.
+/// - `idx_actor_name_lower` serves `actor_search`'s case-insensitive prefix
+///   match (`LOWER(name) LIKE LOWER(query) || '%'`), which without
+///   `text_pattern_ops` falls back to a sequential scan.
+/// - `audit_log`'s four identity columns carry no foreign key: the log is an
+///   append-only record, and `ON DELETE SET NULL` erased the attribution it
+///   exists to keep. The ids resolve by JOIN while the rows stay, and a purge's
+///   own audit event snapshots the identity into its metadata.
+///
+/// The tracker runs the body once per database, so it is **frozen** despite
+/// its `IF NOT EXISTS`es: see the module doc.
 const FULL_AUTH_SCHEMA: &str = include_str!("migrations/full_auth_schema.sql");
 
-/// Consentful `role_grants` — `role_grant_offer` table + scoped `role_grants`
-/// (`scope_kind`/`scope_id`/`source_offer_id`/`revoked_reason` columns on
-/// `role_grant`).
+/// Consentful role grants: the `role_grant_offer` table, and `scope_kind` /
+/// `scope_id` / `source_offer_id` / `revoked_reason` on `role_grant`, whose
+/// `(actor_id, role)` partial unique index gives way to a scope-aware one.
+///
+/// - The `(scope_kind, scope_id)` pair is both null (global) or both non-null
+///   (scoped). The partial unique indexes read a null scope as
+///   [`crate::ROLE_GRANT_OFFER_SCOPE_KIND_GLOBAL_TOKEN`] and
+///   [`crate::ROLE_GRANT_OFFER_SCOPE_SENTINEL_UUID`], so two global rows
+///   collide.
+/// - `role_grant_scope_kind_paired` is added in a `DO` block whose handler
+///   swallows `duplicate_object` in a subtransaction: a duplicate caught in the
+///   host language would already have aborted the chain's transaction.
+///   PostgreSQL, `PGlite` and pglet all run that form.
 const ROLE_GRANT_OFFER_AND_SCOPED_ROLE_GRANTS: &str =
     include_str!("migrations/role_grant_offer_and_scoped_role_grants.sql");
 
-/// Per-credential token scoping — `api_token.scope JSONB NOT NULL`, with
-/// pre-existing tokens backfilled as `grandfathered` full authority.
+/// Per-credential token scoping: `api_token.scope JSONB NOT NULL`.
+///
+/// 1. The column is added nullable, so the `ALTER` is instant on a populated
+///    table.
+/// 2. Every token already there is backfilled as full authority, flagged
+///    `grandfathered`: it keeps working, and stays distinguishable from a
+///    deliberately minted full token, so the token list can label it and an
+///    operator can count what needs re-minting.
+/// 3. `SET NOT NULL` makes "unscoped" unrepresentable from here on.
+///
+/// `TokenScopeDocument::parse` is fail-closed, so a drift between the
+/// backfilled literal and the parser would stop every such token; the migration
+/// suite parses the literal back.
 const API_TOKEN_SCOPE: &str = include_str!("migrations/api_token_scope.sql");
 
-/// `UNIQUE` index on `api_token(token_hash)` — the column every bearer request
-/// resolves through, unindexed since the table shipped.
+/// `UNIQUE` index on `api_token(token_hash)`, the column every bearer request
+/// looks up, which `full_auth_schema` leaves unindexed.
+///
+/// `UNIQUE` because both spines resolve a token with an at-most-one read: two
+/// rows sharing a hash would let the two disagree about which credential
+/// answered. If it ever fails on a live database, find out why two rows
+/// collided rather than relax the index.
 const API_TOKEN_HASH_UNIQUE_INDEX: &str =
     include_str!("migrations/api_token_hash_unique_index.sql");
 
-/// GIN on `audit_log.metadata` (`jsonb_path_ops`) — the index the per-cell
-/// audit timeline's `metadata @>` containment queries assume.
+/// GIN on `audit_log.metadata`, which the per-cell audit timeline's
+/// `metadata @>` containment queries (`fuz_cell`'s
+/// `query_audit_log_list_by_cell`) read.
+///
+/// `jsonb_path_ops` serves exactly `@>`, with a smaller, faster index than the
+/// default `jsonb_ops`. pglet parses the operator class and ignores it, serving
+/// `@>` from its generic GIN.
 const AUDIT_LOG_METADATA_GIN_INDEX: &str =
     include_str!("migrations/audit_log_metadata_gin_index.sql");
 
-/// Drops `auth_session.last_seen_at` — decorative: nothing updates it after
-/// mint on either spine, and it has no wire field.
+/// Drops `auth_session.last_seen_at`. A session's lifetime is a hard cap set at
+/// mint and nothing updated the column after it, so it always equaled
+/// `created_at`.
 const DROP_SESSION_LAST_SEEN_AT: &str = include_str!("migrations/drop_session_last_seen_at.sql");
 
-/// `role_grant_offer.expire_audited_at` + the partial index serving the expiry
-/// sweep — the claim stamp that audits each offer expiry exactly once.
+/// `role_grant_offer.expire_audited_at`, the claim stamp that audits each offer
+/// expiry exactly once, and the partial index serving the sweep's claim.
+///
+/// An expired pending offer has no terminal state (expiry is computed from
+/// `expires_at`, never written), so the sweep claims rows by setting the stamp
+/// in the transaction of their `role_grant_offer_expire` audit rows. It is no
+/// lifecycle state: the column stays out of the
+/// `role_grant_offer_single_terminal` check, the pending predicate and the
+/// wire, and a re-offer of a stamped row clears it. There is no backfill, so an
+/// offer that expired before this migration is audited on the first sweep after
+/// it.
 const ROLE_GRANT_OFFER_EXPIRE_AUDITED_AT: &str =
     include_str!("migrations/role_grant_offer_expire_audited_at.sql");
 
-/// `CHECK (username = lower(username))` on `account` — every stored username
-/// lowercase, as the creation paths canonicalize it. Fails on a database
-/// already holding a mixed-case username.
+/// `CHECK (username = lower(username))` on `account`: every stored username is
+/// lowercase, as the creation paths canonicalize it, so the case-insensitive
+/// unique index reads the same value as the column.
+///
+/// `ADD CONSTRAINT` validates the rows already there: a database holding a
+/// mixed-case username, written outside the creation paths, fails with
+/// `check_violation` and the chain rolls back. Lowercase those rows
+/// (`UPDATE account SET username = lower(username)`, which the unique index on
+/// `LOWER(username)` keeps from colliding) and migrate again.
 const ACCOUNT_USERNAME_LOWERCASE: &str = include_str!("migrations/account_username_lowercase.sql");
 
 /// Drops the foreign keys of the provenance stamps — `actor.updated_by` /
-/// `deleted_by`, `role_grant.granted_by` / `revoked_by` / `source_offer_id` —
-/// so a purge's cascade never writes another account's row through one, and a
-/// stamp write never waits on its actor.
+/// `deleted_by`, `role_grant.granted_by` / `revoked_by` / `source_offer_id`.
+///
+/// Nothing authorizes on a stamp, so it keeps the id it was written with after
+/// its actor or offer is purged, as `audit_log`'s identity columns do. With the
+/// foreign key, a purge's cascade wrote other accounts' rows
+/// (`ON DELETE SET NULL`) in whatever order its plan walked them, while a write
+/// stamping the purged actor waited on its row holding the one the cascade
+/// needed next: a deadlock. The references that carry meaning keep theirs:
+/// every `actor_id` and `account_id`, an offer's parties, an invite's issuer.
 const DROP_PROVENANCE_STAMP_FOREIGN_KEYS: &str =
     include_str!("migrations/drop_provenance_stamp_foreign_keys.sql");
 
-/// `(outcome, created_at)` btree on `audit_log` — the index the auth cleanup's
-/// retention sweep selects its batches through.
+/// `(outcome, created_at)` btree on `audit_log`, which the auth cleanup's
+/// retention sweep (`query_audit_log_delete_expired`) selects its batches
+/// through.
+///
+/// A plain `CREATE INDEX` holds a `SHARE` lock on `audit_log` until the chain
+/// commits, blocking every audit insert, logins included, while it builds. For
+/// a large log or a live shared database, build it out of band first, confirm
+/// its `pg_index.indisvalid`, and the migration finds it and does nothing:
+///
+/// ```sql
+/// CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_audit_log_outcome_created_at
+///   ON audit_log (outcome, created_at);
+/// ```
 const AUDIT_LOG_RETENTION_INDEX: &str = include_str!("migrations/audit_log_retention_index.sql");
 
 /// Flat ordered migration list. **Frozen + append-only** — entries here are
@@ -257,6 +335,33 @@ mod tests {
         assert_eq!(
             covered, registry,
             "AUTH_INTEGRATION_TRUNCATE_TABLES + the in-place singletons vs AUTH_COLUMN_PROJECTIONS"
+        );
+    }
+
+    #[test]
+    fn the_sql_is_the_text_both_spines_run() {
+        fuz_testing::assert_migration_sql_hashes(&AUTH_MIGRATIONS);
+    }
+
+    /// The scope sentinels are written twice: as constants, which the
+    /// `ON CONFLICT` targets interpolate, and as literals in the frozen text of
+    /// the partial unique indexes those targets must match.
+    #[test]
+    fn the_unique_indexes_read_a_null_scope_as_the_constants() {
+        let coalesced = |prefix: &str| -> Vec<&str> {
+            MIGRATIONS
+                .iter()
+                .flat_map(|m| m.sql.split(prefix).skip(1))
+                .map(|rest| rest.split('\'').next().unwrap_or_default())
+                .collect()
+        };
+        assert_eq!(
+            coalesced("COALESCE(scope_kind, '"),
+            [crate::ROLE_GRANT_OFFER_SCOPE_KIND_GLOBAL_TOKEN; 2],
+        );
+        assert_eq!(
+            coalesced("COALESCE(scope_id, '"),
+            [crate::ROLE_GRANT_OFFER_SCOPE_SENTINEL_UUID; 2],
         );
     }
 }

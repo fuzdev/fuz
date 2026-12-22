@@ -13,9 +13,10 @@
 //! Never edit, rename, reorder, or re-purpose an entry in `MIGRATIONS`; add
 //! each change as a new appended `Migration` with idempotent DDL, so a fresh
 //! bootstrap and a deployed database converge on the same shape. Every entry
-//! is twinned with `fuz_app`'s fact migrations at the same position, names
-//! byte for byte (the `_testing_migration_tracker` parity gate compares the
-//! recorded rows).
+//! is twinned with `fuz_app`'s fact migrations at the same position, its name
+//! and its SQL text byte for byte (the `_testing_migration_tracker` parity gate
+//! compares the recorded rows, and `fuz_testing::assert_migration_sql_hashes`
+//! holds the texts to the hashes both repos keep).
 
 use fuz_db::{Migration, MigrationNamespace};
 
@@ -23,12 +24,23 @@ use fuz_db::{Migration, MigrationNamespace};
 /// `FACT_MIGRATION_NAMESPACE`.
 pub const FACT_MIGRATIONS_NAMESPACE: &str = "fuz_facts";
 
-/// Initial DDL: `fact`, `fact_ref`, `memo`. Frozen — see the module doc.
+/// `fact`, `fact_ref` and `memo`. Frozen — see the module doc.
+///
+/// `fact.hash` is the `blake3:<hex64>` content address, its bytes embedded or
+/// at an external URL: the `CHECK` requires at least one, and the store writes
+/// exactly one. `fact_ref.target_hash` has no foreign key, since a reference may
+/// name a fact stored on another instance. No store reads or writes `memo` yet.
 const FULL_FACT_SCHEMA: &str = include_str!("migrations/full_fact_schema.sql");
 
 /// `fact_holder` — which actors hold which facts, the possession record cell
-/// ref admission reads. FKs into `actor` (auth) and `fact`, both cascading.
-/// `created_at` is the holder's most recent put, not the first.
+/// ref admission reads: one row per actor and fact the actor has put, a
+/// deduplicated put by a second actor included.
+///
+/// Both foreign keys cascade: deleting an actor erases its possession, and
+/// deleting a fact (the orphan sweep) drops its holders. The primary key leads
+/// with `actor_id`, serving the admission lookup and the actor-side cascade;
+/// `idx_fact_holder_hash` serves the fact-side one. `created_at` is the
+/// holder's most recent put, not the first.
 const FACT_HOLDER: &str = include_str!("migrations/fact_holder.sql");
 
 /// Flat ordered migration list. **Frozen + append-only** — see the module doc.
@@ -71,7 +83,7 @@ pub const FACT_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
 ///
 /// What a `testing_*` server's `_testing_reset` splices ahead of its own
 /// tables (`fuz_testing::truncate_reset_state`), so a table the chain adds is
-/// emptied between tests everywhere. Twin of `fuz_app`'s `FACT_DROP_TABLES` (`db/fact_ddl.ts`).
+/// emptied between tests everywhere. Twin of `fuz_app`'s `FACT_DROP_TABLES` (`db/fact_migrations.ts`).
 pub const FACT_DROP_TABLES: &[&str] = &["fact_holder", "memo", "fact_ref", "fact"];
 
 #[cfg(test)]
@@ -111,5 +123,10 @@ mod tests {
             consts, reserved,
             "FACT_DROP_TABLES vs FACT_STORE_TABLES, the tables a reference may not name"
         );
+    }
+
+    #[test]
+    fn the_sql_is_the_text_both_spines_run() {
+        fuz_testing::assert_migration_sql_hashes(&FACT_MIGRATIONS);
     }
 }

@@ -47,7 +47,8 @@ use crate::role_grant_offer_action_specs::OfferGrantorCheck;
 /// Mirrors TS
 /// `ROLE_GRANT_OFFER_SCOPE_KIND_GLOBAL_TOKEN` (kept literal in the SQL
 /// for index-expression match — Postgres requires the `ON CONFLICT`
-/// target expression to be byte-identical to the index expression).
+/// target expression to be byte-identical to the index expression). The
+/// `migrations` module's tests hold the two equal.
 pub const ROLE_GRANT_OFFER_SCOPE_KIND_GLOBAL_TOKEN: &str = "GLOBAL";
 
 /// All-zeros sentinel UUID used in the `COALESCE(scope_id, sentinel)`
@@ -290,7 +291,7 @@ pub enum RoleGrantOfferError {
 /// The `role_grant_offer` table's columns.
 ///
 /// Twin of `fuz_app`'s `ROLE_GRANT_OFFER_COLUMNS` (same names, same order —
-/// on the TS side it lives in the offer DDL module to keep two query
+/// on the TS side it lives in `auth/role_grant_offer_sql.ts` to keep two query
 /// modules acyclic; Rust module cycles don't bite, so it lives here with
 /// the queries). The PG-gated `columns` integration test asserts this
 /// names every live column. `expire_audited_at` is last: the appended

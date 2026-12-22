@@ -129,7 +129,7 @@ daemon); read the rest as needed.
   equivalent implementations; whichever lands the better shape (security,
   correctness, abstraction, forensic detail) becomes canonical and the other
   ports (fuz_forge runs both and is held to both). Parity runs
-  **migration-identity-deep** — namespaces, migration names,
+  **migration-identity-deep** — namespaces, migration names, SQL texts,
   and per-namespace partitioning match so `schema_version` trackers are
   byte-identical and a consumer can swap TS↔Rust over one DB (gated by the
   `_testing_migration_tracker` parity check). Migration names are descriptive

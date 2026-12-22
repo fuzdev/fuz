@@ -185,7 +185,11 @@ read's level. `fuz_testing`'s
 `db_invariants.sql` and `fuz_cell`'s `src/cell_access_fragments.sql` (the cell
 rule's SQL fragments, rendered and normalized, which `cell_access_sql`'s unit
 test compares with its own renders) are byte-identical copies too, generated in
-fuz_app and never edited here. fuz_app's `conformance_table_copies` cross test,
+fuz_app and never edited here. So is every `.sql` file under `fuz_auth`'s,
+`fuz_cell`'s and `fuz_fact`'s `src/migrations/`: fuz_app holds the sources, and
+`fuz_testing`'s `migration_sql_hashes.json`, a copy as well, lists each text's
+BLAKE3 hash, which a unit test in each crate checks, so a text edited here alone
+fails with no fuz_app checkout. fuz_app's `conformance_table_copies` cross test,
 in the Rust stub project, fails when a copy differs, so a table row is edited in
 both repos; the nightly `cross-contract` workflow runs it.
 

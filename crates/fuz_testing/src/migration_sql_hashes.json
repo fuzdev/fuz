@@ -1,0 +1,21 @@
+{
+	"fuz_auth": {
+		"full_auth_schema": "99aa4898826cb8dc7085f53bc7a5ecd80fc00b4466272872f22a82c99e63f3ce",
+		"role_grant_offer_and_scoped_role_grants": "10b32397686da32a4cd522e905e98a54d321e4f79f64cac307f327dbe48a2141",
+		"api_token_scope": "bddf27c8a2686daee5456632d5728cc53c3e0c08b4b5ec6049c652342c802a3e",
+		"api_token_hash_unique_index": "60ef3361e02dbd95fbc0dcd868aa3028e15d96fb029605d25b0c560b8ecc2814",
+		"audit_log_metadata_gin_index": "4b717cce13eeaae0c624d1946512d5c0d374ee4adee2d49031f92cb4a0e13cc8",
+		"drop_session_last_seen_at": "8017bfb7189ef53f06ba4b9878a543a6425e8c7cd84da991d58cf596666664d8",
+		"role_grant_offer_expire_audited_at": "033654917c0f811dcf296585b7061c3831ccf8c5a84bd583d63dadc1a03ef1ab",
+		"account_username_lowercase": "f5507a3ae229b29a29105d19fd4fec310db10976d11c6bf8507d20bd5c0fa1ed",
+		"drop_provenance_stamp_foreign_keys": "275eb1a3f0768d9f85acff8226e65d13fbf6e1d3d9f376f60671f8f414bdc1f0",
+		"audit_log_retention_index": "4f2d8225d300954d7cff9f16e148a4ddb173846158f8e426bdbc1fadb4dfd1fd"
+	},
+	"fuz_cell": {
+		"full_cell_schema": "fdfc6d6bac1c6f4663df495cf920397ba0de005d6e6b2244b0137a098c222e83"
+	},
+	"fuz_facts": {
+		"full_fact_schema": "915f3fca7a7f0fda858320d2f328a378bae76c0727cf8bb2030e9473fc84924b",
+		"fact_holder": "34801a49827d718589225df738043ab63807602acd3f7ea9edfb421cab0311fd"
+	}
+}

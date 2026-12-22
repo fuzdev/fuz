@@ -1,13 +1,3 @@
--- fuz_auth migration v1: role_grant_offer + scoped role_grants.
--- Twins fuz_app's `role_grant_offer_and_scoped_role_grants` entry in
--- src/lib/auth/migrations.ts, composed from:
---   - role_grant_offer_ddl.ts (ROLE_GRANT_OFFER_SCHEMA, pending unique index, inbox index)
---   - the inline ALTERs + index swap inside the migration body
---
--- Hardcoded constants (kept literal so each .sql file is self-contained):
---   ROLE_GRANT_OFFER_SCOPE_KIND_GLOBAL_TOKEN = 'GLOBAL'
---   ROLE_GRANT_OFFER_SCOPE_SENTINEL_UUID    = '00000000-0000-0000-0000-000000000000'
-
 CREATE TABLE IF NOT EXISTS role_grant_offer (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   from_actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
@@ -43,6 +33,7 @@ CREATE TABLE IF NOT EXISTS role_grant_offer (
   )
 );
 
+-- A unique index holds NULLs distinct, so a NULL scope indexes as a sentinel.
 CREATE UNIQUE INDEX IF NOT EXISTS role_grant_offer_pending_unique
   ON role_grant_offer (
     to_account_id,
@@ -69,17 +60,7 @@ ALTER TABLE role_grant ADD COLUMN IF NOT EXISTS source_offer_id UUID NULL
   REFERENCES role_grant_offer(id) ON DELETE SET NULL;
 ALTER TABLE role_grant ADD COLUMN IF NOT EXISTS revoked_reason TEXT NULL;
 
--- Paired-null CHECK on (scope_kind, scope_id) — both null encodes global,
--- both non-null encodes a scoped grant. Idempotent across re-applies via a DO
--- block that adds the constraint and swallows duplicate_object (Postgres has no
--- ADD CONSTRAINT IF NOT EXISTS for CHECK). Unlike a host-language try/catch —
--- which aborts the chain transaction once the error reaches the driver — a
--- PL/pgSQL EXCEPTION block handles the duplicate inside a subtransaction, so the
--- outer migration transaction survives. Backend-portable: server PG, PGlite, and
--- pglet all run this form. (This flat-SQL migration can't use the imperative
--- information_schema look-before-leap fuz_app's TS migration uses — pglet has no
--- pg_constraint catalog nor PL/pgSQL IF/THEN, but its minimal DO block does
--- support the EXCEPTION idiom, matching the cell layer's idempotent CREATE TYPE.)
+-- `ADD CONSTRAINT` has no `IF NOT EXISTS`: the handler makes a re-run a no-op.
 DO $$ BEGIN
   ALTER TABLE role_grant
     ADD CONSTRAINT role_grant_scope_kind_paired
@@ -87,10 +68,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 
--- Swap the (actor_id, role) partial unique for the scope-aware variant.
--- Existing rows have scope_id = NULL (and scope_kind = NULL per the pair
--- invariant) and collapse to the index-side 'GLOBAL' token + all-zeros
--- sentinel UUID.
+-- The unscoped unique index gives way to a scoped one.
 DROP INDEX IF EXISTS role_grant_actor_role_active_unique;
 DROP INDEX IF EXISTS role_grant_actor_role_scope_active_unique;
 

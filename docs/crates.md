@@ -1244,7 +1244,8 @@ modules are private and its API is the crate root, one path per item
   is the auth every `_testing_*` spec takes, a consumer's own included. Each spine table const,
   `fuz_auth::AUTH_INTEGRATION_TRUNCATE_TABLES` (the auth tables the reset
   deletes from) among them, is held to its chain's DDL by
-  `migration_created_tables`.
+  `migration_created_tables`, and each spine chain's SQL to the hashes both
+  spines keep by `assert_migration_sql_hashes`.
 - The request-reads census (`assert_clippy_configs_disallow_lenient_readers`,
   `assert_suppressions_listed`, `assert_no_lints_table_allows_disallows`): the
   checks that hold a workspace's lenient-reader disallows in place — every

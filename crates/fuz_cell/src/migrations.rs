@@ -8,12 +8,13 @@
 //!
 //! Migration names are descriptive (`full_cell_schema`) — identity, not an
 //! ordinal; the `schema_version.sequence` column carries order. The
-//! namespace matches the TS shape byte-for-byte (`fuz_app` `db/cell_ddl.ts`)
-//! so the two spines record identical tracker rows and a DB bootstrapped by
-//! one boots clean on the other. The one
-//! body is pre-stable and rewritten in place when its shape changes; a
-//! database that must keep its data is brought to the new body by hand, and
-//! others re-bootstrap.
+//! namespace, its one name and its SQL text are `fuz_app`'s byte for byte
+//! (`db/cell_migrations.ts`), so the two spines record identical tracker rows and a DB
+//! bootstrapped by one boots clean on the other; the text is held to the hash
+//! both repos keep (`fuz_testing::assert_migration_sql_hashes`). The one
+//! body is pre-stable and rewritten in place, on both sides at once, when its
+//! shape changes; a database that must keep its data is brought to the new body
+//! by hand, and others re-bootstrap.
 
 use fuz_db::{Migration, MigrationNamespace};
 
@@ -24,9 +25,23 @@ use fuz_db::{Migration, MigrationNamespace};
 /// namespace bearing it).
 pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 
-/// Initial DDL: the `cell` content primitive + the `cell_grant` /
-/// `cell_field` / `cell_member` sibling tables, byte-identical with the TS
-/// backend's DDL for schema-snapshot parity.
+/// The `cell` content primitive and its `cell_grant` / `cell_field` /
+/// `cell_member` sibling tables.
+///
+/// - `cell.path` is the sole namespace axis, globally unique on active rows, so
+///   a soft-deleted cell's path is free again.
+/// - `cell.revision` counts the content writes applied to the cell.
+/// - `idx_cell_root` serves a subtree's feed by its governing root, and
+///   `idx_cell_parent` a container's children in creation order.
+/// - `cell.created_by` is the owner the edit and manage predicates read, and
+///   keeps its foreign key (`ON DELETE SET NULL`). `cell.updated_by` and
+///   `cell_grant.granted_by` are provenance stamps with none, as `fuz_auth`'s
+///   are: nothing authorizes on them, so they keep the id they were written
+///   with after a purge, and neither a purge's cascade nor a stamp write waits
+///   on the other.
+/// - `cell_field.name` and `cell_member.position` (a fractional index) are
+///   `COLLATE "C"`, where a database's locale (`en_US.UTF-8`) sorts `a` before
+///   `B`, so each primary key serves its forward list's order.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
 
 /// Flat ordered migration list. Pre-stable: `full_cell_schema` is rewritten
@@ -71,7 +86,7 @@ pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
 ///
 /// What a `testing_*` server's `_testing_reset` splices ahead of its own
 /// tables (`fuz_testing::truncate_reset_state`), so a table the chain adds is
-/// emptied between tests everywhere. Twin of `fuz_app`'s `CELL_DROP_TABLES` (`db/cell_ddl.ts`).
+/// emptied between tests everywhere. Twin of `fuz_app`'s `CELL_DROP_TABLES` (`db/cell_migrations.ts`).
 pub const CELL_DROP_TABLES: &[&str] = &["cell_field", "cell_member", "cell_grant", "cell"];
 
 #[cfg(test)]
@@ -103,5 +118,10 @@ mod tests {
             consts, registry,
             "CELL_DROP_TABLES vs CELL_COLUMN_PROJECTIONS"
         );
+    }
+
+    #[test]
+    fn the_sql_is_the_text_both_spines_run() {
+        fuz_testing::assert_migration_sql_hashes(&CELL_MIGRATIONS);
     }
 }

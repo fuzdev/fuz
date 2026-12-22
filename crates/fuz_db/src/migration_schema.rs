@@ -26,7 +26,10 @@ pub const RESERVED_NAMESPACES: &[&str] = &["fuz_auth", "fuz_cell", "fuz_facts"];
 /// not `cell_v0`): the runner orders by the `sequence` column and matches `name`
 /// by position, so a `_vN` suffix would only duplicate `sequence`. It is half
 /// the `schema_version` PK, so it must match the TS twin byte-for-byte (the
-/// swap-freely invariant).
+/// swap-freely invariant), as a spine chain's `sql` does too.
+///
+/// `sql` holds no transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`): a
+/// `COMMIT` or `ROLLBACK` would end the chain's transaction.
 ///
 /// Array index = position in the chain. Whether a chain's entries may
 /// change after they ship is its namespace's rule: `fuz_auth` and
