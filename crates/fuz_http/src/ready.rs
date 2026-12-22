@@ -14,8 +14,13 @@
 //! `testing_spine_stub`) `merge`s the router and pass their
 //! own committed expected map, the same column-presence fixture the TS twin
 //! reads (column-presence is engine-portable, so it's the cross-impl contract).
+//!
+//! One answer serves every request for [`READY_ANSWER_TTL`] after it, and
+//! requests that arrive while a check runs wait for it, so anonymous callers
+//! can't make the database introspect itself more than about once a second.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -24,9 +29,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use fuz_db::{ExpectedSchema, Pool, check_schema_drift, format_schema_drift, query_ready_columns};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
-/// State for [`ready_router`]. Cloned per request by axum's `State` extractor —
-/// `Pool` is `Arc`-backed and the expected map is shared.
+/// How long a `/ready` answer is served again before the schema is checked anew.
+pub const READY_ANSWER_TTL: Duration = Duration::from_secs(1);
+
+/// State for [`ready_router`].
 #[derive(Clone)]
 pub struct ReadyRouteState {
     /// DB pool the readiness check introspects.
@@ -42,6 +51,20 @@ impl std::fmt::Debug for ReadyRouteState {
             .field("expected_tables", &self.expected.len())
             .finish_non_exhaustive()
     }
+}
+
+/// What a check found.
+#[derive(Clone, Copy)]
+enum ReadyAnswer {
+    Ready,
+    SchemaDrift,
+    DbUnreachable,
+}
+
+/// A router's state, and its last answer with the time it was given.
+struct Gate {
+    state: ReadyRouteState,
+    last: Mutex<Option<(Instant, ReadyAnswer)>>,
 }
 
 /// Router exposing `GET /ready` at its absolute path.
@@ -64,28 +87,55 @@ pub fn ready_router(state: ReadyRouteState) -> Router {
         "ready_router: expected schema map is empty — a readiness gate with no expected tables \
          passes for any live DB; load a non-empty expected_schema.json"
     );
-    Router::new().route("/ready", get(ready)).with_state(state)
+    let gate = Arc::new(Gate {
+        state,
+        last: Mutex::new(None),
+    });
+    Router::new().route("/ready", get(ready)).with_state(gate)
 }
 
 /// `GET /ready` — column-presence schema-drift gate. Public, body-less.
-async fn ready(State(state): State<ReadyRouteState>) -> Response {
+async fn ready(State(gate): State<Arc<Gate>>) -> Response {
+    // held through a check, so the requests behind it read its answer; a
+    // caller that leaves mid-check drops the lock and the next one checks
+    let mut last = gate.last.lock().await;
+    let answer = match *last {
+        Some((at, answer)) if at.elapsed() < READY_ANSWER_TTL => answer,
+        _ => {
+            let answer = check(&gate.state).await;
+            *last = Some((Instant::now(), answer));
+            answer
+        }
+    };
+    drop(last);
+    match answer {
+        ReadyAnswer::Ready => {
+            (StatusCode::OK, Json(serde_json::json!({ "ready": true }))).into_response()
+        }
+        ReadyAnswer::SchemaDrift => unready("schema_drift"),
+        ReadyAnswer::DbUnreachable => unready("db_unreachable"),
+    }
+}
+
+/// Compares the live columns to the expected ones, logging what is wrong.
+async fn check(state: &ReadyRouteState) -> ReadyAnswer {
     let client = match state.pool.get().await {
         Ok(client) => client,
         Err(error) => {
             tracing::error!(error = %fuz_sys::cli::format_error_chain(&error), "ready: db pool error");
-            return db_unreachable();
+            return ReadyAnswer::DbUnreachable;
         }
     };
     let live = match query_ready_columns(&client, "public").await {
         Ok(live) => live,
         Err(error) => {
             tracing::error!(error = %fuz_sys::cli::format_error_chain(&error), "ready: schema introspection failed");
-            return db_unreachable();
+            return ReadyAnswer::DbUnreachable;
         }
     };
     let drift = check_schema_drift(&live, &state.expected);
     if drift.ok {
-        return (StatusCode::OK, Json(serde_json::json!({ "ready": true }))).into_response();
+        return ReadyAnswer::Ready;
     }
     // Detailed drift goes to the server log only — the public body stays a
     // minimal error code so the endpoint doesn't leak schema structure.
@@ -93,17 +143,13 @@ async fn ready(State(state): State<ReadyRouteState>) -> Response {
         "ready: schema drift detected:\n{}",
         format_schema_drift(&drift)
     );
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({ "error": "schema_drift" })),
-    )
-        .into_response()
+    ReadyAnswer::SchemaDrift
 }
 
-fn db_unreachable() -> Response {
+fn unready(code: &str) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        Json(serde_json::json!({ "error": "db_unreachable" })),
+        Json(serde_json::json!({ "error": code })),
     )
         .into_response()
 }

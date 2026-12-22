@@ -9,9 +9,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use fuz_http::{ReadyRouteState, ready_router};
+use fuz_http::{READY_ANSWER_TTL, ReadyRouteState, ready_router};
 use fuz_testing::{TestEngine, TestingDbOptions};
 use http_body_util::BodyExt;
 use tower::ServiceExt; // for `oneshot`
@@ -25,7 +26,11 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
 };
 
 async fn get_ready(state: ReadyRouteState) -> (StatusCode, serde_json::Value) {
-    let response = ready_router(state)
+    request_ready(ready_router(state)).await
+}
+
+async fn request_ready(router: Router) -> (StatusCode, serde_json::Value) {
+    let response = router
         .oneshot(
             Request::builder()
                 .uri("/ready")
@@ -82,6 +87,35 @@ async fn ready_returns_200_on_match_and_503_on_drift() {
         expected: expected(&["id", "absent_col"]),
     })
     .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, serde_json::json!({ "error": "schema_drift" }));
+}
+
+/// The answer outlives a change to the schema until its time is up, so the
+/// requests in between reached no database.
+#[tokio::test]
+async fn one_check_answers_for_a_while() {
+    let pool = DB.open().await;
+    let router = ready_router(ReadyRouteState {
+        pool: pool.clone(),
+        expected: expected(&["id", "name"]),
+    });
+    let (status, _) = request_ready(router.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE ready_http_probe DROP COLUMN name")
+        .await
+        .unwrap();
+
+    tokio::time::pause();
+    let (status, _) = request_ready(router.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::time::advance(READY_ANSWER_TTL).await;
+    tokio::time::resume();
+
+    let (status, body) = request_ready(router).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body, serde_json::json!({ "error": "schema_drift" }));
 }
