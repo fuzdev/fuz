@@ -26,8 +26,8 @@
 //!   fork per test or a PostgreSQL database of its own; [`budgeted_pool`] and
 //!   [`unreachable_pool`] for checkout faults; the schema guards
 //!   ([`assert_column_projections`], [`assert_expected_schema_fixture`],
-//!   [`assert_expected_schema_fragment`], [`migration_created_tables`],
-//!   [`assert_migration_sql_hashes`]).
+//!   [`assert_expected_schema_fragment`], [`assert_schema_description`],
+//!   [`migration_created_tables`], [`assert_migration_sql_hashes`]).
 //! - **Fixtures** — the seeding ([`seed_account_actor`], [`grant_role`],
 //!   [`refuse_audit_rows`]), the credential mints ([`mint_session_cookie`],
 //!   [`mint_api_token`], [`resolve_test_credential`]), and [`TestDir`], a
@@ -309,6 +309,7 @@ mod password_argon2;
 mod pool_census;
 mod rate_limit_census;
 mod request_reads_census;
+mod schema_description;
 mod schema_fixture;
 mod seed;
 mod table_lock;
@@ -382,6 +383,7 @@ pub use request_reads_census::{
     assert_no_lints_table_allows_disallows, assert_suppressions_listed, request_reads_census_file,
     request_reads_census_workspace_root,
 };
+pub use schema_description::{UPDATE_SCHEMA_DESCRIPTION, assert_schema_description};
 pub use schema_fixture::{
     UPDATE_SCHEMA_READY, assert_expected_schema_fixture, assert_expected_schema_fragment,
 };

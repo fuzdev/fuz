@@ -1,0 +1,79 @@
+schema other
+schema public
+extension pg_trgm version=1.6 schema=public
+extension plpgsql version=1.0 schema=pg_catalog
+enum mood labels='b','a','it''s'
+domain ctxt type=text not_null=f default= collation=C checks=
+domain pos type=integer not_null=t default=1 collation= checks=CHECK ((VALUE > 0)) AND CHECK ((VALUE < 9)) AND NOT NULL
+composite comp attributes=z integer collation=, a text collation=C
+range rng subtype=double precision collation= opclass=float8_ops canonical=- subdiff=-
+table A kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table Weird Name kind=r persistence=p row_security=f force_row_security=f options=autovacuum_enabled=false,fillfactor=70 replica_identity=d parents= partition_key= bound=
+table a_b kind=r persistence=u row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table child kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents=a_b,"A" partition_key= bound=
+table no_inherit kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table p kind=r persistence=p row_security=t force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table part kind=p persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key=LIST (k) bound=
+table part_1 kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents=part partition_key= bound=FOR VALUES IN (1)
+table schema_version kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table zoned kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table é kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+column A.id type=integer not_null=f default= collation= identity= generated=
+column Weird Name.a:b type=text not_null=f default= collation=default identity= generated=
+column Weird Name.g type=integer not_null=f default=1 collation= identity= generated=s
+column Weird Name.id type=bigint not_null=t default= collation= identity=a generated=
+column Weird Name.m type=mood not_null=f default='a'::mood collation= identity= generated=
+column a_b.id type=integer not_null=f default= collation= identity= generated=
+column child.id type=integer not_null=f default= collation= identity= generated=
+column no_inherit.id type=integer not_null=t default= collation= identity= generated=
+column p.id type=integer not_null=t default= collation= identity= generated=
+column p.r type=rng not_null=f default= collation= identity= generated=
+column p.s type=integer not_null=t default=nextval('p_s_seq'::regclass) collation= identity= generated=
+column p.t type=text not_null=f default= collation=C identity= generated=
+column part.id type=integer not_null=f default= collation= identity= generated=
+column part.k type=integer not_null=f default= collation= identity= generated=
+column part_1.id type=integer not_null=f default= collation= identity= generated=
+column part_1.k type=integer not_null=f default= collation= identity= generated=
+column schema_version.name type=text not_null=f default= collation=default identity= generated=
+column schema_version.namespace type=text not_null=f default= collation=default identity= generated=
+column schema_version.sequence type=integer not_null=f default= collation= identity= generated=
+column zoned.at type=timestamp with time zone not_null=f default='2026-01-01 00:00:00+00'::timestamp with time zone collation= identity= generated=
+column é.id type=integer not_null=f default= collation= identity= generated=
+constraint p.c type=c validated=t deferrable=f deferred=f CHECK ((id > 0))
+constraint p.not_validated type=c validated=f deferrable=f deferred=f CHECK ((id < 100)) NOT VALID
+constraint p.p_id_fkey type=f validated=t deferrable=t deferred=t FOREIGN KEY (id) REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED
+constraint p.p_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint p.p_t_key type=u validated=t deferrable=f deferred=f UNIQUE (t)
+not_null Weird Name.id validated=t inherit=t
+not_null no_inherit.id validated=t inherit=f
+not_null p.id validated=t inherit=t
+not_null p.s validated=t inherit=t
+index mv.mv_c valid=t ready=t CREATE UNIQUE INDEX mv_c ON public.mv USING btree (c)
+index p.p_expr valid=t ready=t CREATE INDEX p_expr ON public.p USING btree (lower(t) DESC)
+index p.p_pkey valid=t ready=t CREATE UNIQUE INDEX p_pkey ON public.p USING btree (id)
+index p.p_t_key valid=t ready=t CREATE UNIQUE INDEX p_t_key ON public.p USING btree (t)
+index p.p_trgm valid=t ready=t CREATE INDEX p_trgm ON public.p USING gin (t gin_trgm_ops) WHERE (id > 1)
+index part.part_k valid=f ready=t CREATE INDEX part_k ON ONLY public.part USING btree (k)
+sequence Weird Name_id_seq type=bigint start=1 increment=1 min=1 max=9223372036854775807 cache=1 cycle=f owned_by="Weird Name".id
+sequence p_s_seq type=integer start=1 increment=1 min=1 max=2147483647 cache=1 cycle=f owned_by=p.s
+sequence sq type=smallint start=1 increment=3 min=1 max=32767 cache=1 cycle=t owned_by=
+trigger opts.opts_trg enabled=O CREATE TRIGGER opts_trg INSTEAD OF INSERT ON public.opts FOR EACH ROW EXECUTE FUNCTION f()
+trigger p.trg enabled=O CREATE TRIGGER trg BEFORE INSERT ON public.p FOR EACH ROW EXECUTE FUNCTION f()
+rule a_b.ru CREATE RULE ru AS ON DELETE TO public.a_b DO INSTEAD NOTHING;
+policy p.pol command=SELECT permissive=PERMISSIVE roles={public} using=(id > 1) check=
+view mv kind=m options=  SELECT count(*) AS c FROM p;
+view opts kind=v options=check_option=local,security_invoker=true  SELECT id FROM "A" WHERE (id > 0);
+view v kind=v options=  SELECT id, t FROM p WHERE (t ~~ '%x\s%'::text);
+function f() CREATE OR REPLACE FUNCTION public.f() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN RETURN NEW; END $function$ 
+function f(integer,text) CREATE OR REPLACE FUNCTION public.f(a integer, b text DEFAULT 'q'::text) RETURNS integer LANGUAGE sql AS $function$select $1$function$ 
+function pr(mood) CREATE OR REPLACE PROCEDURE public.pr(IN a mood) LANGUAGE sql AS $procedure$select 1$procedure$ 
+function rng(double precision,double precision) CREATE OR REPLACE FUNCTION public.rng(double precision, double precision) RETURNS rng LANGUAGE internal IMMUTABLE PARALLEL SAFE AS $function$range_constructor2$function$ 
+function rng(double precision,double precision,text) CREATE OR REPLACE FUNCTION public.rng(double precision, double precision, text) RETURNS rng LANGUAGE internal IMMUTABLE PARALLEL SAFE AS $function$range_constructor3$function$ 
+function rng_multirange() CREATE OR REPLACE FUNCTION public.rng_multirange() RETURNS rng_multirange LANGUAGE internal IMMUTABLE PARALLEL SAFE STRICT AS $function$multirange_constructor0$function$ 
+function rng_multirange(rng) CREATE OR REPLACE FUNCTION public.rng_multirange(rng) RETURNS rng_multirange LANGUAGE internal IMMUTABLE PARALLEL SAFE STRICT AS $function$multirange_constructor1$function$ 
+function rng_multirange(rng[]) CREATE OR REPLACE FUNCTION public.rng_multirange(VARIADIC rng[]) RETURNS rng_multirange LANGUAGE internal IMMUTABLE PARALLEL SAFE STRICT AS $function$multirange_constructor2$function$ 
+aggregate agg(integer) transition=int4pl(integer,integer) state=integer final= combine= initial=0 sort=
+migration a 0 first
+migration a 2 third
+migration a 10 eleventh
+migration b 0 first

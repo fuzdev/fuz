@@ -1200,8 +1200,15 @@ modules are private and its API is the crate root, one path per item
   from a base migrated once per process for the suite's migration set, or a
   database of its own on PostgreSQL under `FUZ_TEST_POSTGRES_URL`
   (./testing.md § Postgres suites) — with `assert_expected_schema_fixture`, a
-  server's `/ready` fixture drift guard, and `assert_expected_schema_fragment`,
-  the guard over what one optional namespace adds to it.
+  server's `/ready` fixture drift guard, `assert_expected_schema_fragment`,
+  the guard over what one optional namespace adds to it, and
+  `assert_schema_description`, the guard over a server's committed
+  `schema_description.txt`: its whole schema, a line per object as PostgreSQL
+  18 renders it, so a changed type, default, constraint, or index shows where
+  the fixture holds only column names. It is PostgreSQL only, and
+  `UPDATE_SCHEMA_DESCRIPTION=1` rewrites the file, refused under `CI`.
+  `schema_describe.sql`, the one statement behind it, also runs from `psql` to
+  compare two databases.
 - The race kit: `TestingTableLock` stalls a handler at one table read, and
   the lock-wait observers (`until_lock_waiters`, `until_blocked_by`, their
   `_or` forms ending on a finished call, `backend_pid`, `LOCK_WAIT_DEADLINE`)
