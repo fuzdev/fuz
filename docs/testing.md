@@ -58,7 +58,8 @@ tested. It doesn't clear a release.
 **A fuz or fuz_app release needs `npm run release:check` to pass in the fuz_app
 checkout, before the version bump.** It passes only when `npm run test:cross`,
 with `FUZ_TEST_POSTGRES_URL` set, passed there on the fuz_app and fuz commits
-checked out now, with nothing uncommitted.
+checked out now, with nothing uncommitted. Pull both first, and when both
+release, check once, before either version bump.
 
 `fuz_eval`'s `#[ignore]` real-gro suites run in no CI job: they need a
 `gro` snapshot build, which CI has no way to get yet. Locally:
