@@ -30,11 +30,10 @@ use crate::auth_action_context::AccountActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
 use crate::id_access::IdAccess;
-use crate::params_helpers::require_text_len;
 use crate::role::ROLE_ADMIN;
 use fuz_http::{
     InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, method_not_found,
-    parse_str_param, reject_null_keys, reject_unknown_keys,
+    parse_str_param, reject_null_keys, reject_unknown_keys, require_text_len,
 };
 
 /// Hard cap on rows returned per call. Matches TS `ACTOR_SEARCH_LIMIT_MAX`.

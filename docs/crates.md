@@ -488,6 +488,10 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   `request_header_conformance.json`, a byte-identical copy of fuz_app's.
   The line primitives the credential readers share (`single_line`,
   `trim_optional_whitespace`) live here too.
+- **A declared body length has one reader**, `read_content_length`
+  (`body_limit`): one line of ASCII digits, else `None`. A handler reading a
+  body against a cap of its own takes it to refuse or budget early, and still
+  counts what arrives.
 - **The request target is decoded strictly** (`request_target`, twin of
   fuz_app's `http/request_target.ts`): `read_query_pairs` over the raw query
   and `read_path_segment` refuse an escape that doesn't decode — a `%` not
@@ -543,7 +547,8 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   `StackOptions::without_backend`.
 - **Action params** — `params` holds:
   - the hand-decode helpers a handler reads `params` with (field parsers,
-    `reject_unknown_keys` / `reject_null_keys`, `serialize_result`);
+    `reject_unknown_keys` / `reject_null_keys`, `require_text_len`,
+    `serialize_result`);
   - the `InputShape` every `ActionSpec` declares, with its void rule
     (`require_void_params`);
   - the wire UUID grammar (`is_valid_uuid`, and the `deserialize_*wire_uuid*`
@@ -556,8 +561,8 @@ decoding that doesn't fingerprint the backend, and `/ready`.
     NUL refusal.
 
   `strict_params` is the typed half (`parse_strict_params`). Field rules that
-  name auth-owned fields (role names, text bounds, the paging reasons) stay in
-  `fuz_auth`.
+  name auth-owned fields (role names, the paging reasons) stay in `fuz_auth`,
+  and a text field's limit with the crate that owns the field.
 - **Logged causes** — `internal_error_with_source` and
   `db_unavailable_with_source`, and their flat-REST twins
   `internal_error_response_with_source` / `db_unavailable_response_with_source`,
@@ -665,6 +670,9 @@ rules a change must keep:
   `<label> rate limiter disabled (None)` — the twin's per-null warning. The
   action limiters (`fuz_actions::ActionRateLimits`) have private fields,
   minted only through the mode.
+- **One piece of long work per account** is `InFlightAccounts`: a claim is
+  held for as long as the work runs and given back when dropped, for a route
+  such as an upload, where a rate limit alone lets an account run many at once.
 - `create_capped_session` is the only production session minter
   (`fuz_testing`'s fixtures insert uncapped rows directly).
 - **A credential is minted under the account's row lock.** Login and

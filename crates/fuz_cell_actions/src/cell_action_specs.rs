@@ -665,23 +665,6 @@ fn validate_cell_path(path: &str) -> Result<(), JsonrpcError> {
     Ok(())
 }
 
-/// Reject a wire `kind` longer than [`CELL_KIND_LENGTH_MAX`].
-///
-/// Mirrors the TS `bounded_string({max: CELL_KIND_LENGTH_MAX})` on `cell_create` and
-/// the `cell_list` filter. Like [`validate_cell_path`], the count is UTF-16
-/// code units, and the refusal is a schema-shaped `invalid_params` with no
-/// reason. An empty `kind` passes here: `cell_create` refuses it separately
-/// (`cell_kind_empty`), and as a `cell_list` filter it matches nothing.
-fn validate_cell_kind_length(kind: &str) -> Result<(), JsonrpcError> {
-    if kind.encode_utf16().count() > CELL_KIND_LENGTH_MAX {
-        return Err(fuz_http::invalid_input_params(
-            "cell.kind must be at most 64 characters",
-            None,
-        ));
-    }
-    Ok(())
-}
-
 /// Reject a `cell_list` `ref` filter that isn't a wire fact hash (mirrors the
 /// TS `FactHashSchema`). The wire key is `ref` — `ref_hash` is the Rust field
 /// name behind serde's rename — so the message names `ref`. Refusing here
@@ -723,7 +706,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     // Schema-level on the twin, so it answers ahead of every handler check.
     if let Some(kind) = &input.kind {
-        validate_cell_kind_length(kind)?;
+        fuz_http::require_text_len(kind, CELL_KIND_LENGTH_MAX, "kind")?;
     }
     // Admin gate before path-length validation (matches TS precedence): a
     // non-admin supplying any `path` gets `cell_path_admin_only`, not a
@@ -1181,7 +1164,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         validate_cell_list_ref(ref_hash)?;
     }
     if let Some(kind) = &input.kind {
-        validate_cell_kind_length(kind)?;
+        fuz_http::require_text_len(kind, CELL_KIND_LENGTH_MAX, "kind")?;
     }
     // The prefix filter is a `CellPath` on the twin, so it carries the same
     // grammar as a path write or a path lookup — an empty or over-long prefix
@@ -1840,9 +1823,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        CELL_KIND_LENGTH_MAX, CELL_PATH_LENGTH_MAX, CellSpecSetOptions, build_cell_spec_set,
-        cell_to_value, validate_cell_kind_length, validate_cell_list_ref, validate_cell_path,
-        validate_list_limit,
+        CELL_PATH_LENGTH_MAX, CellSpecSetOptions, build_cell_spec_set, cell_to_value,
+        validate_cell_list_ref, validate_cell_path, validate_list_limit,
     };
 
     /// `cell_to_value` answers every `CellJson` key, a null included, with
@@ -1981,23 +1963,6 @@ mod tests {
         let registry = fuz_actions::ActionRegistry::compile(spec_set())
             .unwrap_or_else(|e| panic!("the cell spec set must compile: {e}"));
         assert_eq!(registry.len(), EXPECTED_RATE_LIMITS.len());
-    }
-
-    #[test]
-    fn validate_cell_kind_length_bounds() {
-        assert_eq!(CELL_KIND_LENGTH_MAX, 64);
-        assert!(validate_cell_kind_length(&"a".repeat(CELL_KIND_LENGTH_MAX)).is_ok());
-        let error = validate_cell_kind_length(&"a".repeat(CELL_KIND_LENGTH_MAX + 1))
-            .expect_err("a kind one unit past the cap must be refused");
-        assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
-        assert!(error.data.is_none(), "the refusal carries no reason");
-        // empty is another check's: `cell_kind_empty` on create, no match on list
-        assert!(validate_cell_kind_length("").is_ok());
-        // UTF-16 code units, as `String.length` counts: an astral character costs two.
-        let astral_at_max = "\u{1F600}".repeat(CELL_KIND_LENGTH_MAX / 2);
-        assert_eq!(astral_at_max.encode_utf16().count(), CELL_KIND_LENGTH_MAX);
-        assert!(validate_cell_kind_length(&astral_at_max).is_ok());
-        assert!(validate_cell_kind_length(&format!("{astral_at_max}a")).is_err());
     }
 
     #[test]

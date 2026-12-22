@@ -1,5 +1,5 @@
-//! Auth-owned JSON-RPC params rules: role names, text bounds, and the paged
-//! reads' `limit` / `offset` / `since_seq` with their declared reasons.
+//! Auth-owned JSON-RPC params rules: role names, and the paged reads' `limit` /
+//! `offset` / `since_seq` with their declared reasons.
 //!
 //! The generic hand-decode helpers these build on — field parsers, the
 //! wire-UUID grammar, the unknown-key / null-key / void refusals — live in
@@ -82,33 +82,6 @@ pub(crate) fn parse_role_param<'a>(
         ));
     }
     Ok(role)
-}
-
-/// Refuse a text field longer than `max` — the twin of a TS
-/// `bounded_string({max})`.
-///
-/// The count is UTF-16 code units, which is what `String.length` — and so
-/// the twin's `bounded_string`, a `fuz_schema` `max_length` — measures: a value of exactly `max` units passes, and an astral-plane
-/// character costs two on both spines. The hand-decoded specs
-/// carry no schema to enforce the bound, so each one calls this on the field
-/// it bounds.
-///
-/// # Errors
-///
-/// `invalid_params` when the value is over the bound (the generic message on the
-/// wire; the debug log names the field and the bound).
-pub(crate) fn require_text_len(
-    value: &str,
-    max: usize,
-    field: &'static str,
-) -> Result<(), JsonrpcError> {
-    if value.encode_utf16().count() > max {
-        return Err(invalid_input_params(
-            &format!("'{field}' must be at most {max} characters"),
-            None,
-        ));
-    }
-    Ok(())
 }
 
 /// [`parse_optional_i64_param`] for a field that declares a reason: a present
@@ -267,7 +240,6 @@ mod tests {
     use super::{
         ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID, ERROR_SINCE_SEQ_INVALID, SAFE_INTEGER_MAX,
         parse_optional_since_seq_param, parse_pagination_params, parse_role_param,
-        require_text_len,
     };
     use fuz_http::{JsonrpcError, JsonrpcErrorCode};
     use serde_json::{Value, json};
@@ -304,31 +276,6 @@ mod tests {
             assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
             assert!(err.data.is_none(), "{params}");
         }
-    }
-
-    /// The bound is inclusive, counted in UTF-16 code units, and its refusal
-    /// names the field and the bound.
-    #[test]
-    fn a_text_bound_is_inclusive_and_counts_utf16_units() {
-        const MAX: usize = 7;
-        assert!(require_text_len("", MAX, "note").is_ok());
-        assert!(require_text_len(&"a".repeat(MAX), MAX, "note").is_ok());
-        let error = require_text_len(&"a".repeat(MAX + 1), MAX, "note")
-            .expect_err("one past the bound is refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert_eq!(error.data, None);
-
-        // U+00FC is two bytes and one unit: bytes are not the measure.
-        assert!(require_text_len(&"\u{00FC}".repeat(MAX), MAX, "note").is_ok());
-        // U+1F600 is one `char` and two units: `char`s are not the measure.
-        let astral_at_max = format!("a{}", "\u{1F600}".repeat(3));
-        assert_eq!(astral_at_max.encode_utf16().count(), MAX);
-        assert!(require_text_len(&astral_at_max, MAX, "note").is_ok());
-        let astral_over = "\u{1F600}".repeat(4);
-        assert_eq!(astral_over.chars().count(), 4, "under the bound in chars");
-        assert_eq!(astral_over.encode_utf16().count(), MAX + 1);
-        assert!(require_text_len(&astral_over, MAX, "note").is_err());
     }
 
     #[test]

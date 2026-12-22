@@ -52,7 +52,7 @@ use crate::invite_queries::{
 use crate::name_schema::NAME_LENGTH_MAX;
 use crate::params_helpers::{
     ERROR_OUTCOME_INVALID, parse_list_page_params, parse_optional_since_seq_param,
-    parse_pagination_params, require_text_len,
+    parse_pagination_params,
 };
 use crate::rate_limiter::RateLimiter;
 use crate::role::{ROLE_ADMIN, ROLE_KEEPER, RoleRegistry};
@@ -67,8 +67,8 @@ use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, invalid_params, method_not_found, not_found, parse_optional_bool_param,
     parse_optional_enum_param, parse_optional_str_param, parse_optional_uuid_param,
-    parse_strict_params, parse_uuid_param, reject_null_keys, reject_unknown_keys, serialize_result,
-    unauthenticated,
+    parse_strict_params, parse_uuid_param, reject_null_keys, reject_unknown_keys, require_text_len,
+    serialize_result, unauthenticated,
 };
 
 /// `data.reason` when a non-admin targets an account other than their own

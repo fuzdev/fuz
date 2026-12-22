@@ -129,8 +129,9 @@ pub mod bootstrap_token_store;
 // === signup ===
 pub mod signup;
 
-// === rate limiting ===
+// === rate limiting, and one piece of work in flight per account ===
 pub mod account_rate_keys;
+pub mod in_flight_accounts;
 pub mod rate_limiter;
 
 // === timing primitives (constant-time floor for auth-denial paths) ===
@@ -255,6 +256,7 @@ pub use daemon_token::{
 pub use error::{BootstrapError, BootstrapErrorKind, SignupError, SignupErrorKind};
 pub use hash::{SESSION_ID_LENGTH, SessionHash, hash_session_token, is_valid_session_id};
 pub use id_access::{IdAccess, IdAccessAdminGate, IdAccessDecls, IdAccessGrain};
+pub use in_flight_accounts::{InFlightAccounts, InFlightClaim};
 pub use invite_queries::{
     INVITE_LIST_CURSOR_GRAMMAR, Invite, InviteCreateError, InviteWithUsernames, LockedInvite,
     query_create_invite, query_invite_claim_unscoped, query_invite_delete_unclaimed,

@@ -44,12 +44,14 @@
 //! version, so no build of this crate resolves an older one.
 
 use axum::body::Body;
-use axum::http::{Response as HttpResponse, StatusCode};
+use axum::http::header::CONTENT_LENGTH;
+use axum::http::{HeaderMap, Response as HttpResponse, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use tower::Layer;
 use tower::util::{MapResponse, MapResponseLayer};
 use tower_http::limit::{RequestBodyLimitLayer, ResponseBody};
 
+use crate::request_headers::single_line;
 use crate::rest_error::payload_too_large_response;
 
 /// Default body limit: 1 MiB.
@@ -66,6 +68,23 @@ use crate::rest_error::payload_too_large_response;
 /// streams the body against its own cap — the default is for the generic API
 /// surface only.
 pub const DEFAULT_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+
+/// The body length a request declares: its one `Content-Length` line, a run of
+/// ASCII digits.
+///
+/// `None` when there is no such line, more than one, or anything else in it, a
+/// sign included. Under [`crate::serve_with_shutdown`] hyper has refused or
+/// folded those first (see the module doc), so `None` is a body that declares
+/// no length, and its reader still needs a cap of its own.
+#[must_use]
+pub fn read_content_length(headers: &HeaderMap) -> Option<u64> {
+    let digits = single_line(headers, CONTENT_LENGTH)?;
+    // `u64`'s own parse takes a leading `+`
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
 
 /// Body-size-limit layer that rejects over-cap requests with the canonical
 /// JSON 413.
@@ -203,5 +222,37 @@ mod tests {
             .to_bytes();
         let parsed: serde_json::Value = serde_json::from_slice(&body).expect("body is JSON");
         assert_eq!(parsed, serde_json::json!({ "error": "payload_too_large" }));
+    }
+
+    #[test]
+    fn a_declared_length_is_one_line_of_digits() {
+        let read = |lines: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(CONTENT_LENGTH, line.parse().expect("a header value"));
+            }
+            read_content_length(&headers)
+        };
+        assert_eq!(read(&["0"]), Some(0));
+        assert_eq!(read(&["1048576"]), Some(1_048_576));
+        assert_eq!(read(&["18446744073709551615"]), Some(u64::MAX));
+        assert_eq!(read(&[]), None);
+        for refused in [
+            "",
+            "+5",
+            "-5",
+            " 5",
+            "5 ",
+            "5, 5",
+            "0x5",
+            "5.0",
+            "five",
+            // one past `u64::MAX`
+            "18446744073709551616",
+        ] {
+            assert_eq!(read(&[refused]), None, "{refused:?}");
+        }
+        assert_eq!(read(&["5", "5"]), None);
+        assert_eq!(read(&["5", "6"]), None);
     }
 }

@@ -30,7 +30,6 @@ use crate::auth_action_entry::AuthActionEntry;
 use crate::connection_closer::ConnectionCloseTarget;
 use crate::credential_type::CredentialGate;
 use crate::id_access::{IdAccess, IdAccessGrain};
-use crate::params_helpers::require_text_len;
 use crate::session_queries::{
     query_session_is_live, query_session_list_for_account, query_session_revoke_all_for_account,
     query_session_revoke_for_account,
@@ -39,7 +38,7 @@ use crate::token_scope::{RawTokenScopeInput, TokenScopeDocument};
 use fuz_http::{
     InputShape, JsonrpcError, as_integral_i64, internal_error_with_source, invalid_input_params,
     invalid_params, method_not_found, parse_optional_str_param, parse_str_param, reject_null_keys,
-    reject_unknown_keys, serialize_result, unauthenticated,
+    reject_unknown_keys, require_text_len, serialize_result, unauthenticated,
 };
 
 /// Max API tokens per account; past it, a create evicts the oldest others,

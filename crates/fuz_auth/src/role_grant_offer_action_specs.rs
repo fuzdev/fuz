@@ -40,7 +40,7 @@ use crate::credential_type::CredentialGate;
 use crate::id_access::{IdAccess, IdAccessAdminGate, IdAccessGrain};
 use crate::name_schema::is_valid_name;
 use crate::notification_sender::NotificationSender;
-use crate::params_helpers::{parse_pagination_params, parse_role_param, require_text_len};
+use crate::params_helpers::{parse_pagination_params, parse_role_param};
 use crate::request_context::RequestActorContext;
 use crate::role::{
     ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_KEEPER, RoleRegistry, is_builtin_role,
@@ -60,8 +60,8 @@ use fuz_db::{ActionDb, action_db_dispatch};
 use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
     invalid_params, invalid_request, method_not_found, not_found, parse_optional_str_param,
-    parse_optional_uuid_param, parse_uuid_param, reject_unknown_keys, serialize_result,
-    unauthenticated,
+    parse_optional_uuid_param, parse_uuid_param, reject_unknown_keys, require_text_len,
+    serialize_result, unauthenticated,
 };
 
 /// WS-notification methods for the consentful-grant lifecycle.
