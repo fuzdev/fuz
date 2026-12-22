@@ -16,7 +16,7 @@
 //!   rather than inherited from the process umask, for the directories a
 //!   program owns.
 //! - **No-follow classification**: what is at a path without following a
-//!   symlink there (`probe_real_dir`, `is_real_dir`, `is_real_file`), and
+//!   symlink there (`probe_real_dir`, `is_real_dir`), and
 //!   whether a name is one plain path component (`is_plain_file_name`) — what
 //!   the artifact and tool stores classify and address their entries with.
 //!
@@ -322,23 +322,13 @@ pub fn is_real_dir(path: &Path) -> bool {
     matches!(probe_real_dir(path), Ok(DirProbe::RealDir))
 }
 
-/// True iff `path` is a *real* regular file — `symlink_metadata` (no-follow), so
-/// a symlink (even one pointing at a file) is **not** accepted.
-///
-/// See [`is_real_dir`]; this is the file-typed companion.
-#[must_use]
-pub fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-}
-
 /// Add the execute bits (`0o111`) to `path`, refusing to follow a symlink.
 ///
 /// Opens `path` with `O_NOFOLLOW` and `fchmod`s the resulting descriptor (via
 /// `File::set_permissions`), so the stat-and-chmod operate on one inode with no
 /// TOCTOU window — a raced symlink can't redirect the chmod onto a file outside
-/// the intended one. The no-follow-and-mutate companion to the no-follow
-/// predicate [`is_real_file`]: prefer this over a `is_real_file`-check-then-
-/// `set_permissions` pair, which reopens the path and re-follows symlinks.
+/// the intended one, as it could between a check of the path and a
+/// `set_permissions` that reopens it.
 ///
 /// Returns `Ok(false)` — a benign skip — when `path` is a symlink (`ELOOP`),
 /// missing (`ENOENT`), or not a regular file; `Ok(true)` when the bits were set.
@@ -356,8 +346,7 @@ pub fn add_exec_bit_no_follow(path: &Path) -> io::Result<bool> {
     {
         Ok(file) => file,
         // A raced symlink (`ELOOP`) or a vanished target (`ENOENT`) is a benign
-        // skip, matching the prior `is_real_file`-guard behavior; anything else
-        // (e.g. `EACCES`) is a real error.
+        // skip; anything else (e.g. `EACCES`) is a real error.
         Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOENT)) => return Ok(false),
         Err(e) => return Err(e),
     };
@@ -644,22 +633,15 @@ mod tests {
     }
 
     #[test]
-    fn real_dir_and_file_predicates_do_not_follow_symlinks() {
+    fn is_real_dir_does_not_follow_symlinks() {
         let dir = TempDir::new().expect("temp dir");
         let real_file = dir.path().join("f");
         fs::write(&real_file, b"x").expect("write file");
         let real_dir = dir.path().join("d");
         fs::create_dir(&real_dir).expect("create dir");
-        // Symlinks pointing at a real file / dir must NOT be accepted (no-follow).
-        let link_to_file = dir.path().join("lf");
+        // A symlink pointing at a real dir must NOT be accepted (no-follow).
         let link_to_dir = dir.path().join("ld");
-        std::os::unix::fs::symlink(&real_file, &link_to_file).expect("symlink file");
         std::os::unix::fs::symlink(&real_dir, &link_to_dir).expect("symlink dir");
-
-        assert!(is_real_file(&real_file));
-        assert!(!is_real_file(&link_to_file)); // symlink-to-file → rejected
-        assert!(!is_real_file(&real_dir));
-        assert!(!is_real_file(&dir.path().join("absent")));
 
         assert!(is_real_dir(&real_dir));
         assert!(!is_real_dir(&link_to_dir)); // symlink-to-dir → rejected

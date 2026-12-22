@@ -199,12 +199,6 @@ impl CellData {
     pub const fn as_value(&self) -> &Value {
         &self.0
     }
-
-    /// The data as an owned JSON value — always a [`Value::Object`].
-    #[must_use]
-    pub fn into_value(self) -> Value {
-        self.0
-    }
 }
 
 impl TryFrom<Value> for CellData {
@@ -554,7 +548,6 @@ mod tests {
             let data = CellData::try_from(ok.clone())
                 .unwrap_or_else(|e| panic!("{ok} must be cell data: {e}"));
             assert_eq!(data.as_value(), &ok);
-            assert_eq!(data.into_value(), ok);
         }
         for not_object in [
             json!("not_an_object"),
