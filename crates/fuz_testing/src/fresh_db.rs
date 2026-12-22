@@ -12,6 +12,7 @@ use std::io::Write as _;
 use std::ops::Deref;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use fuz_db::{MigrationNamespace, Pool, create_pool, run_migrations};
@@ -156,59 +157,85 @@ impl Drop for PostgresDatabase {
     fn drop(&mut self) {
         let admin_url = std::mem::take(&mut self.admin_url);
         let name = std::mem::take(&mut self.name);
-        let dropped = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
-            runtime.block_on(async {
-                let (client, connection) =
-                    tokio_postgres::connect(&admin_url, tokio_postgres::NoTls)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                let connection = tokio::spawn(connection);
-                let drop_sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
-                let mut result = client.batch_execute(&drop_sql).await;
-                // `FORCE` can't end an autovacuum worker for a role that isn't
-                // a superuser (`42501`), and a task the test left running can
-                // open a connection between its terminations and the drop
-                // (`55006`); both pass in moments, so wait them out.
-                for _ in 0..DROP_RETRIES {
-                    match &result {
-                        Err(e)
-                            if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE)
-                                || e.code() == Some(&SqlState::OBJECT_IN_USE) =>
-                        {
-                            tokio::time::sleep(DROP_RETRY_DELAY).await;
-                            result = client.batch_execute(&drop_sql).await;
-                        }
-                        _ => break,
-                    }
-                }
-                let result = result.map_err(|e| {
-                    e.as_db_error().map_or_else(
-                        || e.to_string(),
-                        |db| format!("{}: {}", db.code().code(), db.message()),
-                    )
-                });
-                drop(client);
-                drop(connection.await);
-                result.map_err(|e| format!("{name}: {e}"))
-            })
-        })
-        .join();
-        // A drop can't fail the test it ends (a panic while unwinding aborts),
-        // so a failed drop is reported and the database left behind — on
-        // stderr itself, not through `eprintln!`, which the test harness
-        // captures and shows only for a failed test.
-        let report = match dropped {
-            Ok(Ok(())) => return,
-            Ok(Err(e)) => format!("fuz_testing: a test database was left behind: {e}\n"),
-            Err(_) => "fuz_testing: a test database's drop panicked\n".to_owned(),
-        };
-        drop(std::io::stderr().write_all(report.as_bytes()));
+        let report_name = name.clone();
+        let (done, dropped) = std::sync::mpsc::sync_channel(1);
+        // detached when the wait below runs out, never joined
+        std::thread::spawn(move || {
+            // A drop can't fail the test it ends (a panic while unwinding
+            // aborts), so a failed drop is reported and the database left
+            // behind — on stderr itself, not through `eprintln!`, which the
+            // test harness captures and shows only for a failed test.
+            if let Err(e) = drop_database(&admin_url, &name) {
+                let report = format!("fuz_testing: a test database was left behind: {name}: {e}\n");
+                drop(std::io::stderr().write_all(report.as_bytes()));
+            }
+            let _ = done.send(());
+        });
+        if dropped.recv_timeout(DROP_WAIT) == Err(RecvTimeoutError::Timeout) {
+            // on stderr itself, as above
+            let report = format!(
+                "fuz_testing: a test database's drop is taking long, so the test went on without \
+                 it (a server that asks for a password is the usual cause: see `DROP_WAIT`): \
+                 {report_name}\n"
+            );
+            drop(std::io::stderr().write_all(report.as_bytes()));
+        }
     }
 }
+
+/// Drop the database `name` through `admin_url`, on a runtime of its own.
+fn drop_database(admin_url: &str, name: &str) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let (client, connection) = tokio_postgres::connect(admin_url, tokio_postgres::NoTls)
+            .await
+            .map_err(|e| e.to_string())?;
+        let connection = tokio::spawn(connection);
+        let drop_sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        let mut result = client.batch_execute(&drop_sql).await;
+        // `FORCE` can't end an autovacuum worker for a role that isn't
+        // a superuser (`42501`), and a task the test left running can
+        // open a connection between its terminations and the drop
+        // (`55006`); both pass in moments, so wait them out.
+        for _ in 0..DROP_RETRIES {
+            match &result {
+                Err(e)
+                    if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE)
+                        || e.code() == Some(&SqlState::OBJECT_IN_USE) =>
+                {
+                    tokio::time::sleep(DROP_RETRY_DELAY).await;
+                    result = client.batch_execute(&drop_sql).await;
+                }
+                _ => break,
+            }
+        }
+        let result = result.map_err(|e| {
+            e.as_db_error().map_or_else(
+                || e.to_string(),
+                |db| format!("{}: {}", db.code().code(), db.message()),
+            )
+        });
+        drop(client);
+        drop(connection.await);
+        result
+    })
+}
+
+/// How long a [`TestDb`]'s drop waits for its database's: past a loaded
+/// server's `DROP DATABASE`, short of a deadlock.
+///
+/// The drop blocks the test's runtime, and `DROP DATABASE` waits until every
+/// backend of the server answers a barrier, which one in the middle of
+/// authenticating doesn't. So a task of the test's that is dialing with a
+/// password holds up the drop, and the drop the task, until the server gives
+/// up on the login (`authentication_timeout`, a minute), with every other
+/// test's drop waiting behind it. Giving up here ends the test, whose runtime
+/// closes the socket as it goes, and the drop, already sent, goes through. A
+/// drop still being retried when the process ends leaves its database.
+const DROP_WAIT: Duration = Duration::from_secs(2);
 
 /// How many times a drop refused for a backend it can't end is retried, and
 /// how long apart: a test database's autovacuum worker or straggling
@@ -282,12 +309,14 @@ static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
 ///
 /// `DROP DATABASE` is async work a sync `Drop` must finish. [`TestDb`]'s drop
 /// runs it on a thread of its own, with a current-thread runtime and a fresh
-/// admin connection of its own, and joins it: nothing it waits on needs the
-/// test's runtime, so it can't deadlock a `#[tokio::test]`'s current-thread
-/// runtime, and `WITH (FORCE)` ends the test pool's still-open connections
+/// admin connection of its own, and waits for it a bounded time: a connection
+/// the test left mid-login on the runtime the wait blocks would otherwise
+/// hold both up until the server ends the login. Past the bound the drop goes
+/// on by itself. A server whose role logs in without a password (`trust`)
+/// never waits. `WITH (FORCE)` ends the test pool's still-open connections
 /// server-side (waiting out an autovacuum worker, which `FORCE` can't end for
 /// a role that isn't a superuser, and a connection a still-running task opens
-/// meanwhile). A drop that still fails is reported on
+/// meanwhile). A drop that fails is reported on
 /// stderr. A process killed before its drops ran leaves its databases;
 /// each is named `fuz_testing_<suite>_<pid>_<n>`, so they're found by that
 /// prefix.

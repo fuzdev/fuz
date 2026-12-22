@@ -259,12 +259,15 @@ jobs:
         image: postgres:18
         env:
           POSTGRES_USER: fuz_test
-          POSTGRES_PASSWORD: fuz_test
           POSTGRES_DB: fuz_test
+          # No password: a connection waiting on one holds up every
+          # `DROP DATABASE` on the server, a test's drop among them
+          # (`fuz_testing`'s `DROP_WAIT`). The service is the runner's alone.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U fuz_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -273,7 +276,7 @@ jobs:
     # and drops it after (`fuz_testing::fresh_test_db`); the service's user is
     # a superuser, so it has `CREATEDB`.
     env:
-      FUZ_TEST_POSTGRES_URL: postgres://fuz_test:fuz_test@localhost:5432/fuz_test
+      FUZ_TEST_POSTGRES_URL: postgres://fuz_test@localhost:5432/fuz_test
 
     defaults:
       run:

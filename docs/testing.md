@@ -116,7 +116,10 @@ cargo test -p fuz_db -p fuz_http -p fuz_auth -p fuz_cell -p fuz_fact -p fuz_fact
 ```
 
 A run killed before its tests' drops ran leaves their databases behind; drop
-them by that name prefix.
+them by that name prefix. A server that lets the role in without a password
+(`trust`, as the CI service does) is the fast one: a login that is waiting on a
+password holds up every `DROP DATABASE` on the server, and a test whose drop
+runs into one waits out `fuz_testing`'s bound.
 
 **Postgres-only tests.** A test of what only PostgreSQL has (backends and
 their cancellation, lock waits and `LOCK TABLE` stalls, triggers,
