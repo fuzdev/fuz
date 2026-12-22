@@ -537,13 +537,7 @@ async fn a_lost_role_refuses() {
         recheck(&pool, &resolved, &actor_id, &["admin"]).await,
         AdmissionRecheck::RoleRevoked
     );
-    execute(
-        &pool,
-        "INSERT INTO role_grant (actor_id, role, scope_kind, scope_id) \
-         VALUES ($1, 'admin', 'cell', gen_random_uuid())",
-        &[&actor_id],
-    )
-    .await;
+    fuz_testing::grant_scoped_role(&pool, actor_id, "admin", "cell", Uuid::new_v4()).await;
     assert_eq!(
         recheck(&pool, &resolved, &actor_id, &["admin"]).await,
         AdmissionRecheck::RoleRevoked,

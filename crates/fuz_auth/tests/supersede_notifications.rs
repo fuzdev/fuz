@@ -29,8 +29,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use fuz_auth::request_context::RequestActorContext;
-use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AdminOfferAuthorize, CollectingAuditPostCommit, CreateRoleGrantOfferInput, NotificationSender,
     ROLE_ADMIN, RoleGrantOfferActionSpecs, RoleRegistry, SelfServiceRoleActionSpecs,
@@ -42,8 +40,8 @@ use serde_json::{Value, json};
 
 use crate::common;
 use common::{
-    RecordingNotificationSender, build_audit, closer, ctx_observed, fresh_db, seed_actor_context,
-    seed_role_grant_direct,
+    RecordingNotificationSender, build_audit, ctx_observed, fresh_db, seed_actor_context,
+    seed_role_grant_direct, with_grant,
 };
 
 const SUPERSEDE: &str = "role_grant_offer_supersede";
@@ -119,18 +117,6 @@ async fn offer(
     .id
 }
 
-/// `auth` holding an in-memory active grant — the handlers re-check grants on
-/// the context, not the database.
-fn with_grant(mut auth: RequestActorContext, id: uuid::Uuid, role: &str) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id,
-        actor_id: auth.actor.id,
-        role: role.to_owned(),
-        scope_id: None,
-    });
-    auth
-}
-
 /// What a handler run as `auth` sent once its post-commit effects drained.
 struct Observed {
     sender: Arc<RecordingNotificationSender>,
@@ -169,12 +155,10 @@ async fn a_sibling_accept_tells_each_siblings_grantor() {
     let sibling = offer(&client, grantor_b, recipient.account.id, ROLE_ADMIN).await;
 
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let observed = Observed::new();
     let ctx = ctx_observed(
         &recipient,
         &audit,
-        &closer,
         &observed.post_commit,
         &observed.as_sender,
     );
@@ -208,7 +192,7 @@ async fn a_revoke_tells_both_parties_of_each_offer_it_ends() {
     // the revoking admin: a second active admin, so the last-admin guard admits
     let admin = seed_actor_context(&pool, "revoking_admin").await;
     let admin_grant = seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
-    let admin = with_grant(admin, admin_grant, ROLE_ADMIN);
+    let admin = with_grant(admin, ROLE_ADMIN, admin_grant);
     let (sibling_grantor_account, sibling_grantor) =
         seed_account_actor(&pool, "sibling_grantor").await;
     let (revokee_account, revokee) = seed_account_actor(&pool, "revokee").await;
@@ -218,15 +202,8 @@ async fn a_revoke_tells_both_parties_of_each_offer_it_ends() {
     let outgoing = offer(&client, revokee, recipient_account, ROLE_ADMIN).await;
 
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let observed = Observed::new();
-    let ctx = ctx_observed(
-        &admin,
-        &audit,
-        &closer,
-        &observed.post_commit,
-        &observed.as_sender,
-    );
+    let ctx = ctx_observed(&admin, &audit, &observed.post_commit, &observed.as_sender);
     RoleGrantOfferActionSpecs::dispatch(
         "role_grant_revoke",
         &json!({ "actor_id": revokee, "role_grant_id": role_grant_id }),
@@ -258,7 +235,7 @@ async fn assert_removal_tells_each_other_party(method: &str, self_remove: bool) 
     let client = pool.get().await.expect("pool.get");
     let admin = seed_actor_context(&pool, "admin").await;
     let admin_grant = seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
-    let admin = with_grant(admin, admin_grant, ROLE_ADMIN);
+    let admin = with_grant(admin, ROLE_ADMIN, admin_grant);
     let removed = seed_actor_context(&pool, "removed").await;
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     let (grantor_account, grantor) = seed_account_actor(&pool, "grantor").await;
@@ -269,16 +246,9 @@ async fn assert_removal_tells_each_other_party(method: &str, self_remove: bool) 
     offer(&client, grantor, bystander_account, ROLE_ADMIN).await;
 
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let observed = Observed::new();
     let actor = if self_remove { &removed } else { &admin };
-    let ctx = ctx_observed(
-        actor,
-        &audit,
-        &closer,
-        &observed.post_commit,
-        &observed.as_sender,
-    );
+    let ctx = ctx_observed(actor, &audit, &observed.post_commit, &observed.as_sender);
     let params = match (method, self_remove) {
         ("account_purge", _) => json!({ "account_id": removed.account.id, "confirm": true }),
         (_, true) => json!({}),
@@ -327,7 +297,7 @@ async fn a_self_service_disable_tells_both_parties_of_each_offer_it_ends() {
     let client = pool.get().await.expect("pool.get");
     let caller = seed_actor_context(&pool, "caller").await;
     let grant = seed_role_grant_direct(&pool, caller.actor.id, "teacher", None).await;
-    let caller = with_grant(caller, grant, "teacher");
+    let caller = with_grant(caller, "teacher", grant);
     let (grantor_account, grantor) = seed_account_actor(&pool, "grantor").await;
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     let sibling = offer(&client, grantor, caller.account.id, "teacher").await;
@@ -335,15 +305,8 @@ async fn a_self_service_disable_tells_both_parties_of_each_offer_it_ends() {
     let outgoing = offer(&client, caller.actor.id, recipient_account, ROLE_ADMIN).await;
 
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let observed = Observed::new();
-    let ctx = ctx_observed(
-        &caller,
-        &audit,
-        &closer,
-        &observed.post_commit,
-        &observed.as_sender,
-    );
+    let ctx = ctx_observed(&caller, &audit, &observed.post_commit, &observed.as_sender);
     let eligible: HashSet<String> = HashSet::from(["teacher".to_owned()]);
     SelfServiceRoleActionSpecs::dispatch(
         "self_service_role_set",

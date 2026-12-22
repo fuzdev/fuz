@@ -54,11 +54,10 @@ use std::time::{Duration, SystemTime};
 use futures::future::BoxFuture;
 use fuz_auth::actor_queries::query_create_role_grant;
 use fuz_auth::request_context::RequestActorContext;
-use fuz_auth::role::{GrantPath, ROLE_ADMIN, RoleSpec};
+use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::role_grant_offer_action_specs::{
     ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED, ERROR_ROLE_GRANT_OFFER_TERMINAL,
 };
-use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     CreateRoleGrantOfferInput, OfferCreateAuthorize, OfferCreateAuthorizeInput,
     RevokeForScopeResult, RoleGrantOfferActionSpecs, RoleRegistry, ScopeKindRegistry,
@@ -67,12 +66,15 @@ use fuz_auth::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{TestDb, in_tx, race, until_blocked_by_or};
+use fuz_testing::{TestDb, handler_context, in_tx, race, until_blocked_by_or};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::common;
-use common::{AnyScope, fresh_postgres_db, seed_actor_context, seed_admin, seed_role_grant_direct};
+use common::{
+    AnyScope, assert_ok, count, fresh_postgres_db, remove, seed_actor_context, seed_admin_actor,
+    seed_keeper, seed_role_grant_direct,
+};
 
 /// The admin-grantable role every scoped write here confers.
 const ROLE: &str = "scope_race_role";
@@ -118,33 +120,6 @@ impl OfferCreateAuthorize for ScopeTableAuthorize {
     }
 }
 
-/// Push an in-memory global grant of `role` onto `auth` — the handlers are
-/// called directly, so a context carries exactly what a test hands it.
-fn with_grant(mut auth: RequestActorContext, role: &str, id: Uuid) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id,
-        actor_id: auth.actor.id,
-        role: role.to_owned(),
-        scope_id: None,
-    });
-    auth
-}
-
-/// An account holding the global `admin` grant, in the database and in hand.
-async fn seed_admin_actor(pool: &Pool, username: &str) -> RequestActorContext {
-    let auth = seed_actor_context(pool, username).await;
-    let id = seed_role_grant_direct(pool, auth.actor.id, ROLE_ADMIN, None).await;
-    with_grant(auth, ROLE_ADMIN, id)
-}
-
-/// The keeper: an admin, in the database too, so no removal here meets the
-/// last-admin refusal.
-async fn seed_keeper(pool: &Pool) -> RequestActorContext {
-    let keeper = seed_admin(pool).await;
-    let id = seed_role_grant_direct(pool, keeper.actor.id, ROLE_ADMIN, None).await;
-    with_grant(keeper, ROLE_ADMIN, id)
-}
-
 /// The fixture's scope table, and a fresh live scope in it.
 async fn create_scope(pool: &Pool) -> Uuid {
     let client = pool.get().await.unwrap();
@@ -174,8 +149,7 @@ async fn offer_verb(
     tx: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Value, JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
+    let ctx = handler_context(auth, &audit);
     let result = RoleGrantOfferActionSpecs::dispatch(
         method,
         &params,
@@ -209,35 +183,6 @@ async fn teardown(
     tx.execute("DELETE FROM scope_race_scope WHERE id = $1", &[&scope_id])
         .await?;
     Ok(result)
-}
-
-/// An admin action by `auth`, on `tx`: `account_delete`, or `account_purge`
-/// confirmed.
-async fn remove(
-    pool: &Pool,
-    auth: &RequestActorContext,
-    method: &str,
-    account_id: Uuid,
-    tx: &deadpool_postgres::Transaction<'_>,
-) -> Result<Value, JsonrpcError> {
-    let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
-    let params = if method == "account_purge" {
-        json!({ "account_id": account_id, "confirm": true })
-    } else {
-        json!({ "account_id": account_id })
-    };
-    common::admin_dispatch(method, &params, &ctx, tx).await
-}
-
-async fn count(
-    pool: &Pool,
-    sql: &str,
-    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-) -> i64 {
-    let client = pool.get().await.unwrap();
-    client.query_one(sql, params).await.unwrap().get(0)
 }
 
 /// Unrevoked grants at `scope_id`.
@@ -301,10 +246,6 @@ async fn offer_at_new_scope(
     .expect("the offer");
     let offer_id = made["offer"]["id"].as_str().unwrap().parse().unwrap();
     (scope_id, offer_id)
-}
-
-fn assert_ok<T: std::fmt::Debug, E: std::fmt::Debug>(result: &Result<T, E>, label: &str) {
-    assert!(result.is_ok(), "{label}: {result:?}");
 }
 
 /// The refusal a write authorized against a torn-down scope gets.
@@ -878,8 +819,7 @@ async fn cascade_revoke(
     tx: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Value, JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
+    let ctx = handler_context(auth, &audit);
     let result = RoleGrantOfferActionSpecs::dispatch(
         "role_grant_revoke",
         &json!({ "actor_id": actor_id, "role_grant_id": grant }),
@@ -1126,8 +1066,7 @@ async fn a_cascade_paused_in_its_recheck_holds_every_offer_a_teardown_needs() {
     let cascade = async {
         in_tx!(pool, |tx| async {
             let audit = common::build_audit(pool.clone());
-            let closer = common::closer();
-            let ctx = common::ctx(&keeper, &audit, &closer);
+            let ctx = handler_context(&keeper, &audit);
             RoleGrantOfferActionSpecs::dispatch(
                 "role_grant_revoke",
                 &json!({ "actor_id": recipient.actor.id, "role_grant_id": anchor }),

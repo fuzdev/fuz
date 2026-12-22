@@ -10,38 +10,29 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use fuz_actions::presence::{
     PRESENCE_SET_IDS_MAX, PresenceAuthorize, PresenceAuthorizeInput, PresenceSpecSetOptions,
     PresenceVerdict, build_presence_spec_set,
 };
 use fuz_actions::{ActionRegistry, WsRouteState, register_action_ws};
-use fuz_auth::token_scope::TokenScopeDocument;
-use fuz_auth::{
-    AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode, SESSION_COOKIE_NAME,
-};
+use fuz_auth::{AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode};
 use fuz_db::Pool;
 use fuz_realtime::{
     ConnectionRegistry, EvictReason, PresenceEvictTarget, PresenceRegistry,
     PresenceRegistryOptions, PresenceSetId, RealtimeScope,
 };
-use fuz_testing::{
-    TestEngine, TestingDbOptions, mint_api_token, mint_session_cookie, seed_account_actor,
-    testing_keyring,
-};
+use fuz_testing::{TestEngine, TestingDbOptions, seed_account_actor};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use uuid::Uuid;
+
+use crate::common::{STEP_TIMEOUT, Socket, reason, serve_app};
 
 const DB: TestingDbOptions<'static> = TestingDbOptions {
     suite: "fuz_actions",
@@ -49,9 +40,6 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
     setup_sql: None,
     engine: TestEngine::Any,
 };
-
-/// Bound on every wait a broken case could otherwise turn into a hang.
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The suite's authorizer, by each set id's prefix, one read per batch:
 ///
@@ -164,178 +152,12 @@ async fn serve(pool: &Pool, admit_credentials: Option<fuz_auth::CredentialGate>)
         connection_registry: Arc::clone(&connections),
         required_roles: Vec::new(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = register_action_ws(state);
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let addr = serve_app(register_action_ws(state)).await;
     Server {
         addr,
         presence,
         authorize,
     }
-}
-
-/// One client socket, speaking JSON-RPC frames by hand.
-struct Socket {
-    stream: TcpStream,
-    actor_id: Uuid,
-    next_id: u64,
-}
-
-impl Socket {
-    /// Seed an account and open an upgraded socket under its session.
-    async fn open(pool: &Pool, addr: SocketAddr, username: &str) -> Self {
-        let (account_id, actor_id) = seed_account_actor(pool, username).await;
-        Self::open_as(pool, addr, account_id, actor_id).await
-    }
-
-    /// Open an upgraded socket under a fresh session of `account_id`.
-    async fn open_as(pool: &Pool, addr: SocketAddr, account_id: Uuid, actor_id: Uuid) -> Self {
-        let cookie =
-            mint_session_cookie(pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
-        Self::upgrade(addr, actor_id, &format!("Cookie: {cookie}")).await
-    }
-
-    /// Seed an account and open an upgraded socket under a bearer API token
-    /// of its own.
-    async fn open_bearer(pool: &Pool, addr: SocketAddr, username: &str) -> Self {
-        let (account_id, actor_id) = seed_account_actor(pool, username).await;
-        let minted = mint_api_token(pool, account_id, &TokenScopeDocument::full()).await;
-        Self::upgrade(
-            addr,
-            actor_id,
-            &format!("Authorization: Bearer {}", minted.token),
-        )
-        .await
-    }
-
-    /// Upgrade a socket whose request carries the credential header `auth`.
-    async fn upgrade(addr: SocketAddr, actor_id: Uuid, auth: &str) -> Self {
-        let mut stream = TcpStream::connect(addr).await.unwrap();
-        let request = format!(
-            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
-             {auth}\r\n\r\n"
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).await.unwrap();
-            head.push(byte[0]);
-        }
-        assert!(
-            head.starts_with(b"HTTP/1.1 101"),
-            "{}",
-            String::from_utf8_lossy(&head)
-        );
-        Self {
-            stream,
-            actor_id,
-            next_id: 0,
-        }
-    }
-
-    /// Write one masked text frame (an all-zero mask leaves the payload as
-    /// it is).
-    async fn write(&mut self, message: &Value) {
-        let text = message.to_string();
-        let len = text.len();
-        let mut frame = vec![0x81];
-        if len < 126 {
-            frame.push(0x80 | u8::try_from(len).unwrap());
-        } else if let Ok(len) = u16::try_from(len) {
-            frame.push(0x80 | 0x7e);
-            frame.extend_from_slice(&len.to_be_bytes());
-        } else {
-            frame.push(0x80 | 0x7f);
-            frame.extend_from_slice(&u64::try_from(len).unwrap().to_be_bytes());
-        }
-        frame.extend_from_slice(&[0, 0, 0, 0]);
-        frame.extend_from_slice(text.as_bytes());
-        self.stream.write_all(&frame).await.unwrap();
-    }
-
-    /// Read one text frame, parsed.
-    async fn read(&mut self) -> Value {
-        let read = async {
-            let mut header = [0u8; 2];
-            self.stream.read_exact(&mut header).await.unwrap();
-            assert_eq!(header[0] & 0x0f, 0x1, "a text frame");
-            let len = match header[1] & 0x7f {
-                126 => {
-                    let mut extended = [0u8; 2];
-                    self.stream.read_exact(&mut extended).await.unwrap();
-                    usize::from(u16::from_be_bytes(extended))
-                }
-                127 => {
-                    let mut extended = [0u8; 8];
-                    self.stream.read_exact(&mut extended).await.unwrap();
-                    usize::try_from(u64::from_be_bytes(extended)).unwrap()
-                }
-                short => usize::from(short),
-            };
-            let mut payload = vec![0u8; len];
-            self.stream.read_exact(&mut payload).await.unwrap();
-            serde_json::from_slice(&payload).unwrap()
-        };
-        tokio::time::timeout(STEP_TIMEOUT, read)
-            .await
-            .expect("the server writes a frame")
-    }
-
-    /// Send a request, returning its id.
-    async fn send(&mut self, method: &str, params: Value) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
-            .await;
-        id
-    }
-
-    /// Read until the response to `id`, failing on any notification first.
-    async fn response(&mut self, id: u64) -> Value {
-        let message = self.read().await;
-        assert_eq!(
-            message["id"],
-            json!(id),
-            "the answer comes first: {message}"
-        );
-        message
-    }
-
-    /// A request's result, failing on an error.
-    async fn call(&mut self, method: &str, params: Value) -> Value {
-        let id = self.send(method, params).await;
-        let response = self.response(id).await;
-        assert!(response.get("error").is_none(), "{method}: {response}");
-        response["result"].clone()
-    }
-
-    /// A request's error.
-    async fn refused(&mut self, method: &str, params: Value) -> Value {
-        let id = self.send(method, params).await;
-        let response = self.response(id).await;
-        assert!(
-            response.get("error").is_some(),
-            "{method} answered {response}"
-        );
-        response["error"].clone()
-    }
-
-    /// The next frame, a notification of `method`; its params.
-    async fn heard(&mut self, method: &str) -> Value {
-        let message = self.read().await;
-        assert_eq!(message["method"], json!(method), "{message}");
-        assert!(message.get("id").is_none());
-        message["params"].clone()
-    }
-}
-
-fn reason(error: &Value) -> &str {
-    error["data"]["reason"].as_str().unwrap_or_default()
 }
 
 fn set(id: &str) -> PresenceSetId {

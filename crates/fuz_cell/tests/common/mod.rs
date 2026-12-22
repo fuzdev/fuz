@@ -1,9 +1,5 @@
 //! Shared test setup for `fuz_cell`'s PG-backed integration tests.
 //!
-//! Lives under `tests/common/` so Cargo doesn't compile it as its own
-//! test binary — each integration test file includes it via `mod common;`.
-//! Modeled on `fuz_auth/tests/common/mod.rs`.
-//!
 //! Each test opens a database of its own through `fuz_testing::fresh_test_db`.
 
 use fuz_auth::AUTH_MIGRATIONS;

@@ -43,13 +43,14 @@ use std::time::{Duration, SystemTime};
 
 use fuz_auth::{
     AUDIT_RETENTION_BATCH_SIZE, AUDIT_RETENTION_MAX_BATCHES_PER_PASS, AUDIT_RETENTION_MAX_DAYS,
-    AuditEmitter, AuditLogEvent, AuditRetention, AuthCleanupError, AuthCleanupOptions,
+    AuditEmitter, AuditLogEvent, AuditRetention, AuthCleanup, AuthCleanupError, AuthCleanupOptions,
     AuthCleanupResult, ConnectionCloseTarget, ConnectionCloser, CreateRoleGrantOfferInput,
     DEFAULT_AUDIT_RETENTION, NoopConnectionCloser, RoleGrantOffer, audit_retention_is_valid,
     cleanup_expired_audit_log, cleanup_expired_role_grant_offers, cleanup_expired_sessions,
     query_role_grant_offer_create, run_auth_cleanup, spawn_auth_cleanup,
 };
 use fuz_db::Pool;
+use fuz_http::Upkeep as _;
 use fuz_testing::{
     RecordingConnectionCloser, seed_account_actor, seed_extra_actor, until_lock_waiters,
 };
@@ -1037,7 +1038,7 @@ fn event_offer_id(event: &AuditLogEvent) -> String {
 /// picks up what expired since, and cancelling the token ends the task.
 /// Driven by the audit fan-out, so nothing here sleeps.
 #[tokio::test]
-async fn spawn_auth_cleanup_sweeps_at_startup_and_on_its_interval_until_cancelled() {
+async fn the_auth_cleanup_sweeps_at_startup_and_on_its_interval_until_cancelled() {
     let pool = fresh_db().await;
     let a = seed_accounts(&pool).await;
     seed_sessions(
@@ -1068,8 +1069,9 @@ async fn spawn_auth_cleanup_sweeps_at_startup_and_on_its_interval_until_cancelle
     }));
     let shutdown = CancellationToken::new();
     let closer = Arc::new(RecordingConnectionCloser::default());
-    let task = spawn_auth_cleanup(
-        AuthCleanupOptions {
+    // through the upkeep a server registers
+    let task = AuthCleanup {
+        options: AuthCleanupOptions {
             pool: pool.clone(),
             audit,
             connection_closer: Arc::<RecordingConnectionCloser>::clone(&closer),
@@ -1077,9 +1079,9 @@ async fn spawn_auth_cleanup_sweeps_at_startup_and_on_its_interval_until_cancelle
         },
         // short, so the second pass below arrives without a wait worth
         // naming; the startup pass must not need it
-        Duration::from_millis(50),
-        shutdown.clone(),
-    );
+        interval: Duration::from_millis(50),
+    }
+    .spawn(shutdown.clone());
 
     // the startup pass: the offer sweep fans its event out, and the session
     // sweep ran before it

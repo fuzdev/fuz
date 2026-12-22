@@ -27,8 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::common;
 use common::{
-    AnyScope, build_audit, closer, ctx, fresh_db, seed_actor_context, seed_admin,
-    seed_role_grant_direct,
+    AnyScope, build_audit, fresh_db, reason, seed_actor_context, seed_admin, seed_role_grant_direct,
 };
 use futures::future::BoxFuture;
 use fuz_auth::request_context::RequestActorContext;
@@ -46,7 +45,8 @@ use fuz_auth::{
 };
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode, internal_error};
-use serde_json::{Value, json};
+use fuz_testing::handler_context;
+use serde_json::json;
 use uuid::Uuid;
 
 /// Applies at `space`.
@@ -140,14 +140,6 @@ fn with_global_admin(mut auth: RequestActorContext) -> RequestActorContext {
     auth
 }
 
-fn reason(err: &JsonrpcError) -> &str {
-    err.data
-        .as_ref()
-        .and_then(|d| d.get("reason"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-}
-
 async fn failure_count(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     event_type: &str,
@@ -216,8 +208,7 @@ async fn an_inapplicable_kind_is_refused_before_the_predicate() {
     let pool = fresh_db().await;
     let admin = with_global_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let recipient = seed_actor_context(&pool, "scope_recipient").await;
     let client = pool.get().await.expect("pool.get");
     let (scopes, roles) = world();
@@ -271,8 +262,7 @@ async fn the_scope_must_exist_after_the_predicate() {
     let pool = fresh_db().await;
     let admin = with_global_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let recipient = seed_actor_context(&pool, "scope_recipient").await;
     let client = pool.get().await.expect("pool.get");
     for (verb, event_type) in VERBS {
@@ -366,10 +356,9 @@ async fn accept_refuses_an_offer_whose_scope_is_gone() {
     // the grantor's authority as the accept's re-check reads it
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let recipient = seed_actor_context(&pool, "scope_recipient").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
     let client = pool.get().await.expect("pool.get");
     let (scopes, roles) = world();
     let scope_id = Uuid::new_v4();
@@ -436,9 +425,8 @@ async fn accept_refuses_an_offer_at_an_inapplicable_kind() {
     // a grantor that could confer the role, so only the kind refuses
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let recipient = seed_actor_context(&pool, "scope_recipient").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
     let client = pool.get().await.expect("pool.get");
     let (_scopes, roles) = world();
     let offer_id = write_offer(
@@ -471,8 +459,7 @@ async fn a_revoke_rechecks_the_scopes_of_the_revokees_offers() {
     let pool = fresh_db().await;
     let admin = with_global_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let recipient = seed_actor_context(&pool, "scope_recipient").await;
     let (scopes, roles) = world();
 
@@ -554,7 +541,6 @@ async fn a_revoke_rechecks_the_scopes_of_the_revokees_offers() {
 async fn a_self_service_disable_rechecks_the_scopes_of_the_callers_offers() {
     let pool = fresh_db().await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let recipient = seed_actor_context(&pool, "scope_recipient").await;
     let (scopes, roles) = world();
     let grantor = seed_actor_context(&pool, "grantor_self").await;
@@ -596,7 +582,7 @@ async fn a_self_service_disable_rechecks_the_scopes_of_the_callers_offers() {
     let result = SelfServiceRoleActionSpecs::dispatch(
         "self_service_role_set",
         &json!({"role": GLOBAL_ROLE, "enabled": false}),
-        &ctx(&grantor, &audit, &closer),
+        &handler_context(&grantor, &audit),
         &ActionDb::Tx(&tx),
         &HashSet::from([GLOBAL_ROLE.to_owned()]),
         &AdminOfferAuthorize,

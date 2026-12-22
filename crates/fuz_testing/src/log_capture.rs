@@ -2,12 +2,12 @@
 //! logged.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::DefaultGuard;
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 
 /// One captured `tracing` event: its level, target, message, and fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,15 @@ impl fmt::Display for CapturedEvent {
 
 type Events = Arc<Mutex<Vec<CapturedEvent>>>;
 
+/// A second registered subscriber, never any thread's default.
+///
+/// `tracing` caches whether anything wants a callsite when the callsite is
+/// first reached. While one subscriber is registered it asks only the reaching
+/// thread's, so another thread of the test binary that got there first would
+/// cache "nobody" and a running capture would miss its own thread's event.
+/// With two it asks every registered one.
+static SECOND_SUBSCRIBER: OnceLock<Dispatch> = OnceLock::new();
+
 /// The `tracing` events at `INFO` and above logged on this thread while it
 /// lives.
 ///
@@ -79,6 +88,11 @@ impl LogCapture {
     /// Start capturing this thread's events, until the capture drops.
     #[must_use]
     pub fn start() -> Self {
+        SECOND_SUBSCRIBER.get_or_init(|| {
+            Dispatch::new(CaptureSubscriber {
+                events: Events::default(),
+            })
+        });
         let events = Events::default();
         let guard = tracing::subscriber::set_default(CaptureSubscriber {
             events: Arc::clone(&events),
@@ -253,5 +267,19 @@ mod tests {
             .join()
             .unwrap();
         assert!(log.events().is_empty());
+    }
+
+    /// Another thread, with no subscriber of its own, reaches a callsite
+    /// first: the capture still sees this thread's event there.
+    #[test]
+    fn captures_a_callsite_another_thread_reached_first() {
+        fn warn_once() {
+            tracing::warn!("from one callsite");
+        }
+        let log = LogCapture::start();
+        std::thread::spawn(warn_once).join().unwrap();
+        assert_eq!(log.events(), []);
+        warn_once();
+        assert_eq!(log.at(Level::WARN).len(), 1);
     }
 }

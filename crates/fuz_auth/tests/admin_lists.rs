@@ -9,13 +9,11 @@ use fuz_auth::admin_action_specs::{
 use fuz_auth::audit_log_queries::AUDIT_LOG_LIST_LIMIT_MAX;
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID};
 use fuz_http::JsonrpcErrorCode;
-use fuz_testing::seed_account_actor;
+use fuz_testing::{handler_context, seed_account_actor};
 use serde_json::{Value, json};
 
 use crate::common;
-use common::{
-    build_audit, closer, ctx, fresh_db, seed_admin, seed_audit_log_row, seed_role_grant_direct,
-};
+use common::{build_audit, fresh_db, seed_admin, seed_audit_log_row, seed_role_grant_direct};
 
 // ============================================================
 // admin_account_list
@@ -26,8 +24,7 @@ async fn admin_account_list_returns_seeded_accounts_and_grantable_roles() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (_, _) = seed_account_actor(&pool, "user_one").await;
     let (_, _) = seed_account_actor(&pool, "user_two").await;
 
@@ -56,8 +53,7 @@ async fn admin_account_list_each_entry_has_account_actor_and_lists() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     seed_account_actor(&pool, "u1").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -174,8 +170,7 @@ async fn admin_account_list_pagination_default_and_max_ok() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     // Default limit (50, but no pagination param) — should succeed.
@@ -209,8 +204,7 @@ async fn admin_account_list_rejects_limit_over_max() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch(
@@ -236,8 +230,7 @@ async fn admin_account_list_rejects_negative_offset() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch("admin_account_list", &json!({"offset": -1}), &ctx, &client)
@@ -262,8 +255,7 @@ async fn admin_session_list_returns_active_sessions_with_usernames() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (acct_one, _) = seed_account_actor(&pool, "alice").await;
 
     // Seed an active session for alice.
@@ -302,8 +294,7 @@ async fn admin_session_list_excludes_expired() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (acct_one, _) = seed_account_actor(&pool, "alice").await;
 
     let session_client = pool.get().await.expect("pool.get");
@@ -335,8 +326,7 @@ async fn admin_session_list_walks_every_live_session_once() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, _) = seed_account_actor(&pool, "alice").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -375,8 +365,7 @@ async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let client = pool.get().await.expect("pool.get");
 
     let hash = "0".repeat(64);
@@ -437,8 +426,7 @@ async fn audit_log_list_returns_seeded_rows_newest_first() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     seed_audit_log_row(
         &pool,
@@ -480,8 +468,7 @@ async fn audit_log_list_filters_by_event_type() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     seed_audit_log_row(
         &pool,
@@ -537,8 +524,7 @@ async fn audit_log_list_filters_by_outcome() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     seed_audit_log_row(
         &pool,
@@ -583,8 +569,7 @@ async fn audit_log_list_filters_by_account_id_matches_either_direction() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (target_acct, _) = seed_account_actor(&pool, "target_user").await;
     let (other_acct, _) = seed_account_actor(&pool, "other_user").await;
 
@@ -645,8 +630,7 @@ async fn audit_log_list_since_seq_cursor_advances() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     seed_audit_log_row(
         &pool,
@@ -723,8 +707,7 @@ async fn audit_log_list_resolves_usernames_via_actor_chain() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (acct, actor) = seed_account_actor(&pool, "probe_subject").await;
 
     // Actor-stamped row — username should resolve via actor.account_id JOIN.
@@ -775,8 +758,7 @@ async fn audit_log_list_rejects_limit_over_max() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch(
@@ -802,8 +784,7 @@ async fn audit_log_list_empty_result_on_no_rows() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch("audit_log_list", &json!({}), &ctx, &client)
@@ -821,8 +802,7 @@ async fn audit_log_role_grant_history_returns_grant_and_revoke_only() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (acct, actor) = seed_account_actor(&pool, "user_alpha").await;
     let _grant_id = seed_role_grant_direct(&pool, actor, ROLE_ADMIN, Some(auth.actor.id)).await;
 
@@ -900,8 +880,7 @@ async fn audit_log_role_grant_history_empty_when_no_role_grant_events() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     // Seed only unrelated rows.
     seed_audit_log_row(
@@ -939,8 +918,7 @@ async fn audit_log_role_grant_history_pagination_respects_offset() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (acct, actor) = seed_account_actor(&pool, "user_alpha").await;
 
     for _ in 0..3 {

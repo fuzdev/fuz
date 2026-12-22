@@ -1,7 +1,7 @@
 //! What a `testing_*` server binary wires into the spine server toolkit.
 //!
 //! For `fuz_actions::server`: the test backend options (the test hasher,
-//! limiters off, in-flight audit tracking) and the run options over them, the
+//! limiters off) and the run options over them, the
 //! daemon-token credential it can't run without, and the harness's backdoors
 //! — `_testing_reset`, `_testing_drain_effects` and `_testing_db_invariants`
 //! with the domain truncate the reset runs, the conformance backdoors beside
@@ -161,9 +161,8 @@ pub fn testing_action_manifest_factory() -> FinalActionSpecsFactory {
 /// The reset wipes the auth tables and seeds a fresh keeper as the runtime's
 /// daemon-token state, running `reset_state` (the server's domain state —
 /// [`truncate_reset_state`] over its tables) on the same transaction; the
-/// drain awaits the emitter's in-flight writes, a barrier under
-/// [`testing_backend_options`]' tracking; the invariants read answers the rows
-/// breaking a database invariant, which the setup checks after each test.
+/// drain awaits the emitter's in-flight writes; the invariants read answers the
+/// rows breaking a database invariant, which the setup checks after each test.
 ///
 /// # Errors
 ///

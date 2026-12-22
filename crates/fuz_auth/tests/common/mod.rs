@@ -1,9 +1,5 @@
 //! Shared test setup for `fuz_auth`'s PG-backed integration tests.
 //!
-//! Lives under `tests/common/` so Cargo doesn't compile it as its own
-//! test binary — each PG-backed integration test file includes it via
-//! `mod common;` and pulls the helpers it needs.
-//!
 //! Helpers here cover:
 //! - The fresh database every DB test opens ([`fresh_db`], and
 //!   [`fresh_postgres_db`] for a Postgres-only test), thin calls into the
@@ -12,9 +8,11 @@
 //!   integration-test files ([`seed_admin`], [`seed_account`],
 //!   [`seed_audit_log_row`], [`seed_role_grant_direct`]), over the spine-wide
 //!   `fuz_testing::seed_account_actor` the suites also call directly.
-//! - The [`AuthenticatedActionContext`] construction triad
-//!   ([`build_audit`], [`closer`], [`ctx`]) for tests that dispatch
-//!   through `AdminActionSpecs`.
+//! - What the race suites share: seeded contexts holding a grant
+//!   ([`with_grant`], [`seed_admin_actor`], [`seed_keeper`]), an account's
+//!   removal on a transaction ([`remove`]), and assertions on an answer.
+//! - [`build_audit`], the emitter beside `fuz_testing::handler_context` for
+//!   tests that dispatch a handler directly.
 //! - [`budgeted_pool`], the fault for a checkout made after the credential
 //!   walk's own.
 //!
@@ -29,17 +27,18 @@
 use std::sync::Arc;
 
 use fuz_auth::request_context::RequestActorContext;
+use fuz_auth::role::ROLE_ADMIN;
+use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext,
-    CollectingAuditPostCommit, ConnectionCloser, CredentialType, GrantPath, NoopAuditPostCommit,
-    NoopConnectionCloser, NoopNotificationSender, NotificationSender, OfferCreateAuthorize,
-    OfferCreateAuthorizeInput, OfferGrantorCheck, RoleRegistry, RoleSpec, ScopeExists,
-    ScopeKindRegistry, ScopeKindSpec,
+    CollectingAuditPostCommit, ConnectionCloser, GrantPath, NoopConnectionCloser,
+    NoopNotificationSender, NotificationSender, OfferCreateAuthorize, OfferCreateAuthorizeInput,
+    OfferGrantorCheck, RoleRegistry, RoleSpec, ScopeExists, ScopeKindRegistry, ScopeKindSpec,
 };
 use fuz_db::{ActionDb, Pool};
-use fuz_http::JsonrpcError;
-use fuz_testing::{TestDb, TestEngine, TestingDbOptions, seed_account_actor};
-use serde_json::Value;
+use fuz_http::{JsonrpcError, JsonrpcErrorCode};
+use fuz_testing::{TestDb, TestEngine, TestingDbOptions, handler_context, seed_account_actor};
+use serde_json::{Value, json};
 
 /// This suite's database: the auth chain, no scratch DDL.
 const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -116,6 +115,11 @@ pub fn error_reason(err: &JsonrpcError) -> Option<&str> {
         .as_ref()
         .and_then(|d| d.get("reason"))
         .and_then(Value::as_str)
+}
+
+/// The `data.reason` an error carries, or `""`.
+pub fn reason(err: &JsonrpcError) -> &str {
+    error_reason(err).unwrap_or("")
 }
 
 /// A fresh database with the auth chain, ready for the test body's own
@@ -241,6 +245,98 @@ pub async fn seed_role_grant_direct(
     row.get(0)
 }
 
+/// Push an in-memory global grant of `role` with `id` onto `auth` — the
+/// handlers are called directly, so a context carries exactly what a test
+/// hands it.
+pub fn with_grant(
+    mut auth: RequestActorContext,
+    role: &str,
+    id: uuid::Uuid,
+) -> RequestActorContext {
+    auth.role_grants.push(RoleGrantRow {
+        id,
+        actor_id: auth.actor.id,
+        role: role.to_owned(),
+        scope_id: None,
+    });
+    auth
+}
+
+/// Give a seeded context an active admin role grant — `account_delete`
+/// elevates to admin in-handler for cross-account deletes, so the context
+/// must actually hold the role (tests bypass the action-auth gates, so the
+/// dispatcher's gate isn't what's exercised here).
+pub fn with_admin(mut auth: RequestActorContext) -> RequestActorContext {
+    auth.role_grants.push(RoleGrantRow {
+        id: uuid::Uuid::new_v4(),
+        actor_id: auth.actor.id,
+        role: ROLE_ADMIN.to_owned(),
+        scope_id: None,
+    });
+    auth
+}
+
+/// An account holding the global `admin` grant, in the database and in hand.
+pub async fn seed_admin_actor(pool: &Pool, username: &str) -> RequestActorContext {
+    let auth = seed_actor_context(pool, username).await;
+    let id = seed_role_grant_direct(pool, auth.actor.id, ROLE_ADMIN, None).await;
+    with_grant(auth, ROLE_ADMIN, id)
+}
+
+/// The keeper: an admin, in the database too, so no removal here meets the
+/// last-admin refusal.
+pub async fn seed_keeper(pool: &Pool) -> RequestActorContext {
+    let keeper = seed_admin(pool).await;
+    let id = seed_role_grant_direct(pool, keeper.actor.id, ROLE_ADMIN, None).await;
+    with_grant(keeper, ROLE_ADMIN, id)
+}
+
+/// An admin action by `auth`, on `tx`: `account_delete`, or `account_purge`
+/// confirmed.
+pub async fn remove(
+    pool: &Pool,
+    auth: &RequestActorContext,
+    method: &str,
+    account_id: uuid::Uuid,
+    tx: &deadpool_postgres::Transaction<'_>,
+) -> Result<Value, JsonrpcError> {
+    let audit = build_audit(pool.clone());
+    let ctx = handler_context(auth, &audit);
+    let params = if method == "account_purge" {
+        json!({ "account_id": account_id, "confirm": true })
+    } else {
+        json!({ "account_id": account_id })
+    };
+    admin_dispatch(method, &params, &ctx, tx).await
+}
+
+pub async fn count(
+    pool: &Pool,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> i64 {
+    let client = pool.get().await.expect("pool.get");
+    client
+        .query_one(sql, params)
+        .await
+        .expect("the count")
+        .get(0)
+}
+
+pub fn assert_unauthenticated(result: Result<Value, JsonrpcError>, label: &str) {
+    let error = result.expect_err(label);
+    assert_eq!(error.code, JsonrpcErrorCode::Unauthenticated, "{label}");
+    assert_eq!(
+        error.data,
+        Some(json!({"reason": "authentication_required"})),
+        "{label}: the 401 a dead credential gets"
+    );
+}
+
+pub fn assert_ok<T: std::fmt::Debug, E: std::fmt::Debug>(result: &Result<T, E>, label: &str) {
+    assert!(result.is_ok(), "{label}: {result:?}");
+}
+
 /// Build an `Arc<AuditEmitter>` pointed at the test pool — handlers fire
 /// audit emissions through this; the spawned write tasks hit the same
 /// shared DB and become visible to subsequent queries (after a small
@@ -249,43 +345,12 @@ pub fn build_audit(pool: Pool) -> Arc<AuditEmitter> {
     Arc::new(AuditEmitter::new(pool, Arc::default()))
 }
 
-/// Default no-op connection closer for handler tests.
+/// A no-op connection closer, for a context built by hand.
 pub fn closer() -> Arc<dyn ConnectionCloser> {
     Arc::new(NoopConnectionCloser)
 }
 
-/// Build an `AuthenticatedActionContext` from the seeded auth + audit + closer
-/// triad. Sets `client_ip: Some("127.0.0.1")` matching the integration
-/// tests' default, and `credential_type: Some(Session)` — the browser caller,
-/// which every handler admits; a test of a handler's own credential gate
-/// overrides the field.
-///
-/// `post_commit` is fixed at `&NoopAuditPostCommit` — tests dispatch
-/// handlers directly (no transaction wrap), so in-tx audit emits
-/// INSERT immediately on the pool client and the post-commit notify
-/// has nowhere to drain to. Tests that read `audit_log` rows directly
-/// continue to work; tests that depend on listener fan-out would need
-/// a synchronous test post-commit (none exist today).
-pub fn ctx<'a>(
-    auth: &'a RequestActorContext,
-    audit: &'a Arc<AuditEmitter>,
-    closer: &'a Arc<dyn ConnectionCloser>,
-) -> AuthenticatedActionContext<'a> {
-    AuthenticatedActionContext {
-        auth,
-        credential_type: Some(CredentialType::Session),
-        audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: closer,
-        notification_sender: noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
-    }
-}
-
-/// Shared `'static` no-op notification sender for the test context
-/// helper — lets `ctx()` keep its 3-arg signature while supplying the
-/// new `notification_sender` field (tests don't observe WS fan-out).
-/// `pub` so account-grain contexts (`api_token.rs`) can borrow it too.
+/// A `'static` no-op notification sender, for a context built by hand.
 pub fn noop_notification_sender() -> &'static Arc<dyn NotificationSender> {
     static SENDER: std::sync::OnceLock<Arc<dyn NotificationSender>> = std::sync::OnceLock::new();
     SENDER.get_or_init(|| Arc::new(NoopNotificationSender))
@@ -314,21 +379,20 @@ impl NotificationSender for RecordingNotificationSender {
     }
 }
 
-/// [`ctx`] with a post-commit that collects the handler's queued effects and
+/// [`handler_context`] with a post-commit that collects the handler's queued effects and
 /// a sender of the test's own — a test that observes fan-out runs the
 /// handler, drains `post_commit` as the dispatcher would after its commit,
 /// then reads the sender.
 pub fn ctx_observed<'a>(
     auth: &'a RequestActorContext,
     audit: &'a Arc<AuditEmitter>,
-    closer: &'a Arc<dyn ConnectionCloser>,
     post_commit: &'a CollectingAuditPostCommit,
     notification_sender: &'a Arc<dyn NotificationSender>,
 ) -> AuthenticatedActionContext<'a> {
     AuthenticatedActionContext {
         post_commit,
         notification_sender,
-        ..ctx(auth, audit, closer)
+        ..handler_context(auth, audit)
     }
 }
 

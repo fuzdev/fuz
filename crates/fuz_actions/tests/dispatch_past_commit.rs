@@ -42,6 +42,8 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+use crate::common::{STEP_TIMEOUT, serve_app, write_text_frame};
+
 /// Every insert into `slow_commit` or `audit_log` makes its transaction's
 /// `COMMIT` sleep: the deferred constraint triggers fire at commit, so the
 /// commit's round trip is held open for the sleep.
@@ -68,9 +70,6 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
     setup_sql: Some(SLOW_COMMIT_SQL),
     engine: TestEngine::Postgres,
 };
-
-/// Bound on every wait a broken case could otherwise turn into a hang.
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a case watches: the handler reaching its end and the post-commit
 /// effect running.
@@ -323,12 +322,7 @@ async fn ws_socket(pool: &Pool, probe: &Arc<Probe>, writes: &Arc<BackgroundWrite
         connection_registry: Arc::clone(&connections),
         required_roles: Vec::new(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = register_action_ws(state);
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let addr = serve_app(register_action_ws(state)).await;
     open_socket(pool, addr).await
 }
 
@@ -758,13 +752,4 @@ async fn open_socket(pool: &Pool, addr: SocketAddr) -> TcpStream {
         String::from_utf8_lossy(&head)
     );
     stream
-}
-
-/// Write one masked text frame (an all-zero mask leaves the payload as it
-/// is); the payloads here are short.
-async fn write_text_frame(stream: &mut TcpStream, text: &str) {
-    let mut frame = vec![0x81, 0x80 | u8::try_from(text.len()).unwrap()];
-    frame.extend_from_slice(&[0, 0, 0, 0]);
-    frame.extend_from_slice(text.as_bytes());
-    stream.write_all(&frame).await.unwrap();
 }

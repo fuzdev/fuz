@@ -23,7 +23,10 @@ use fuz_actions::presence::{
 use fuz_actions::room::{
     RoomAuthorize, RoomAuthorizeInput, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
 };
-use fuz_auth::{AdminOfferAuthorize, AuditEmitter, ConnectionCloser, RoleRegistry, RoleSpec};
+use fuz_auth::{
+    AdminOfferAuthorize, AuditEmitter, ConnectionCloser, NoopConnectionCloser, RoleRegistry,
+    RoleSpec,
+};
 use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
 use fuz_db::ActionDb;
 use fuz_http::JsonrpcError;
@@ -109,4 +112,18 @@ pub fn spine_specs(
         Arc::new(DenyAllPresence),
     )));
     specs
+}
+
+/// [`spine_specs`] over an unreachable pool, for a census that reads the specs
+/// and dispatches nothing.
+pub fn detached_spine_specs() -> Vec<ActionSpec> {
+    let audit = Arc::new(AuditEmitter::new(
+        fuz_testing::unreachable_pool(),
+        Arc::default(),
+    ));
+    spine_specs(
+        audit,
+        Arc::new(NoopConnectionCloser),
+        Arc::new(ConnectionRegistry::new()),
+    )
 }

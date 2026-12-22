@@ -7,18 +7,18 @@ use fuz_auth::admin_action_specs::{
 };
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID};
 use fuz_http::JsonrpcErrorCode;
+use fuz_testing::handler_context;
 use serde_json::{Value, json};
 
 use crate::common;
-use common::{build_audit, closer, ctx, fresh_db, seed_account, seed_admin};
+use common::{build_audit, fresh_db, seed_account, seed_admin};
 
 #[tokio::test]
 async fn invite_create_success() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let params = json!({"email": "new@example.com", "username": "new_user"});
@@ -40,8 +40,7 @@ async fn invite_create_requires_email_or_username() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch("invite_create", &json!({}), &ctx, &client)
@@ -55,8 +54,7 @@ async fn invite_create_rejects_username_collision() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     seed_account(&pool, "taken_user", None).await;
 
     let client = pool.get().await.expect("pool.get");
@@ -83,8 +81,7 @@ async fn invite_create_rejects_email_collision() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     seed_account(&pool, "user_with_email", Some("collide@example.com")).await;
 
     let client = pool.get().await.expect("pool.get");
@@ -111,8 +108,7 @@ async fn invite_create_rejects_duplicate_unclaimed_invite() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     common::admin_dispatch(
@@ -147,8 +143,7 @@ async fn invite_list_returns_rows_with_usernames() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     common::admin_dispatch(
@@ -193,8 +188,7 @@ async fn invite_delete_removes_unclaimed() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let created = common::admin_dispatch(
@@ -228,8 +222,7 @@ async fn invite_delete_rejects_missing_invite() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch(
@@ -255,8 +248,7 @@ async fn invite_delete_rejects_claimed_invite() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let claimer_id = seed_account(&pool, "claimer", None).await;
@@ -357,8 +349,7 @@ async fn invite_list_walks_every_invite_once() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     for i in 0..7 {
@@ -399,8 +390,7 @@ async fn invite_list_refuses_a_malformed_cursor_or_limit() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let client = pool.get().await.expect("pool.get");
 
     for (params, reason) in [

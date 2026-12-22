@@ -17,20 +17,19 @@
 use std::collections::HashSet;
 
 use fuz_auth::request_context::RequestActorContext;
-use fuz_auth::role::{GrantPath, ROLE_ADMIN, RoleSpec};
-use fuz_auth::role_grant_schema::RoleGrantRow;
+use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::{
     AdminOfferAuthorize, AuditEmitter, ERROR_ROLE_SELF_SERVICE_REVOKED, RoleGrantOfferActionSpecs,
     RoleRegistry, SelfServiceRoleActionSpecs,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::seed_extra_actor;
+use fuz_testing::{handler_context, seed_extra_actor};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::common;
-use common::{build_audit, closer, ctx, fresh_db, seed_actor_context, seed_role_grant_direct};
+use common::{build_audit, fresh_db, seed_actor_context, seed_admin_actor, seed_role_grant_direct};
 
 /// The self-service role under test — admin-grantable too, so an admin can
 /// revoke, assign and offer it.
@@ -42,25 +41,6 @@ fn registry() -> RoleRegistry {
         vec![GrantPath::Admin, GrantPath::SelfService],
     )])
     .unwrap()
-}
-
-/// `auth` with an in-memory active global grant of `role` — the handlers are
-/// called directly, so a context carries exactly what a test hands it.
-fn with_grant(mut auth: RequestActorContext, role: &str, id: uuid::Uuid) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id,
-        actor_id: auth.actor.id,
-        role: role.to_owned(),
-        scope_id: None,
-    });
-    auth
-}
-
-/// An admin, in the database and in hand.
-async fn seed_admin_actor(pool: &Pool, username: &str) -> RequestActorContext {
-    let auth = seed_actor_context(pool, username).await;
-    let id = seed_role_grant_direct(pool, auth.actor.id, ROLE_ADMIN, None).await;
-    with_grant(auth, ROLE_ADMIN, id)
 }
 
 /// The caller's context as the dispatcher would resolve it now: its active
@@ -77,7 +57,6 @@ async fn resolved(pool: &Pool, mut auth: RequestActorContext) -> RequestActorCon
 struct Harness {
     pool: fuz_testing::TestDb,
     audit: Arc<AuditEmitter>,
-    closer: Arc<dyn fuz_auth::ConnectionCloser>,
     roles: RoleRegistry,
 }
 
@@ -86,7 +65,6 @@ impl Harness {
         let pool = fresh_db().await;
         Self {
             audit: build_audit(pool.clone()),
-            closer: closer(),
             roles: registry(),
             pool,
         }
@@ -100,7 +78,7 @@ impl Harness {
     ) -> Result<Value, JsonrpcError> {
         let auth = resolved(&self.pool, auth.clone()).await;
         let client = self.pool.get().await.unwrap();
-        let ctx = ctx(&auth, &self.audit, &self.closer);
+        let ctx = handler_context(&auth, &self.audit);
         SelfServiceRoleActionSpecs::dispatch(
             "self_service_role_set",
             &json!({ "role": ROLE, "enabled": enabled }),
@@ -121,7 +99,7 @@ impl Harness {
         params: Value,
     ) -> Result<Value, JsonrpcError> {
         let client = self.pool.get().await.unwrap();
-        let ctx = ctx(auth, &self.audit, &self.closer);
+        let ctx = handler_context(auth, &self.audit);
         RoleGrantOfferActionSpecs::dispatch(
             method,
             &params,
@@ -376,16 +354,14 @@ async fn a_scoped_grants_admin_revoke_does_not_stick() {
     let h = Harness::new().await;
     let admin = seed_admin_actor(&h.pool, "scoped_admin").await;
     let caller = seed_actor_context(&h.pool, "scoped_caller").await;
-    let client = h.pool.get().await.unwrap();
-    let scoped: uuid::Uuid = client
-        .query_one(
-            "INSERT INTO role_grant (actor_id, role, scope_kind, scope_id)
-             VALUES ($1, $2, 'test_scope', $3) RETURNING id",
-            &[&caller.actor.id, &ROLE, &uuid::Uuid::new_v4()],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let scoped = fuz_testing::grant_scoped_role(
+        &h.pool,
+        caller.actor.id,
+        ROLE,
+        "test_scope",
+        uuid::Uuid::new_v4(),
+    )
+    .await;
     h.admin_revoke(&admin, caller.actor.id, scoped).await;
     assert_changed(h.toggle(&caller, true).await, true, true, "enable");
 }

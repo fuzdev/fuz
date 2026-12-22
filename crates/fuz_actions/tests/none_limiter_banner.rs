@@ -1,10 +1,6 @@
 //! The account REST routers announce every rate limiter left `None`: the ones
 //! the mode leaves off, and one a route state sets to `None` by hand under
 //! `Enforced` — which only the router's own check surfaces.
-//!
-//! Its own test binary, so the subscriber it installs is this process's
-//! alone: no other test's thread can cache the warning callsite's interest
-//! before the subscriber exists.
 
 #![expect(
     clippy::expect_used,

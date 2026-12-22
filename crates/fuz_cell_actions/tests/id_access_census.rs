@@ -7,26 +7,14 @@ use crate::common;
 use std::sync::Arc;
 
 use fuz_actions::ActionSpec;
-use fuz_auth::{
-    AuditEmitter, AuthSpec, ConnectionCloser, CredentialGate, IdAccess, IdAccessAdminGate,
-    NoopConnectionCloser,
-};
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessAdminGate};
 use fuz_http::InputShape;
-use fuz_realtime::ConnectionRegistry;
-use fuz_testing::{assert_id_access_census, check_id_access_census, unreachable_pool};
+use fuz_testing::{assert_id_access_census, check_id_access_census};
 use serde_json::Value;
-
-/// Every spec the spine ships, built over an unreachable pool — the census
-/// reads the specs and dispatches nothing.
-fn spine_specs() -> Vec<ActionSpec> {
-    let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
-    let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    common::spine_specs(audit, closer, Arc::new(ConnectionRegistry::new()))
-}
 
 #[test]
 fn the_spine_passes_the_id_access_census() {
-    assert_id_access_census(&spine_specs());
+    assert_id_access_census(&common::detached_spine_specs());
 }
 
 /// A `delegated` field's kind is the mounting's predicate's, so `fuz_app`'s
@@ -34,7 +22,7 @@ fn the_spine_passes_the_id_access_census() {
 /// that reaches every consumer, and this list names the spine's.
 #[test]
 fn the_spine_delegates_only_the_known_fields() {
-    let mut delegated: Vec<String> = spine_specs()
+    let mut delegated: Vec<String> = common::detached_spine_specs()
         .iter()
         .flat_map(|spec| {
             spec.id_access
@@ -59,7 +47,7 @@ fn the_spine_delegates_only_the_known_fields() {
 
 #[test]
 fn planted_offenders_fail_the_census() {
-    let mut specs = spine_specs();
+    let mut specs = common::detached_spine_specs();
     specs.push(
         ActionSpec::no_db(
             "planted_get",

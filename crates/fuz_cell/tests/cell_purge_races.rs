@@ -10,11 +10,6 @@
 //!
 //! Twin of `fuz_app`'s `src/test/db/cell_queries.races.db.test.ts`.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
-)]
-
 use crate::common;
 
 use common::{fresh_db, fresh_postgres_db};
@@ -22,22 +17,8 @@ use fuz_auth::account_queries::query_purge_account;
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{query_cell_create, query_cell_get, query_cell_update};
-use fuz_db::Pool;
-use fuz_testing::{seed_account_actor, until_lock_waiters, until_lock_waiters_or};
+use fuz_testing::{grant_role, seed_account_actor, until_lock_waiters, until_lock_waiters_or};
 use serde_json::json;
-
-/// A grant held by `actor`, the row the pin holds.
-async fn insert_grant(pool: &Pool, actor: uuid::Uuid) -> uuid::Uuid {
-    let client = pool.get().await.unwrap();
-    client
-        .query_one(
-            "INSERT INTO role_grant (actor_id, role) VALUES ($1, 'cell_race_role') RETURNING id",
-            &[&actor],
-        )
-        .await
-        .unwrap()
-        .get(0)
-}
 
 /// An owner's first edit of their own cell across their purge: both commit.
 ///
@@ -54,7 +35,8 @@ async fn insert_grant(pool: &Pool, actor: uuid::Uuid) -> uuid::Uuid {
 async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
     let pool = fresh_postgres_db().await;
     let (owner_account, owner) = seed_account_actor(&pool, "cell_race_owner").await;
-    let pinned = insert_grant(&pool, owner).await;
+    // the row the pin holds
+    let pinned = grant_role(&pool, owner, "cell_race_role").await;
     let client = pool.get().await.unwrap();
     let cell = query_cell_create(
         &client,

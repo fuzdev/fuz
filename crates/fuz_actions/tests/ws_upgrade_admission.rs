@@ -105,6 +105,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::common::{STEP_TIMEOUT, serve_app, write_text_frame};
+
 /// The suite's database — the auth chain is all an upgrade reads.
 const DB: TestingDbOptions<'static> = TestingDbOptions {
     suite: "fuz_actions",
@@ -112,9 +114,6 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
     setup_sql: None,
     engine: TestEngine::Any,
 };
-
-/// Bound on every wait a broken admission could otherwise turn into a hang.
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A registry capped at `max` connections per account.
 fn capped_registry(max: usize) -> Arc<ConnectionRegistry> {
@@ -885,13 +884,7 @@ async fn serve_gated(
     registry: &Arc<ConnectionRegistry>,
     required_roles: Vec<&'static str>,
 ) -> SocketAddr {
-    let app = ws_app(pool, registry, required_roles);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    addr
+    serve_app(ws_app(pool, registry, required_roles)).await
 }
 
 /// The real upgrade handler over `registry`, role-gated on `required_roles`.
@@ -1338,16 +1331,6 @@ fn bounded_state(pool: &Pool, registry: &Arc<ConnectionRegistry>, keeper: Uuid) 
     }
 }
 
-/// Serve `app` on a loopback port.
-async fn serve_app(app: axum::Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    addr
-}
-
 /// Serve [`register_action_ws_with_options`] with the outbound queue budget
 /// set to [`BOUNDED_QUEUE_BYTES`] ([`bounded_state`]).
 async fn serve_bounded(
@@ -1447,15 +1430,6 @@ async fn assert_overflow_close(stream: &mut tokio::net::TcpStream) {
         .expect("the server drops the socket")
         .unwrap();
     assert!(rest.is_empty(), "nothing follows the close: {rest:?}");
-}
-
-/// Write one masked client text frame carrying `text` (under 126 bytes). An
-/// all-zero mask leaves the payload as it is.
-async fn write_text_frame(stream: &mut tokio::net::TcpStream, text: &str) {
-    assert!(text.len() < 126, "a short frame");
-    let mut frame = vec![0x81, 0x80 | u8::try_from(text.len()).unwrap(), 0, 0, 0, 0];
-    frame.extend_from_slice(text.as_bytes());
-    stream.write_all(&frame).await.unwrap();
 }
 
 /// **The default.** A router built with a message cap and the default

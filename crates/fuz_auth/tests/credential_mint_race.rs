@@ -59,12 +59,14 @@ use fuz_auth::{
     password_handler,
 };
 use fuz_db::Pool;
-use fuz_testing::{backend_pid, in_tx, race, seed_account_actor, until_blocked_by};
+use fuz_testing::{
+    backend_pid, handler_context, in_tx, race, seed_account_actor, until_blocked_by,
+};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::common;
-use common::{fresh_db, fresh_postgres_db, seed_admin};
+use common::{assert_unauthenticated, fresh_db, fresh_postgres_db, seed_admin};
 
 const OLD_PASSWORD: &str = "old-password-race-1";
 const NEW_PASSWORD: &str = "new-password-race-2";
@@ -281,8 +283,7 @@ async fn seed_admin_with_grant(pool: &Pool) -> RequestActorContext {
 /// dispatcher does.
 async fn admin_action(pool: &Pool, auth: &RequestActorContext, method: &str, params: &Value) {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
+    let ctx = handler_context(auth, &audit);
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
     common::admin_dispatch(method, params, &ctx, &tx)
@@ -1105,20 +1106,6 @@ async fn a_login_at_the_cap_waits_on_an_uncommitted_mint_and_then_evicts_past_it
 }
 
 // -- account_token_create -------------------------------------------------------
-
-fn assert_unauthenticated(result: Result<Value, fuz_http::JsonrpcError>, label: &str) {
-    let error = result.expect_err(label);
-    assert_eq!(
-        error.code,
-        fuz_http::JsonrpcErrorCode::Unauthenticated,
-        "{label}"
-    );
-    assert_eq!(
-        error.data,
-        Some(json!({"reason": "authentication_required"})),
-        "{label}: the 401 a dead session gets"
-    );
-}
 
 #[tokio::test]
 async fn a_token_create_authorized_before_a_delete_mints_nothing_after_it() {

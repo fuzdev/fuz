@@ -39,19 +39,21 @@
 use std::collections::HashSet;
 
 use fuz_auth::request_context::RequestActorContext;
-use fuz_auth::role::{GrantPath, ROLE_ADMIN, RoleSpec};
+use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::role_grant_offer_action_specs::ERROR_ROLE_GRANT_OFFER_ACTOR_ACCOUNT_MISMATCH;
-use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AdminOfferAuthorize, RoleGrantOfferActionSpecs, RoleRegistry, SelfServiceRoleActionSpecs,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{in_tx, race};
+use fuz_testing::{handler_context, in_tx, race};
 use serde_json::{Value, json};
 
 use crate::common;
-use common::{fresh_db, fresh_postgres_db, seed_actor_context, seed_admin, seed_role_grant_direct};
+use common::{
+    assert_ok, assert_unauthenticated, count, fresh_db, fresh_postgres_db, remove,
+    seed_actor_context, seed_admin_actor, seed_keeper, seed_role_grant_direct,
+};
 
 /// The admin-grantable role the caller assigns.
 const ROLE: &str = "race_assign_role";
@@ -72,34 +74,6 @@ fn registry() -> RoleRegistry {
     .unwrap()
 }
 
-/// Push an in-memory global grant of `role` with `id` onto `auth` — the
-/// handlers are called directly, so a context carries exactly what a test
-/// hands it.
-fn with_grant(mut auth: RequestActorContext, role: &str, id: uuid::Uuid) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id,
-        actor_id: auth.actor.id,
-        role: role.to_owned(),
-        scope_id: None,
-    });
-    auth
-}
-
-/// An account holding the global `admin` grant, in the database and in hand.
-async fn seed_admin_actor(pool: &Pool, username: &str) -> RequestActorContext {
-    let auth = seed_actor_context(pool, username).await;
-    let id = seed_role_grant_direct(pool, auth.actor.id, ROLE_ADMIN, None).await;
-    with_grant(auth, ROLE_ADMIN, id)
-}
-
-/// The keeper: an admin, in the database too, so no removal here meets the
-/// last-admin refusal.
-async fn seed_keeper(pool: &Pool) -> RequestActorContext {
-    let keeper = seed_admin(pool).await;
-    let id = seed_role_grant_direct(pool, keeper.actor.id, ROLE_ADMIN, None).await;
-    with_grant(keeper, ROLE_ADMIN, id)
-}
-
 /// A role-grant-offer verb by `auth`, on `tx`, with [`registry`]. Drains the
 /// emitter's pool writes (a failure row) before it returns, so a count after
 /// it sees them.
@@ -111,8 +85,7 @@ async fn offer_verb(
     tx: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Value, JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
+    let ctx = handler_context(auth, &audit);
     let result = RoleGrantOfferActionSpecs::dispatch(
         method,
         &params,
@@ -142,26 +115,6 @@ async fn assign(
     offer_verb(pool, caller, "role_grant_assign", params, tx).await
 }
 
-/// An admin action by `auth`, on `tx`: `account_delete`, or `account_purge`
-/// confirmed.
-async fn remove(
-    pool: &Pool,
-    auth: &RequestActorContext,
-    method: &str,
-    account_id: uuid::Uuid,
-    tx: &deadpool_postgres::Transaction<'_>,
-) -> Result<Value, JsonrpcError> {
-    let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
-    let params = if method == "account_purge" {
-        json!({ "account_id": account_id, "confirm": true })
-    } else {
-        json!({ "account_id": account_id })
-    };
-    common::admin_dispatch(method, &params, &ctx, tx).await
-}
-
 /// `self_service_role_set` of [`SELF_ROLE`] by `auth`, on `tx`.
 async fn toggle(
     pool: &Pool,
@@ -170,8 +123,7 @@ async fn toggle(
     tx: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Value, JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
+    let ctx = handler_context(auth, &audit);
     SelfServiceRoleActionSpecs::dispatch(
         "self_service_role_set",
         &json!({ "role": SELF_ROLE, "enabled": enabled }),
@@ -182,15 +134,6 @@ async fn toggle(
         &RoleRegistry::default(),
     )
     .await
-}
-
-async fn count(
-    pool: &Pool,
-    sql: &str,
-    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-) -> i64 {
-    let client = pool.get().await.unwrap();
-    client.query_one(sql, params).await.unwrap().get(0)
 }
 
 /// `recipient`'s unrevoked grants of [`ROLE`].
@@ -225,20 +168,6 @@ async fn audit_rows(pool: &Pool, recipient: &RequestActorContext) -> i64 {
         &[&recipient.account.id],
     )
     .await
-}
-
-fn assert_ok(result: &Result<Value, JsonrpcError>, label: &str) {
-    assert!(result.is_ok(), "{label}: {result:?}");
-}
-
-fn assert_unauthenticated(result: Result<Value, JsonrpcError>, label: &str) {
-    let error = result.expect_err(label);
-    assert_eq!(error.code, JsonrpcErrorCode::Unauthenticated, "{label}");
-    assert_eq!(
-        error.data,
-        Some(json!({"reason": "authentication_required"})),
-        "{label}: the 401 a dead credential gets"
-    );
 }
 
 /// The answer a missing recipient gets, with no actor named.

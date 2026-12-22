@@ -60,32 +60,20 @@ use fuz_auth::role_grant_offer_queries::{
     query_role_grant_offer_supersede_outgoing, query_role_grant_offer_sweep_expired,
     query_role_grant_revoke_for_scope,
 };
-use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{AdminOfferAuthorize, InviteCreateError, RoleGrantOfferActionSpecs, RoleRegistry};
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
 use fuz_testing::{
-    TestDb, in_tx, race, seed_account_actor, until_lock_waiters, until_lock_waiters_or,
+    TestDb, handler_context, in_tx, race, seed_account_actor, until_lock_waiters,
+    until_lock_waiters_or,
 };
 use serde_json::{Value, json};
 
 use crate::common;
 use common::{
-    fresh_db, fresh_postgres_db, permissive_check, seed_actor_context, seed_admin,
-    seed_role_grant_direct,
+    assert_unauthenticated, fresh_db, fresh_postgres_db, permissive_check, seed_actor_context,
+    seed_admin, seed_role_grant_direct, with_admin,
 };
-
-/// `auth` with an in-memory global `admin` grant — the handlers are called
-/// directly, so a context carries exactly what a test hands it.
-fn with_admin(mut auth: RequestActorContext) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id: uuid::Uuid::new_v4(),
-        actor_id: auth.actor.id,
-        role: ROLE_ADMIN.to_owned(),
-        scope_id: None,
-    });
-    auth
-}
 
 /// The fixture's accounts: the deleter (an admin), a grantor and an issuer
 /// holding `admin`, and a recipient.
@@ -124,8 +112,7 @@ async fn offer(
     tx: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Value, JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(grantor, &audit, &closer);
+    let ctx = handler_context(grantor, &audit);
     RoleGrantOfferActionSpecs::dispatch(
         "role_grant_offer_create",
         &json!({ "to_account_id": recipient, "role": ROLE_ADMIN }),
@@ -146,8 +133,7 @@ async fn admin_action(
     tx: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Value, JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = common::ctx(auth, &audit, &closer);
+    let ctx = handler_context(auth, &audit);
     common::admin_dispatch(method, params, &ctx, tx).await
 }
 
@@ -196,16 +182,6 @@ fn assert_recipient_not_found(result: Result<Value, JsonrpcError>, label: &str) 
     let error = result.expect_err(label);
     assert_eq!(error.code, JsonrpcErrorCode::NotFound, "{label}");
     assert_eq!(error.data, None, "{label}");
-}
-
-fn assert_unauthenticated(result: Result<Value, JsonrpcError>, label: &str) {
-    let error = result.expect_err(label);
-    assert_eq!(error.code, JsonrpcErrorCode::Unauthenticated, "{label}");
-    assert_eq!(
-        error.data,
-        Some(json!({"reason": "authentication_required"})),
-        "{label}: the 401 a dead credential gets"
-    );
 }
 
 // -- authorized before the delete ----------------------------------------------
@@ -567,8 +543,7 @@ async fn an_admin_offer_accept_and_a_removal_of_its_grantor_never_deadlock() {
         let accept = async {
             in_tx!(f.pool, |tx| async {
                 let audit = common::build_audit(f.pool.clone());
-                let closer = common::closer();
-                let ctx = common::ctx(&recipient, &audit, &closer);
+                let ctx = handler_context(&recipient, &audit);
                 RoleGrantOfferActionSpecs::dispatch(
                     "role_grant_offer_accept",
                     &json!({ "offer_id": offer_id }),
@@ -604,8 +579,7 @@ async fn an_admin_offer_accept_and_a_removal_of_its_grantor_never_deadlock() {
                     )),
                     _ => in_tx!(f.pool, |tx| async {
                         let audit = common::build_audit(f.pool.clone());
-                        let closer = common::closer();
-                        let ctx = common::ctx(&f.deleter, &audit, &closer);
+                        let ctx = handler_context(&f.deleter, &audit);
                         RoleGrantOfferActionSpecs::dispatch(
                             "role_grant_revoke",
                             &json!({ "actor_id": grantor.actor.id, "role_grant_id": grant_id }),
@@ -729,8 +703,7 @@ async fn an_admin_offer_accept_sent_across_a_removal_of_its_grantor_is_refused()
         let accept = async {
             in_tx!(f.pool, |tx| async {
                 let audit = common::build_audit(f.pool.clone());
-                let closer = common::closer();
-                let ctx = common::ctx(&recipient, &audit, &closer);
+                let ctx = handler_context(&recipient, &audit);
                 RoleGrantOfferActionSpecs::dispatch(
                     "role_grant_offer_accept",
                     &json!({ "offer_id": offer_id }),

@@ -134,15 +134,7 @@ async fn seed_member(pool: &fuz_db::Pool, username: &str, scope: uuid::Uuid) -> 
 }
 
 async fn seed_scoped_grant(pool: &fuz_db::Pool, actor_id: uuid::Uuid, scope: uuid::Uuid) {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "INSERT INTO role_grant (actor_id, role, scope_kind, scope_id)
-             VALUES ($1, 'classroom_student', 'classroom', $2)",
-            &[&actor_id, &scope],
-        )
-        .await
-        .expect("scoped grant");
+    fuz_testing::grant_scoped_role(pool, actor_id, "classroom_student", "classroom", scope).await;
 }
 
 async fn run_sql(pool: &fuz_db::Pool, sql: &str, id: uuid::Uuid) {

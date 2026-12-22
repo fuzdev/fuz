@@ -200,15 +200,7 @@ async fn the_lock_stands_active_grants_and_the_actors_own_revoke_in_this_transac
         "snapshot_other_now",
         "snapshot_own_before",
     ] {
-        let id: uuid::Uuid = client
-            .query_one(
-                "INSERT INTO role_grant (actor_id, role) VALUES ($1, $2) RETURNING id",
-                &[&actor, &role],
-            )
-            .await
-            .expect("insert grant")
-            .get(0);
-        grants.push(id);
+        grants.push(fuz_testing::grant_role(&pool, actor, role).await);
     }
     let mut grants = grants.into_iter();
     let mut next = || grants.next().expect("a seeded grant");

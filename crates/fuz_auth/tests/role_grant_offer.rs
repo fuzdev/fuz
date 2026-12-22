@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::common;
 use common::{
-    AdmitAll, build_audit, closer, ctx, fresh_db, fresh_postgres_db, permissive_check,
+    AdmitAll, build_audit, fresh_db, fresh_postgres_db, permissive_check, reason,
     seed_actor_context, seed_admin, seed_role_grant_direct,
 };
 use futures::future::BoxFuture;
@@ -28,7 +28,7 @@ use fuz_auth::{
 };
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_testing::{seed_account_actor, seed_extra_actor, until_lock_waiters};
+use fuz_testing::{handler_context, seed_account_actor, seed_extra_actor, until_lock_waiters};
 use serde_json::{Value, json};
 
 /// Dispatch an offer verb with the builtin registry and the default
@@ -78,15 +78,6 @@ fn with_grant(
 /// classroom- or space-scoped consumer declares.
 fn app_registry() -> RoleRegistry {
     common::scoped_test_registry(&["teacher"])
-}
-
-/// The machine-readable `error.data.reason`.
-fn reason(err: &JsonrpcError) -> &str {
-    err.data
-        .as_ref()
-        .and_then(|d| d.get("reason"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
 }
 
 /// The `metadata.reason` of the failed `role_grant_offer_accept` audit row for
@@ -227,8 +218,7 @@ async fn role_grant_assign_grants_admin_grantable_role() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     let client = pool.get().await.expect("pool.get");
 
@@ -252,8 +242,7 @@ async fn role_grant_assign_rejects_non_grantable_role() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     let client = pool.get().await.expect("pool.get");
 
@@ -331,8 +320,7 @@ async fn role_grant_offer_create_answers_a_deleted_recipient_as_a_missing_one() 
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let client = pool.get().await.expect("pool.get");
     let (deleted, deleted_actor) = seed_account_actor(&pool, "deleted_recipient").await;
     let (live, _) = seed_account_actor(&pool, "live_recipient").await;
@@ -398,7 +386,7 @@ async fn role_grant_offer_create_answers_a_deleted_recipient_as_a_missing_one() 
 
     // A grantor with no authority to confer learns nothing of the recipient.
     let unauthorized = seed_actor_context(&pool, "unauthorized_grantor").await;
-    let unauthorized_ctx = common::ctx(&unauthorized, &audit, &closer);
+    let unauthorized_ctx = handler_context(&unauthorized, &audit);
     let mut refusals = Vec::new();
     for to_account_id in [deleted, missing, live] {
         let err = offer_dispatch(
@@ -1168,10 +1156,9 @@ async fn decline_of_already_declined_offer_reports_terminal() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
 
     let offer = query_role_grant_offer_create(
         &client,
@@ -1231,10 +1218,9 @@ async fn decline_of_an_expired_offer_reports_expired() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
 
     let offer = query_role_grant_offer_create(
         &client,
@@ -1288,10 +1274,9 @@ async fn retract_of_already_retracted_offer_reports_terminal() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
-    let grantor_ctx = ctx(&grantor, &audit, &closer);
+    let grantor_ctx = handler_context(&grantor, &audit);
 
     let offer = query_role_grant_offer_create(
         &client,
@@ -1344,12 +1329,11 @@ async fn retract_of_accepted_offer_reports_terminal() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     // a builtin-role offer needs a grantor who still holds a global admin
     fuz_testing::grant_role(&pool, grantor.actor.id, ROLE_ADMIN).await;
     let recipient = seed_actor_context(&pool, "recipient").await;
-    let grantor_ctx = ctx(&grantor, &audit, &closer);
+    let grantor_ctx = handler_context(&grantor, &audit);
 
     let offer = query_role_grant_offer_create(
         &client,
@@ -1406,12 +1390,11 @@ async fn accept_reports_a_terminal_offer_and_masks_foreign_and_unknown_ones() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
     let stranger = seed_actor_context(&pool, "stranger").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
-    let stranger_ctx = ctx(&stranger, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
+    let stranger_ctx = handler_context(&stranger, &audit);
 
     let offer = query_role_grant_offer_create(
         &client,
@@ -1494,12 +1477,11 @@ async fn decline_and_retract_mask_foreign_unknown_and_terminal_offers() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
     let stranger = seed_actor_context(&pool, "stranger").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
-    let stranger_ctx = ctx(&stranger, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
+    let stranger_ctx = handler_context(&stranger, &audit);
 
     let offer = query_role_grant_offer_create(
         &client,
@@ -1603,10 +1585,9 @@ async fn decline_and_revoke_audit_metadata_omit_an_absent_reason() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     let recipient = seed_actor_context(&pool, "recipient").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
 
     // one pending offer at a time: a grantor's second pending offer of a
     // role to one account upserts the first
@@ -1639,7 +1620,7 @@ async fn decline_and_revoke_audit_metadata_omit_an_absent_reason() {
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     // a second active admin, so the revokee's grant isn't the last admin's
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let (_, revokee_actor) = seed_account_actor(&pool, "revokee").await;
     for reason in [None, Some("cleanup")] {
         let role_grant_id =
@@ -1687,8 +1668,7 @@ async fn role_grant_assign_refuses_a_scoped_admin_caller() {
         Some(uuid::Uuid::new_v4()),
     );
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&scoped_admin, &audit, &closer);
+    let ctx = handler_context(&scoped_admin, &audit);
     let client = pool.get().await.expect("pool.get");
 
     let err = offer_dispatch(
@@ -1716,8 +1696,7 @@ async fn role_grant_assign_refuses_a_scoped_builtin_role() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
     let client = pool.get().await.expect("pool.get");
     let scope = uuid::Uuid::new_v4();
@@ -1788,8 +1767,7 @@ async fn role_grant_assign_runs_the_offer_authorize_predicate() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "pupil").await;
     let client = pool.get().await.expect("pool.get");
     let registry = app_registry();
@@ -1853,8 +1831,7 @@ async fn role_grant_assign_scoped_app_role_writes_the_paired_scope() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (recipient_account, recipient_actor) = seed_account_actor(&pool, "teacher").await;
     let client = pool.get().await.expect("pool.get");
     let registry = app_registry();
@@ -1946,8 +1923,7 @@ async fn role_grant_assign_refuses_the_index_token_as_a_scope_kind() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (held_account, held_actor) = seed_account_actor(&pool, "held").await;
     let (fresh_account, fresh_actor) = seed_account_actor(&pool, "fresh").await;
     let client = pool.get().await.expect("pool.get");
@@ -2024,8 +2000,7 @@ async fn role_grant_offer_create_refuses_a_scoped_builtin_role() {
     let pool = fresh_db().await;
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&admin, &audit, &closer);
+    let ctx = handler_context(&admin, &audit);
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     let client = pool.get().await.expect("pool.get");
 
@@ -2100,8 +2075,7 @@ async fn accept_refuses_a_legacy_scoped_builtin_offer() {
     ));
 
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&recipient, &audit, &closer);
+    let ctx = handler_context(&recipient, &audit);
     let err = offer_dispatch(
         "role_grant_offer_accept",
         &json!({ "offer_id": offer.id }),
@@ -2140,8 +2114,7 @@ async fn offer_inbox_reads_of_another_account_require_a_global_admin() {
     );
     let (other_account, _) = seed_account_actor(&pool, "other").await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&scoped_admin, &audit, &closer);
+    let ctx = handler_context(&scoped_admin, &audit);
     let client = pool.get().await.expect("pool.get");
 
     for method in ["role_grant_offer_list", "role_grant_offer_history"] {
@@ -2173,10 +2146,9 @@ async fn offering_a_builtin_role_requires_a_global_admin_caller() {
     let global_admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let (puppet_account, _) = seed_account_actor(&pool, "puppet").await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let client = pool.get().await.expect("pool.get");
     let offer_admin = |auth| {
-        let ctx = ctx(auth, &audit, &closer);
+        let ctx = handler_context(auth, &audit);
         let client = &client;
         async move {
             RoleGrantOfferActionSpecs::dispatch(
@@ -2244,8 +2216,7 @@ async fn accepting_a_builtin_offer_rechecks_the_grantor() {
     .expect("pending global admin offer");
 
     let audit = std::sync::Arc::new(AuditEmitter::new(pool.clone(), std::sync::Arc::default()));
-    let closer = closer();
-    let ctx = ctx(&recipient, &audit, &closer);
+    let ctx = handler_context(&recipient, &audit);
     let err = offer_dispatch(
         "role_grant_offer_accept",
         &json!({ "offer_id": offer.id }),
@@ -2315,8 +2286,7 @@ async fn accept_refuses_a_keeper_offer_even_from_a_global_admin() {
     ));
 
     let audit = std::sync::Arc::new(AuditEmitter::new(pool.clone(), std::sync::Arc::default()));
-    let closer = closer();
-    let ctx = ctx(&recipient, &audit, &closer);
+    let ctx = handler_context(&recipient, &audit);
     let err = offer_dispatch(
         "role_grant_offer_accept",
         &json!({ "offer_id": offer_id }),
@@ -2571,9 +2541,8 @@ async fn an_off_grammar_role_is_invalid_params_and_is_not_audited() {
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let (recipient_account, _) = seed_account_actor(&pool, "recipient").await;
     let audit = std::sync::Arc::new(AuditEmitter::new(pool.clone(), std::sync::Arc::default()));
-    let closer = closer();
-    let caller_ctx = ctx(&caller, &audit, &closer);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let caller_ctx = handler_context(&caller, &audit);
+    let admin_ctx = handler_context(&admin, &audit);
     let client = pool.get().await.expect("pool.get");
     audit.drain_inflight().await;
     let before = count_audit_rows(&client).await;
@@ -2696,12 +2665,11 @@ async fn accept_replay_answers_the_same_grant_and_writes_nothing() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     fuz_testing::grant_role(&pool, grantor.actor.id, ROLE_ADMIN).await;
     let recipient = seed_actor_context(&pool, "recipient").await;
     let first_post_commit = CountingPostCommit::default();
-    let mut first_ctx = ctx(&recipient, &audit, &closer);
+    let mut first_ctx = handler_context(&recipient, &audit);
     first_ctx.post_commit = &first_post_commit;
     let (offer_id, accepted) = offer_accepted_once(&client, &grantor, &first_ctx).await;
     assert!(
@@ -2714,7 +2682,7 @@ async fn accept_replay_answers_the_same_grant_and_writes_nothing() {
     let rows_after_accept = count_audit_rows(&client).await;
 
     let replay_post_commit = CountingPostCommit::default();
-    let mut replay_ctx = ctx(&recipient, &audit, &closer);
+    let mut replay_ctx = handler_context(&recipient, &audit);
     replay_ctx.post_commit = &replay_post_commit;
     let replayed = offer_dispatch(
         "role_grant_offer_accept",
@@ -2743,11 +2711,10 @@ async fn accept_replay_after_the_grant_is_revoked_is_terminal() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let grantor = seed_actor_context(&pool, "grantor").await;
     fuz_testing::grant_role(&pool, grantor.actor.id, ROLE_ADMIN).await;
     let recipient = seed_actor_context(&pool, "recipient").await;
-    let recipient_ctx = ctx(&recipient, &audit, &closer);
+    let recipient_ctx = handler_context(&recipient, &audit);
     let (offer_id, accepted) = offer_accepted_once(&client, &grantor, &recipient_ctx).await;
     let role_grant_id: uuid::Uuid = accepted["role_grant_id"]
         .as_str()
@@ -2811,10 +2778,9 @@ async fn role_grant_revoke_supersedes_the_revokees_outgoing_offers() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let grantor = seed_actor_context(&pool, "revoked_grantor").await;
     let grant = seed_role_grant_direct(&pool, grantor.actor.id, ROLE_ADMIN, None).await;
     let (recipient_a, _) = seed_account_actor(&pool, "recipient_a").await;
@@ -2890,10 +2856,9 @@ async fn role_grant_revoke_guards_the_keeper_and_the_last_admin() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     // the caller holds admin in memory only: the DB's admins are seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let revoke = |actor_id: uuid::Uuid, role_grant_id: uuid::Uuid| {
         let admin_ctx = &admin_ctx;
         let client = &client;
@@ -2985,10 +2950,9 @@ async fn role_grant_revoke_last_admin_counts_without_the_revoked_grant() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     // the caller holds admin in memory only: the DB's admins are seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let revoke = |actor_id: uuid::Uuid, role_grant_id: uuid::Uuid| {
         let admin_ctx = &admin_ctx;
         let client = &client;
@@ -3062,10 +3026,9 @@ async fn cross_revokes_of_the_last_two_admins_serialize() {
     use fuz_auth::role_grant_offer_action_specs::ERROR_CANNOT_REVOKE_LAST_ADMIN;
     let pool = fresh_postgres_db().await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     // the caller holds admin in memory only: the DB's admins are seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let (_, one_actor) = seed_account_actor(&pool, "cross_admin_one").await;
     let one_admin = seed_role_grant_direct(&pool, one_actor, ROLE_ADMIN, None).await;
     let (_, two_actor) = seed_account_actor(&pool, "cross_admin_two").await;
@@ -3211,7 +3174,6 @@ async fn a_revoke_of_a_tombstoned_admin_across_its_undelete_the_caller_tombstone
     use fuz_auth::role_grant_offer_action_specs::ERROR_CANNOT_REVOKE_LAST_ADMIN;
     let pool = fresh_postgres_db().await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let caller = seed_actor_context(&pool, "caller_admin").await;
     let caller_admin = seed_role_grant_direct(&pool, caller.actor.id, ROLE_ADMIN, None).await;
     let mut caller = caller;
@@ -3221,7 +3183,7 @@ async fn a_revoke_of_a_tombstoned_admin_across_its_undelete_the_caller_tombstone
         role: ROLE_ADMIN.to_owned(),
         scope_id: None,
     });
-    let admin_ctx = ctx(&caller, &audit, &closer);
+    let admin_ctx = handler_context(&caller, &audit);
     let (target_account, target_actor) = seed_account_actor(&pool, "undeleted_admin").await;
     let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
     let client = pool.get().await.expect("pool.get");
@@ -3291,10 +3253,9 @@ async fn a_revoke_of_a_tombstoned_admin_undeleted_as_the_last_admin_is_refused()
     use fuz_auth::role_grant_offer_action_specs::ERROR_CANNOT_REVOKE_LAST_ADMIN;
     let pool = fresh_postgres_db().await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     // the caller holds admin in memory only: the DB's one admin is seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let (target_account, target_actor) = seed_account_actor(&pool, "undeleted_admin").await;
     let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
     let client = pool.get().await.expect("pool.get");
@@ -3350,10 +3311,9 @@ async fn a_revoke_of_a_tombstoned_admin_undeleted_as_the_last_admin_is_refused()
 async fn a_revoke_across_an_undelete_counts_the_revokees_other_admin_actor() {
     let pool = fresh_postgres_db().await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     // the caller holds admin in memory only: the DB's one admin is seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let (target_account, target_actor) = seed_account_actor(&pool, "two_actor_admin").await;
     let target_admin = seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
     let other_actor = seed_extra_actor(&pool, target_account, "two_actor_admin_b").await;
@@ -3409,9 +3369,8 @@ async fn a_revoke_across_an_undelete_counts_the_revokees_other_admin_actor() {
 async fn a_revoke_of_a_tombstoned_admin_takes_the_admins_rows_before_its_revokees() {
     let pool = fresh_postgres_db().await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let (live_account, live_actor) = seed_account_actor(&pool, "live_admin").await;
     seed_role_grant_direct(&pool, live_actor, ROLE_ADMIN, None).await;
     let (target_account, target_actor) = seed_account_actor(&pool, "tombstoned_admin").await;
@@ -3543,10 +3502,9 @@ async fn role_grant_revoke_keeps_the_offers_the_revokees_other_grants_authorize(
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let grantor = seed_actor_context(&pool, "two_grant_grantor").await;
     let admin_grant = seed_role_grant_direct(&pool, grantor.actor.id, ROLE_ADMIN, None).await;
     let teacher_grant = seed_role_grant_direct(&pool, grantor.actor.id, "teacher", None).await;
@@ -3604,10 +3562,9 @@ async fn role_grant_revoke_asks_reauthorize_per_offer() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
-    let admin_ctx = ctx(&admin, &audit, &closer);
+    let admin_ctx = handler_context(&admin, &audit);
     let grantor = seed_actor_context(&pool, "scoped_grantor").await;
     let (scope_a, scope_b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let grant_a = seed_scoped_grant(&client, grantor.actor.id, "student", scope_a).await;
@@ -3642,17 +3599,11 @@ async fn role_grant_revoke_of_an_anchor_revokes_its_dependents() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
     let observed = Observed::new();
-    let admin_ctx = common::ctx_observed(
-        &admin,
-        &audit,
-        &closer,
-        &observed.post_commit,
-        &observed.as_sender,
-    );
+    let admin_ctx =
+        common::ctx_observed(&admin, &audit, &observed.post_commit, &observed.as_sender);
     let roles = RoleRegistry::new(vec![
         RoleSpec::new("participant", vec![GrantPath::Admin]),
         RoleSpec::new("participant_lead", vec![GrantPath::Admin]).revoked_with("participant"),
@@ -3776,12 +3727,11 @@ async fn a_self_service_disable_of_an_anchor_cascades_nothing() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let member = seed_actor_context(&pool, "self_anchor").await;
     seed_role_grant_direct(&pool, member.actor.id, "participant", Some(member.actor.id)).await;
     let dependent = seed_role_grant_direct(&pool, member.actor.id, "participant_lead", None).await;
     let member = with_grant(member, "participant", None);
-    let member_ctx = ctx(&member, &audit, &closer);
+    let member_ctx = handler_context(&member, &audit);
     let roles = RoleRegistry::new(vec![
         RoleSpec::new(
             "participant",

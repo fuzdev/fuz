@@ -21,32 +21,18 @@ use fuz_auth::actor_queries::{
 use fuz_auth::admin_action_specs::{
     ERROR_CANNOT_DELETE_KEEPER, ERROR_CANNOT_DELETE_LAST_ADMIN, ERROR_PURGE_NOT_CONFIRMED,
 };
-use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
-use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{CredentialGate, CredentialType, credential_type_required};
 use fuz_http::JsonrpcErrorCode;
-use fuz_testing::{backend_pid, seed_account_actor, seed_extra_actor, until_blocked_by_or};
+use fuz_testing::{
+    backend_pid, handler_context, seed_account_actor, seed_extra_actor, until_blocked_by_or,
+};
 use serde_json::{Value, json};
 
 use crate::common;
 use common::{
-    build_audit, closer, ctx, fresh_db, fresh_postgres_db, seed_admin, seed_role_grant_direct,
+    build_audit, fresh_db, fresh_postgres_db, seed_admin, seed_role_grant_direct, with_admin,
 };
-
-/// Give a seeded context an active admin role grant — `account_delete`
-/// elevates to admin in-handler for cross-account deletes, so the context
-/// must actually hold the role (tests bypass the action-auth gates, so the
-/// dispatcher's gate isn't what's exercised here).
-fn with_admin(mut auth: RequestActorContext) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id: uuid::Uuid::new_v4(),
-        actor_id: auth.actor.id,
-        role: ROLE_ADMIN.to_owned(),
-        scope_id: None,
-    });
-    auth
-}
 
 /// Count audit rows of a given `event_type` whose `target_account_id`
 /// matches (raw id — survives a purge since the column carries no FK).
@@ -79,8 +65,7 @@ async fn account_delete_soft_deletes_and_audits() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, actor_id) = seed_account_actor(&pool, "doomed").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -138,8 +123,7 @@ async fn account_undelete_reactivates_and_audits() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, _actor_id) = seed_account_actor(&pool, "reborn").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -192,8 +176,7 @@ async fn account_undelete_missing_or_active_404() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, _) = seed_account_actor(&pool, "still_active").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -216,8 +199,7 @@ async fn account_delete_self_without_account_id() {
     let auth = seed_admin(&pool).await;
     let self_account_id = auth.account.id;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch("account_delete", &json!({}), &ctx, &client)
@@ -239,12 +221,11 @@ async fn account_delete_self_refuses_a_token() {
     let auth = seed_admin(&pool).await;
     let self_account_id = auth.account.id;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let client = pool.get().await.expect("pool.get");
 
     let refusal = credential_type_required(CredentialGate::SESSION_ONLY);
     for credential_type in [CredentialType::ApiToken, CredentialType::DaemonToken] {
-        let mut ctx = ctx(&auth, &audit, &closer);
+        let mut ctx = handler_context(&auth, &audit);
         ctx.credential_type = Some(credential_type);
         for params in [
             json!({}),
@@ -279,10 +260,9 @@ async fn account_delete_self_credential_check_precedes_the_keeper_guard() {
     let auth = seed_admin(&pool).await;
     seed_role_grant_direct(&pool, auth.actor.id, ROLE_KEEPER, None).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let client = pool.get().await.expect("pool.get");
 
-    let mut token_ctx = ctx(&auth, &audit, &closer);
+    let mut token_ctx = handler_context(&auth, &audit);
     token_ctx.credential_type = Some(CredentialType::DaemonToken);
     let err = common::admin_dispatch("account_delete", &json!({}), &token_ctx, &client)
         .await
@@ -293,7 +273,7 @@ async fn account_delete_self_credential_check_precedes_the_keeper_guard() {
     );
 
     // Over a session the keeper guard answers.
-    let session_ctx = ctx(&auth, &audit, &closer);
+    let session_ctx = handler_context(&auth, &audit);
     let err = common::admin_dispatch("account_delete", &json!({}), &session_ctx, &client)
         .await
         .expect_err("a keeper must not self-delete");
@@ -313,14 +293,13 @@ async fn account_delete_other_admits_a_token() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let client = pool.get().await.expect("pool.get");
 
     for (credential_type, username) in [
         (CredentialType::ApiToken, "target_by_api_token"),
         (CredentialType::DaemonToken, "target_by_daemon_token"),
     ] {
-        let mut ctx = ctx(&auth, &audit, &closer);
+        let mut ctx = handler_context(&auth, &audit);
         ctx.credential_type = Some(credential_type);
         let (account_id, _) = seed_account_actor(&pool, username).await;
         let out = common::admin_dispatch(
@@ -340,8 +319,7 @@ async fn account_delete_missing_account_404() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch(
@@ -362,8 +340,7 @@ async fn account_delete_refuses_keeper() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, actor_id) = seed_account_actor(&pool, "the_keeper").await;
     seed_role_grant_direct(&pool, actor_id, ROLE_KEEPER, None).await;
 
@@ -401,8 +378,7 @@ async fn account_purge_refuses_keeper() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, actor_id) = seed_account_actor(&pool, "last_keeper").await;
     seed_role_grant_direct(&pool, actor_id, ROLE_KEEPER, None).await;
 
@@ -440,8 +416,7 @@ async fn account_delete_refuses_last_admin_then_allows_with_a_second() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, actor_id) = seed_account_actor(&pool, "sole_admin").await;
     seed_role_grant_direct(&pool, actor_id, ROLE_ADMIN, None).await;
 
@@ -489,8 +464,7 @@ async fn account_purge_requires_confirm() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, _) = seed_account_actor(&pool, "keep_me").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -529,8 +503,7 @@ async fn purge_soft_deleted_admin_succeeds_with_another_active_admin() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     // Two DB admins (seed_admin grants the caller no DB role).
     let (admin_a, actor_a) = seed_account_actor(&pool, "active_admin").await;
@@ -573,8 +546,7 @@ async fn last_active_admin_blocked_even_with_a_tombstoned_admin() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     let (admin_a, actor_a) = seed_account_actor(&pool, "active_admin").await;
     seed_role_grant_direct(&pool, actor_a, ROLE_ADMIN, None).await;
@@ -626,8 +598,7 @@ async fn last_admin_guard_ignores_an_admin_grant_on_a_tombstoned_actor() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
 
     // The sole usable admin: an active actor holding admin.
     let (admin_a, actor_a) = seed_account_actor(&pool, "usable_admin").await;
@@ -671,8 +642,7 @@ async fn account_purge_removes_rows_but_audit_id_survives() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let (account_id, _actor_id) = seed_account_actor(&pool, "purged").await;
 
     let client = pool.get().await.expect("pool.get");
@@ -935,8 +905,7 @@ async fn account_removal_supersedes_the_accounts_outgoing_offers() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let client = pool.get().await.expect("pool.get");
     let (recipient, _) = seed_account_actor(&pool, "offer_recipient").await;
     let (bystander, bystander_actor) = seed_account_actor(&pool, "other_grantor").await;
@@ -1006,8 +975,7 @@ async fn account_delete_supersedes_the_offers_made_to_the_account() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let client = pool.get().await.expect("pool.get");
     let (recipient, recipient_actor) = seed_account_actor(&pool, "incoming_recipient").await;
     let (bystander, _) = seed_account_actor(&pool, "incoming_bystander").await;
@@ -1174,8 +1142,7 @@ async fn account_removal_deletes_the_accounts_unclaimed_invites() {
     let pool = fresh_db().await;
     let auth = with_admin(seed_admin(&pool).await);
     let audit = build_audit(pool.clone());
-    let closer = closer();
-    let ctx = ctx(&auth, &audit, &closer);
+    let ctx = handler_context(&auth, &audit);
     let client = pool.get().await.expect("pool.get");
     let (bystander, bystander_actor) = seed_account_actor(&pool, "invite_bystander").await;
     let invite = async |username: &str, created_by: uuid::Uuid| -> uuid::Uuid {

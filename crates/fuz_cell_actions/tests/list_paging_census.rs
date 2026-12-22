@@ -5,21 +5,15 @@
 
 use crate::common;
 
-use std::sync::Arc;
-
-use fuz_auth::{AuditEmitter, ConnectionCloser, NoopConnectionCloser};
-use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{
     ListPagingEntry, ListPagingShape, SPINE_LIST_PAGING, assert_list_paging_census,
-    check_list_paging_census, check_list_paging_census_inheriting, unreachable_pool,
+    check_list_paging_census, check_list_paging_census_inheriting,
 };
 
 /// Every method the spine ships, built over an unreachable pool — the census
 /// reads the names and dispatches nothing.
 fn spine_methods() -> Vec<&'static str> {
-    let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
-    let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    common::spine_specs(audit, closer, Arc::new(ConnectionRegistry::new()))
+    common::detached_spine_specs()
         .iter()
         .map(|spec| spec.method)
         .collect()

@@ -1,7 +1,4 @@
 //! Shared helpers for `fuz_realtime`'s integration tests.
-//!
-//! Lives under `tests/common/` so Cargo doesn't compile it as its own test
-//! binary — each test file that needs it declares `mod common;`.
 
 use std::sync::Arc;
 
