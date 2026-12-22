@@ -905,22 +905,10 @@ mod tests {
         assert!(pty.master_fd >= 0);
         assert!(pty.pid > 0);
 
-        thread::sleep(Duration::from_millis(100));
-
-        let mut buf = [0u8; 4096];
-        match pty.read(&mut buf) {
-            ReadResult::Data(n) => {
-                let output = String::from_utf8_lossy(&buf[..n]);
-                assert!(output.contains("hello"), "expected 'hello', got: {output}");
-            }
-            other => panic!("expected Data, got: {other:?}"),
-        }
-
-        thread::sleep(Duration::from_millis(100));
-        match pty.waitpid() {
-            WaitResult::Exited(code) => assert_eq!(code, 0),
-            other => panic!("expected process to have exited, got: {other:?}"),
-        }
+        let output = read_to_eof(&pty, Duration::from_secs(5));
+        assert!(output.contains("hello"), "expected 'hello', got: {output}");
+        let exit = wait_exit(&pty, Duration::from_secs(5));
+        assert!(matches!(exit, WaitResult::Exited(0)), "got: {exit:?}");
 
         pty.close().expect("close failed");
     }
@@ -930,8 +918,10 @@ mod tests {
         let pty = Pty::spawn("sh", &["-c", "sleep 1"], None, None, 80, 24).expect("spawn failed");
         pty.resize(120, 40).expect("resize failed");
         pty.kill(libc::SIGTERM).expect("kill failed");
-        thread::sleep(Duration::from_millis(50));
-        let _ = pty.waitpid();
+        assert!(matches!(
+            wait_exit(&pty, Duration::from_secs(5)),
+            WaitResult::Exited(_)
+        ));
         pty.close().expect("close failed");
     }
 
@@ -940,23 +930,21 @@ mod tests {
         let pty = Pty::spawn("cat", &[], None, None, 80, 24).expect("spawn failed");
 
         pty.write(b"test input\n").expect("write failed");
-        thread::sleep(Duration::from_millis(100));
-
-        let mut buf = [0u8; 4096];
-        match pty.read(&mut buf) {
-            ReadResult::Data(n) => {
-                let output = String::from_utf8_lossy(&buf[..n]);
-                assert!(
-                    output.contains("test input"),
-                    "expected echoed input, got: {output}"
-                );
-            }
-            other => panic!("expected Data, got: {other:?}"),
-        }
+        // the terminal echoes the line, then `cat` writes it, and stays open
+        let output = read_while(&pty, Duration::from_secs(5), |out| {
+            out.matches("test input").count() < 2
+        });
+        assert_eq!(
+            output.matches("test input").count(),
+            2,
+            "expected the input echoed and written back, got: {output}"
+        );
 
         pty.kill(libc::SIGTERM).expect("kill failed");
-        thread::sleep(Duration::from_millis(50));
-        let _ = pty.waitpid();
+        assert!(matches!(
+            wait_exit(&pty, Duration::from_secs(5)),
+            WaitResult::Exited(_)
+        ));
         pty.close().expect("close failed");
     }
 
@@ -968,28 +956,28 @@ mod tests {
         let pty =
             Pty::spawn("sh", &["-c", "echo $TERM"], None, None, 80, 24).expect("spawn failed");
 
-        thread::sleep(Duration::from_millis(100));
-
-        let mut buf = [0u8; 4096];
-        let output = match pty.read(&mut buf) {
-            ReadResult::Data(n) => String::from_utf8_lossy(&buf[..n]).into_owned(),
-            other => panic!("expected Data, got: {other:?}"),
-        };
+        let output = read_to_eof(&pty, Duration::from_secs(5));
         assert!(
             output.contains("xterm-256color"),
             "expected TERM=xterm-256color in child, got: {output}"
         );
 
-        let _ = pty.waitpid();
+        let _ = wait_exit(&pty, Duration::from_secs(5));
         pty.close().expect("close failed");
     }
 
     /// Read until EOF (or `timeout`), collecting output.
     fn read_to_eof(pty: &Pty, timeout: Duration) -> String {
+        read_while(pty, timeout, |_| true)
+    }
+
+    /// Read while `more` holds of the output so far, or until EOF (or
+    /// `timeout`), collecting output.
+    fn read_while(pty: &Pty, timeout: Duration, more: impl Fn(&str) -> bool) -> String {
         let deadline = std::time::Instant::now() + timeout;
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < deadline && more(&String::from_utf8_lossy(&out)) {
             match pty.read(&mut buf) {
                 ReadResult::Data(n) => out.extend_from_slice(&buf[..n]),
                 ReadResult::WouldBlock => thread::sleep(Duration::from_millis(5)),

@@ -303,14 +303,13 @@ MainPID=0
         cmd
     }
 
+    /// For a command the test means to finish, however loaded the machine.
+    const UNREACHED_DEADLINE: Duration = Duration::from_secs(60);
+
     #[test]
     fn run_with_deadline_returns_stdout_of_a_successful_exit() {
-        let out = run_with_deadline(
-            "sh",
-            &mut sh("printf 'Id=x.service'"),
-            SYSTEMCTL_SHOW_TIMEOUT,
-        )
-        .expect("no timeout");
+        let out = run_with_deadline("sh", &mut sh("printf 'Id=x.service'"), UNREACHED_DEADLINE)
+            .expect("no timeout");
         assert_eq!(out.as_deref(), Some(&b"Id=x.service"[..]));
     }
 
@@ -321,7 +320,7 @@ MainPID=0
         let out = run_with_deadline(
             "sh",
             &mut sh("head -c 1048576 /dev/zero"),
-            SYSTEMCTL_SHOW_TIMEOUT,
+            UNREACHED_DEADLINE,
         )
         .expect("no timeout")
         .expect("successful exit");
@@ -330,10 +329,10 @@ MainPID=0
 
     #[test]
     fn run_with_deadline_degrades_a_failed_or_absent_command() {
-        let failed = run_with_deadline("sh", &mut sh("exit 3"), SYSTEMCTL_SHOW_TIMEOUT);
+        let failed = run_with_deadline("sh", &mut sh("exit 3"), UNREACHED_DEADLINE);
         assert!(matches!(failed, Ok(None)), "non-zero exit: {failed:?}");
         let mut absent = Command::new("/nonexistent/fuzd-test-systemctl");
-        let absent = run_with_deadline("absent", &mut absent, SYSTEMCTL_SHOW_TIMEOUT);
+        let absent = run_with_deadline("absent", &mut absent, UNREACHED_DEADLINE);
         assert!(matches!(absent, Ok(None)), "spawn failure: {absent:?}");
     }
 
@@ -346,7 +345,8 @@ MainPID=0
         let pid_file = dir.path().join("pid");
         // `exec` keeps the pid: the shell that records `$$` becomes the sleep.
         let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
-        let deadline = Duration::from_millis(300);
+        // long enough for a loaded machine's shell to record its pid
+        let deadline = Duration::from_secs(1);
 
         let started = Instant::now();
         let result = run_with_deadline("fake systemctl", &mut sh(&script), deadline);

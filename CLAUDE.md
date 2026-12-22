@@ -90,7 +90,7 @@ daemon); read the rest as needed.
 - ./docs/crates.md — per-crate reference: purpose, boundaries, cross-crate
   rules, consumers, error rendering
 - ./docs/testing.md — CI jobs, the Postgres suites recipe, the cross-backend
-  suite, known flakes
+  suite, failures that come from the machine
 - ./docs/fuz_home.md — the `~/.fuz/` layout, run vs state, PATH setup
 - ./docs/daemon_lifecycle.md — daemon state machine, health check, graceful
   shutdown

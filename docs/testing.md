@@ -1,8 +1,9 @@
 # Testing
 
 How the workspace is tested: the CI jobs, the database tests on pglet and
-PostgreSQL, the cross-backend suite, and the known flakes. CI's reasons per
-job are the comments at the top of `.github/workflows/check.yml`.
+PostgreSQL, the cross-backend suite, and the failures that come from the
+machine. CI's reasons per job are the comments at the top of
+`.github/workflows/check.yml`.
 
 ## CI
 
@@ -206,15 +207,8 @@ fails with no fuz_app checkout. fuz_app's `conformance_table_copies` cross test,
 in the Rust stub project, fails when a copy differs, so a table row is edited in
 both repos; the nightly `cross-contract` workflow runs it.
 
-## Known flakes
+## Failures that come from the machine
 
-- `fuz_pty`'s unit tests can fail under parallel workspace load (several read
-  once after a fixed sleep) — rerun `cargo test -p fuz_pty` alone before
-  believing one.
-- `fuz_daemon`'s `await_lock_release_waits_for_the_holder_to_exit` and
-  `fuzd_server`'s `run_with_deadline_*` wait on short deadlines and can miss
-  them on a loaded machine. CI runs the workspace suite once per umask leg, so
-  a run is exposed to each of these twice.
 - Tests that create an artifact (`fuz`'s `self_cli` bootstrap tests among them)
   do so under the temp dir, so one with less free space than `fuz_artifact`'s
   `MIN_FREE_SPACE_BYTES` fails them with `not enough space to create artifact`.

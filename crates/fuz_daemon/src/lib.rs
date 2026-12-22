@@ -1461,12 +1461,13 @@ mod tests {
 
         let held = await_lock_release(&lock, pid, Duration::from_millis(300)).await;
 
+        // before the killer's clock, so a slow thread start can't shorten the wait
+        let started = Instant::now();
         let killer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             let _ = child.kill();
             let _ = child.wait();
         });
-        let started = Instant::now();
         let released = await_lock_release(&lock, pid, POLL_TIMEOUT).await;
         let waited = started.elapsed();
         killer.join().expect("killer thread");
@@ -1474,7 +1475,7 @@ mod tests {
         assert!(!held, "a live fuzd naming the lock still holds it");
         assert!(released, "released once the holder is gone");
         assert!(
-            waited >= Duration::from_millis(200),
+            waited >= Duration::from_millis(300),
             "waited for the exit rather than returning at once: {waited:?}"
         );
     }
