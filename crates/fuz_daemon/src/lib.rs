@@ -1456,6 +1456,12 @@ mod tests {
             .spawn()
             .expect("spawn fake fuzd");
         let pid = i32::try_from(child.id()).expect("pid fits i32");
+        // `spawn` can return before the kernel gives the child its new name. A
+        // real daemon writes the lock itself, so by then it has one
+        let deadline = Instant::now() + POLL_TIMEOUT;
+        while !verify_pid_is_fuzd(pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         let lock = dir.path().join("socket.lock");
         write_lock_body(&lock, child.id());
 
