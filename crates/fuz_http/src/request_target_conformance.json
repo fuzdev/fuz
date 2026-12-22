@@ -2629,6 +2629,37 @@
 			}
 		},
 		{
+			"name": "routing: health (outside /api) × POST declaring a body over the cap → 413",
+			"method": "POST",
+			"target": "{health_path}",
+			"as": "none",
+			"headers": [
+				"content-type: application/json",
+				"content-length: 100000000"
+			],
+			"expect": {
+				"status": 413,
+				"error": "payload_too_large",
+				"allow": []
+			}
+		},
+		{
+			"name": "routing: health (outside /api) × POST declaring a body over the cap, with a foreign Origin → 413",
+			"method": "POST",
+			"target": "{health_path}",
+			"as": "none",
+			"origin": "http://foreign.invalid",
+			"headers": [
+				"content-type: application/json",
+				"content-length: 100000000"
+			],
+			"expect": {
+				"status": 413,
+				"error": "payload_too_large",
+				"allow": []
+			}
+		},
+		{
 			"name": "routing: health (outside /api) × PUT as none → 405",
 			"method": "PUT",
 			"target": "{health_path}",
@@ -3263,6 +3294,21 @@
 			}
 		},
 		{
+			"name": "routing: an unmatched path outside /api × POST declaring a body over the cap → 413",
+			"method": "POST",
+			"target": "/no_such_path",
+			"as": "none",
+			"headers": [
+				"content-type: application/json",
+				"content-length: 100000000"
+			],
+			"expect": {
+				"status": 413,
+				"error": "payload_too_large",
+				"allow": []
+			}
+		},
+		{
 			"name": "routing: an unmatched path outside /api × PUT as none → 404",
 			"method": "PUT",
 			"target": "/no_such_path",
@@ -3412,6 +3458,37 @@
 			"expect": {
 				"status": 403,
 				"error": "forbidden_origin",
+				"allow": []
+			}
+		},
+		{
+			"name": "routing: an unmatched path under /api × POST declaring a body over the cap → 413",
+			"method": "POST",
+			"target": "/api/no_such_route",
+			"as": "none",
+			"headers": [
+				"content-type: application/json",
+				"content-length: 100000000"
+			],
+			"expect": {
+				"status": 413,
+				"error": "payload_too_large",
+				"allow": []
+			}
+		},
+		{
+			"name": "routing: an unmatched path under /api × POST declaring a body over the cap, with a foreign Origin → 413",
+			"method": "POST",
+			"target": "/api/no_such_route",
+			"as": "none",
+			"origin": "http://foreign.invalid",
+			"headers": [
+				"content-type: application/json",
+				"content-length: 100000000"
+			],
+			"expect": {
+				"status": 413,
+				"error": "payload_too_large",
 				"allow": []
 			}
 		},
