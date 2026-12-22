@@ -40,8 +40,6 @@ pub struct SidecarConfig {
     pub idle_timeout: Duration,
     /// Crash recovery settings
     pub recovery: RecoveryConfig,
-    /// What to do after max restarts exceeded
-    pub on_failure: FailurePolicy,
 }
 
 impl SidecarConfig {
@@ -57,7 +55,6 @@ impl SidecarConfig {
                 backoff_initial: Duration::from_millis(RECOVERY_BACKOFF_INITIAL_MS),
                 backoff_max: Duration::from_secs(RECOVERY_BACKOFF_MAX_SECS),
             },
-            on_failure: FailurePolicy::RetryOnNextCall,
         }
     }
 
@@ -67,23 +64,6 @@ impl SidecarConfig {
         self.idle_timeout = timeout;
         self
     }
-
-    /// Set failure policy
-    #[must_use]
-    pub const fn with_failure_policy(mut self, policy: FailurePolicy) -> Self {
-        self.on_failure = policy;
-        self
-    }
-}
-
-/// What to do after max restarts exceeded
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum FailurePolicy {
-    /// Reset to Unloaded on next call, try again (resilient)
-    #[default]
-    RetryOnNextCall,
-    /// Stay in Failed state until daemon restart (safe)
-    StayFailed,
 }
 
 /// Object-safe factory trait for dynamic dispatch.
@@ -124,8 +104,6 @@ enum LoadAction {
     WaitForLoad(Arc<Notify>),
     /// Need to spawn the sidecar
     Spawn(Arc<Notify>),
-    /// Sidecar is in failed state
-    Failed(String),
     /// Unknown sidecar
     Unknown,
 }
@@ -409,18 +387,10 @@ impl SidecarPool {
                             // Another task is spawning, wait for notification
                             LoadAction::WaitForLoad(notify)
                         }
-                        SidecarState::Failed { message, .. } => {
-                            let policy = entry.config.on_failure;
-                            if policy == FailurePolicy::StayFailed {
-                                LoadAction::Failed(message.clone())
-                            } else {
-                                // RetryOnNextCall: spawn
-                                LoadAction::Spawn(notify)
-                            }
-                        }
-                        SidecarState::Unloaded | SidecarState::ShuttingDown => {
-                            LoadAction::Spawn(notify)
-                        }
+                        // a failed sidecar gets another try on the next call
+                        SidecarState::Unloaded
+                        | SidecarState::ShuttingDown
+                        | SidecarState::Failed { .. } => LoadAction::Spawn(notify),
                     }
                 } else {
                     LoadAction::Unknown
@@ -442,12 +412,6 @@ impl SidecarPool {
                     // Another task claimed it, wait for notification
                     notify.notified().await;
                 }
-                LoadAction::Failed(message) => {
-                    return Err(SidecarError::SidecarFailed {
-                        id: sidecar_id.to_string(),
-                        message,
-                    });
-                }
                 LoadAction::Unknown => {
                     return Err(SidecarError::UnknownSidecar {
                         id: sidecar_id.to_string(),
@@ -462,13 +426,9 @@ impl SidecarPool {
         let mut guard = self.sidecars.write();
         if let Some(entry) = guard.get_mut(sidecar_id) {
             match &entry.state {
-                SidecarState::Unloaded | SidecarState::ShuttingDown => {
-                    entry.state = SidecarState::Loading;
-                    true
-                }
-                SidecarState::Failed { .. }
-                    if entry.config.on_failure == FailurePolicy::RetryOnNextCall =>
-                {
+                SidecarState::Unloaded
+                | SidecarState::ShuttingDown
+                | SidecarState::Failed { .. } => {
                     entry.state = SidecarState::Loading;
                     true
                 }

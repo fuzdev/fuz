@@ -22,7 +22,7 @@ mod sidecar;
 pub use controller::{SidecarController, SidecarControllerFactory, SpawnConfig};
 pub use error::SidecarError;
 pub use fuz_wire::{RestartResult, SidecarStatus, SidecarStatusInfo, StartResult, StopResult};
-pub use pool::{FailurePolicy, SidecarConfig, SidecarFactoryDyn, SidecarPool};
+pub use pool::{SidecarConfig, SidecarFactoryDyn, SidecarPool};
 pub use protocol::{WireRequest, WireResponse};
 pub use sidecar::{
     ControllerCommand, RecoveryConfig, Sidecar, SidecarFactory, SidecarHandle, SidecarRequest,

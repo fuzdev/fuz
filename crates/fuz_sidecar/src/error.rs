@@ -19,9 +19,6 @@
 //!     Err(SidecarError::UnknownTool { tool }) => {
 //!         eprintln!("Tool '{tool}' not found");
 //!     }
-//!     Err(SidecarError::SidecarFailed { id, .. }) => {
-//!         eprintln!("Sidecar '{id}' is in failed state, try restarting");
-//!     }
 //!     Err(e) => eprintln!("Error: {e}"),
 //! }
 //! ```
@@ -123,14 +120,6 @@ pub enum SidecarError {
     #[error("unknown sidecar: {id}")]
     UnknownSidecar { id: String },
 
-    /// Sidecar is in failed state after exceeding max restart attempts.
-    ///
-    /// The sidecar crashed repeatedly within the recovery window.
-    /// Depending on `FailurePolicy`, it may recover on the next request
-    /// or stay failed until daemon restart.
-    #[error("sidecar '{id}' failed: {message}")]
-    SidecarFailed { id: String, message: String },
-
     /// Sidecar entry disappeared during an async operation.
     ///
     /// Internal error - should not occur in normal operation.
@@ -139,8 +128,8 @@ pub enum SidecarError {
 
     /// Sidecar process exited unexpectedly.
     ///
-    /// Used internally by the crash monitor. Consumers typically see
-    /// `ControllerShutdown` or `SidecarFailed` instead.
+    /// A request pending when the process exits gets this; one sent after gets
+    /// `ControllerShutdown`.
     #[error("{runtime} sidecar crashed")]
     SidecarCrashed { runtime: &'static str },
 
@@ -149,30 +138,4 @@ pub enum SidecarError {
     /// IO error on stdin/stdout pipes.
     #[error("sidecar communication error")]
     Communication(#[source] std::io::Error),
-}
-
-impl SidecarError {
-    /// Returns `true` if this error indicates the sidecar should be restarted.
-    ///
-    /// Used by recovery logic to determine if automatic restart is appropriate.
-    #[must_use]
-    pub const fn is_recoverable(&self) -> bool {
-        matches!(
-            self,
-            Self::ControllerShutdown
-                | Self::ResponseDropped
-                | Self::SidecarCrashed { .. }
-                | Self::Communication(_)
-        )
-    }
-
-    /// Returns `true` if this is a tool-level error vs infrastructure error.
-    ///
-    /// Tool errors (like syntax errors in code being formatted) are expected
-    /// and should be reported to the user. Infrastructure errors indicate
-    /// something wrong with the sidecar system itself.
-    #[must_use]
-    pub const fn is_tool_error(&self) -> bool {
-        matches!(self, Self::ToolError { .. })
-    }
 }

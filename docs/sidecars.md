@@ -80,6 +80,5 @@ Crash recovery counts restarts in a window (default 3 in 60 s) with exponential
 backoff (100 ms up to 5 s); past the limit the sidecar is `Failed`. Intentional
 shutdowns (idle timeout, daemon shutdown) never trigger recovery; on daemon exit
 a sidecar is killed when its controller drops, with no graceful handshake.
-`SidecarConfig` sets the idle timeout (default 30 s) and the `FailurePolicy`:
-`RetryOnNextCall` (default) moves `Failed` back to `Loading` on the next
-request; `StayFailed` keeps it failed until the daemon restarts.
+The next request moves a `Failed` sidecar back to `Loading`. `SidecarConfig`
+sets the idle timeout (default 30 s).
