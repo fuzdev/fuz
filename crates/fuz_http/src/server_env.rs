@@ -59,6 +59,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use fuz_sys::text::{quoted, truncate};
+
 use crate::{AllowedOrigins, ParsedProxy};
 
 /// The env var holding the origin allowlist ([`BaseServerEnv::allowed_origins`]).
@@ -307,16 +309,20 @@ impl BaseServerEnv {
 ///
 /// # Errors
 ///
-/// [`ServerEnvError`] naming `var`, for a blank value, anything but decimal
-/// digits, or a port outside the range.
+/// [`ServerEnvError`] naming `var` and the value, for a blank value, anything
+/// but decimal digits, or a port outside the range.
 pub fn parse_port_var(var: &str, value: &str) -> Result<u16, ServerEnvError> {
-    match value.trim().parse::<u16>() {
-        Ok(0) => Err(ServerEnvError(format!(
-            "{var}: expected a port in 1..=65535"
-        ))),
-        Ok(port) => Ok(port),
-        Err(e) => Err(ServerEnvError(format!("{var}: {e}"))),
-    }
+    value
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|&port| port != 0)
+        .ok_or_else(|| {
+            ServerEnvError(format!(
+                "{var}: expected a port in 1..=65535, got {}",
+                env_value_excerpt(value)
+            ))
+        })
 }
 
 /// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded, `None` when unset.
@@ -349,6 +355,15 @@ fn non_blank(
     }
 }
 
+/// The longest excerpt of a malformed env value an error quotes, in bytes.
+const ENV_VALUE_EXCERPT_MAX: usize = 40;
+
+/// A malformed env value for an error: quoted, escaped, and cut short, since
+/// anything may have been pasted into it. Not for a secret.
+pub(crate) fn env_value_excerpt(value: &str) -> String {
+    quoted(&truncate(value, ENV_VALUE_EXCERPT_MAX))
+}
+
 /// Read a checkout-timeout var.
 ///
 /// [`DB_CHECKOUT_TIMEOUT_VAR`] or [`DB_AUDIT_CHECKOUT_TIMEOUT_VAR`]: `default`
@@ -371,7 +386,7 @@ pub fn parse_checkout_timeout(
     let ms = value
         .trim()
         .parse::<u64>()
-        .map_err(|e| ServerEnvError(format!("{var}: {e}")))?;
+        .map_err(|e| ServerEnvError(format!("{var}: {e}, got {}", env_value_excerpt(&value))))?;
     if !(1..=DB_CHECKOUT_TIMEOUT_MAX_MS).contains(&ms) {
         return Err(ServerEnvError(format!(
             "{var}: must be between 1 and {DB_CHECKOUT_TIMEOUT_MAX_MS} milliseconds, got {ms}"
@@ -590,7 +605,10 @@ mod tests {
         ] {
             let err = parse_port_var("PORT", value).expect_err(value);
             assert!(err.0.starts_with("PORT: "), "{value:?}: {err}");
+            assert!(err.0.contains(&format!("{value:?}")), "{value:?}: {err}");
         }
+        let long = parse_port_var("PORT", &"x".repeat(100)).expect_err("not a port");
+        assert!(long.0.len() < 100, "{long}");
     }
 
     #[test]

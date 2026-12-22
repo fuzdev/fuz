@@ -20,19 +20,13 @@
 //! server mounts the host gate ([`OriginWildcardOptions::host_gate`]), the
 //! text adds that the `Host` check answers to the same hosts.
 
-use fuz_sys::text::{quoted, truncate};
-
 use crate::origin::{AllowedOrigins, HostWildcard, OriginPattern, OriginWildcard};
-use crate::server_env::ServerEnvError;
+use crate::server_env::{ServerEnvError, env_value_excerpt};
 
 /// The env var that admits wildcard allowlist entries: exactly `true` admits
 /// them, exactly `false` (or unset) refuses them, anything else is a
 /// configuration error ([`parse_allow_origin_wildcards`]).
 pub const ALLOW_ORIGIN_WILDCARDS_VAR: &str = "FUZ_ALLOW_ORIGIN_WILDCARDS";
-
-/// The longest excerpt of a malformed [`ALLOW_ORIGIN_WILDCARDS_VAR`] value an
-/// error quotes.
-const FLAG_EXCERPT_MAX: usize = 40;
 
 /// What the server adds to the text for a wildcard entry: the gates it mounts
 /// and what a trusted page reaches on it.
@@ -78,7 +72,7 @@ pub fn parse_allow_origin_wildcards(value: Option<&str>) -> Result<bool, ServerE
         Some("true") => Ok(true),
         Some(other) => Err(ServerEnvError(format!(
             "{ALLOW_ORIGIN_WILDCARDS_VAR}: expected `true` or `false`, got {}",
-            quoted(&truncate(other, FLAG_EXCERPT_MAX))
+            env_value_excerpt(other)
         ))),
     }
 }
