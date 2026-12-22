@@ -11,18 +11,18 @@
 //! is the migration-**tracker** view — what `schema_version` records vs. what
 //! the code declares.
 //!
-//! **Name-divergence aware.** Unlike a count-only check, [`query_db_status`] name-prefix
-//! verifies the applied migrations against the code's list, mirroring
-//! [`crate::migration::run_migrations`]. A divergent history (same count,
-//! different names) is the exact state the runner refuses to boot against, so
+//! **Divergence aware.** Unlike a count-only check, [`query_db_status`] verifies
+//! the applied migrations against the code's list by name, then by checksum,
+//! mirroring [`crate::migration::run_migrations`]. A divergent history (same
+//! count, different names or texts) is the exact state the runner refuses to boot against, so
 //! reporting it as `up-to-date` on a count match would be a lie.
 
 use std::process::ExitCode;
 
-use deadpool_postgres::Pool;
+use deadpool_postgres::{ClientWrapper, Pool};
 
 use crate::error::DbError;
-use crate::migration_schema::MigrationNamespace;
+use crate::migration_schema::{MigrationNamespace, migration_checksum};
 use crate::pool::{create_pool, pool_config};
 use crate::sql_identifier::assert_valid_sql_identifier;
 
@@ -35,14 +35,47 @@ pub struct TableStatus {
     pub row_count: i64,
 }
 
+/// An applied entry whose recorded checksum differs from the code's: it was
+/// edited since, or this build is older than the one that ran it.
+///
+/// `Display` renders the operator-facing line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecksumMismatch {
+    /// The entry's position in the chain.
+    pub position: usize,
+    /// The migration's name, the same in the tracker and the code.
+    pub name: String,
+    /// The checksum recorded in the tracker, of the text the row is accepted as.
+    pub applied: String,
+    /// The checksum of the code's text.
+    pub expected: String,
+}
+
+impl std::fmt::Display for ChecksumMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            position,
+            name,
+            applied,
+            expected,
+        } = self;
+        write!(
+            f,
+            "position {position}: `{name}` is recorded with checksum {applied}, code has {expected}"
+        )
+    }
+}
+
 /// A divergence between the recorded migration tracker and the code's list.
 ///
-/// Either variant is a state the runner refuses to boot against.
+/// Every variant is a state the runner refuses to boot against.
 /// `BinaryOlder` needs a binary that includes the unknown migrations, or a
 /// restore from a backup taken before them; where the code's list was
 /// shortened (entries removed or merged), it needs that reverted.
-/// `NameMismatch` needs the source or the tracker repaired. A database with
-/// nothing to keep can be dropped and re-bootstrapped instead.
+/// `NameMismatch` needs the source or the tracker repaired. `ChecksumMismatch`
+/// needs the build that ran the entry, where this one is older, or else the
+/// entry's text restored and the change appended as a new entry. A
+/// database with nothing to keep can be dropped and re-bootstrapped instead.
 ///
 /// Structured (not a pre-formatted string) so programmatic consumers can
 /// branch on it; `Display` renders the operator-facing line.
@@ -67,6 +100,9 @@ pub enum Divergence {
         /// count is `declared + unknown.len()`.
         unknown: Vec<String>,
     },
+    /// The first entry whose recorded checksum differs from the code's, in an
+    /// append-only namespace.
+    ChecksumMismatch(ChecksumMismatch),
 }
 
 impl std::fmt::Display for Divergence {
@@ -85,6 +121,7 @@ impl std::fmt::Display for Divergence {
                 "database has {applied} applied but code declares {declared} (binary older than database)",
                 applied = declared + unknown.len(),
             ),
+            Self::ChecksumMismatch(mismatch) => mismatch.fmt(f),
         }
     }
 }
@@ -98,12 +135,20 @@ pub struct MigrationStatus {
     pub applied_names: Vec<String>,
     /// Code-side migration names not yet applied (the suffix past `applied`).
     pub pending_names: Vec<String>,
-    /// Whether `applied_names` is the full code list with no name divergence.
+    /// Whether `applied_names` is the full code list with no divergence. An
+    /// [`Self::edited`] entry doesn't clear it.
     pub up_to_date: bool,
     /// The first applied/code divergence, if any. `None` when the applied names
-    /// are a clean prefix of the code's list (the only state the runner boots
-    /// against). [`Divergence`] says what each kind needs.
+    /// are a clean prefix of the code's list and no append-only entry was
+    /// edited (the only state the runner boots against). [`Divergence`] says
+    /// what each kind needs.
     pub divergence: Option<Divergence>,
+    /// Every entry whose recorded checksum differs from the code's, in an
+    /// editable namespace
+    /// ([`MigrationNamespace::editable`]). The runner warns about each and
+    /// boots, though the database may not have the shape the code expects.
+    /// Empty for an append-only namespace, whose first is its `divergence`.
+    pub edited: Vec<ChecksumMismatch>,
 }
 
 /// Full database status snapshot — the [`query_db_status`] result.
@@ -119,7 +164,8 @@ pub struct DbStatus {
 
 /// Query connectivity, per-table row counts, and per-namespace migration state.
 ///
-/// Read-only — never mutates. Acquiring the pooled client is the connectivity
+/// Read-only — never mutates: a tracker created without the `checksum` column
+/// stays without it, and reads as holding no checksums. Acquiring the pooled client is the connectivity
 /// check; a failure surfaces as [`DbError`] (the Rust shape models "not
 /// connected" as `Err`, where the TS twin returns `connected: false`). When
 /// `schema_version` is absent (a never-migrated database), every namespace
@@ -167,23 +213,29 @@ pub async fn query_db_status(
         tables.push(TableStatus { name, row_count });
     }
 
+    let applied_sql = if schema_version_present && schema_version_has_checksum(&client).await? {
+        "SELECT name, checksum FROM schema_version WHERE namespace = $1 ORDER BY sequence"
+    } else {
+        "SELECT name, NULL::text AS checksum FROM schema_version \
+         WHERE namespace = $1 ORDER BY sequence"
+    };
     let mut migrations = Vec::with_capacity(namespaces.len());
     for ns in namespaces {
         // No tracker (a never-migrated database) reads as nothing applied yet.
-        let applied_names: Vec<String> = if schema_version_present {
+        let applied: Vec<AppliedMigration> = if schema_version_present {
             client
-                .query(
-                    "SELECT name FROM schema_version WHERE namespace = $1 ORDER BY sequence",
-                    &[&ns.name],
-                )
+                .query(applied_sql, &[&ns.name])
                 .await?
                 .iter()
-                .map(|row| row.get::<_, String>("name"))
+                .map(|row| AppliedMigration {
+                    name: row.get("name"),
+                    checksum: row.get("checksum"),
+                })
                 .collect()
         } else {
             Vec::new()
         };
-        migrations.push(migration_status(ns, applied_names));
+        migrations.push(migration_status(ns, applied));
     }
 
     Ok(DbStatus {
@@ -193,8 +245,60 @@ pub async fn query_db_status(
     })
 }
 
+/// Whether the `schema_version` tracker has its `checksum` column. A tracker
+/// created before the column lacks it until a runner adds it. `false` when the
+/// tracker itself is absent.
+pub(crate) async fn schema_version_has_checksum(
+    client: &ClientWrapper,
+) -> Result<bool, tokio_postgres::Error> {
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() \
+               AND table_name = 'schema_version' AND column_name = 'checksum'",
+            &[],
+        )
+        .await?
+        .is_some())
+}
+
+/// One tracker row, as the runner and the status reader compare it with the
+/// code's entry at its position.
+pub(crate) struct AppliedMigration {
+    /// The recorded name.
+    pub(crate) name: String,
+    /// The recorded checksum, `None` on a row recorded without one.
+    pub(crate) checksum: Option<String>,
+}
+
+/// The applied entries whose recorded checksum differs from the code's, in
+/// chain order. A row with no checksum never mismatches.
+///
+/// `applied` pairs with the code's list by position, so a caller checks the
+/// length and the names first ([`namespace_divergence`]).
+pub(crate) fn find_checksum_mismatches(
+    ns: &MigrationNamespace,
+    applied: &[AppliedMigration],
+) -> Vec<ChecksumMismatch> {
+    ns.migrations
+        .iter()
+        .zip(applied)
+        .enumerate()
+        .filter_map(|(position, (code, row))| {
+            let applied = row.checksum.as_ref()?;
+            let expected = migration_checksum(code.sql);
+            (*applied != expected).then(|| ChecksumMismatch {
+                position,
+                name: code.name.to_owned(),
+                applied: applied.clone(),
+                expected,
+            })
+        })
+        .collect()
+}
+
 /// The first divergence between `ns`'s code-side migration list and the
-/// tracker's `applied_names` (sequence-ascending), or `None` when they are a
+/// tracker's `applied` rows (sequence-ascending), or `None` when they are a
 /// clean prefix of the code's list.
 ///
 /// The one rule both [`crate::migration::run_migrations`] (which refuses to
@@ -202,43 +306,63 @@ pub async fn query_db_status(
 /// so the runner refuses exactly what `db status` calls diverged. The length
 /// check comes first: a binary-older history that also renames a migration in
 /// the overlap reports [`Divergence::BinaryOlder`], not a name mismatch, so the
-/// operator isn't sent chasing a phantom source revert.
-pub(crate) fn namespace_divergence<S: AsRef<str>>(
+/// operator isn't sent chasing a phantom source revert. The checksums come last,
+/// and only for an append-only namespace: an editable one's mismatches
+/// ([`find_checksum_mismatches`]) are no divergence.
+pub(crate) fn namespace_divergence(
     ns: &MigrationNamespace,
-    applied_names: &[S],
+    applied: &[AppliedMigration],
 ) -> Option<Divergence> {
     let declared = ns.migrations.len();
-    if applied_names.len() > declared {
+    if applied.len() > declared {
         return Some(Divergence::BinaryOlder {
             declared,
-            unknown: applied_names[declared..]
+            unknown: applied[declared..]
                 .iter()
-                .map(|name| name.as_ref().to_owned())
+                .map(|row| row.name.clone())
                 .collect(),
         });
     }
-    ns.migrations
+    if let Some(i) = ns
+        .migrations
         .iter()
-        .zip(applied_names)
-        .position(|(code, db)| code.name != db.as_ref())
-        .map(|i| Divergence::NameMismatch {
+        .zip(applied)
+        .position(|(code, row)| code.name != row.name)
+    {
+        return Some(Divergence::NameMismatch {
             position: i,
-            applied: applied_names[i].as_ref().to_owned(),
+            applied: applied[i].name.clone(),
             expected: ns.migrations[i].name.to_owned(),
-        })
+        });
+    }
+    if ns.editable {
+        return None;
+    }
+    find_checksum_mismatches(ns, applied)
+        .into_iter()
+        .next()
+        .map(Divergence::ChecksumMismatch)
 }
 
 /// Classify one namespace's tracker rows against the code's list — the pure
 /// core of [`query_db_status`].
 ///
-/// `applied_names` are the tracker's names for `ns`, sequence-ascending (empty
+/// `applied_rows` are the tracker's rows for `ns`, sequence-ascending (empty
 /// when the tracker is absent), classified by [`namespace_divergence`] — the
 /// runner's own rule. The pending list is the code suffix past the applied count,
 /// clamped, so a binary-older history has no pending tail.
-fn migration_status(ns: &MigrationNamespace, applied_names: Vec<String>) -> MigrationStatus {
+fn migration_status(
+    ns: &MigrationNamespace,
+    applied_rows: Vec<AppliedMigration>,
+) -> MigrationStatus {
     let declared = ns.migrations.len();
-    let applied = applied_names.len();
-    let divergence = namespace_divergence(ns, &applied_names);
+    let applied = applied_rows.len();
+    let divergence = namespace_divergence(ns, &applied_rows);
+    let edited = if ns.editable && divergence.is_none() {
+        find_checksum_mismatches(ns, &applied_rows)
+    } else {
+        Vec::new()
+    };
 
     let pending_names: Vec<String> = ns
         .migrations
@@ -250,9 +374,10 @@ fn migration_status(ns: &MigrationNamespace, applied_names: Vec<String>) -> Migr
     MigrationStatus {
         namespace: ns.name.to_owned(),
         up_to_date: applied == declared && divergence.is_none(),
-        applied_names,
+        applied_names: applied_rows.into_iter().map(|row| row.name).collect(),
         pending_names,
         divergence,
+        edited,
     }
 }
 
@@ -275,8 +400,11 @@ const fn declared_count(ns: &MigrationStatus) -> usize {
 /// aligned line per namespace: its state (`up-to-date`, `PENDING <n>`, or
 /// `DIVERGED`), `applied/declared`, and the latest applied name (`(none)` when
 /// nothing is applied). A diverged namespace adds a `diverged:` line (the
-/// [`Divergence`] `Display`), a pending one a `pending:` line naming the tail.
-/// Every line ends in `\n`.
+/// [`Divergence`] `Display`). Any other adds an `edited:` line for each entry
+/// whose recorded checksum differs from the code's, which only an editable
+/// namespace has,
+/// then a `pending:` line naming the tail when there is one. Every line ends in
+/// `\n`.
 ///
 /// The body only — the `database status` / `url:` header belongs to the CLI
 /// wrapper ([`run_db_status_cli`]), which holds the URL a [`DbStatus`] never
@@ -325,7 +453,12 @@ pub fn format_db_status(status: &DbStatus) -> String {
         ));
         if let Some(divergence) = &ns.divergence {
             lines.push(format!("    {:<ns_width$}    diverged: {divergence}", ""));
-        } else if !ns.pending_names.is_empty() {
+            continue;
+        }
+        for mismatch in &ns.edited {
+            lines.push(format!("    {:<ns_width$}    edited: {mismatch}", ""));
+        }
+        if !ns.pending_names.is_empty() {
             lines.push(format!(
                 "    {:<ns_width$}    pending: {}",
                 "",
@@ -522,10 +655,10 @@ pub async fn run_db_status_cli(namespaces: &[MigrationNamespace]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        DbStatus, Divergence, MigrationStatus, TableStatus, display_db_url, encode_uri_component,
-        format_db_status, migration_status,
+        AppliedMigration, ChecksumMismatch, DbStatus, Divergence, MigrationStatus, TableStatus,
+        display_db_url, encode_uri_component, format_db_status, migration_status,
     };
-    use crate::migration_schema::{Migration, MigrationNamespace};
+    use crate::migration_schema::{Migration, MigrationNamespace, migration_checksum};
 
     const fn named(name: &'static str) -> Migration {
         Migration { name, sql: "" }
@@ -533,6 +666,34 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|&n| n.to_owned()).collect()
+    }
+
+    /// Tracker rows recorded without a checksum.
+    fn rows(names: &[&str]) -> Vec<AppliedMigration> {
+        names
+            .iter()
+            .map(|&name| AppliedMigration {
+                name: name.to_owned(),
+                checksum: None,
+            })
+            .collect()
+    }
+
+    /// Checksums as the report prints them, whole.
+    fn ran() -> String {
+        "a".repeat(64)
+    }
+    fn has() -> String {
+        "b".repeat(64)
+    }
+
+    fn mismatch(position: usize, applied: String, expected: String) -> ChecksumMismatch {
+        ChecksumMismatch {
+            position,
+            name: format!("m{position}"),
+            applied,
+            expected,
+        }
     }
 
     fn ns_status(
@@ -547,6 +708,7 @@ mod tests {
             applied_names: names(applied),
             pending_names: names(pending),
             divergence,
+            edited: Vec::new(),
         }
     }
 
@@ -593,6 +755,20 @@ mod tests {
                         unknown: vec!["m2_unknown".to_owned()],
                     }),
                 ),
+                ns_status(
+                    "app_edit",
+                    &["m0", "m1"],
+                    &[],
+                    Some(Divergence::ChecksumMismatch(mismatch(1, ran(), has()))),
+                ),
+                MigrationStatus {
+                    edited: vec![mismatch(0, ran(), has()), mismatch(1, has(), ran())],
+                    ..ns_status("app_loose", &["m0", "m1"], &[], None)
+                },
+                MigrationStatus {
+                    edited: vec![mismatch(0, ran(), has())],
+                    ..ns_status("app_both", &["m0"], &["m1"], None)
+                },
             ],
         }
     }
@@ -613,6 +789,14 @@ mod tests {
                  pending: create_fresh
     app_older  DIVERGED     3/2  latest: m2_unknown
                  diverged: database has 3 applied but code declares 2 (binary older than database)
+    app_edit   DIVERGED     2/2  latest: m1
+                 diverged: position 1: `m1` is recorded with checksum aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, code has bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    app_loose  up-to-date   2/2  latest: m1
+                 edited: position 0: `m0` is recorded with checksum aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, code has bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                 edited: position 1: `m1` is recorded with checksum bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, code has aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    app_both   PENDING 1    1/2  latest: m0
+                 edited: position 0: `m0` is recorded with checksum aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, code has bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                 pending: m1
 ";
 
     #[test]
@@ -698,12 +882,12 @@ mod tests {
 
     #[test]
     fn migration_status_clean_prefix_pends_the_tail() {
-        let m = migration_status(&NS_TWO, names(&["m0"]));
+        let m = migration_status(&NS_TWO, rows(&["m0"]));
         assert_eq!(m.pending_names, names(&["m1"]));
         assert!(!m.up_to_date);
         assert_eq!(m.divergence, None);
 
-        let m = migration_status(&NS_TWO, names(&["m0", "m1"]));
+        let m = migration_status(&NS_TWO, rows(&["m0", "m1"]));
         assert!(m.pending_names.is_empty());
         assert!(m.up_to_date);
         assert_eq!(m.divergence, None);
@@ -712,7 +896,7 @@ mod tests {
     #[test]
     fn migration_status_name_mismatch_at_the_overlap_end() {
         // Same count, last name differs — a count-only check would call it current.
-        let m = migration_status(&NS_TWO, names(&["m0", "wrong_at_end"]));
+        let m = migration_status(&NS_TWO, rows(&["m0", "wrong_at_end"]));
         assert!(!m.up_to_date);
         assert!(m.pending_names.is_empty());
         assert_eq!(
@@ -727,7 +911,7 @@ mod tests {
 
     #[test]
     fn migration_status_binary_older_has_no_pending_tail() {
-        let m = migration_status(&NS_TWO, names(&["m0", "m1", "m2_unknown"]));
+        let m = migration_status(&NS_TWO, rows(&["m0", "m1", "m2_unknown"]));
         assert!(!m.up_to_date);
         assert!(m.pending_names.is_empty());
         assert_eq!(
@@ -737,6 +921,53 @@ mod tests {
                 unknown: vec!["m2_unknown".to_owned()],
             })
         );
+    }
+
+    #[test]
+    fn migration_status_checksums() {
+        let recorded = |checksum: Option<String>| {
+            let mut applied = rows(&["m0", "m1"]);
+            applied[1].checksum = checksum;
+            applied
+        };
+        let expected = migration_checksum("");
+        let edit = mismatch(1, ran(), expected.clone());
+
+        // the code's own checksum, or none, passes
+        for checksum in [Some(expected), None] {
+            let m = migration_status(&NS_TWO, recorded(checksum));
+            assert!(m.up_to_date);
+            assert_eq!(m.divergence, None);
+            assert!(m.edited.is_empty());
+        }
+
+        // any other diverges an append-only namespace
+        let m = migration_status(&NS_TWO, recorded(Some(ran())));
+        assert!(!m.up_to_date);
+        assert_eq!(
+            m.divergence,
+            Some(Divergence::ChecksumMismatch(edit.clone()))
+        );
+        assert!(m.edited.is_empty());
+
+        // and an editable one stays up to date, listing it
+        let m = migration_status(&NS_TWO.editable(), recorded(Some(ran())));
+        assert!(m.up_to_date);
+        assert_eq!(m.divergence, None);
+        assert_eq!(m.edited, [edit]);
+
+        // a name mismatch is reported ahead of a checksum one, editable or not
+        for ns in [NS_TWO, NS_TWO.editable()] {
+            let mut applied = recorded(Some(ran()));
+            applied[1].name = "renamed".to_owned();
+            applied[0].checksum = Some(has());
+            let m = migration_status(&ns, applied);
+            assert!(matches!(
+                m.divergence,
+                Some(Divergence::NameMismatch { position: 1, .. })
+            ));
+            assert!(m.edited.is_empty());
+        }
     }
 
     /// Input → exact rendering for the shapes both drivers read alike. The TS

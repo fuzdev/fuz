@@ -7,9 +7,9 @@
 //! edge only; the crate still depends on no auth code).
 //!
 //! **The released chain is frozen — every schema change ships as an appended
-//! migration.** Migrations are tracked by `(namespace, name)` with no
-//! checksum, so editing a released entry's SQL in place never reruns on a
-//! database that already recorded it: the change silently never lands there.
+//! migration.** An applied entry never reruns, so an edit to a released one
+//! never reaches a database that already recorded it, and that database's next
+//! boot refuses on the checksum it recorded (`checksum-mismatch`).
 //! Never edit, rename, reorder, or re-purpose an entry in `MIGRATIONS`; add
 //! each change as a new appended `Migration` with idempotent DDL, so a fresh
 //! bootstrap and a deployed database converge on the same shape. Every entry
@@ -128,5 +128,11 @@ mod tests {
     #[test]
     fn the_sql_is_the_text_both_spines_run() {
         fuz_testing::assert_migration_sql_hashes(&FACT_MIGRATIONS);
+    }
+
+    /// As the TS namespace is declared.
+    #[test]
+    fn the_namespace_is_append_only() {
+        const { assert!(!FACT_MIGRATIONS.editable) }
     }
 }

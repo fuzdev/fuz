@@ -940,6 +940,7 @@ dependencies = [
 name = "fuz_db"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytes",
  "deadpool-postgres",
  "fuz_testing",

@@ -12,10 +12,11 @@
 //! **The released chain is frozen — every schema change ships as an
 //! appended migration.** Once a consumer holds a long-lived production
 //! database, an already-bootstrapped DB has recorded the existing
-//! migrations as applied, so editing a released migration's SQL in place is
-//! a silent no-op there: the `CREATE TABLE IF NOT EXISTS` doesn't re-run,
-//! the runner sees nothing new, and the new column never lands — a silent,
-//! total auth outage. (The `deleted_at` / `deleted_by` soft-delete columns
+//! migrations as applied, so an edit to a released migration's SQL never
+//! runs there: the `CREATE TABLE IF NOT EXISTS` doesn't re-run and the new
+//! column never lands. Where the database recorded the entry's checksum, its
+//! next boot refuses (`checksum-mismatch`); on a row without one the runner
+//! can't tell, and auth breaks silently. (The `deleted_at` / `deleted_by` soft-delete columns
 //! were baked into `full_auth_schema.sql` this way; an older deployed DB
 //! never got them and every login broke.) So never edit, rename, reorder,
 //! or re-purpose an entry in `MIGRATIONS`: add every additive change as a
@@ -29,7 +30,7 @@
 //! **Every entry is twinned with `fuz_app`'s `AUTH_MIGRATIONS` at the same
 //! position**, its name and its SQL text byte for byte: one text runs on both
 //! spines, and the `_testing_migration_tracker` parity gate compares the
-//! `(namespace, name, sequence)` rows both record, so a consumer can point
+//! `(namespace, name, sequence, checksum)` rows both record, so a consumer can point
 //! either implementation at one database. The `.sql` files are copies of
 //! `fuz_app`'s, held to the hashes both repos keep
 //! (`fuz_testing::assert_migration_sql_hashes`). Append on both sides in the
@@ -341,6 +342,12 @@ mod tests {
     #[test]
     fn the_sql_is_the_text_both_spines_run() {
         fuz_testing::assert_migration_sql_hashes(&AUTH_MIGRATIONS);
+    }
+
+    /// As the TS namespace is declared.
+    #[test]
+    fn the_namespace_is_append_only() {
+        const { assert!(!AUTH_MIGRATIONS.editable) }
     }
 
     /// The scope sentinels are written twice: as constants, which the

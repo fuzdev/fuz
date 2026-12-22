@@ -7,7 +7,7 @@
 
 use thiserror::Error;
 
-use crate::status::Divergence;
+use crate::status::{ChecksumMismatch, Divergence};
 
 /// Errors produced by `fuz_db` operations.
 #[derive(Debug, Error)]
@@ -83,7 +83,8 @@ impl From<deadpool_postgres::PoolError> for DbError {
 /// baseline's refusals lead with a kebab-case kind (as the TS twin's
 /// `MigrationErrorKind` does) and end with their remedy as a `Hint:`; the
 /// namespace-ownership refusals ([`Self::NamespaceReserved`],
-/// [`Self::NamespaceNotReserved`]) name the fix inline, and
+/// [`Self::NamespaceNotReserved`], [`Self::NamespaceModeChanged`]) name the fix
+/// inline, and
 /// [`Self::BaselineTooManyNames`] carries neither. The variants carry the
 /// parts so callers branch on the variant, never on the text.
 #[derive(Debug, Error)]
@@ -101,6 +102,14 @@ pub enum MigrationError {
         "migration namespace \"{namespace}\" is built as a spine namespace but is not a reserved spine name; use MigrationNamespace::new"
     )]
     NamespaceNotReserved { namespace: String },
+
+    /// A spine namespace is passed in a mode other than its own; `editable` is
+    /// the mode the spine declares ([`crate::MigrationNamespace::editable`]).
+    #[error(
+        "migration namespace \"{namespace}\" is {} in the spine; pass it unchanged",
+        if *editable { "editable" } else { "append-only" }
+    )]
+    NamespaceModeChanged { namespace: String, editable: bool },
 
     /// The tracker's history for `namespace` diverges from the code's list —
     /// the state `db status` reports as `DIVERGED`, which the runner refuses
@@ -227,6 +236,19 @@ fn render_diverged(namespace: &str, divergence: &Divergence) -> String {
              with a sequence value lower than the rows that follow it, or delete from row {i} \
              onward to re-apply the tail, only if every body from there on is idempotent).",
         ),
+        Divergence::ChecksumMismatch(ChecksumMismatch {
+            position: i,
+            name,
+            applied,
+            expected,
+        }) => format!(
+            "checksum-mismatch: namespace \"{namespace}\" applied[{i}] (\"{name}\") is recorded with \
+             checksum {applied} but code[{i}] has {expected}. \
+             Hint: if this build is older than the one that ran the entry, run the newer; \
+             otherwise the entry was edited after this database ran it: restore its text and \
+             append the change as a new entry. A database with nothing to keep can be dropped and \
+             re-bootstrapped instead."
+        ),
     }
 }
 
@@ -240,13 +262,27 @@ mod tests {
     #[test]
     fn each_refusal_renders_its_exact_text() {
         let ns = || "app".to_owned();
-        let cases: [(MigrationError, &str); 8] = [
+        let cases: [(MigrationError, &str); 10] = [
             (
                 MigrationError::NamespaceReserved {
                     namespace: "fuz_auth".to_owned(),
                 },
                 "migration namespace \"fuz_auth\" is reserved for the spine; a consumer \
                  namespace must choose a different name",
+            ),
+            (
+                MigrationError::NamespaceModeChanged {
+                    namespace: "fuz_auth".to_owned(),
+                    editable: false,
+                },
+                "migration namespace \"fuz_auth\" is append-only in the spine; pass it unchanged",
+            ),
+            (
+                MigrationError::NamespaceModeChanged {
+                    namespace: "fuz_cell".to_owned(),
+                    editable: true,
+                },
+                "migration namespace \"fuz_cell\" is editable in the spine; pass it unchanged",
             ),
             (
                 MigrationError::NamespaceNotReserved { namespace: ns() },
@@ -392,6 +428,23 @@ mod tests {
              change), OR row 2 or earlier was deleted from the tracker (re-insert the missing row \
              with a sequence value lower than the rows that follow it, or delete from row 2 onward \
              to re-apply the tail, only if every body from there on is idempotent)."
+        );
+        let edited = MigrationError::Diverged {
+            namespace: "app".to_owned(),
+            divergence: Divergence::ChecksumMismatch(ChecksumMismatch {
+                position: 1,
+                name: "m1".to_owned(),
+                applied: "aa".to_owned(),
+                expected: "bb".to_owned(),
+            }),
+        };
+        assert_eq!(
+            edited.to_string(),
+            "checksum-mismatch: namespace \"app\" applied[1] (\"m1\") is recorded with checksum aa but \
+             code[1] has bb. Hint: if this build is older than the one that ran the entry, run \
+             the newer; otherwise the entry was edited after this database ran it: restore its \
+             text and append the change as a new entry. A database with nothing to keep can be \
+             dropped and re-bootstrapped instead."
         );
         // the wrapper prefixes the text and keeps it out of the source chain,
         // so a chain printer shows it once

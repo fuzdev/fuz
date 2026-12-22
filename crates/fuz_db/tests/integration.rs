@@ -15,13 +15,14 @@
 use std::collections::BTreeMap;
 
 use fuz_db::{
-    DbError, Divergence, Migration, MigrationError, MigrationNamespace, PgErrorKind, Pool,
-    RESERVED_NAMESPACES, assert_valid_sql_identifier, baseline, check_schema_drift,
-    classify_pg_error, commit_checked, format_db_status, is_pg_unique_violation, query_db_status,
+    ChecksumMismatch, DbError, Divergence, Migration, MigrationError, MigrationNamespace,
+    PgErrorKind, Pool, RESERVED_NAMESPACES, assert_migration_namespaces,
+    assert_valid_sql_identifier, baseline, check_schema_drift, classify_pg_error, commit_checked,
+    format_db_status, is_pg_unique_violation, migration_checksum, query_db_status,
     query_opt_prepared, query_ready_columns, query_schema_snapshot, run_migrations,
     sqlstate_in_chain,
 };
-use fuz_testing::{TestEngine, TestingDbOptions};
+use fuz_testing::{LogCapture, TestEngine, TestingDbOptions};
 
 /// A bare database: no migration chain, no tracker.
 const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -860,6 +861,35 @@ fn sql_identifier_rejects_injection_attempts() {
     assert!(assert_valid_sql_identifier("").is_err());
 }
 
+/// A spine namespace in a mode other than its own is refused before the runner
+/// touches the database (the pool points at nothing).
+#[tokio::test]
+async fn a_spine_namespace_in_another_mode_is_refused() {
+    let pool = fuz_testing::unreachable_pool();
+    for name in RESERVED_NAMESPACES {
+        let append_only = MigrationNamespace::spine(name, &[]);
+        let (own, changed) = if *name == "fuz_cell" {
+            (append_only.editable(), append_only)
+        } else {
+            (append_only, append_only.editable())
+        };
+        assert!(assert_migration_namespaces(&[own]).is_ok(), "{name}");
+        for err in [
+            run_migrations(&pool, &[own, changed]).await.unwrap_err(),
+            baseline(&pool, &changed, &[]).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    &err,
+                    DbError::Migration(MigrationError::NamespaceModeChanged { namespace, editable })
+                        if namespace == name && *editable == own.editable
+                ),
+                "{err:?}"
+            );
+        }
+    }
+}
+
 /// A consumer namespace bearing a reserved spine name is refused before the
 /// runner touches the database, naming the namespace — the pool here points at
 /// nothing, so reaching it would fail differently. A spine-built namespace
@@ -1686,4 +1716,346 @@ async fn a_list_page_walk_over_digest_ids_visits_every_row_once_in_order() {
         &ids,
     )
     .await;
+}
+
+// ---------------------------------------------------------------------------
+// Checksums
+// ---------------------------------------------------------------------------
+
+const SUM_NS: &str = "fuz_db_test_checksums";
+const RAN: &[Migration] = &[
+    Migration {
+        name: "m0",
+        sql: "SELECT 1",
+    },
+    Migration {
+        name: "m1",
+        sql: "SELECT 1",
+    },
+];
+/// [`RAN`] with `m1` edited, and an entry pending after it.
+const EDITED: &[Migration] = &[
+    RAN[0],
+    Migration {
+        name: "m1",
+        sql: "SELECT 1 -- edited",
+    },
+    Migration {
+        name: "m2",
+        sql: "CREATE TABLE fuz_db_test_checksums_t (id INT)",
+    },
+];
+
+/// The recorded checksums for [`SUM_NS`], sequence-ascending.
+async fn checksums(pool: &Pool) -> Vec<Option<String>> {
+    pool.get()
+        .await
+        .unwrap()
+        .query(
+            "SELECT checksum FROM schema_version WHERE namespace = $1 ORDER BY sequence",
+            &[&SUM_NS],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("checksum"))
+        .collect()
+}
+
+async fn has_checksum_column(pool: &Pool) -> bool {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_name = 'schema_version' AND column_name = 'checksum') AS e",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get("e")
+}
+
+async fn execute(pool: &Pool, sql: &str) {
+    pool.get().await.unwrap().batch_execute(sql).await.unwrap();
+}
+
+#[tokio::test]
+async fn every_apply_records_its_checksum_and_a_second_boot_writes_nothing() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    let ns = MigrationNamespace::new(SUM_NS, EDITED);
+    run_migrations(pool, &[ns]).await.unwrap();
+    let recorded: Vec<Option<String>> = EDITED
+        .iter()
+        .map(|m| Some(migration_checksum(m.sql)))
+        .collect();
+    assert_eq!(checksums(pool).await, recorded);
+    assert!(run_migrations(pool, &[ns]).await.unwrap().is_empty());
+    assert_eq!(checksums(pool).await, recorded);
+}
+
+#[tokio::test]
+async fn an_edited_entry_refuses_an_append_only_namespace_before_anything_pending() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
+        .await
+        .unwrap();
+    let edited = MigrationNamespace::new(SUM_NS, EDITED);
+    let err = run_migrations(pool, &[edited]).await.unwrap_err();
+    let expected = Divergence::ChecksumMismatch(ChecksumMismatch {
+        position: 1,
+        name: "m1".to_owned(),
+        applied: migration_checksum("SELECT 1"),
+        expected: migration_checksum("SELECT 1 -- edited"),
+    });
+    assert!(
+        matches!(
+            &err,
+            DbError::Migration(MigrationError::Diverged { namespace, divergence })
+                if namespace == SUM_NS && *divergence == expected
+        ),
+        "{err}"
+    );
+    assert_eq!(tracker_rows(pool, SUM_NS).await.len(), 2);
+
+    let status = query_db_status(pool, &[edited]).await.unwrap();
+    assert_eq!(status.migrations[0].divergence.as_ref(), Some(&expected));
+}
+
+#[tokio::test]
+async fn an_editable_namespace_warns_once_per_edited_entry_each_boot() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN).editable()])
+        .await
+        .unwrap();
+    let ns = MigrationNamespace::new(SUM_NS, EDITED).editable();
+    let log = LogCapture::start();
+    let results = run_migrations(pool, &[ns]).await.unwrap();
+    assert_eq!(results[0].applied_names, ["m2"]);
+    // the edit is never recorded, so the next boot warns again
+    assert!(run_migrations(pool, &[ns]).await.unwrap().is_empty());
+    let warnings = log.at(tracing::Level::WARN);
+    assert_eq!(warnings.len(), 2, "{warnings:#?}");
+    for warning in warnings {
+        assert!(
+            warning.message.starts_with(
+                "migration namespace \"fuz_db_test_checksums\": applied[1] (\"m1\") is recorded with checksum"
+            ),
+            "{warning}"
+        );
+    }
+    assert_eq!(
+        checksums(pool).await[1].as_deref(),
+        Some(migration_checksum("SELECT 1").as_str())
+    );
+
+    let status = query_db_status(pool, &[ns]).await.unwrap();
+    assert!(status.migrations[0].up_to_date);
+    assert_eq!(status.migrations[0].edited.len(), 1);
+}
+
+#[tokio::test]
+async fn a_row_without_a_checksum_passes_and_is_never_given_one() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
+        .await
+        .unwrap();
+    execute(
+        pool,
+        "UPDATE schema_version SET checksum = NULL WHERE name = 'm1'",
+    )
+    .await;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, EDITED)])
+        .await
+        .unwrap();
+    assert_eq!(
+        checksums(pool).await,
+        [
+            Some(migration_checksum(RAN[0].sql)),
+            None,
+            Some(migration_checksum(EDITED[2].sql))
+        ]
+    );
+}
+
+/// Makes the tracker one created before the column, with both [`RAN`] rows.
+async fn old_tracker(pool: &Pool) {
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
+        .await
+        .unwrap();
+    execute(pool, "ALTER TABLE schema_version DROP COLUMN checksum").await;
+}
+
+/// The hand steps of `fuz_app/docs/migrations.md` § Accept an edited migration,
+/// on a tracker without the column: the next boot takes the row as the code's.
+#[tokio::test]
+async fn a_checksum_set_by_hand_is_the_text_the_row_is_accepted_as() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    old_tracker(pool).await;
+    let accepted = migration_checksum(EDITED[1].sql);
+    execute(
+        pool,
+        &format!(
+            "ALTER TABLE schema_version ADD COLUMN IF NOT EXISTS checksum TEXT;
+             UPDATE schema_version SET checksum = '{accepted}'
+             WHERE namespace = '{SUM_NS}' AND name = 'm1'"
+        ),
+    )
+    .await;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, EDITED)])
+        .await
+        .unwrap();
+    assert_eq!(
+        checksums(pool).await,
+        [
+            None,
+            Some(accepted),
+            Some(migration_checksum(EDITED[2].sql))
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: pglet has one schema"]
+async fn another_schemas_tracker_does_not_stand_in_for_this_ones_column() {
+    let db = DB.postgres_only().open().await;
+    let pool: &Pool = &db;
+    old_tracker(pool).await;
+    execute(
+        pool,
+        "CREATE SCHEMA migrate_other;
+         CREATE TABLE migrate_other.schema_version (checksum TEXT)",
+    )
+    .await;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, EDITED)])
+        .await
+        .unwrap();
+    assert_eq!(
+        checksums(pool).await,
+        [None, None, Some(migration_checksum(EDITED[2].sql))]
+    );
+}
+
+#[tokio::test]
+async fn baseline_records_no_checksum() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    baseline(pool, &MigrationNamespace::new(SUM_NS, RAN), &["m0", "m1"])
+        .await
+        .unwrap();
+    assert_eq!(checksums(pool).await, [None, None]);
+}
+
+#[tokio::test]
+async fn a_tracker_without_the_column_reads_and_gains_it_from_a_runner() {
+    let db = DB.open().await;
+    let pool: &Pool = &db;
+    run_migrations(pool, &[MigrationNamespace::new(SUM_NS, RAN)])
+        .await
+        .unwrap();
+    execute(pool, "ALTER TABLE schema_version DROP COLUMN checksum").await;
+    let ns = MigrationNamespace::new(SUM_NS, EDITED);
+
+    let status = query_db_status(pool, &[ns]).await.unwrap();
+    assert_eq!(status.migrations[0].divergence, None);
+    assert!(
+        !has_checksum_column(pool).await,
+        "the reader leaves it without"
+    );
+
+    run_migrations(pool, &[ns]).await.unwrap();
+    assert_eq!(
+        checksums(pool).await,
+        [None, None, Some(migration_checksum(EDITED[2].sql))]
+    );
+}
+
+/// `SHARE` conflicts with a writer's lock and with an `ALTER`'s, not with a
+/// reader's.
+#[tokio::test]
+#[ignore = "postgres-only: `LOCK TABLE` and `xmin`"]
+async fn a_boot_with_nothing_pending_takes_no_write_lock_on_the_tracker() {
+    const VERSIONS: &str =
+        "SELECT string_agg(name || ':' || xmin::text, ',' ORDER BY namespace, sequence) AS v
+                            FROM schema_version";
+    let db = DB.postgres_only().open().await;
+    let pool: &Pool = &db;
+    let ns = MigrationNamespace::new(SUM_NS, RAN);
+    run_migrations(pool, &[ns]).await.unwrap();
+
+    let mut client = pool.get().await.unwrap();
+    let before: String = client.query_one(VERSIONS, &[]).await.unwrap().get("v");
+    let holder = client.transaction().await.unwrap();
+    holder
+        .batch_execute("LOCK TABLE schema_version IN SHARE MODE")
+        .await
+        .unwrap();
+    let results = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_migrations(pool, &[ns]),
+    )
+    .await
+    .expect("the boot waited on a lock")
+    .unwrap();
+    assert!(results.is_empty());
+    holder.rollback().await.unwrap();
+    let after: String = client.query_one(VERSIONS, &[]).await.unwrap().get("v");
+    assert_eq!(before, after, "a row was rewritten");
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: lock waits"]
+async fn two_boots_add_the_column_at_once_behind_a_chain_holding_the_tracker() {
+    let db = DB.postgres_only().open().await;
+    let pool: &Pool = &db;
+    let ns = MigrationNamespace::new(SUM_NS, RAN);
+    run_migrations(pool, &[ns]).await.unwrap();
+    execute(pool, "ALTER TABLE schema_version DROP COLUMN checksum").await;
+
+    let mut client = pool.get().await.unwrap();
+    let holder = client.transaction().await.unwrap();
+    // what a runner from before the column does inside its chain
+    holder
+        .execute(
+            "INSERT INTO schema_version (namespace, name, sequence) VALUES ('other', 'm', 0)",
+            &[],
+        )
+        .await
+        .unwrap();
+    let boots: Vec<_> = (0..2)
+        .map(|_| {
+            let pool = pool.clone();
+            tokio::spawn(async move { run_migrations(&pool, &[ns]).await })
+        })
+        .collect();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = holder
+                .query_one(
+                    "SELECT count(*) AS n FROM pg_locks
+                     WHERE relation = 'schema_version'::regclass
+                       AND mode = 'AccessExclusiveLock' AND NOT granted",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get("n");
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both boots wait to add the column");
+    holder.commit().await.unwrap();
+    for boot in boots {
+        assert!(boot.await.unwrap().unwrap().is_empty());
+    }
+    assert!(has_checksum_column(pool).await);
 }

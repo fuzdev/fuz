@@ -46,7 +46,9 @@ pub use column_projections::{
 pub use commit_watch::CommitWatch;
 pub use error::{DbError, MigrationError};
 pub use migration::{assert_migration_namespaces, baseline, run_migrations};
-pub use migration_schema::{Migration, MigrationNamespace, MigrationResult, RESERVED_NAMESPACES};
+pub use migration_schema::{
+    Migration, MigrationNamespace, MigrationResult, RESERVED_NAMESPACES, migration_checksum,
+};
 pub use pg_error::{
     PgErrorKind, classify_pg_error, is_db_deadlock_in_chain, is_db_timeout_in_chain,
     is_db_unavailable_in_chain, is_pg_unique_violation, sqlstate_in_chain,
@@ -71,7 +73,8 @@ pub use sql_helpers::{
 };
 pub use sql_identifier::{assert_valid_sql_identifier, is_valid_sql_identifier};
 pub use status::{
-    DbStatus, Divergence, MigrationStatus, TableStatus, format_db_status, query_db_status,
+    ChecksumMismatch, DbStatus, Divergence, MigrationStatus, TableStatus, format_db_status,
+    query_db_status,
 };
 
 /// Re-export of `tokio_postgres` so consumers don't need to declare the

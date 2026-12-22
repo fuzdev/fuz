@@ -2,7 +2,8 @@
 //!
 //! Algorithm (ported from `fuz_app/src/lib/db/migrate.ts`):
 //!
-//! 1. Apply the `schema_version` DDL.
+//! 1. Create the `schema_version` table, or add its `checksum` column to one
+//!    created without it.
 //! 2. For each namespace, hold a session `pg_advisory_lock` on one
 //!    connection taken out of the pool for the run and exempt from its
 //!    session timeouts (a lock wait is bounded at a minute), keyed by a djb2 hash of the namespace name's UTF-8
@@ -16,12 +17,22 @@
 //!    would chase a phantom source-revert.
 //! 4. Name-prefix verify: applied names must equal the first
 //!    `applied.len()` entries of the code's migration array.
-//! 5. Run the pending tail in a single chain transaction. Each
-//!    migration's row is inserted with `sequence = max(sequence) + 1`.
-//!    Any failure rolls back the chain.
+//! 5. Compare each recorded checksum with the code's ([`migration_checksum`]).
+//!    A recorded one is the text the row is accepted as: the text that ran,
+//!    or the one a person brought the database to by hand. One that differs
+//!    means this build carries another text, the entry having been edited
+//!    since or this build being the older one: an append-only namespace
+//!    refuses, and an editable one ([`MigrationNamespace::editable`]) logs a
+//!    warning for each such entry and goes on. A row with no checksum passes and is never given
+//!    one: nothing in the database says what text it ran.
+//! 6. Run the pending tail in a single chain transaction. Each
+//!    migration's row is inserted with `sequence = max(sequence) + 1` and its
+//!    checksum. Any failure rolls back the chain.
+//!
+//! A run with nothing pending writes nothing.
 //!
 //! **Forward-only**: no down-migrations. Whether a shipped entry may change
-//! is its namespace's rule ([`Migration`]).
+//! is its namespace's rule ([`MigrationNamespace::editable`]).
 //!
 //! **Concurrency**: the per-namespace advisory lock is what serializes
 //! concurrent boots, this spine's or the TS twin's, over one database:
@@ -43,10 +54,13 @@ use deadpool_postgres::ClientWrapper;
 
 use crate::error::{DbError, MigrationError};
 use crate::migration_schema::{
-    Migration, MigrationNamespace, MigrationResult, assert_namespace_ownership,
+    Migration, MigrationNamespace, MigrationResult, assert_namespace_ownership, migration_checksum,
 };
 use crate::pool::{Pool, commit_checked};
-use crate::status::namespace_divergence;
+use crate::status::{
+    AppliedMigration, ChecksumMismatch, find_checksum_mismatches, namespace_divergence,
+    schema_version_has_checksum,
+};
 
 const SCHEMA_VERSION_DDL: &str = "
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -54,9 +68,62 @@ CREATE TABLE IF NOT EXISTS schema_version (
   name       TEXT        NOT NULL,
   sequence   INTEGER     NOT NULL,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  checksum   TEXT,
   PRIMARY KEY (namespace, name),
   UNIQUE (namespace, sequence)
 )";
+
+/// Create the `schema_version` table, or add its `checksum` column to one
+/// created without it. It runs before any namespace's lock, so concurrent boots
+/// run it at once.
+///
+/// `client` is a [`migration_client`], whose lock wait the `ALTER` needs: it
+/// takes the table's exclusive lock, which another boot's chain can hold off for
+/// as long as its migrations take. So it runs only when the column is absent.
+async fn ensure_schema_version_table(client: &ClientWrapper) -> Result<(), DbError> {
+    // `CREATE TABLE IF NOT EXISTS` is not transactionally race-free
+    // against itself in `PostgreSQL` — concurrent boots can both pass
+    // the existence check and then collide on the `pg_type` catalog's
+    // `(typname, typnamespace)` unique index. Tolerate the unique
+    // violation (23505) and the duplicate table or object (42P07 /
+    // 42710), logged at debug; any other error propagates.
+    if let Err(err) = client.batch_execute(SCHEMA_VERSION_DDL).await {
+        let code = err.code().map(tokio_postgres::error::SqlState::code);
+        match code {
+            Some("23505" | "42P07" | "42710") => {
+                tracing::debug!(?code, "schema_version DDL raced; another boot won");
+            }
+            _ => return Err(err.into()),
+        }
+    }
+    if !schema_version_has_checksum(client).await? {
+        // `IF NOT EXISTS` looks for the column once it holds the lock, so the
+        // later of two boots adds nothing
+        client
+            .batch_execute("ALTER TABLE schema_version ADD COLUMN IF NOT EXISTS checksum TEXT")
+            .await?;
+    }
+    Ok(())
+}
+
+/// The warning [`run_migrations`] logs for an edited entry of an editable
+/// namespace. The TS runner logs the same text.
+fn checksum_warning(namespace: &str, mismatch: &ChecksumMismatch) -> String {
+    let ChecksumMismatch {
+        position: i,
+        name,
+        applied,
+        expected,
+    } = mismatch;
+    format!(
+        "migration namespace \"{namespace}\": applied[{i}] (\"{name}\") is recorded with checksum \
+         {applied} but code[{i}] has {expected}. The entry's text changed between the build that \
+         ran it here and this one, so the database may not have the shape this code expects. \
+         Hint: if this build is the older one, run the newer; otherwise bring the database to \
+         that shape by hand, then set the row's checksum to the code's; a database with nothing to keep \
+         can be dropped and re-bootstrapped instead."
+    )
+}
 
 /// Compute a stable advisory lock key from a namespace string.
 ///
@@ -143,13 +210,17 @@ async fn with_namespace_lock<T>(
 /// Verify each namespace bears a [`crate::RESERVED_NAMESPACES`] name exactly
 /// when a spine crate built it ([`MigrationNamespace::spine`]).
 ///
+/// A spine namespace must also be in its own mode
+/// ([`MigrationNamespace::editable`]).
+///
 /// [`run_migrations`] and [`baseline`] run this first; a server assembly calls
 /// it to refuse a bad chain before it opens a connection.
 ///
 /// # Errors
 ///
 /// Returns [`DbError::Migration`] ([`MigrationError::NamespaceReserved`] /
-/// [`MigrationError::NamespaceNotReserved`]) naming the first offending
+/// [`MigrationError::NamespaceNotReserved`] /
+/// [`MigrationError::NamespaceModeChanged`]) naming the first offending
 /// namespace.
 pub fn assert_migration_namespaces(namespaces: &[MigrationNamespace]) -> Result<(), DbError> {
     namespaces.iter().try_for_each(assert_namespace_ownership)
@@ -162,18 +233,26 @@ pub fn assert_migration_namespaces(namespaces: &[MigrationNamespace]) -> Result<
 /// name (e.g. a consumer accidentally choosing `"fuz_cell"`) — only the spine
 /// crate's own [`MigrationNamespace::spine`] namespace runs under one.
 ///
+/// Logs a warning for each entry of an editable namespace
+/// ([`MigrationNamespace::editable`]) whose recorded checksum differs from the
+/// code's, on every run.
+///
 /// # Errors
 ///
 /// [`DbError::Migration`] carrying:
 /// - [`MigrationError::NamespaceReserved`] / [`MigrationError::NamespaceNotReserved`]
 ///   when a reserved name is claimed by a consumer namespace (or a spine-built
-///   one is unreserved).
+///   one is unreserved), or [`MigrationError::NamespaceModeChanged`] when a
+///   spine namespace's mode isn't its own.
 /// - [`MigrationError::Diverged`] when the tracker diverges from the code's
 ///   list: [`Divergence::BinaryOlder`](crate::Divergence::BinaryOlder)
 ///   (`binary-older-than-db`) when the database has more applied migrations
 ///   than the code knows, [`Divergence::NameMismatch`](crate::Divergence::NameMismatch)
 ///   (`name-divergence-at-N`) when an applied name doesn't match the
-///   corresponding code-side name.
+///   corresponding code-side name,
+///   [`Divergence::ChecksumMismatch`](crate::Divergence::ChecksumMismatch)
+///   (`checksum-mismatch`) when the recorded checksum of an append-only
+///   namespace's entry differs from the code's.
 /// - [`MigrationError::LockFailed`] (`migration-lock-failed`) when taking a
 ///   namespace's advisory lock fails; the driver error is its source.
 /// - [`MigrationError::Failed`] (`migration-failed`) when a DDL body errors
@@ -198,21 +277,7 @@ pub async fn run_migrations(
 
     let mut client = migration_client(pool).await?;
 
-    // `CREATE TABLE IF NOT EXISTS` is not transactionally race-free
-    // against itself in `PostgreSQL` — concurrent boots can both pass
-    // the existence check and then collide on the `pg_type` catalog's
-    // `(typname, typnamespace)` unique index. Tolerate the unique
-    // violation (23505) and the duplicate table or object (42P07 /
-    // 42710), logged at debug; any other error propagates.
-    if let Err(err) = client.batch_execute(SCHEMA_VERSION_DDL).await {
-        let code = err.code().map(tokio_postgres::error::SqlState::code);
-        match code {
-            Some("23505" | "42P07" | "42710") => {
-                tracing::debug!(?code, "schema_version DDL raced; another boot won");
-            }
-            _ => return Err(err.into()),
-        }
-    }
+    ensure_schema_version_table(&client).await?;
 
     let mut results: Vec<MigrationResult> = Vec::new();
 
@@ -242,22 +307,24 @@ async fn run_namespace_locked(
 ) -> Result<Option<MigrationResult>, DbError> {
     let applied_rows = client
         .query(
-            "SELECT name, sequence FROM schema_version
+            "SELECT name, sequence, checksum FROM schema_version
              WHERE namespace = $1
              ORDER BY sequence ASC",
             &[&ns.name],
         )
         .await?;
 
-    let applied: Vec<(String, i32)> = applied_rows
+    let applied: Vec<AppliedMigration> = applied_rows
         .iter()
-        .map(|row| (row.get::<_, String>("name"), row.get::<_, i32>("sequence")))
+        .map(|row| AppliedMigration {
+            name: row.get("name"),
+            checksum: row.get("checksum"),
+        })
         .collect();
 
-    // Steps 3-4: length check, then name-prefix verify — the classifier
+    // Steps 3-5: length check, name-prefix verify, checksums — the classifier
     // `db status` reports with
-    let applied_names: Vec<&str> = applied.iter().map(|(name, _)| name.as_str()).collect();
-    if let Some(divergence) = namespace_divergence(ns, &applied_names) {
+    if let Some(divergence) = namespace_divergence(ns, &applied) {
         return Err(MigrationError::Diverged {
             namespace: ns.name.to_owned(),
             divergence,
@@ -265,13 +332,19 @@ async fn run_namespace_locked(
         .into());
     }
 
+    if ns.editable {
+        for mismatch in find_checksum_mismatches(ns, &applied) {
+            tracing::warn!("{}", checksum_warning(ns.name, &mismatch));
+        }
+    }
+
     // up-to-date case
     if applied.len() == ns.migrations.len() {
         return Ok(None);
     }
 
-    // Step 5: run pending tail in a single chain-tx
-    let mut last_sequence: Option<i32> = applied.last().map(|(_, seq)| *seq);
+    // Step 6: run pending tail in a single chain-tx
+    let mut last_sequence: Option<i32> = applied_rows.last().map(|row| row.get("sequence"));
     let mut applied_names: Vec<String> = Vec::new();
 
     let tx = client.transaction().await?;
@@ -317,9 +390,14 @@ async fn run_one_migration(
 ) -> Result<(), tokio_postgres::Error> {
     tx.batch_execute(migration.sql).await?;
     tx.execute(
-        "INSERT INTO schema_version (namespace, name, sequence)
-         VALUES ($1, $2, $3)",
-        &[&namespace, &migration.name, &sequence],
+        "INSERT INTO schema_version (namespace, name, sequence, checksum)
+         VALUES ($1, $2, $3, $4)",
+        &[
+            &namespace,
+            &migration.name,
+            &sequence,
+            &migration_checksum(migration.sql),
+        ],
     )
     .await?;
     Ok(())
@@ -332,7 +410,8 @@ async fn run_one_migration(
 /// `baseline()` **trusts the caller-supplied list** — it does not
 /// verify the schema actually matches what the named migrations would
 /// have produced. Pair with a schema-assertion script post-baseline
-/// before re-enabling traffic.
+/// before re-enabling traffic. The rows carry no checksum for the same reason,
+/// so a later edit to a baselined entry goes unseen.
 ///
 /// Contract:
 /// - Creates the `schema_version` table if missing.
@@ -362,16 +441,7 @@ pub async fn baseline(
 
     let mut client = migration_client(pool).await?;
 
-    // Same race-tolerance as `run_migrations`.
-    if let Err(err) = client.batch_execute(SCHEMA_VERSION_DDL).await {
-        let code = err.code().map(tokio_postgres::error::SqlState::code);
-        match code {
-            Some("23505" | "42P07" | "42710") => {
-                tracing::debug!(?code, "schema_version DDL raced; another boot won");
-            }
-            _ => return Err(err.into()),
-        }
-    }
+    ensure_schema_version_table(&client).await?;
 
     let code_names: Vec<&str> = namespace.migrations.iter().map(|m| m.name).collect();
 
@@ -441,7 +511,27 @@ async fn baseline_locked(
 
 #[cfg(test)]
 mod tests {
-    use super::namespace_lock_key;
+    use super::{ChecksumMismatch, checksum_warning, namespace_lock_key};
+
+    /// The TS runner's text, pinned in `fuz_app`'s `migrate.db.test.ts`.
+    #[test]
+    fn checksum_warning_renders_its_exact_text() {
+        let mismatch = ChecksumMismatch {
+            position: 1,
+            name: "m1".to_owned(),
+            applied: "aa".to_owned(),
+            expected: "bb".to_owned(),
+        };
+        assert_eq!(
+            checksum_warning("sum_ns", &mismatch),
+            "migration namespace \"sum_ns\": applied[1] (\"m1\") is recorded with checksum aa but code[1] \
+             has bb. The entry's text changed between the build that ran it here and this one, so \
+             the database may not have the shape this code expects. Hint: if this build is the \
+             older one, run the newer; otherwise bring the database to that shape by hand, then \
+             set the row's checksum to the code's; a database with nothing to keep can be dropped and \
+             re-bootstrapped instead."
+        );
+    }
 
     /// The same vectors pin the TS twin's `namespace_lock_key`
     /// (`fuz_app`'s `migrate.lock.test.ts`): one namespace, one `bigint`

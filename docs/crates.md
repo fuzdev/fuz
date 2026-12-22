@@ -420,6 +420,9 @@ mounts), and the `db-status` CLI (`status::run_db_status_cli`). **Commit
 with `commit_checked`**: a bare `COMMIT` silently rolls back a transaction
 an earlier error aborted; `commit_checked` reports it
 (`DbError::TransactionAborted`).
+The runner records each migration's `migration_checksum` and compares it at
+boot: an entry edited after a database ran it refuses there, or warns in a
+namespace declared `MigrationNamespace::editable`, as `fuz_cell` is.
 `query_opt_prepared` runs a fixed statement through deadpool's
 per-connection statement cache (`prepare_cached`); it takes `&'static str`,
 so a text built per call, which the never-evicting cache would grow on,

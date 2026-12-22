@@ -1,10 +1,10 @@
 //! Migration data types: [`Migration`], [`MigrationNamespace`],
-//! [`MigrationResult`], the reserved-namespace registry.
+//! [`MigrationResult`], [`migration_checksum`], the reserved-namespace registry.
 //!
-//! Identity-tracked: `(namespace, name, sequence, applied_at)`, matching
-//! `fuz_app`'s `db/migrate.ts`. The runner verifies the
-//! applied list is a strict name-prefix of the code's migration array
-//! at boot — see [`crate::migration::run_migrations`] for the
+//! Identity-tracked: `(namespace, name, sequence, applied_at, checksum)`,
+//! matching `fuz_app`'s `db/migrate.ts`. The runner verifies at boot that the
+//! applied list is a strict name-prefix of the code's migration array,
+//! and that each recorded checksum is the code's — see [`crate::migration::run_migrations`] for the
 //! algorithm.
 
 use crate::error::{DbError, MigrationError};
@@ -19,6 +19,10 @@ use crate::error::{DbError, MigrationError};
 /// name whose tracker rows collide with a spine chain's.
 pub const RESERVED_NAMESPACES: &[&str] = &["fuz_auth", "fuz_cell", "fuz_facts"];
 
+/// The [`RESERVED_NAMESPACES`] whose entries are edited in place
+/// ([`MigrationNamespace::editable`]); the rest are append-only.
+const EDITABLE_RESERVED_NAMESPACES: &[&str] = &["fuz_cell"];
+
 /// A single migration: a stable `name` + an SQL `sql` body applied via
 /// `client.batch_execute` inside the runner's chain transaction.
 ///
@@ -32,9 +36,10 @@ pub const RESERVED_NAMESPACES: &[&str] = &["fuz_auth", "fuz_cell", "fuz_facts"];
 /// `COMMIT` or `ROLLBACK` would end the chain's transaction.
 ///
 /// Array index = position in the chain. Whether a chain's entries may
-/// change after they ship is its namespace's rule: `fuz_auth` and
-/// `fuz_facts` append only, and `fuz_cell`'s one entry is rewritten in place
-/// while pre-stable. See `fuz_app/docs/migrations.md` § Schema stability.
+/// change after they ship is its namespace's rule
+/// ([`MigrationNamespace::editable`]): `fuz_auth` and `fuz_facts` append only,
+/// and `fuz_cell`'s one entry is rewritten in place. See
+/// `fuz_app/docs/migrations.md` § Schema stability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Migration {
     /// Stable identity recorded in the `schema_version` tracker.
@@ -42,6 +47,14 @@ pub struct Migration {
     /// DDL body applied via `client.batch_execute`. Multiple statements
     /// in one string are supported.
     pub sql: &'static str,
+}
+
+/// The checksum the runner records with an applied migration: the BLAKE3 of its
+/// raw `sql`, 64 lowercase hex, comments and whitespace included. Twin of the
+/// TS `migration_checksum`.
+#[must_use]
+pub fn migration_checksum(sql: &str) -> String {
+    blake3::hash(sql.as_bytes()).to_hex().to_string()
 }
 
 /// A named group of ordered migrations.
@@ -57,6 +70,11 @@ pub struct MigrationNamespace {
     pub name: &'static str,
     /// Migrations in execution order. Array index = position in the chain.
     pub migrations: &'static [Migration],
+    /// Whether an entry may be edited in place after a database has run it
+    /// ([`Self::editable`]). The edit doesn't reach that database, so its boot
+    /// logs a warning for each edited entry instead of refusing. `false`, the
+    /// default, is an append-only namespace.
+    pub editable: bool,
     /// Set by [`Self::spine`] only: the namespace is a spine crate's own.
     spine_owned: bool,
 }
@@ -69,6 +87,7 @@ impl MigrationNamespace {
         Self {
             name,
             migrations,
+            editable: false,
             spine_owned: false,
         }
     }
@@ -82,8 +101,19 @@ impl MigrationNamespace {
         Self {
             name,
             migrations,
+            editable: false,
             spine_owned: true,
         }
+    }
+
+    /// Declare that the namespace's entries may be edited in place after a
+    /// database has run them, so an edited one warns at boot instead of refusing.
+    /// For a consumer's own namespace: a spine namespace's mode is fixed, and
+    /// [`crate::run_migrations`] refuses one whose mode was changed.
+    #[must_use]
+    pub const fn editable(mut self) -> Self {
+        self.editable = true;
+        self
     }
 }
 
@@ -100,15 +130,18 @@ pub struct MigrationResult {
 }
 
 /// Check that `ns` names a reserved namespace exactly when a spine crate built
-/// it ([`MigrationNamespace::spine`]).
+/// it ([`MigrationNamespace::spine`]), and that a spine namespace is in its own
+/// mode ([`EDITABLE_RESERVED_NAMESPACES`]).
 ///
 /// Used by the runner before it touches the database.
 ///
 /// # Errors
 ///
 /// Returns [`MigrationError::NamespaceReserved`] for a consumer namespace
-/// bearing a reserved name, or [`MigrationError::NamespaceNotReserved`] for a
-/// spine-built namespace bearing an unreserved one.
+/// bearing a reserved name, [`MigrationError::NamespaceNotReserved`] for a
+/// spine-built namespace bearing an unreserved one, or
+/// [`MigrationError::NamespaceModeChanged`] for a spine namespace in the other
+/// mode.
 pub(crate) fn assert_namespace_ownership(ns: &MigrationNamespace) -> Result<(), DbError> {
     let name = ns.name;
     match (RESERVED_NAMESPACES.contains(&name), ns.spine_owned) {
@@ -120,6 +153,36 @@ pub(crate) fn assert_namespace_ownership(ns: &MigrationNamespace) -> Result<(), 
             namespace: name.to_owned(),
         }
         .into()),
-        _ => Ok(()),
+        (true, true) => {
+            let editable = EDITABLE_RESERVED_NAMESPACES.contains(&name);
+            if ns.editable == editable {
+                Ok(())
+            } else {
+                Err(MigrationError::NamespaceModeChanged {
+                    namespace: name.to_owned(),
+                    editable,
+                }
+                .into())
+            }
+        }
+        (false, false) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::migration_checksum;
+
+    /// The same vectors pin the TS twin (`fuz_app`'s `migrate.db.test.ts`).
+    #[test]
+    fn migration_checksum_is_the_blake3_of_the_raw_text() {
+        assert_eq!(
+            migration_checksum(""),
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+        );
+        assert_ne!(
+            migration_checksum("SELECT 1"),
+            migration_checksum("SELECT 1\n")
+        );
     }
 }

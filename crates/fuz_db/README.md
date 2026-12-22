@@ -62,8 +62,8 @@ a `&tokio_postgres::Transaction<'_>` (mutation path).
 
 The crate root exports the pool (`Pool`, `PoolClient`, `create_pool`),
 `commit_checked`, the migration runner (`run_migrations`, `baseline`,
-`Migration` / `MigrationNamespace` / `MigrationResult`, `RESERVED_NAMESPACES`,
-`assert_migration_namespaces`), SQL-identifier validation, SQLSTATE
+`Migration` / `MigrationNamespace` / `MigrationResult`, `migration_checksum`,
+`RESERVED_NAMESPACES`, `assert_migration_namespaces`), SQL-identifier validation, SQLSTATE
 classification (`PgErrorKind`, `classify_pg_error`), `UntypedTextParam`, schema
 readiness / snapshot / status queries, the column-projection drift guard, and
 `DbError`. Item docs: `cargo doc -p fuz_db`.

@@ -10,6 +10,7 @@ description = "PostgreSQL pool wrapper, identity-tracked migration runner, and q
 tokio-postgres.workspace = true
 deadpool-postgres.workspace = true
 bytes.workspace = true
+blake3.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true

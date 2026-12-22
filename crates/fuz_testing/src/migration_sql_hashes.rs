@@ -1,7 +1,6 @@
 //! The spine migrations' SQL texts, held to the hashes both spines keep.
 
-use fuz_crypto::ContentHash;
-use fuz_db::MigrationNamespace;
+use fuz_db::{MigrationNamespace, migration_checksum};
 use serde_json::{Map, Value};
 
 /// Each reserved namespace's migrations and the BLAKE3 of their SQL, a
@@ -19,7 +18,8 @@ fn read_hashes() -> Map<String, Value> {
 /// Both spines run one text per migration, and `fuz_app` holds its own texts to
 /// the same file, so an edit made on one side alone fails that side's tests
 /// without a checkout of the other. The hash covers the raw bytes, comments and
-/// line endings included.
+/// line endings included. It is the checksum the runner records
+/// ([`migration_checksum`]), so the file also holds the two spines to one digest.
 ///
 /// # Panics
 ///
@@ -36,12 +36,7 @@ pub fn assert_migration_sql_hashes(namespace: &MigrationNamespace) {
     let mut actual: Vec<(String, String)> = namespace
         .migrations
         .iter()
-        .map(|m| {
-            (
-                m.name.to_owned(),
-                ContentHash::blake3(m.sql.as_bytes()).to_hex(),
-            )
-        })
+        .map(|m| (m.name.to_owned(), migration_checksum(m.sql)))
         .collect();
     // a JSON object read without `preserve_order` has no order to compare
     listed.sort();
@@ -49,7 +44,7 @@ pub fn assert_migration_sql_hashes(namespace: &MigrationNamespace) {
     assert_eq!(
         actual, listed,
         "a migration text both spines run changed: a released `fuz_auth` or `fuz_facts` entry is \
-         frozen; for a new entry, or the pre-stable `fuz_cell` one, edit it in fuz_app \
+         never edited; for a new entry, or the editable `fuz_cell` one, edit it in fuz_app \
          (docs/migrations.md there) and copy the `.sql` file and migration_sql_hashes.json here"
     );
 }

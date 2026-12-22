@@ -12,9 +12,10 @@
 //! (`db/cell_migrations.ts`), so the two spines record identical tracker rows and a DB
 //! bootstrapped by one boots clean on the other; the text is held to the hash
 //! both repos keep (`fuz_testing::assert_migration_sql_hashes`). The one
-//! body is pre-stable and rewritten in place, on both sides at once, when its
-//! shape changes; a database that must keep its data is brought to the new body
-//! by hand, and others re-bootstrap.
+//! body is rewritten in place, on both sides at once, when its shape changes,
+//! so the namespace is declared [`MigrationNamespace::editable`] and a database
+//! that ran an earlier text warns at boot. One that must keep its data is
+//! brought to the new body by hand, and others re-bootstrap.
 
 use fuz_db::{Migration, MigrationNamespace};
 
@@ -44,14 +45,15 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 ///   `B`, so each primary key serves its forward list's order.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
 
-/// Flat ordered migration list. Pre-stable: `full_cell_schema` is rewritten
+/// Flat ordered migration list. Editable: `full_cell_schema` is rewritten
 /// in place (see the module doc).
 const MIGRATIONS: &[Migration] = &[Migration {
     name: "full_cell_schema",
     sql: FULL_CELL_SCHEMA,
 }];
 
-/// Cell migration namespace ready to splice into the runner.
+/// Cell migration namespace ready to splice into the runner. Editable: a
+/// database that ran an earlier text of the body warns at boot.
 ///
 /// ```ignore
 /// use fuz_cell::CELL_MIGRATIONS;
@@ -62,7 +64,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
 /// run_migrations(&pool, &[AUTH_MIGRATIONS, CELL_MIGRATIONS]).await?;
 /// ```
 pub const CELL_MIGRATIONS: MigrationNamespace =
-    MigrationNamespace::spine(CELL_MIGRATIONS_NAMESPACE, MIGRATIONS);
+    MigrationNamespace::spine(CELL_MIGRATIONS_NAMESPACE, MIGRATIONS).editable();
 
 /// The cell chain's columns registry.
 ///
@@ -123,5 +125,11 @@ mod tests {
     #[test]
     fn the_sql_is_the_text_both_spines_run() {
         fuz_testing::assert_migration_sql_hashes(&CELL_MIGRATIONS);
+    }
+
+    /// As the TS namespace is declared.
+    #[test]
+    fn the_namespace_is_editable() {
+        const { assert!(CELL_MIGRATIONS.editable) }
     }
 }

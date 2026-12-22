@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 /// The migration-identity twin of `_testing_schema_snapshot`. Where the
 /// snapshot captures the live *schema* (provenance-agnostic — it excludes
 /// the `schema_version` tracker), this returns the **tracker rows
-/// themselves** as `[{namespace, name, sequence}]`, so the cross-backend
+/// themselves** as `[{namespace, name, sequence, checksum}]`, so the cross-backend
 /// harness can assert the two spines record byte-identical migration
 /// identity.
 ///
@@ -41,7 +41,7 @@ pub fn create_testing_migration_tracker_action_spec() -> ActionSpec {
                 ActionDb::Pool(_) => ctx
                     .db
                     .query(
-                        "SELECT namespace, name, sequence FROM schema_version
+                        "SELECT namespace, name, sequence, checksum FROM schema_version
                          ORDER BY namespace ASC, sequence ASC",
                         &[],
                     )
@@ -61,6 +61,7 @@ pub fn create_testing_migration_tracker_action_spec() -> ActionSpec {
                         "namespace": row.get::<_, String>("namespace"),
                         "name": row.get::<_, String>("name"),
                         "sequence": row.get::<_, i32>("sequence"),
+                        "checksum": row.get::<_, Option<String>>("checksum"),
                     })
                 })
                 .collect();
