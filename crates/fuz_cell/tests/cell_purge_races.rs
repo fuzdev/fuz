@@ -15,7 +15,7 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
+use crate::common;
 
 use common::{fresh_db, fresh_postgres_db};
 use fuz_auth::account_queries::query_purge_account;

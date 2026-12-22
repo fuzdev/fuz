@@ -63,7 +63,7 @@ use fuz_testing::{backend_pid, in_tx, race, seed_account_actor, until_blocked_by
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db, seed_admin};
 
 const OLD_PASSWORD: &str = "old-password-race-1";

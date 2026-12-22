@@ -28,7 +28,7 @@ use fuz_testing::{
 };
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db};
 
 /// The helper on a committed transaction of its own.

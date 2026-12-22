@@ -42,7 +42,7 @@ use fuz_realtime::{
 use serde_json::json;
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 
 /// An emitter over a pool that is never connected — `notify` fans to the
 /// listener chain directly and touches neither.

@@ -21,7 +21,7 @@ use fuz_auth::{
 use fuz_http::JsonrpcErrorCode;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::{build_audit, closer, fresh_db, noop_notification_sender, seed_account, seed_admin};
 
 const MAX_ATTEMPTS: u32 = 3;

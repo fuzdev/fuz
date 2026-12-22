@@ -25,7 +25,7 @@
 //! Mirrors the TS `src/test/db/cell_access_sql.db.test.ts`,
 //! `cell_queries.shared_with.db.test.ts` and `cell_access_sql.role_scope.db.test.ts`.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

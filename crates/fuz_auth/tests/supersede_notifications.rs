@@ -40,7 +40,7 @@ use fuz_db::ActionDb;
 use fuz_testing::seed_account_actor;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::{
     RecordingNotificationSender, build_audit, closer, ctx_observed, fresh_db, seed_actor_context,
     seed_role_grant_direct,

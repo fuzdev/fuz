@@ -14,7 +14,7 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db};
 
 fn build_options(pool: Pool) -> SignupOptions {

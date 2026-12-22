@@ -21,13 +21,11 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
 };
 
 /// A fresh database with the auth and cell chains, ready for fixture seeding.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn fresh_db() -> TestDb {
     DB.open().await
 }
 
 /// [`fresh_db`] on PostgreSQL alone, for a test of what only PostgreSQL has.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn fresh_postgres_db() -> TestDb {
     DB.postgres_only().open().await
 }
@@ -38,7 +36,6 @@ pub async fn fresh_postgres_db() -> TestDb {
 /// Drops the account id from `fuz_testing::seed_account_actor`: no cell test
 /// needs account-grain identity, so the narrower return keeps the callsites to
 /// one binding.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn seed_actor(pool: &Pool, username: &str) -> uuid::Uuid {
     seed_account_actor(pool, username).await.1
 }

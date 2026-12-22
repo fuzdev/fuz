@@ -9,7 +9,7 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup"
 )]
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

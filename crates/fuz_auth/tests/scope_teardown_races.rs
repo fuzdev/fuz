@@ -71,7 +71,7 @@ use fuz_testing::{TestDb, in_tx, race, until_blocked_by_or};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 use common::{AnyScope, fresh_postgres_db, seed_actor_context, seed_admin, seed_role_grant_direct};
 
 /// The admin-grantable role every scoped write here confers.

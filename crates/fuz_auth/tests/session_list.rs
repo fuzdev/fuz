@@ -7,7 +7,7 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
+use crate::common;
 
 use fuz_auth::{
     AccountActionContext, AccountActionSpecs, AccountRow, CredentialType, NoopAuditPostCommit,

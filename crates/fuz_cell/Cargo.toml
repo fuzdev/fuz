@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Cell content primitive for the fuz spine (storage half) — the fuz_cell migration namespace, cell CRUD queries, view/edit/manage authz, and the relation-visibility filter. The RPC verb surface lives in fuz_cell_actions."
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/main.rs"
 
 [dependencies]
 fuz_auth.workspace = true

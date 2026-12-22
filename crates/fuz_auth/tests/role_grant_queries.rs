@@ -16,7 +16,7 @@ use fuz_auth::actor_queries::{
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
 use fuz_testing::seed_account_actor;
 
-mod common;
+use crate::common;
 use common::fresh_db;
 
 /// The revoke columns of one `role_grant` row: `(revoked, revoked_by, revoked_reason)`.

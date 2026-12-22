@@ -3,7 +3,7 @@
 //! `fuz_testing::SPINE_LIST_PAGING` with its shape. The planted cases and their
 //! lines are `fuz_app`'s `list_paging_census.test.ts` own.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

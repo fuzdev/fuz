@@ -12,7 +12,7 @@
 //! [`fuz_testing::assert_column_projections`]. Twin of `fuz_app`'s
 //! `src/test/db/column_projections.db.test.ts`.
 
-mod common;
+use crate::common;
 
 use common::fresh_db;
 use fuz_auth::AUTH_COLUMN_PROJECTIONS;

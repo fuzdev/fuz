@@ -29,7 +29,7 @@ use fuz_http::JsonrpcErrorCode;
 use fuz_testing::{backend_pid, seed_account_actor, seed_extra_actor, until_blocked_by_or};
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::{
     build_audit, closer, ctx, fresh_db, fresh_postgres_db, seed_admin, seed_role_grant_direct,
 };

@@ -49,7 +49,7 @@ use fuz_realtime::{
 };
 use tokio::sync::Notify;
 
-mod common;
+use crate::common;
 
 /// Generous on purpose: every server-level assertion that serve returned
 /// promptly is "well under this", never a tight bound.

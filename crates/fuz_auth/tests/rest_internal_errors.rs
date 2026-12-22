@@ -78,7 +78,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db};
 
 /// The body every internal failure answers, byte for byte.

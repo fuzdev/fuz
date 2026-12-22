@@ -15,7 +15,7 @@ use fuz_auth::account_queries::{
 use fuz_testing::seed_account_actor;
 use tokio_postgres::error::SqlState;
 
-mod common;
+use crate::common;
 use common::fresh_postgres_db;
 
 #[tokio::test]

@@ -13,7 +13,7 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
+use crate::common;
 
 use common::{fresh_db, seed_actor};
 use fuz_cell::cell_access_sql::CellCaller;

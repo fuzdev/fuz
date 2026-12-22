@@ -38,7 +38,7 @@ use fuz_realtime::{Connection, ConnectionRegistry, RealtimeCloser, SseRegistry, 
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 
 type SseBody = Pin<Box<dyn Stream<Item = String> + Send>>;
 

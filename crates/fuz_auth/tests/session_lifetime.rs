@@ -3,7 +3,7 @@
 //! neither lengthens nor shortens it. Twin of `fuz_app`'s
 //! `session_queries.db.test.ts` case.
 
-mod common;
+use crate::common;
 
 use fuz_auth::{SESSION_AGE_MAX, create_capped_session};
 

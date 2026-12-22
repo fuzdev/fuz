@@ -69,7 +69,7 @@ use fuz_testing::{
 };
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::{
     fresh_db, fresh_postgres_db, permissive_check, seed_actor_context, seed_admin,
     seed_role_grant_direct,

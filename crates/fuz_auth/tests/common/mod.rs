@@ -55,7 +55,6 @@ const DB: TestingDbOptions<'static> = TestingDbOptions {
 /// (added for registry-driven grantability) doesn't thread through every
 /// callsite — these suites exercise the builtin roles, where the default
 /// registry is exactly right.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn admin_dispatch(
     method: &str,
     params: &Value,
@@ -76,7 +75,6 @@ pub async fn admin_dispatch(
 /// Walk a keyset-paged admin list (`fuz_db::list_page`) to its end, `limit`
 /// rows a page, returning every item in the order the pages gave them.
 /// Fails past `max_pages`, so a cursor that never ends fails the test.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn admin_list_walk(
     method: &str,
     limit: usize,
@@ -113,7 +111,6 @@ fn unreachable_walk(method: &str, limit: usize, max_pages: usize) -> Vec<Value> 
 }
 
 /// The `data.reason` an error carries, if any.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn error_reason(err: &JsonrpcError) -> Option<&str> {
     err.data
         .as_ref()
@@ -123,13 +120,11 @@ pub fn error_reason(err: &JsonrpcError) -> Option<&str> {
 
 /// A fresh database with the auth chain, ready for the test body's own
 /// fixture seeding.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn fresh_db() -> TestDb {
     DB.open().await
 }
 
 /// [`fresh_db`] on PostgreSQL alone, for a test of what only PostgreSQL has.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn fresh_postgres_db() -> TestDb {
     DB.postgres_only().open().await
 }
@@ -141,7 +136,6 @@ pub async fn fresh_postgres_db() -> TestDb {
 /// `role_grant` row is omitted — `AdminActionSpecs::dispatch` doesn't
 /// re-check role grants. The fixture is just here so `auth.account.id`
 /// / `auth.actor.id` line up with real DB rows for audit-emit FKs.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn seed_admin(pool: &Pool) -> RequestActorContext {
     seed_actor_context(pool, "admin_keeper").await
 }
@@ -153,7 +147,6 @@ pub async fn seed_admin(pool: &Pool) -> RequestActorContext {
 /// username is the caller's and no admin framing is implied. Lifecycle
 /// suites need one context per *side* of a flow (the grantor retracts, the
 /// recipient declines), so both sides come from here.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn seed_actor_context(pool: &Pool, username: &str) -> RequestActorContext {
     let (account_id, actor_id) = seed_account_actor(pool, username).await;
     RequestActorContext {
@@ -172,7 +165,6 @@ pub async fn seed_actor_context(pool: &Pool, username: &str) -> RequestActorCont
 
 /// Seed a plain account (no actor) with a given username and optional
 /// email. Returns the account id.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn seed_account(pool: &Pool, username: &str, email: Option<&str>) -> uuid::Uuid {
     let client = pool.get().await.expect("pool.get");
     let row = client
@@ -195,7 +187,6 @@ pub async fn seed_account(pool: &Pool, username: &str, email: Option<&str>) -> u
     clippy::too_many_arguments,
     reason = "mirrors the audit row's natural FK fan-out"
 )]
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn seed_audit_log_row(
     pool: &Pool,
     event_type: &str,
@@ -232,7 +223,6 @@ pub async fn seed_audit_log_row(
 /// Seed a `role_grant` row directly (no offer/accept flow). Used by
 /// `audit_log_role_grant_history` tests that need a real `role_grant`
 /// referenced by a `role_grant_create` audit row.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub async fn seed_role_grant_direct(
     pool: &Pool,
     actor_id: uuid::Uuid,
@@ -255,13 +245,11 @@ pub async fn seed_role_grant_direct(
 /// audit emissions through this; the spawned write tasks hit the same
 /// shared DB and become visible to subsequent queries (after a small
 /// settle, since emit is fire-and-forget).
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn build_audit(pool: Pool) -> Arc<AuditEmitter> {
     Arc::new(AuditEmitter::new(pool, Arc::default()))
 }
 
 /// Default no-op connection closer for handler tests.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn closer() -> Arc<dyn ConnectionCloser> {
     Arc::new(NoopConnectionCloser)
 }
@@ -278,7 +266,6 @@ pub fn closer() -> Arc<dyn ConnectionCloser> {
 /// has nowhere to drain to. Tests that read `audit_log` rows directly
 /// continue to work; tests that depend on listener fan-out would need
 /// a synchronous test post-commit (none exist today).
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn ctx<'a>(
     auth: &'a RequestActorContext,
     audit: &'a Arc<AuditEmitter>,
@@ -299,7 +286,6 @@ pub fn ctx<'a>(
 /// helper — lets `ctx()` keep its 3-arg signature while supplying the
 /// new `notification_sender` field (tests don't observe WS fan-out).
 /// `pub` so account-grain contexts (`api_token.rs`) can borrow it too.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn noop_notification_sender() -> &'static Arc<dyn NotificationSender> {
     static SENDER: std::sync::OnceLock<Arc<dyn NotificationSender>> = std::sync::OnceLock::new();
     SENDER.get_or_init(|| Arc::new(NoopNotificationSender))
@@ -308,13 +294,11 @@ pub fn noop_notification_sender() -> &'static Arc<dyn NotificationSender> {
 /// A [`NotificationSender`] that records every send — the target account and
 /// the frame parsed back to JSON — so a test reads what a handler's post-commit
 /// drain sent, in order.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 #[derive(Debug, Default)]
 pub struct RecordingNotificationSender {
     sent: parking_lot::Mutex<Vec<(uuid::Uuid, Value)>>,
 }
 
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 impl RecordingNotificationSender {
     /// Take every send recorded so far, in order, leaving none.
     pub fn take(&self) -> Vec<(uuid::Uuid, Value)> {
@@ -334,7 +318,6 @@ impl NotificationSender for RecordingNotificationSender {
 /// a sender of the test's own — a test that observes fan-out runs the
 /// handler, drains `post_commit` as the dispatcher would after its commit,
 /// then reads the sender.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn ctx_observed<'a>(
     auth: &'a RequestActorContext,
     audit: &'a Arc<AuditEmitter>,
@@ -354,7 +337,6 @@ pub fn ctx_observed<'a>(
 /// *after* its credential was resolved on an earlier one (a pool that is simply
 /// down fails the credential read first, and that is the credential-read
 /// fault's answer, never the handler's own arm).
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn budgeted_pool(db: &TestDb, checkouts: usize) -> Pool {
     fuz_testing::budgeted_pool(db.url(), checkouts)
 }
@@ -362,7 +344,6 @@ pub fn budgeted_pool(db: &TestDb, checkouts: usize) -> Pool {
 /// An offer predicate that admits everything — for suites about lock order
 /// and query mechanics, not authority, and to prove a refusal happens in the
 /// spine ahead of any consumer predicate.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub struct AdmitAll;
 
 impl OfferCreateAuthorize for AdmitAll {
@@ -379,7 +360,6 @@ impl OfferCreateAuthorize for AdmitAll {
 /// A scope resolver that admits every scope — for suites that scope grants at
 /// fresh uuids and aren't about whether the scope exists (`scope_rules.rs`
 /// is).
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub struct AnyScope;
 
 impl ScopeExists for AnyScope {
@@ -394,12 +374,10 @@ impl ScopeExists for AnyScope {
 
 /// The scope kinds the suites scope at, every scope of them existing
 /// ([`AnyScope`]).
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub const TEST_SCOPE_KINDS: [&str; 3] = ["classroom", "space", "test_scope"];
 
 /// A registry of `roles`, each admin-grantable and applying at
 /// [`TEST_SCOPE_KINDS`].
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn scoped_test_registry(roles: &[&str]) -> RoleRegistry {
     let kinds = ScopeKindRegistry::new(
         TEST_SCOPE_KINDS
@@ -423,7 +401,6 @@ pub fn scoped_test_registry(roles: &[&str]) -> RoleRegistry {
 
 /// The app roles the query-level suites offer directly, each admin-grantable
 /// and applying at [`TEST_SCOPE_KINDS`].
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub static PERMISSIVE_ROLES: std::sync::LazyLock<RoleRegistry> = std::sync::LazyLock::new(|| {
     scoped_test_registry(&["teacher", "student", "lock_order_role", "scope_race_role"])
 });
@@ -431,7 +408,6 @@ pub static PERMISSIVE_ROLES: std::sync::LazyLock<RoleRegistry> = std::sync::Lazy
 /// The grantor re-check the query-level suites accept and revoke under:
 /// [`AdmitAll`] over [`PERMISSIVE_ROLES`], so only the spine's own rules
 /// (a builtin needs a global `admin`, a grantor must be live) refuse.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn permissive_check<'a>(db: &'a ActionDb<'a>) -> OfferGrantorCheck<'a> {
     OfferGrantorCheck {
         authorize: &AdmitAll,
@@ -444,7 +420,6 @@ pub fn permissive_check<'a>(db: &'a ActionDb<'a>) -> OfferGrantorCheck<'a> {
 /// Opening and recycling the client keep a generous bound: a cold Postgres
 /// connect can take longer than a short `wait`, and the bound a test exercises
 /// is the wait for a held client.
-#[allow(dead_code, reason = "each test binary uses only part of this module")]
 pub fn one_client_pool(url: &str, wait: std::time::Duration) -> Pool {
     let config: tokio_postgres::Config = url.parse().expect("test URL parses");
     Pool::builder(deadpool_postgres::Manager::new(

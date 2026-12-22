@@ -28,7 +28,7 @@ use fuz_realtime::{
     sse_keep_alive_is_valid,
 };
 
-mod common;
+use crate::common;
 
 #[tokio::test]
 async fn subscribe_yields_connect_comment_then_broadcasts() {

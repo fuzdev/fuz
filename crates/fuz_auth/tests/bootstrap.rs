@@ -53,7 +53,7 @@ use fuz_testing::{LogCapture, MemoryBootstrapTokenStore};
 use tracing::Level;
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db};
 
 /// A [`BootstrapTokenStore`] whose burn looks at the database from another

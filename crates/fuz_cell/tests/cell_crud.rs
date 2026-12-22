@@ -6,7 +6,7 @@
 //! soft-delete freeing the partial-unique `path`, the duplicate-`path`
 //! unique violation, and the first-cut `cell_list` visibility predicate.
 
-mod common;
+use crate::common;
 
 use common::{fresh_db, seed_actor};
 use fuz_cell::CellVisibility;

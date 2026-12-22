@@ -4,7 +4,7 @@
 //! `fuz_app`'s census over its spine, whose `SPINE_RATE_LIMIT_EXEMPTIONS`
 //! holds the same entries.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

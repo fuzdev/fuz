@@ -25,6 +25,11 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::common;
+use common::{
+    AnyScope, build_audit, closer, ctx, fresh_db, seed_actor_context, seed_admin,
+    seed_role_grant_direct,
+};
 use futures::future::BoxFuture;
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::{GrantPath, RoleRegistryError, RoleSpec};
@@ -43,11 +48,6 @@ use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode, internal_error};
 use serde_json::{Value, json};
 use uuid::Uuid;
-mod common;
-use common::{
-    AnyScope, build_audit, closer, ctx, fresh_db, seed_actor_context, seed_admin,
-    seed_role_grant_direct,
-};
 
 /// Applies at `space`.
 const SCOPED_ROLE: &str = "member";

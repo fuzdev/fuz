@@ -9,7 +9,7 @@ use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID};
 use fuz_http::JsonrpcErrorCode;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::{build_audit, closer, ctx, fresh_db, seed_account, seed_admin};
 
 #[tokio::test]

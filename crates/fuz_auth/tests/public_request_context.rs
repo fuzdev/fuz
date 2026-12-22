@@ -43,7 +43,7 @@ use fuz_testing::{
     seed_account_actor, seed_extra_actor, testing_keyring,
 };
 
-mod common;
+use crate::common;
 use common::fresh_db;
 
 /// Resolve with no daemon-token state and no client IP — the shape every

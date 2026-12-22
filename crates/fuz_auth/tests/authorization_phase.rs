@@ -21,7 +21,7 @@ use fuz_http::JsonrpcErrorCode;
 use fuz_testing::seed_account_actor;
 use serde_json::json;
 
-mod common;
+use crate::common;
 use common::fresh_db;
 
 #[tokio::test]

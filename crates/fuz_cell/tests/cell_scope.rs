@@ -2,7 +2,7 @@
 //! [`CellScopeExists`] resolver over it — a scope exists while its cell is
 //! live and of the kind's `cell.kind`. Twin of TS `cell_queries.scope.db.test.ts`.
 
-mod common;
+use crate::common;
 
 use common::fresh_db;
 use fuz_auth::ScopeExists;

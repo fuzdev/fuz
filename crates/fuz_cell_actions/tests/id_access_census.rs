@@ -2,7 +2,7 @@
 //! (`common::spine_specs`). Twin of `fuz_app`'s in-process census over its
 //! spine; the manifest parity test holds the two spines' declarations equal.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

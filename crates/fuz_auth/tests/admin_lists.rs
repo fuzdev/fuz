@@ -12,7 +12,7 @@ use fuz_http::JsonrpcErrorCode;
 use fuz_testing::seed_account_actor;
 use serde_json::{Value, json};
 
-mod common;
+use crate::common;
 use common::{
     build_audit, closer, ctx, fresh_db, seed_admin, seed_audit_log_row, seed_role_grant_direct,
 };

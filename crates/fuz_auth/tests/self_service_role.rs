@@ -29,7 +29,7 @@ use fuz_testing::seed_extra_actor;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{build_audit, closer, ctx, fresh_db, seed_actor_context, seed_role_grant_direct};
 
 /// The self-service role under test — admin-grantable too, so an admin can

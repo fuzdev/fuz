@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Auth surface for the fuz spine — keyring, sessions, password (Argon2), API + daemon tokens, rate limiter, audit emitter, bootstrap, account REST routes"
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/main.rs"
 
 [dependencies]
 fuz_db.workspace = true

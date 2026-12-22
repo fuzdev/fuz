@@ -147,6 +147,16 @@ is one of the two markers, and a crate with a marker names the Postgres engine
 and the other way round. Its doc has the detection rule. `tests/pglet_pin.rs`
 holds `cross-contract.yml`'s pglet checkout to `check.yml`'s `PGLET_REF`.
 
+**One test binary a crate, where the tests link the spine.** The crates with
+many DB suites set `autotests = false` and declare one integration target,
+`suite`, whose `tests/main.rs` names each file beside it as a module: a binary
+a file links the spine and pglet again for each. A new file there needs its
+`mod` line, and `xtask`'s `tests/test_modules.rs` fails without it. Run one
+file's tests by its module (`cargo test -p fuz_auth --test suite signup::`).
+The tests of a file share a process with the rest, so one that changes
+process-wide state (the environment, the working directory, a global
+subscriber) takes a target of its own.
+
 Each suite's purpose is in its file's `//!` doc. `fuz_auth`'s `tests/common/`
 (seeding over `fuz_testing::seed_account_actor`) and `tests/signup.rs` are the
 template for a new per-handler suite.

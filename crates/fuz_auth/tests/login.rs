@@ -66,7 +66,7 @@ use fuz_db::Pool;
 use fuz_http::ClientIp;
 use fuz_testing::{RecordingConnectionCloser, unreachable_pool};
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db};
 
 /// Sentinel returned by [`RecordingHasher::dummy_hash`] — the login handler

@@ -57,7 +57,7 @@ use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-mod common;
+use crate::common;
 use common::{fresh_db, fresh_postgres_db, seed_role_grant_direct};
 
 const HOUR: Duration = Duration::from_hours(1);
