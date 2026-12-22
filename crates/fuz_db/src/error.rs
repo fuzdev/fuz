@@ -128,6 +128,19 @@ pub enum MigrationError {
         source: tokio_postgres::Error,
     },
 
+    /// Migration `name` has no `sequence` to record under: the row before it
+    /// took the column's maximum. That row may be one this run applied and
+    /// rolled back. Only an edited tracker gets there. The body of `name` never
+    /// ran, and the chain transaction rolled back. The TS twin reaches the same
+    /// kind through its failed `INSERT`.
+    #[error(
+        "migration-failed: {namespace}[\"{name}\"] has no sequence left: the last row in \
+         schema_version is too close to the column's maximum ({max}) for the pending migrations. \
+         Hint: the tracker's rows were edited; restore them from a backup.",
+        max = i32::MAX,
+    )]
+    SequenceExhausted { namespace: String, name: String },
+
     /// Taking `namespace`'s advisory lock failed, so nothing in it ran and
     /// the run stopped there. The source is the driver error, which keeps its
     /// SQLSTATE (`57014` for a cancel, `55P03` for a wait past the runner's
@@ -196,8 +209,9 @@ fn render_diverged(namespace: &str, divergence: &Divergence) -> String {
             format!(
                 "binary-older-than-db: namespace \"{namespace}\" has {applied} applied migrations \
                  but the code only knows {declared}. Unknown to this binary: {names}. \
-                 Hint: upgrade the code to a version that includes these migrations; \
-                 if you must downgrade, manually delete the unknown rows from schema_version.",
+                 Hint: run a binary that includes these migrations, or restore the database \
+                 from a backup taken before them, which loses everything written since. \
+                 If the code's list was shortened (entries removed or merged), revert that instead.",
                 applied = declared + unknown.len(),
             )
         }
@@ -211,7 +225,7 @@ fn render_diverged(namespace: &str, divergence: &Divergence) -> String {
              Hint: the migrations array was reordered or renamed (revert the source change), \
              OR row {i} or earlier was deleted from the tracker (re-insert the missing row \
              with a sequence value lower than the rows that follow it, or delete from row {i} \
-             onward to re-apply the tail).",
+             onward to re-apply the tail, only if every body from there on is idempotent).",
         ),
     }
 }
@@ -226,7 +240,7 @@ mod tests {
     #[test]
     fn each_refusal_renders_its_exact_text() {
         let ns = || "app".to_owned();
-        let cases: [(MigrationError, &str); 7] = [
+        let cases: [(MigrationError, &str); 8] = [
             (
                 MigrationError::NamespaceReserved {
                     namespace: "fuz_auth".to_owned(),
@@ -238,6 +252,15 @@ mod tests {
                 MigrationError::NamespaceNotReserved { namespace: ns() },
                 "migration namespace \"app\" is built as a spine namespace but is not a reserved \
                  spine name; use MigrationNamespace::new",
+            ),
+            (
+                MigrationError::SequenceExhausted {
+                    namespace: ns(),
+                    name: "m1".to_owned(),
+                },
+                "migration-failed: app[\"m1\"] has no sequence left: the last row in \
+                 schema_version is too close to the column's maximum (2147483647) for the pending \
+                 migrations. Hint: the tracker's rows were edited; restore them from a backup.",
             ),
             (
                 MigrationError::BaselineNameNotInCode {
@@ -349,9 +372,10 @@ mod tests {
         assert_eq!(
             older.to_string(),
             "binary-older-than-db: namespace \"app\" has 3 applied migrations but the code only \
-             knows 1. Unknown to this binary: \"m1\", \"m2\". Hint: upgrade the code to a version \
-             that includes these migrations; if you must downgrade, manually delete the unknown \
-             rows from schema_version."
+             knows 1. Unknown to this binary: \"m1\", \"m2\". Hint: run a binary that includes \
+             these migrations, or restore the database from a backup taken before them, which \
+             loses everything written since. If the code's list was shortened (entries removed or \
+             merged), revert that instead."
         );
         let renamed = MigrationError::Diverged {
             namespace: "app".to_owned(),
@@ -367,7 +391,7 @@ mod tests {
              \"new\". Hint: the migrations array was reordered or renamed (revert the source \
              change), OR row 2 or earlier was deleted from the tracker (re-insert the missing row \
              with a sequence value lower than the rows that follow it, or delete from row 2 onward \
-             to re-apply the tail)."
+             to re-apply the tail, only if every body from there on is idempotent)."
         );
         // the wrapper prefixes the text and keeps it out of the source chain,
         // so a chain printer shows it once

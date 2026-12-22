@@ -1,10 +1,10 @@
 //! Fact + memo + possession migration namespace.
 //!
-//! The namespace is `fuz_facts` (matching the canonical TS
-//! `FACT_MIGRATION_NAMESPACE`). It is **not** a reserved namespace, so a
-//! consumer splices it in via `run_migrations` alongside the others — **after
-//! `fuz_auth`**: `fact_holder.actor_id` references the auth schema's `actor`
-//! table (an SQL edge only; the crate still depends on no auth code).
+//! The namespace is `fuz_facts` (the TS `FACT_MIGRATION_NAMESPACE`), one of
+//! [`fuz_db::RESERVED_NAMESPACES`]. A consumer splices [`FACT_MIGRATIONS`]
+//! itself into [`fuz_db::run_migrations`], **after `fuz_auth`**:
+//! `fact_holder.actor_id` references the auth schema's `actor` table (an SQL
+//! edge only; the crate still depends on no auth code).
 //!
 //! **The released chain is frozen — every schema change ships as an appended
 //! migration.** Migrations are tracked by `(namespace, name)` with no

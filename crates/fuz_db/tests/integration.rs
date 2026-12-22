@@ -993,7 +993,7 @@ async fn schema_snapshot_is_deterministic_and_shaped() {
 }
 
 /// Seed one `schema_version` row directly — a tracker history the runner would
-/// never write (a renamed or binary-older chain), for the status reader to read.
+/// never write (a renamed or binary-older chain, a `sequence` near the maximum).
 async fn seed_tracker_row(pool: &Pool, namespace: &str, name: &str, sequence: i32) {
     let client = pool.get().await.unwrap();
     client
@@ -1003,6 +1003,105 @@ async fn seed_tracker_row(pool: &Pool, namespace: &str, name: &str, sequence: i3
         )
         .await
         .unwrap();
+}
+
+/// The tracker's `(name, sequence)` rows for `namespace`, sequence-ascending.
+async fn tracker_rows(pool: &Pool, namespace: &str) -> Vec<(String, i32)> {
+    pool.get()
+        .await
+        .unwrap()
+        .query(
+            "SELECT name, sequence FROM schema_version WHERE namespace = $1 ORDER BY sequence",
+            &[&namespace],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get("name"), row.get("sequence")))
+        .collect()
+}
+
+/// A migration with no `sequence` left is refused before its body runs, and
+/// the chain rolls back: at once after a row at the maximum, or once an
+/// earlier migration in the run takes the maximum.
+#[tokio::test]
+async fn run_migrations_refuses_a_migration_past_the_last_sequence() {
+    const NAMESPACE: &str = "fuz_db_test_sequence_exhausted";
+    const APPLIED: Migration = Migration {
+        name: "m0",
+        sql: "",
+    };
+    const CREATES: Migration = Migration {
+        name: "creates",
+        sql: "CREATE TABLE sequence_created (id INTEGER)",
+    };
+    // the body can't run, so reaching it would answer `Failed`
+    const REFUSED: Migration = Migration {
+        name: "refused",
+        sql: "SELECT * FROM sequence_no_such_table",
+    };
+    const ONE_PENDING: &[Migration] = &[APPLIED, REFUSED];
+    const TWO_PENDING: &[Migration] = &[APPLIED, CREATES, REFUSED];
+
+    for (seeded, declared) in [(i32::MAX, ONE_PENDING), (i32::MAX - 1, TWO_PENDING)] {
+        let pool = DB.open().await;
+        // an empty chain creates the tracker
+        run_migrations(&pool, &[]).await.unwrap();
+        seed_tracker_row(&pool, NAMESPACE, "m0", seeded).await;
+
+        let err = run_migrations(&pool, &[MigrationNamespace::new(NAMESPACE, declared)])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                DbError::Migration(MigrationError::SequenceExhausted { namespace, name })
+                    if namespace == NAMESPACE && name == REFUSED.name
+            ),
+            "last row at {seeded}: {err:?}"
+        );
+        assert_eq!(
+            tracker_rows(&pool, NAMESPACE).await,
+            [("m0".to_owned(), seeded)]
+        );
+        let client = pool.get().await.unwrap();
+        let snapshot = query_schema_snapshot(&client, "public", &[]).await.unwrap();
+        assert!(
+            snapshot.tables.is_empty(),
+            "the chain rolled back: {:?}",
+            snapshot.tables.keys()
+        );
+    }
+}
+
+/// The maximum itself is a valid `sequence`: the last migration may take it.
+#[tokio::test]
+async fn run_migrations_records_the_last_sequence() {
+    const NAMESPACE: &str = "fuz_db_test_sequence_last";
+    const MIGRATIONS: &[Migration] = &[
+        Migration {
+            name: "m0",
+            sql: "",
+        },
+        Migration {
+            name: "m1",
+            sql: "",
+        },
+    ];
+
+    let pool = DB.open().await;
+    run_migrations(&pool, &[]).await.unwrap();
+    seed_tracker_row(&pool, NAMESPACE, "m0", i32::MAX - 1).await;
+
+    let results = run_migrations(&pool, &[MigrationNamespace::new(NAMESPACE, MIGRATIONS)])
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].applied_names, ["m1"]);
+    assert_eq!(
+        tracker_rows(&pool, NAMESPACE).await,
+        [("m0".to_owned(), i32::MAX - 1), ("m1".to_owned(), i32::MAX)]
+    );
 }
 
 #[tokio::test]

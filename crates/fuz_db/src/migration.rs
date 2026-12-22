@@ -20,7 +20,8 @@
 //!    migration's row is inserted with `sequence = max(sequence) + 1`.
 //!    Any failure rolls back the chain.
 //!
-//! **Forward-only**: no down-migrations. Schema changes are additive.
+//! **Forward-only**: no down-migrations. Whether a shipped entry may change
+//! is its namespace's rule ([`Migration`]).
 //!
 //! **Concurrency**: the per-namespace advisory lock is what serializes
 //! concurrent boots, this spine's or the TS twin's, over one database:
@@ -177,6 +178,8 @@ pub fn assert_migration_namespaces(namespaces: &[MigrationNamespace]) -> Result<
 ///   namespace's advisory lock fails; the driver error is its source.
 /// - [`MigrationError::Failed`] (`migration-failed`) when a DDL body errors
 ///   during the chain transaction.
+/// - [`MigrationError::SequenceExhausted`] (`migration-failed`) when the
+///   tracker's last `sequence` leaves none for a pending migration.
 ///
 /// Otherwise:
 /// - [`DbError::PoolGet`] / [`DbError::Postgres`] / [`DbError::CommitFailed`]
@@ -268,15 +271,22 @@ async fn run_namespace_locked(
     }
 
     // Step 5: run pending tail in a single chain-tx
-    let mut next_sequence: i32 = applied
-        .last()
-        .map_or(0, |(_, seq)| seq.checked_add(1).unwrap_or(*seq));
+    let mut last_sequence: Option<i32> = applied.last().map(|(_, seq)| *seq);
     let mut applied_names: Vec<String> = Vec::new();
 
     let tx = client.transaction().await?;
 
     for (i, migration) in ns.migrations.iter().enumerate().skip(applied.len()) {
-        if let Err(err) = run_one_migration(&tx, ns.name, migration, next_sequence).await {
+        // Computed when a migration needs it: the last one may take the maximum.
+        let Some(sequence) = last_sequence.map_or(Some(0), |seq| seq.checked_add(1)) else {
+            let _ = tx.rollback().await;
+            return Err(MigrationError::SequenceExhausted {
+                namespace: ns.name.to_owned(),
+                name: migration.name.to_owned(),
+            }
+            .into());
+        };
+        if let Err(err) = run_one_migration(&tx, ns.name, migration, sequence).await {
             // Best-effort: rollback (the `tx` drop also rolls back).
             let _ = tx.rollback().await;
             return Err(MigrationError::Failed {
@@ -288,7 +298,7 @@ async fn run_namespace_locked(
             .into());
         }
         applied_names.push(migration.name.to_owned());
-        next_sequence = next_sequence.saturating_add(1);
+        last_sequence = Some(sequence);
     }
 
     commit_checked(tx).await?;

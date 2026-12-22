@@ -37,10 +37,15 @@ pub struct TableStatus {
 
 /// A divergence between the recorded migration tracker and the code's list.
 ///
-/// Either variant is a state the runner refuses to boot against — a
-/// re-bootstrap (drop + migrate) is needed. Structured (not a pre-formatted
-/// string) so programmatic consumers can branch on it; `Display` renders the
-/// operator-facing line.
+/// Either variant is a state the runner refuses to boot against.
+/// `BinaryOlder` needs a binary that includes the unknown migrations, or a
+/// restore from a backup taken before them; where the code's list was
+/// shortened (entries removed or merged), it needs that reverted.
+/// `NameMismatch` needs the source or the tracker repaired. A database with
+/// nothing to keep can be dropped and re-bootstrapped instead.
+///
+/// Structured (not a pre-formatted string) so programmatic consumers can
+/// branch on it; `Display` renders the operator-facing line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Divergence {
     /// An applied name doesn't match the code's name at `position`.
@@ -52,7 +57,8 @@ pub enum Divergence {
         /// The name the code declares at `position`.
         expected: String,
     },
-    /// The tracker records more migrations than the code declares.
+    /// The tracker records more migrations than the code declares: the binary
+    /// is older, or the code's list was shortened.
     BinaryOlder {
         /// Count the code declares.
         declared: usize,
@@ -96,8 +102,7 @@ pub struct MigrationStatus {
     pub up_to_date: bool,
     /// The first applied/code divergence, if any. `None` when the applied names
     /// are a clean prefix of the code's list (the only state the runner boots
-    /// against). `Some` means a divergent bootstrap history — a re-bootstrap
-    /// (drop + migrate) is needed.
+    /// against). [`Divergence`] says what each kind needs.
     pub divergence: Option<Divergence>,
 }
 
