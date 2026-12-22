@@ -196,7 +196,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace                # DB tests on pglet, in-process (a `pglet` checkout beside this one)
 (umask 000; cargo test --workspace)   # CI's umask leg: the ~/.fuz mode assertions
 # the PostgreSQL leg (db-tests): the recipe in docs/testing.md § Postgres suites
-cargo xtask check-release        # release audit: forbidden crates, layering, test_* features on release edges, re-declared lint tables
+cargo xtask check-release        # release audit: forbidden crates, layering, test_* features on release edges, re-declared lint tables, test files no target runs
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --document-private-items
 
 # Development
@@ -329,8 +329,9 @@ shipped).
 - `fuz_storage` — the `Storage` backends.
 - `fuz_archive` — hardened streaming `.tar.gz` extraction.
 - `fuz_release` — fetch / verify / install and the release log reader.
-- `fuz_audit` — the `check-release` audit: the dep graph, and re-declared
-  lint tables held to the workspace's.
+- `fuz_audit` — the `check-release` audit: the dep graph, re-declared lint
+  tables held to the workspace's, and test files and CI's PostgreSQL leg held
+  to the tree.
 
 **Daemon**
 

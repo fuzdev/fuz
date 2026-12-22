@@ -171,6 +171,11 @@ enters through `run_check_release_cli`, `xtask_main`, or
 `run_check_release_cli_with_rules`; a package opts out with
 `[package.metadata.fuz_audit] dev_only = true`.
 
+It holds each member's `tests/` to its test targets, so a crate whose tests
+share a binary can't hold a file that never runs, and the `--include-ignored`
+step of a workspace's `check.yml` to the members that dev-depend on
+`fuz_testing`.
+
 It also holds every workspace member that re-declares its own
 `[lints.<tool>]` tables (instead of `[lints] workspace = true`) to the
 workspace's, since Cargo replaces a crate's `[lints]` whole and a hand-kept

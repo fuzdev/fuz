@@ -1,7 +1,6 @@
 //! `fuz_cell`'s integration tests, one binary: each file beside this one is a
-//! module of it, declared here (`xtask`'s `tests/test_modules.rs` holds that
-//! none is missing). A binary a file would link the spine and pglet once
-//! each. One file's tests run by its module: `cargo test -p fuz_cell --test
+//! module of it, declared here (`cargo xtask check-release` refuses one that
+//! isn't). A binary a file would link the spine and pglet once each. One file's tests run by its module: `cargo test -p fuz_cell --test
 //! suite cell_access_sql::`.
 
 mod cell_access_sql;

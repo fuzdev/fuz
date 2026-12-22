@@ -152,7 +152,7 @@ holds `cross-contract.yml`'s pglet checkout to `check.yml`'s `PGLET_REF`.
 many DB suites set `autotests = false` and declare one integration target,
 `suite`, whose `tests/main.rs` names each file beside it as a module: a binary
 a file links the spine and pglet again for each. A new file there needs its
-`mod` line, and `xtask`'s `tests/test_modules.rs` fails without it. Run one
+`mod` line, and `cargo xtask check-release` fails without it. Run one
 file's tests by its module (`cargo test -p fuz_auth --test suite signup::`).
 The tests of a file share a process with the rest, so one that changes
 process-wide state (the environment, the working directory, a global

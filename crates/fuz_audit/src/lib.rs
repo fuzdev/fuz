@@ -50,6 +50,11 @@
 //!   once a member doesn't inherit. A member with no `[lints]` at all fails,
 //!   since no workspace lint reaches it. A workspace without `[workspace.lints]`
 //!   doesn't check its members (the output names the re-declaring ones).
+//! - **Test targets** (the `test_targets` module). Every file of a member's
+//!   `tests/` is a test target or a module one declares, so a crate whose
+//!   tests share a binary (`autotests = false`) can't hold a file that never
+//!   runs. And where the workspace has a `check.yml`, its `--include-ignored`
+//!   step names exactly the members that dev-depend on `fuz_testing`.
 //!
 //! What it cannot see: a local package outside this workspace that no edge in
 //! the resolved graph reaches (one behind a path dependency's optional edge
@@ -111,9 +116,11 @@ use serde_json::Value;
 use thiserror::Error;
 
 mod lint_tables;
+mod test_targets;
 
 use lint_tables::LintTablesReport;
 pub use lint_tables::UNSAFE_CODE;
+use test_targets::TestTargetsReport;
 
 /// Crate names whose presence in a production binary's transitive dep
 /// tree is a release-safety violation.
@@ -358,13 +365,15 @@ struct AuditReport {
     /// The lint-table pass (see the `lint_tables` module): the re-declaring
     /// members checked, their permitted differences, and any rule broken.
     lint_tables: LintTablesReport,
+    /// The test-target pass (see the `test_targets` module).
+    test_targets: TestTargetsReport,
 }
 
 impl AuditReport {
     /// `true` when no production binary reaches a forbidden crate, no local
     /// package declares a release edge to one, no per-crate layering rule is
-    /// violated, no test-only feature is enabled on a release edge, and every
-    /// member takes or keeps the workspace's lints.
+    /// violated, no test-only feature is enabled on a release edge, every
+    /// member takes or keeps the workspace's lints, and every test file runs.
     #[must_use]
     const fn is_clean(&self) -> bool {
         self.violations.is_empty()
@@ -372,6 +381,7 @@ impl AuditReport {
             && self.layering_violations.is_empty()
             && self.test_feature_violations.is_empty()
             && self.lint_tables.is_clean()
+            && self.test_targets.is_clean()
     }
 
     /// Process exit code for the audit outcome (sysexits-style): clean → `0`;
@@ -563,9 +573,11 @@ fn audit_release(rules: &AuditRules) -> Result<AuditReport, AuditError> {
     global.extend_from_slice(rules.extra_forbidden);
     let lint_tables =
         lint_tables::audit_lint_tables(&metadata, &|path| std::fs::read_to_string(path))?;
+    let test_targets = test_targets::audit_test_targets(&metadata)?;
     let mut report =
         audit_metadata_with_rules(&metadata, &global, rules.per_binary, BUILTIN_CRATE_LAYERING)?;
     report.lint_tables = lint_tables;
+    report.test_targets = test_targets;
     Ok(report)
 }
 
@@ -635,7 +647,8 @@ pub fn run_check_release_cli_with_rules(rules: &AuditRules) -> ExitCode {
         println!(
             "OK: no production binary depends on forbidden crates, no local package declares a \
              release edge to one, no crate-layering rule is violated, no test-only feature is \
-             enabled on a release edge, and every member takes or keeps the workspace's lints"
+             enabled on a release edge, every member takes or keeps the workspace's lints, and \
+             every test file is run"
         );
         for (bin, pkg) in &report.scanned {
             println!("  {bin} (package {pkg})");
@@ -654,6 +667,7 @@ pub fn run_check_release_cli_with_rules(rules: &AuditRules) -> ExitCode {
             );
         }
         print_lint_tables_checked(&report.lint_tables);
+        print_test_targets_checked(&report.test_targets);
     } else {
         for v in &report.violations {
             eprintln!("error: {v}");
@@ -670,11 +684,15 @@ pub fn run_check_release_cli_with_rules(rules: &AuditRules) -> ExitCode {
         for v in &report.lint_tables.violations {
             eprintln!("error: {v}");
         }
+        for v in &report.test_targets.violations {
+            eprintln!("error: {v}");
+        }
         let total = report.violations.len()
             + report.declared_violations.len()
             + report.layering_violations.len()
             + report.test_feature_violations.len()
-            + report.lint_tables.violations.len();
+            + report.lint_tables.violations.len()
+            + report.test_targets.violations.len();
         eprintln!(
             "audit failed: {total} violation{}",
             if total == 1 { "" } else { "s" },
@@ -720,6 +738,24 @@ fn print_lint_tables_checked(report: &LintTablesReport) {
                 checked.differences.join("; ")
             );
         }
+    }
+}
+
+/// The clean run's test-target lines, naming the crates the `PostgreSQL` leg
+/// was held to, or that there is none.
+fn print_test_targets_checked(report: &TestTargetsReport) {
+    println!("  test files checked: {}", report.files);
+    if report.db_crates.is_empty() {
+        return;
+    }
+    let crates = report.db_crates.join(", ");
+    if report.has_workflow {
+        println!("  PostgreSQL leg checked: {crates}");
+    } else {
+        println!(
+            "  PostgreSQL leg: none, the workspace has no {} (database tests in: {crates})",
+            test_targets::WORKFLOW
+        );
     }
 }
 
@@ -999,6 +1035,7 @@ fn audit_metadata_with_rules(
         test_feature_violations,
         test_features_checked,
         lint_tables: LintTablesReport::default(),
+        test_targets: TestTargetsReport::default(),
     })
 }
 
@@ -2978,6 +3015,7 @@ mod tests {
             test_feature_violations: vec![],
             test_features_checked: vec![],
             lint_tables: LintTablesReport::default(),
+            test_targets: TestTargetsReport::default(),
         };
         assert_eq!(clean.exit_code(), 0);
 
@@ -2998,6 +3036,7 @@ mod tests {
             test_feature_violations: vec![],
             test_features_checked: vec![],
             lint_tables: LintTablesReport::default(),
+            test_targets: TestTargetsReport::default(),
         };
         // EX_DATAERR — a forbidden dep is well-formed-but-wrong data.
         assert_eq!(violated.exit_code(), 65);
@@ -3019,6 +3058,7 @@ mod tests {
             test_feature_violations: vec![],
             test_features_checked: vec![],
             lint_tables: LintTablesReport::default(),
+            test_targets: TestTargetsReport::default(),
         };
         assert!(!layered.is_clean());
         assert_eq!(layered.exit_code(), 65);
@@ -3040,6 +3080,7 @@ mod tests {
             test_feature_violations: vec![],
             test_features_checked: vec![],
             lint_tables: LintTablesReport::default(),
+            test_targets: TestTargetsReport::default(),
         };
         assert!(!declared.is_clean());
         assert_eq!(declared.exit_code(), 65);
@@ -3054,6 +3095,7 @@ mod tests {
                 }],
                 ..LintTablesReport::default()
             },
+            test_targets: TestTargetsReport::default(),
             ..clean
         };
         assert!(!lint_drift.is_clean());
