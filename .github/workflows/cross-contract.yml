@@ -13,9 +13,8 @@
 # other — re-run both sides locally to find which. The fuz_app ref is `main`, so
 # a change that spans both repos lands in fuz_app first.
 #
-# A fuz or fuz_app release needs a green run at both heads: the run's summary names
-# the fuz and fuz_app commits it tested, and both must be the `main` being
-# released against (dispatch a run by hand when the latest run's are stale).
+# This run doesn't clear a release. A fuz or fuz_app release needs
+# `npm run release:check` to pass in the fuz_app checkout (docs/testing.md § CI).
 #
 # Run it by hand from the Actions tab with `workflow_dispatch`.
 
@@ -86,7 +85,7 @@ jobs:
           path: fuz_app
           persist-credentials: false
 
-      # The commits this run tested, for the release precondition (header).
+      # The commits this run tested, to tell which side drifted.
       - name: Record the tested heads
         run: |
           {
