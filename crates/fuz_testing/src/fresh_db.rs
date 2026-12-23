@@ -24,7 +24,7 @@ use tokio_postgres::error::SqlState;
 ///
 /// A connection URL naming a server and a role with `CREATEDB`, through which
 /// each test creates and drops a database of its own. Unset, the tests run on
-/// pglet.
+/// pglet; set but blank, each fails naming it.
 pub const FUZ_TEST_POSTGRES_URL: &str = "FUZ_TEST_POSTGRES_URL";
 
 /// Which engines a test's database may run on.
@@ -336,13 +336,13 @@ static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
 /// # Panics
 ///
 /// With the failing step named: a [`TestEngine::Postgres`] test without
-/// [`FUZ_TEST_POSTGRES_URL`], an invalid [`TestingDbOptions::suite`], a pglet
-/// server that doesn't start or fork, a database that can't be created or
-/// reached, a failed migration, or failed `setup_sql` — setup faults a test
-/// body can do nothing about.
+/// [`FUZ_TEST_POSTGRES_URL`], that variable set but blank, an invalid
+/// [`TestingDbOptions::suite`], a pglet server that doesn't start or fork, a
+/// database that can't be created or reached, a failed migration, or failed
+/// `setup_sql` — setup faults a test body can do nothing about.
 pub async fn fresh_test_db(options: TestingDbOptions<'_>) -> TestDb {
     assert_suite_name(options.suite);
-    let postgres_url = std::env::var(FUZ_TEST_POSTGRES_URL).ok();
+    let postgres_url = refuse_blank_postgres_url(std::env::var(FUZ_TEST_POSTGRES_URL).ok());
     match (postgres_url, options.engine) {
         (Some(admin_url), _) => {
             let database = create_postgres_database(admin_url, options.suite).await;
@@ -379,6 +379,18 @@ pub async fn fresh_test_db(options: TestingDbOptions<'_>) -> TestDb {
              role with CREATEDB (e.g. postgres://localhost/postgres)"
         ),
     }
+}
+
+/// Pass on the value of [`FUZ_TEST_POSTGRES_URL`], refusing a blank one: it
+/// names no server, and reading it as unset would run the tests on another
+/// engine than the one the variable was set to choose.
+fn refuse_blank_postgres_url(value: Option<String>) -> Option<String> {
+    assert!(
+        value.as_deref().is_none_or(|url| !url.trim().is_empty()),
+        "{FUZ_TEST_POSTGRES_URL} is set but blank: unset it, or set it to a PostgreSQL server's \
+         URL (e.g. postgres://localhost/postgres)"
+    );
+    value
 }
 
 /// A pool on `url`, warmed with one connection under a long bound, so a
@@ -619,6 +631,28 @@ mod tests {
             database_url_with_name("postgres://localhost", "fuz_testing_suite_1_0"),
             "postgres://localhost/fuz_testing_suite_1_0"
         );
+    }
+
+    #[test]
+    fn an_unset_or_given_postgres_url_passes() {
+        assert_eq!(refuse_blank_postgres_url(None), None);
+        let url = "postgres://localhost/postgres";
+        assert_eq!(
+            refuse_blank_postgres_url(Some(url.to_owned())).as_deref(),
+            Some(url)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "FUZ_TEST_POSTGRES_URL is set but blank: unset it, or set it to")]
+    fn an_empty_postgres_url_is_refused() {
+        refuse_blank_postgres_url(Some(String::new()));
+    }
+
+    #[test]
+    #[should_panic(expected = "FUZ_TEST_POSTGRES_URL is set but blank: unset it, or set it to")]
+    fn a_whitespace_postgres_url_is_refused() {
+        refuse_blank_postgres_url(Some(" \t".to_owned()));
     }
 
     #[test]

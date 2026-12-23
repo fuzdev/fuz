@@ -119,6 +119,9 @@ export FUZ_TEST_POSTGRES_URL=postgres://<user>@localhost:5432/postgres
 cargo test -p fuz_db -p fuz_http -p fuz_auth -p fuz_cell -p fuz_fact -p fuz_fact_serving -p fuz_actions -p fuz_db_admin -p fuz_realtime -p fuz_cell_actions -p fuz_testing -- --include-ignored
 ```
 
+Set but blank, the variable fails each test that calls `fresh_test_db`, naming
+the variable.
+
 A run killed before its tests' drops ran leaves their databases behind; drop
 them by that name prefix. A server that lets the role in without a password
 (`trust`, as the CI service does) is the fast one: a login that is waiting on a
