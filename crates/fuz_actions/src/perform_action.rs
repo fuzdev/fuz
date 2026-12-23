@@ -525,7 +525,7 @@ fn check_acting_selector(params: &Value) -> Option<JsonrpcError> {
 /// Consulted only when the spec declares an actor axis (`actor != None`). A
 /// present-but-malformed `acting` reads as `None` (omitted), which is
 /// `fuz_app`'s `parse_acting` semantics exactly: the authorization phase runs
-/// on the caller's default actor so the **authority** gates can answer first,
+/// as if the selector were omitted so the **authority** gates can answer first,
 /// and [`check_acting_selector`] refuses the value afterwards. Neither half
 /// works alone.
 ///
@@ -1088,8 +1088,7 @@ mod tests {
     /// refusal — [`check_acting_selector`] owns that, three steps later.
     ///
     /// These are `parse_acting` semantics: a malformed selector reads as
-    /// omitted so the authorization phase resolves the caller's default actor
-    /// and the authority gates get to answer first. Drop the filter and a
+    /// omitted so the authority gates get to answer first. Drop the filter and a
     /// malformed spelling parses into a `Uuid` that names no actor on the
     /// account, so step 3 answers `actor_not_on_account` (`-32602`) to a
     /// roleless caller the twin refuses with a 403 — the whole point of

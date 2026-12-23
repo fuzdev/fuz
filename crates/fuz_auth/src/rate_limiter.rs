@@ -605,10 +605,9 @@ impl RateLimiter {
     ///
     /// The attempt counts against the cap — for this request and every
     /// concurrent one — until the returned reservation is settled: recorded
-    /// as an attempt, or released. So no burst of concurrent requests gets
-    /// more than `max_attempts` past the limiter between them. Never waits:
-    /// for a caller that settles in the same step (the action gate);
-    /// password surfaces use [`Self::reserve`].
+    /// as an attempt, or released. Never waits: for a caller that settles in
+    /// the same step (the action gate); password surfaces use
+    /// [`Self::reserve`].
     ///
     /// # Errors
     ///
