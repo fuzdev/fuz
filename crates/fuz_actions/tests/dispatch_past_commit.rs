@@ -8,7 +8,7 @@
 //!
 //! The commit is held open by deferred constraint triggers that sleep at
 //! `COMMIT`, so a case can drop the request while the commit's round trip is
-//! in flight — it waits for that `COMMIT` to show in `pg_stat_activity`.
+//! in flight (`fuz_testing::until_commit_sleeps`).
 //!
 //! The slow commit is a deferred plpgsql trigger, so the suite runs on
 //! PostgreSQL alone.
@@ -30,46 +30,36 @@ use fuz_auth::{
     ConnectionCloser, NoopConnectionCloser, PasswordHasher, SESSION_COOKIE_NAME,
 };
 use fuz_db::{ActionDb, Pool};
-use fuz_http::{BackgroundWrites, CancellationToken, InputShape, ServeShutdown};
+use fuz_http::{BackgroundWrites, InputShape, ServeShutdown};
 use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{
-    RecordingConnectionCloser, TestEngine, TestingArgon2idHasher, TestingDbOptions, execute_sql,
-    mint_session_cookie, query_scalar, seed_account_actor, testing_keyring,
+    RecordingConnectionCloser, ServedRouter, TestDb, TestEngine, TestingArgon2idHasher,
+    TestingDbOptions, execute_sql, mint_session_cookie, query_scalar, seed_account_actor,
+    serve_router, slow_commit_sql, testing_keyring, until_commit_sleeps,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
 
 use crate::common::{STEP_TIMEOUT, serve_app, write_text_frame};
-
-/// Every insert into `slow_commit` or `audit_log` makes its transaction's
-/// `COMMIT` sleep: the deferred constraint triggers fire at commit, so the
-/// commit's round trip is held open for the sleep.
-const SLOW_COMMIT_SQL: &str = "
-CREATE TABLE slow_commit (id serial PRIMARY KEY);
-CREATE FUNCTION slow_commit_sleep() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  PERFORM pg_sleep(1);
-  RETURN NULL;
-END $$;
-CREATE CONSTRAINT TRIGGER slow_commit_at_commit
-  AFTER INSERT ON slow_commit
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW EXECUTE FUNCTION slow_commit_sleep();
-CREATE CONSTRAINT TRIGGER audit_log_slow_commit
-  AFTER INSERT ON audit_log
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW EXECUTE FUNCTION slow_commit_sleep();
-";
 
 const DB: TestingDbOptions<'static> = TestingDbOptions {
     suite: "fuz_actions",
     migrations: &[AUTH_MIGRATIONS],
-    setup_sql: Some(SLOW_COMMIT_SQL),
+    setup_sql: Some("CREATE TABLE slow_commit (id serial PRIMARY KEY)"),
     engine: TestEngine::Postgres,
 };
+
+/// A database where every insert into `slow_commit` or `audit_log` makes its
+/// transaction's `COMMIT` sleep for a second.
+async fn open_db() -> TestDb {
+    let pool = DB.open().await;
+    for table in ["slow_commit", "audit_log"] {
+        execute_sql(&pool, &slow_commit_sql(table, "INSERT", 1), &[]).await;
+    }
+    pool
+}
 
 /// What a case watches: the handler reaching its end and the post-commit
 /// effect running.
@@ -155,17 +145,13 @@ fn gate(pool: &Pool, writes: &Arc<BackgroundWrites>) -> fuz_auth::AuthGate {
 }
 
 /// Serve `groups` under `serve_with_shutdown`, the router carrying `closer`
-/// and `writes` as its duties; returns the address and the serve's task.
+/// and `writes` as its duties.
 async fn serve(
     pool: &Pool,
     groups: Vec<fuz_http::RouteGroup>,
     closer: Arc<dyn fuz_http::ShutdownCloser>,
     writes: &Arc<BackgroundWrites>,
-    shutdown: &CancellationToken,
-) -> (
-    SocketAddr,
-    JoinHandle<Result<ServeShutdown, std::io::Error>>,
-) {
+) -> ServedRouter {
     let stack_options = fuz_http::StackOptions {
         serve_duties: Some(fuz_http::ServeDuties::new(closer, Arc::clone(writes))),
         ..fuz_http::StackOptions::without_backend(
@@ -179,16 +165,7 @@ async fn serve(
         fuz_http::RouteGroup::new("fallback", axum::Router::new(), cap),
         &stack_options,
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let served = tokio::spawn(fuz_http::serve_with_shutdown(
-        listener,
-        router,
-        shutdown.clone(),
-        Vec::new(),
-        STEP_TIMEOUT,
-    ));
-    (addr, served)
+    serve_router(router).await
 }
 
 const fn group(name: &'static str, router: axum::Router) -> fuz_http::RouteGroup {
@@ -205,29 +182,6 @@ fn rpc_group(dispatch: fuz_actions::ActionDispatch) -> fuz_http::RouteGroup {
         "api",
         axum::Router::new().nest("/api", fuz_actions::create_rpc_router(dispatch)),
     )
-}
-
-/// Wait until a `COMMIT` is under way on the database — the deferred
-/// trigger holding it open.
-async fn until_committing(pool: &Pool) {
-    tokio::time::timeout(STEP_TIMEOUT, async {
-        loop {
-            let committing: i64 = query_scalar(
-                pool,
-                "SELECT count(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND state = 'active' \
-                 AND query = 'COMMIT'",
-                &[],
-            )
-            .await;
-            if committing > 0 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("a commit starts");
 }
 
 /// The dropped request was handed to the tracker — counted in flight while
@@ -337,12 +291,12 @@ async fn send_rpc_request(addr: SocketAddr, method: &str) -> TcpStream {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn a_ws_dispatch_dropped_mid_commit_still_runs_its_effects() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let probe = Arc::new(Probe::default());
     let writes = Arc::new(BackgroundWrites::default());
     let mut stream = ws_socket(&pool, &probe, &writes).await;
     send_ws_request(&mut stream, "slow_commit").await;
-    until_committing(&pool).await;
+    until_commit_sleeps(&pool, "the request's commit").await;
     // the client goes away mid-commit: the loop's read fails and it exits
     drop(stream);
     assert_handed_off(&writes).await;
@@ -355,7 +309,7 @@ async fn a_ws_dispatch_dropped_mid_commit_still_runs_its_effects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn a_ws_dispatch_dropped_in_its_handler_rolls_back() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let probe = Arc::new(Probe::default());
     let writes = Arc::new(BackgroundWrites::default());
     let mut stream = ws_socket(&pool, &probe, &writes).await;
@@ -374,7 +328,7 @@ async fn a_ws_dispatch_dropped_in_its_handler_rolls_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn the_shutdown_waits_for_a_ws_dispatch_past_its_commit() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let probe = Arc::new(Probe::default());
     let writes = Arc::new(BackgroundWrites::default());
     let connections = Arc::new(ConnectionRegistry::new());
@@ -383,23 +337,21 @@ async fn the_shutdown_waits_for_a_ws_dispatch_past_its_commit() {
         connection_registry: Arc::clone(&connections),
         required_roles: Vec::new(),
     };
-    let shutdown = CancellationToken::new();
     let closer: Arc<dyn fuz_http::ShutdownCloser> = Arc::<ConnectionRegistry>::clone(&connections);
-    let (addr, served) = serve(
+    let served = serve(
         &pool,
         vec![group("ws", register_action_ws(state))],
         closer,
         &writes,
-        &shutdown,
     )
     .await;
-    let mut stream = open_socket(&pool, addr).await;
+    let mut stream = open_socket(&pool, served.addr).await;
     send_ws_request(&mut stream, "slow_commit").await;
-    until_committing(&pool).await;
-    shutdown.cancel();
+    until_commit_sleeps(&pool, "the request's commit").await;
+    served.shutdown.cancel();
     assert_handed_off(&writes).await;
 
-    let given_up = tokio::time::timeout(STEP_TIMEOUT * 2, served)
+    let given_up = tokio::time::timeout(STEP_TIMEOUT * 2, served.task)
         .await
         .expect("the shutdown ends")
         .unwrap()
@@ -418,21 +370,20 @@ async fn the_shutdown_waits_for_a_ws_dispatch_past_its_commit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn an_rpc_dispatch_dropped_mid_commit_still_runs_its_effects() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let probe = Arc::new(Probe::default());
     let writes = Arc::new(BackgroundWrites::default());
     let connections = Arc::new(ConnectionRegistry::new());
     let dispatch = action_dispatch(&pool, &probe, &writes, &connections);
-    let (addr, _served) = serve(
+    let ServedRouter { addr, .. } = serve(
         &pool,
         vec![rpc_group(dispatch)],
         Arc::new(NoopConnectionCloser),
         &writes,
-        &CancellationToken::new(),
     )
     .await;
     let stream = send_rpc_request(addr, "slow_commit").await;
-    until_committing(&pool).await;
+    until_commit_sleeps(&pool, "the request's commit").await;
     // the client goes away mid-commit: hyper drops the request with its
     // connection
     drop(stream);
@@ -446,17 +397,16 @@ async fn an_rpc_dispatch_dropped_mid_commit_still_runs_its_effects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn an_rpc_dispatch_dropped_in_its_handler_rolls_back() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let probe = Arc::new(Probe::default());
     let writes = Arc::new(BackgroundWrites::default());
     let connections = Arc::new(ConnectionRegistry::new());
     let dispatch = action_dispatch(&pool, &probe, &writes, &connections);
-    let (addr, _served) = serve(
+    let ServedRouter { addr, .. } = serve(
         &pool,
         vec![rpc_group(dispatch)],
         Arc::new(NoopConnectionCloser),
         &writes,
-        &CancellationToken::new(),
     )
     .await;
     let stream = send_rpc_request(addr, "held_in_handler").await;
@@ -487,7 +437,7 @@ async fn drain_after(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn a_drain_inside_a_handed_off_request_does_not_wait_on_itself() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let probe = Arc::new(Probe::default());
     let writes = Arc::new(BackgroundWrites::default());
     let connections = Arc::new(ConnectionRegistry::new());
@@ -498,16 +448,15 @@ async fn a_drain_inside_a_handed_off_request_does_not_wait_on_itself() {
             Arc::clone(&writes),
             drain_after,
         ));
-    let (addr, _served) = serve(
+    let ServedRouter { addr, .. } = serve(
         &pool,
         vec![group("api", draining)],
         Arc::new(NoopConnectionCloser),
         &writes,
-        &CancellationToken::new(),
     )
     .await;
     let stream = send_rpc_request(addr, "slow_commit").await;
-    until_committing(&pool).await;
+    until_commit_sleeps(&pool, "the request's commit").await;
     drop(stream);
     assert_handed_off(&writes).await;
 
@@ -541,12 +490,11 @@ async fn serve_account(pool: &Pool) -> AccountServer {
         inbound_budget: fuz_http::InboundBytesBudget::new(),
     };
     let account = axum::Router::new().nest("/api/account", fuz_auth::account_router(state));
-    let (addr, _served) = serve(
+    let ServedRouter { addr, .. } = serve(
         pool,
         vec![group("account", account)],
         Arc::new(NoopConnectionCloser),
         &writes,
-        &CancellationToken::new(),
     )
     .await;
     AccountServer {
@@ -577,7 +525,7 @@ impl AccountServer {
         );
         let mut stream = TcpStream::connect(self.addr).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
-        until_committing(pool).await;
+        until_commit_sleeps(pool, "the request's commit").await;
         assert!(
             self.closer.closed().is_empty(),
             "nothing closes ahead of the commit"
@@ -625,7 +573,7 @@ async fn set_password(pool: &Pool, account_id: uuid::Uuid, password: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn a_logout_dropped_mid_commit_still_closes_the_session() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let server = serve_account(&pool).await;
     let (account_id, _actor_id) = seed_account_actor(&pool, "logout_mid_commit").await;
     let cookie =
@@ -643,7 +591,7 @@ async fn a_logout_dropped_mid_commit_still_closes_the_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn a_password_change_dropped_mid_commit_still_closes_the_account() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let server = serve_account(&pool).await;
     let (account_id, _actor_id) = seed_account_actor(&pool, "password_mid_commit").await;
     set_password(&pool, account_id, "the-current-password").await;
@@ -679,7 +627,7 @@ async fn a_password_change_dropped_mid_commit_still_closes_the_account() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "postgres-only: a plpgsql trigger"]
 async fn a_login_dropped_mid_commit_still_closes_the_session_it_evicted() {
-    let pool = DB.open().await;
+    let pool = open_db().await;
     let server = serve_account(&pool).await;
     let (account_id, _actor_id) = seed_account_actor(&pool, "login_mid_commit").await;
     set_password(&pool, account_id, "the-current-password").await;

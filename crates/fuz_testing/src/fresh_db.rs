@@ -49,7 +49,7 @@ pub struct TestingDbOptions<'a> {
     /// The suite's name (`fuz_auth`, `fuz_db_status`): the stem of each
     /// PostgreSQL database it creates, `fuz_testing_<suite>_<pid>_<n>`, so a
     /// leftover names its suite. Lowercase ASCII, digits, and `_`, starting
-    /// with a letter, at most [`SUITE_NAME_LENGTH_MAX`] bytes.
+    /// with a letter, at most 24 bytes.
     pub suite: &'a str,
     /// Migration chains to run on the fresh database, in FK order (auth
     /// before cell, since `cell` FKs into `actor`). An empty slice skips the

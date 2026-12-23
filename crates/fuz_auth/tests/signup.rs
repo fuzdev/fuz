@@ -15,6 +15,7 @@ use fuz_auth::{
 use fuz_db::Pool;
 
 use crate::common;
+use common::doubles::{BusyHasher, ParkedHasher};
 use common::{fresh_db, fresh_postgres_db};
 use fuz_testing::{execute_sql, query_scalar};
 
@@ -1132,53 +1133,17 @@ async fn signup_burst_gets_at_most_the_ip_cap_past_the_limiter() {
     assert_eq!((refused, limited), (2, 2));
 }
 
-/// A [`PasswordHasher`] whose `hash` never finishes, signalling `started` once
-/// it is first polled — the Argon2 work a request is dropped in the middle of.
-struct ParkedHasher {
-    started: Arc<tokio::sync::Notify>,
-}
-
-impl PasswordHasher for ParkedHasher {
-    fn hash(
-        &self,
-        _password: String,
-    ) -> futures::future::BoxFuture<
-        'static,
-        Result<fuz_auth::HashedPassword, fuz_auth::PasswordHashError>,
-    > {
-        let started = Arc::clone(&self.started);
-        Box::pin(async move {
-            started.notify_one();
-            std::future::pending().await
-        })
-    }
-
-    fn verify(
-        &self,
-        _password: String,
-        _hash: String,
-    ) -> futures::future::BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
-        Box::pin(std::future::pending())
-    }
-
-    fn dummy_hash(&self) -> &'static str {
-        "parked-dummy-hash"
-    }
-}
-
 #[tokio::test]
 async fn signup_dropped_mid_hash_costs_an_attempt_on_each_bucket() {
     // The Argon2 hash a dropped request started runs on regardless, so the
     // attempt is charged as a failure: releasing it would let one address keep
     // every Argon2 permit busy uncharged.
     let pool = fresh_db().await;
-    let started = Arc::new(tokio::sync::Notify::new());
     let ip_limiter = ip_limiter_of(1);
     let account_limiter = ip_limiter_of(1);
     let mut options = build_options(pool.clone());
-    options.password_hasher = Arc::new(ParkedHasher {
-        started: Arc::clone(&started),
-    });
+    let (hasher, started) = ParkedHasher::new();
+    options.password_hasher = hasher;
     options.signup_ip_rate_limiter = Some(Arc::clone(&ip_limiter));
     options.signup_account_rate_limiter = Some(Arc::clone(&account_limiter));
 
@@ -1372,38 +1337,6 @@ async fn signup_closed_during_its_hash_spends_a_matching_invite() {
     )
     .await;
     assert_eq!(claimed_by, Some(success.account.id));
-}
-
-/// A hasher whose every hash is refused at admission, as the production gate
-/// refuses past its waiters or its wait bound.
-struct BusyHasher;
-
-impl PasswordHasher for BusyHasher {
-    fn hash(
-        &self,
-        _password: String,
-    ) -> futures::future::BoxFuture<
-        'static,
-        Result<fuz_auth::HashedPassword, fuz_auth::PasswordHashError>,
-    > {
-        Box::pin(async {
-            Err(fuz_auth::PasswordHashError::Busy(
-                fuz_auth::PasswordWorkBusy,
-            ))
-        })
-    }
-
-    fn verify(
-        &self,
-        _password: String,
-        _hash: String,
-    ) -> futures::future::BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
-        Box::pin(async { Err(fuz_auth::PasswordWorkBusy) })
-    }
-
-    fn dummy_hash(&self) -> &'static str {
-        "busy-dummy-hash"
-    }
 }
 
 /// A signup whose hash is refused at admission charges neither bucket and

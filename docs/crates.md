@@ -1199,8 +1199,8 @@ modules are private and its API is the crate root, one path per item
   the binary's reset, so a cross case lands an eviction, a leave, or a
   close while a join, watch, or hold is in flight, or publishes while a
   fenced eviction is.
-  `wait` answers `{parked}` once one is parked, refusing `timeout` with
-  `ERROR_TESTING_GATE_WAIT_TIMEOUT` past `TESTING_GATE_WAIT_TIMEOUT`;
+  `wait` answers `{parked}` once one is parked, or refuses with `timeout`
+  (reason `testing_gate_wait_timeout`) after a bounded wait;
   `release` frees every one parked then, answering `{released}`. A parked
   future that's dropped (its socket closed) stops counting as parked.
 - `_testing_db_invariants` (`testing_db_invariants`) runs fuz_app's
@@ -1224,13 +1224,16 @@ modules are private and its API is the crate root, one path per item
   `UPDATE_SCHEMA_DESCRIPTION=1` rewrites the file, refused under `CI`.
   `schema_describe.sql`, the one statement behind it, also runs from `psql` to
   compare two databases.
-- The race kit: `TestingTableLock` stalls a handler at one table read, and
-  the lock-wait observers (`until_lock_waiters`, `until_blocked_by`, their
-  `_or` forms ending on a finished call, `backend_pid`, `LOCK_WAIT_DEADLINE`)
-  read a wait off `pg_stat_activity` rather than inferring it from a sleep —
-  PostgreSQL only, as pglet has neither view nor `pg_blocking_pids`. The
-  `in_tx!` and `race!` macros run a call in its own transaction and race a
-  held transaction against a second call; both commit as the dispatcher does
+- The race kit: `TestingTableLock` stalls a handler at one table read, and the
+  lock-wait observers (`until_lock_waiters`, `until_blocked_by`, their `_or`
+  forms ending on a finished call, `backend_pid`, `LOCK_WAIT_DEADLINE`) read a
+  wait off `pg_stat_activity` rather than inferring it from a sleep.
+  `slow_commit_sql` holds a table's commits open with a deferred trigger, and
+  `until_commit_sleeps` waits for one to be asleep there, for a test of a
+  request dropped mid-commit. The waits and the trigger are PostgreSQL only:
+  pglet has no triggers, no `pg_stat_activity`, and no `pg_blocking_pids`. The
+  `in_tx!` and `race!` macros run a call in its own transaction and race a held
+  transaction against a second call; both commit as the dispatcher does
   (`commit_as_dispatcher`, over `commit_checked`), so a call that swallows a
   failed statement panics there instead of answering `Ok`.
 - One statement on a checkout of its own: `query_scalar` (one row's one
@@ -1253,32 +1256,39 @@ modules are private and its API is the crate root, one path per item
   `perform_as` (a fresh credential for an account) and `perform_call` (an
   `RpcCall`: a credential resolved by the test, or none, and optionally a
   client IP and a connection id), their `RpcResult` read with
-  `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`.
+  `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`. Below it,
+  `handler_context` and `account_handler_context` are what a handler receives,
+  with the credential and the client IP of an ordinary session.
 - A `testing_*` server's toolkit wiring: `testing_spine_run_options` (over
   `testing_backend_options` — the test hasher, limiters off — on
   `AuthCleanupSchedule::DEFAULT`), `require_daemon_token_from_env` and
   `require_daemon_token` (a directory the binary already resolved),
-  `testing_standard_specs` — `testing_reset_specs` (`_testing_reset`,
-  `_testing_drain_effects` and `_testing_db_invariants`, over the runtime's
-  daemon-token state) over `truncate_reset_state` (the spine's
-  `fuz_cell::CELL_DROP_TABLES` / `fuz_fact::FACT_DROP_TABLES` joined with the
-  server's own tables), then the conformance backdoors —
-  `testing_action_manifest_factory`, the final factory mounting
-  `_testing_action_manifest`, and `TESTING_STANDARD_BACKDOOR_METHODS`, what
-  the two mount (`fuz_app`'s `RUST_STANDARD_TESTING_BACKDOOR_METHODS` is its
-  twin); and `assert_strict_server_argv`, the strict command line a
-  `testing_*` binary keeps. `testing_spine_stub` mounts the kit too.
-  `projection_tables` is a server's own tables for that reset, read off the
-  `ColumnProjections` its columns guard holds to the live schema. A test that
-  boots a server's router reads its env from `testing_server_vars` and takes
-  its backend options from `testing_boot_options`. For in-process router tests,
-  `rpc_request` builds the JSON-RPC `POST`, `response_json` and
-  `response_text` read the answer, `test_app_backend` builds a spine core
-  over `TestAppBackendOptions` (the allowlist, a lazy pool's URL and size,
-  the limiters, a bootstrap token path), `inert_app_backend` is its form
-  without a database, and `census_app_backend` its one-client form over a
-  database, which the pool census and id seeding run on. `TESTING_ACTION_AUTH`
-  is the auth every `_testing_*` spec takes, a consumer's own included. Each spine table const,
+  `testing_standard_specs` — `_testing_reset`, `_testing_drain_effects` and
+  `_testing_db_invariants`, over the runtime's daemon-token state and
+  `truncate_reset_state` (the spine's `fuz_cell::CELL_DROP_TABLES` /
+  `fuz_fact::FACT_DROP_TABLES` joined with the server's own tables), then the
+  conformance backdoors — `testing_action_manifest_factory`, the final factory
+  mounting `_testing_action_manifest`, and `TESTING_STANDARD_BACKDOOR_METHODS`,
+  what the two mount (`fuz_app`'s `RUST_STANDARD_TESTING_BACKDOOR_METHODS` is
+  its twin); and `testing_server_start`, what its `main` does between its
+  command line and its `run_app`: `db-status`, the line naming the test hasher,
+  the daemon token. `testing_spine_stub` mounts the kit too. `projection_tables`
+  is a server's own tables for that reset, read off the `ColumnProjections` its
+  columns guard holds to the live schema. A test that boots a server's router
+  reads its env from `testing_server_vars` and takes its backend options from
+  `testing_boot_options`; `serve_router` puts the router on a loopback socket,
+  served as production serves it (`ServedRouter`: its address, its shutdown
+  token, its task). A server binary's own suite, `testing_*` or production,
+  holds its command line with `assert_server_argv` over a `ServerArgv`
+  (`assert_strict_server_argv` when it is `server_invocation`'s and no more) and
+  a refusal to start with `refused_server_start`. For in-process router tests,
+  `rpc_request` builds the JSON-RPC `POST`, `response_json` and `response_text`
+  read the answer, `test_app_backend` builds a spine core over
+  `TestAppBackendOptions` (the allowlist, a lazy pool's URL and size, the
+  limiters, a bootstrap token path), `inert_app_backend` is its form without a
+  database, and `census_app_backend` its one-client form over a database, which
+  the pool census and id seeding run on. `TESTING_ACTION_AUTH` is the auth every
+  `_testing_*` spec takes, a consumer's own included. Each spine table const,
   `fuz_auth::AUTH_INTEGRATION_TRUNCATE_TABLES` (the auth tables the reset
   deletes from) among them, is held to its chain's DDL by
   `migration_created_tables`, and each spine chain's SQL to the hashes both
@@ -1303,11 +1313,11 @@ modules are private and its API is the crate root, one path per item
   census for a consumer with no TS cross suite.
 - The pool census (`assert_pool_census`, `check_pool_census`,
   `PoolCensusOptions`): every spec, built over a backend whose pool holds one
-  client, answers within `POOL_CENSUS_ANSWER_DEADLINE` when dispatched with a
+  client, answers within a few seconds when dispatched with a
   connection id and an `InertActionPeer` — so no handler checks a second
   client out of a pool it captured while the dispatcher holds the first, or
   holds one while it awaits its caller. Exemptions follow the rate census's
-  rules (`SPINE_POOL_CENSUS_EXEMPTIONS` inherited), stale once their method
+  rules (the spine's own inherited), stale once their method
   answers; `inputs` gives the params that carry a method past its input checks
   (`SPINE_POOL_CENSUS_INPUTS` inherited, a consumer row replacing an inherited
   one). A call answering `invalid_params` never reached its handler, so it

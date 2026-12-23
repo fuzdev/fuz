@@ -64,7 +64,7 @@ pub const POOL_CENSUS_ANSWER_DEADLINE: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PoolCensusOptions<'a> {
     /// The consumer's own `(method, reason)` rows for specs that may wait on
-    /// the pool; [`SPINE_POOL_CENSUS_EXEMPTIONS`] is inherited.
+    /// the pool; the spine's own are inherited.
     pub exemptions: &'a [(&'a str, &'a str)],
     /// The params a method is called with, `(method, params)`, for a spec
     /// whose handler only reaches the database past its input checks;
@@ -122,8 +122,8 @@ enum Outcome {
 /// # Panics
 ///
 /// When `backend`'s pool holds more than one client, or its checkout timeout
-/// doesn't exceed [`POOL_CENSUS_ANSWER_DEADLINE`]; when the pool doesn't hand
-/// out a client before the census starts; and on a seeding fault.
+/// doesn't exceed the census's answer deadline, three seconds; when the pool
+/// doesn't hand out a client before the census starts; and on a seeding fault.
 pub async fn check_pool_census<F>(
     backend: &AppBackend,
     specs: F,
@@ -154,8 +154,8 @@ where
 /// listing every offense.
 ///
 /// `backend`'s pool holds one client (`crate::TestAppBackendOptions::pool_max_size`)
-/// over a migrated database, and its checkout timeout exceeds
-/// [`POOL_CENSUS_ANSWER_DEADLINE`]. Every spec but a
+/// over a migrated database, and its checkout timeout exceeds the
+/// census's answer deadline, three seconds. Every spec but a
 /// [`RATE_LIMIT_CENSUS_SKIPPED_PREFIX`] backdoor is dispatched in turn: a
 /// public one with no credential, any other as a freshly seeded account
 /// granted every role the spec names, over a credential type its gate admits,

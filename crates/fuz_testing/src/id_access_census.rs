@@ -126,7 +126,7 @@ fn spec_lines(spec: &ActionSpec, lines: &mut Vec<(String, u8, String)>) {
 /// - `bound` to the field itself, to a path the spec doesn't declare, or to
 ///   a field that is itself `bound`.
 ///
-/// A [`ID_ACCESS_CENSUS_SKIPPED_PREFIX`] method yields no line. The `admin`
+/// A `_testing_` backdoor yields no line. The `admin`
 /// and `bound` rules' lines are the TS twin's word for word.
 #[must_use]
 pub fn check_id_access_census(specs: &[ActionSpec]) -> Vec<String> {

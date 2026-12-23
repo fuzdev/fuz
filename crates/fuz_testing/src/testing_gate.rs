@@ -90,8 +90,8 @@ impl GateState {
 /// presence authorizers and to its backdoor (`_testing_gate`, from
 /// [`create_testing_gate_action_spec`], `{gate, op}`): `wait`
 /// answers `{parked}` once at least one request is parked on the gate,
-/// refusing past [`TESTING_GATE_WAIT_TIMEOUT`] (`timeout`, reason
-/// [`ERROR_TESTING_GATE_WAIT_TIMEOUT`]); `release` releases every request
+/// refusing after ten seconds (`timeout`, reason
+/// `testing_gate_wait_timeout`); `release` releases every request
 /// parked on it at that moment and answers `{released}`.
 ///
 /// A parked request holds its pooled client and no transaction. Its future
@@ -172,8 +172,8 @@ impl TestingGate {
     ///
     /// # Errors
     ///
-    /// `timeout` with [`ERROR_TESTING_GATE_WAIT_TIMEOUT`] when none parks
-    /// within [`TESTING_GATE_WAIT_TIMEOUT`].
+    /// `timeout`, reason `testing_gate_wait_timeout`, when none parks within ten
+    /// seconds.
     pub async fn wait(&self, name: &str) -> Result<usize, JsonrpcError> {
         let deadline = tokio::time::Instant::now() + TESTING_GATE_WAIT_TIMEOUT;
         loop {

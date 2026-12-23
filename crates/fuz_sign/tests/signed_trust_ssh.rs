@@ -29,65 +29,18 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use fuz_artifact::platform::test_stubs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+mod common;
 
-use fuz_artifact::{ArtifactMeta, ArtifactOutputs};
-use fuz_crypto::ContentHash;
+use fuz_artifact::platform::test_stubs;
+
+use common::home::{SERIAL, fresh_home, make_self_artifact, trust_only};
+use common::trusted_key;
 use fuz_release::{
     FetchOptions, ToolInstallOptions, ToolInstallOutcome, fetch_latest, fetch_latest_manifest,
     install_tool, verify_installed_tool,
 };
-use fuz_sign::{PublishOptions, SigningKey, publish_artifact, publish_tool};
+use fuz_sign::{PublishOptions, publish_artifact, publish_tool};
 use fuz_storage::{Storage, StorageBackend, parse_storage};
-use fuz_sys::SECURE_DIR_MODE;
-
-/// The trust anchor and home override are process globals, and cargo runs the
-/// file's `#[test]`s on parallel threads. A tokio mutex (not std) so it can be
-/// held across `.await` without tripping `await_holding_lock` or poisoning on a
-/// panicking assertion.
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// A fresh temp home, pinned to `0700` and installed as the process-wide
-/// `~/.fuz` override for the test body. The returned `TempDir` must outlive it.
-///
-/// The mode is **set**, not inherited — `tempfile::tempdir()` creates at the std
-/// default `0o777` masked by the process umask, and a world-writable home is
-/// refused by the install paths below. Same reasoning as `signed_trust.rs`.
-fn fresh_home() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(
-        home.path(),
-        std::fs::Permissions::from_mode(SECURE_DIR_MODE),
-    )
-    .unwrap();
-    fuz_home::set_fuz_home_override_for_testing(home.path());
-    home
-}
-
-/// A deterministic signing key the test trusts via the anchor.
-fn trusted_key() -> SigningKey {
-    SigningKey::from_bytes(&[11u8; 32])
-}
-
-/// Reset the trust anchor to exactly `key` (called under `SERIAL`).
-fn trust_only(key: &SigningKey) {
-    fuz_crypto::clear_trusted_keys_for_testing();
-    fuz_crypto::add_trusted_key_for_testing(&key.verifying_key());
-}
-
-/// Build a fuz-only self artifact on disk (binary + matching meta.json) for the
-/// publish flow.
-fn make_self_artifact(dir: &Path, version: &str, content: &[u8]) -> ArtifactMeta {
-    std::fs::write(dir.join("fuz"), content).unwrap();
-    let outputs = ArtifactOutputs {
-        fuz: ContentHash::blake3(content),
-    };
-    let meta = ArtifactMeta::new_remote(outputs.content_hash(), version.to_string(), outputs);
-    meta.write(dir).unwrap();
-    meta
-}
 
 /// The `SSH_TEST_TARGET` root with a per-pid, per-tag subpath, so a run never
 /// collides with the `fuz_storage` round-trip test or a parallel invocation

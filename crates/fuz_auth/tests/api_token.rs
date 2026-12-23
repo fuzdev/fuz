@@ -22,12 +22,10 @@
 
 use crate::common;
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use fuz_auth::{
-    AccountActionContext, AccountActionSpecs, AccountRow, AuditEmitter, ConnectionCloser,
-    NoopAuditPostCommit, RequestContext,
+    AccountActionContext, AccountActionSpecs, AccountRow, RequestContext,
     api_token_queries::{
         query_api_token_enforce_limit, query_api_token_list_for_account, query_create_api_token,
         query_validate_api_token,
@@ -35,30 +33,8 @@ use fuz_auth::{
     generate_api_token,
     token_scope::{MAX_TOKEN_SCOPE_BYTES, TokenScope, TokenScopeDocument},
 };
-use fuz_testing::query_scalar;
+use fuz_testing::{account_handler_context, query_scalar};
 use serde_json::{Value, json};
-
-/// Build an `AccountActionContext` over a seeded account row — the
-/// account-grain sibling of `common::ctx` (account actions never resolve an
-/// actor) — authenticated by the session `session_hash` names, as the
-/// dispatcher builds it for a session credential.
-fn account_ctx<'a>(
-    auth: &'a RequestContext,
-    session_hash: &'a str,
-    audit: &'a Arc<AuditEmitter>,
-    closer: &'a Arc<dyn ConnectionCloser>,
-) -> AccountActionContext<'a> {
-    AccountActionContext {
-        auth,
-        credential_type: Some(fuz_auth::CredentialType::Session),
-        session_hash: Some(session_hash),
-        audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: closer,
-        notification_sender: common::noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
-    }
-}
 
 async fn seed_request_context(pool: &fuz_db::Pool, username: &str) -> RequestContext {
     let account_id = common::seed_account(pool, username, None).await;
@@ -131,14 +107,16 @@ async fn dispatch_token_create(
     params: &Value,
 ) -> Result<Value, fuz_http::JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
     let client = pool.get().await.expect("pool.get");
     // the mint re-checks the session that authorized it, so it needs a live one
     let session = fuz_auth::create_capped_session(&client, &auth.account.id)
         .await
         .expect("seed session");
     let session_hash = fuz_auth::hash_session_token(&session.token);
-    let ctx = account_ctx(auth, session_hash.as_str(), &audit, &closer);
+    let ctx = AccountActionContext {
+        session_hash: Some(session_hash.as_str()),
+        ..account_handler_context(auth, &audit)
+    };
     AccountActionSpecs::dispatch("account_token_create", params, &ctx, &client).await
 }
 

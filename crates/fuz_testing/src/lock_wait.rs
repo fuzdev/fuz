@@ -1,5 +1,5 @@
-//! Observe a lock wait a test arranged, exactly: a session waiting on a lock
-//! is read off `pg_stat_activity`, never inferred from a sleep.
+//! Observe a lock wait or a held-open commit a test arranged, exactly: the
+//! session is read off `pg_stat_activity`, never inferred from a sleep.
 //!
 //! The overview is the crate doc § Lock waits.
 
@@ -24,8 +24,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(5);
 ///
 /// # Panics
 ///
-/// When the pool is unreachable or the read fails (on pglet, always — see the
-/// crate doc § Lock waits).
+/// As [`blocked_by`].
 pub async fn lock_waiters(pool: &Pool) -> i64 {
     pool.get()
         .await
@@ -44,7 +43,8 @@ pub async fn lock_waiters(pool: &Pool) -> i64 {
 ///
 /// # Panics
 ///
-/// As [`lock_waiters`].
+/// When the pool is unreachable or the read fails (on pglet, always — see the
+/// crate doc § Lock waits).
 pub async fn blocked_by(pool: &Pool, holder_pid: i32) -> i64 {
     pool.get()
         .await
@@ -77,7 +77,7 @@ pub async fn backend_pid(client: &impl deadpool_postgres::GenericClient) -> i32 
 /// # Panics
 ///
 /// Naming `what` when none comes within [`LOCK_WAIT_DEADLINE`], and as
-/// [`lock_waiters`].
+/// [`blocked_by`].
 pub async fn until_lock_waiters(pool: &Pool, n: i64, what: &str) {
     until_lock_waiters_or(pool, n, || false, what).await;
 }
@@ -89,7 +89,7 @@ pub async fn until_lock_waiters(pool: &Pool, n: i64, what: &str) {
 /// # Panics
 ///
 /// Naming `what` when neither comes within [`LOCK_WAIT_DEADLINE`], and as
-/// [`lock_waiters`].
+/// [`blocked_by`].
 pub async fn until_lock_waiters_or(
     pool: &Pool,
     n: i64,
@@ -149,6 +149,59 @@ pub async fn until_blocked_by_or(
             Instant::now() < deadline,
             "no lock wait within {LOCK_WAIT_DEADLINE:?}: {what} \
              (awaited a session blocked by backend {holder_pid})"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// DDL that holds the commit of a transaction that wrote to `table` open for
+/// `seconds`, for a test of what happens while a `COMMIT` is in flight.
+///
+/// `event` is the write (`INSERT`, `UPDATE`): each row of it fires a deferred
+/// constraint trigger, which sleeps at `COMMIT`. Apply it once per table, after
+/// the migrations.
+#[must_use]
+pub fn slow_commit_sql(table: &str, event: &str, seconds: u32) -> String {
+    format!(
+        "CREATE OR REPLACE FUNCTION slow_commit_sleep() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           PERFORM pg_sleep(TG_ARGV[0]::float8);
+           RETURN NULL;
+         END $$;
+         CREATE CONSTRAINT TRIGGER {table}_slow_commit
+           AFTER {event} ON {table}
+           DEFERRABLE INITIALLY DEFERRED
+           FOR EACH ROW EXECUTE FUNCTION slow_commit_sleep({seconds});"
+    )
+}
+
+/// Wait until a `COMMIT` that [`slow_commit_sql`] holds open is asleep in its
+/// trigger: its transaction is past the point where dropping the request could
+/// still roll it back.
+///
+/// An autocommit statement asleep in the same trigger doesn't count.
+///
+/// # Panics
+///
+/// Naming `what` when none comes within [`LOCK_WAIT_DEADLINE`], and as
+/// [`blocked_by`].
+pub async fn until_commit_sleeps(pool: &Pool, what: &str) {
+    let deadline = Instant::now() + LOCK_WAIT_DEADLINE;
+    loop {
+        let asleep: i64 = crate::query_scalar(
+            pool,
+            "SELECT COUNT(*) FROM pg_stat_activity
+             WHERE query = 'COMMIT' AND wait_event = 'PgSleep' AND state = 'active'
+               AND datname = current_database()",
+            &[],
+        )
+        .await;
+        if asleep >= 1 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no commit asleep within {LOCK_WAIT_DEADLINE:?}: {what}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }

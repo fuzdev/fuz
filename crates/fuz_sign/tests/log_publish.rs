@@ -22,8 +22,9 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use common::storage::{StorageFault, TestingStorage};
 use common::*;
 
 use fuz_artifact::{ArtifactMeta, ArtifactOutputs};
@@ -38,7 +39,7 @@ use fuz_sign::{
     LogOutcome, PublishOptions, PublishResult, publish_artifact, publish_tool, serialize_key_file,
     sign_head,
 };
-use fuz_storage::{FileStorage, Storage, StorageBackendKind, StorageError};
+use fuz_storage::{Storage, StorageError};
 
 fn outcome(
     name: &str,
@@ -2130,43 +2131,6 @@ async fn an_untrusted_key_cannot_republish_a_logged_release() {
     assert_eq!(fixture.state(), before);
 }
 
-/// Release storage that takes every upload and then denies having it.
-struct Vanishing(FileStorage);
-
-impl Storage for Vanishing {
-    fn backend_kind(&self) -> StorageBackendKind {
-        self.0.backend_kind()
-    }
-    async fn upload(&self, path: &str, data: &[u8]) -> Result<(), StorageError> {
-        self.0.upload(path, data).await
-    }
-    async fn download(&self, path: &str) -> Result<Vec<u8>, StorageError> {
-        self.0.download(path).await
-    }
-    async fn download_capped(&self, path: &str, max: u64) -> Result<Vec<u8>, StorageError> {
-        self.0.download_capped(path, max).await
-    }
-    async fn download_to_file(&self, path: &str, dest: &Path) -> Result<u64, StorageError> {
-        self.0.download_to_file(path, dest).await
-    }
-    async fn upload_file(&self, path: &str, src: &Path) -> Result<(), StorageError> {
-        self.0.upload_file(path, src).await
-    }
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "trait conformance: an `async fn` body runs when awaited; the `impl Future` rewrite would run it at call time"
-    )]
-    async fn exists(&self, _path: &str) -> Result<bool, StorageError> {
-        Ok(false)
-    }
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
-        self.0.list(prefix).await
-    }
-    async fn delete(&self, path: &str) -> Result<(), StorageError> {
-        self.0.delete(path).await
-    }
-}
-
 /// An upload that cannot be confirmed is neither logged nor advertised, in
 /// either flow.
 #[tokio::test]
@@ -2175,7 +2139,7 @@ async fn an_unconfirmed_upload_is_not_logged() {
         return;
     }
     let fixture = Fixture::new();
-    let storage = Vanishing(fixture.storage());
+    let storage = TestingStorage::faulty(fixture.storage(), StorageFault::Vanishing);
     let content = fuz_content("0.1.0");
     let artifact_dir = tempfile::tempdir_in(fixture.tmp.path()).unwrap();
     std::fs::write(artifact_dir.path().join("fuz"), &content).unwrap();
@@ -2204,7 +2168,7 @@ async fn an_unconfirmed_upload_is_not_logged() {
     // The tool flow, in storage of its own: the self release above left its
     // bytes behind, and a log with no head takes no release beside them.
     let fixture = Fixture::new();
-    let storage = Vanishing(fixture.storage());
+    let storage = TestingStorage::faulty(fixture.storage(), StorageFault::Vanishing);
     let bin_path = fixture.tmp.path().join("fuzf");
     std::fs::write(&bin_path, host_binary(b"fuzf binary bytes")).unwrap();
     let error = publish_tool(
@@ -2386,46 +2350,6 @@ async fn an_unpushed_first_head_is_not_held_to_storage() {
     );
 }
 
-/// Release storage that cannot be listed.
-struct Unlistable(FileStorage);
-
-impl Storage for Unlistable {
-    fn backend_kind(&self) -> StorageBackendKind {
-        self.0.backend_kind()
-    }
-    async fn upload(&self, path: &str, data: &[u8]) -> Result<(), StorageError> {
-        self.0.upload(path, data).await
-    }
-    async fn download(&self, path: &str) -> Result<Vec<u8>, StorageError> {
-        self.0.download(path).await
-    }
-    async fn download_capped(&self, path: &str, max: u64) -> Result<Vec<u8>, StorageError> {
-        self.0.download_capped(path, max).await
-    }
-    async fn download_to_file(&self, path: &str, dest: &Path) -> Result<u64, StorageError> {
-        self.0.download_to_file(path, dest).await
-    }
-    async fn upload_file(&self, path: &str, src: &Path) -> Result<(), StorageError> {
-        self.0.upload_file(path, src).await
-    }
-    async fn exists(&self, path: &str) -> Result<bool, StorageError> {
-        self.0.exists(path).await
-    }
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "trait conformance: an `async fn` body runs when awaited; the `impl Future` rewrite would run it at call time"
-    )]
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
-        Err(StorageError::PermissionDenied {
-            backend: StorageBackendKind::File,
-            path: prefix.to_string(),
-        })
-    }
-    async fn delete(&self, path: &str) -> Result<(), StorageError> {
-        self.0.delete(path).await
-    }
-}
-
 /// A listing that fails is a refusal, not a pass: a first head is written only
 /// when storage is known to hold nothing else. A log with a head needs no
 /// listing at all.
@@ -2438,7 +2362,7 @@ async fn a_first_head_is_refused_when_storage_cannot_be_listed() {
     let key = trusted_key();
     let host = current_target();
     let entry = self_entry("0.5.0", host, &fuz_content("0.5.0"));
-    let storage = Unlistable(fixture.storage());
+    let storage = TestingStorage::faulty(fixture.storage(), StorageFault::Unlistable);
     let before = fixture.state();
 
     for attempt in ["check", "record"] {

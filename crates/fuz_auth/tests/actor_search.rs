@@ -24,34 +24,11 @@
 
 use crate::common;
 
-use std::sync::Arc;
-
 use fuz_auth::actor_queries::query_actor_soft_delete;
 use fuz_auth::actor_search_queries::{ActorSearchReach, query_actor_search};
-use fuz_auth::{
-    AccountActionContext, AccountRow, ActorSearchActionSpecs, AuditEmitter, ConnectionCloser,
-    NoopAuditPostCommit, ROLE_ADMIN, RequestContext,
-};
-use fuz_testing::{execute_sql, query_scalar};
+use fuz_auth::{AccountRow, ActorSearchActionSpecs, ROLE_ADMIN, RequestContext};
+use fuz_testing::{account_handler_context, execute_sql, query_scalar};
 use serde_json::{Value, json};
-
-/// Build the account-grain context `actor_search` dispatches under.
-fn account_ctx<'a>(
-    auth: &'a RequestContext,
-    audit: &'a Arc<AuditEmitter>,
-    closer: &'a Arc<dyn ConnectionCloser>,
-) -> AccountActionContext<'a> {
-    AccountActionContext {
-        auth,
-        credential_type: None,
-        session_hash: None,
-        audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: closer,
-        notification_sender: common::noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
-    }
-}
 
 /// Seed an account with one actor holding a global `admin` grant, and return
 /// the caller's context alongside that actor's id.
@@ -75,8 +52,7 @@ async fn search(
     params: &Value,
 ) -> Result<Value, fuz_http::JsonrpcError> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = account_ctx(auth, &audit, &closer);
+    let ctx = account_handler_context(auth, &audit);
     let client = pool.get().await.expect("pool.get");
     ActorSearchActionSpecs::dispatch("actor_search", params, &ctx, &client).await
 }

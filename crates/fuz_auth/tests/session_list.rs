@@ -10,9 +10,10 @@
 use crate::common;
 
 use fuz_auth::{
-    AccountActionContext, AccountActionSpecs, AccountRow, CredentialType, NoopAuditPostCommit,
-    RequestContext, create_capped_session, hash_session_token,
+    AccountActionContext, AccountActionSpecs, AccountRow, CredentialType, RequestContext,
+    create_capped_session, hash_session_token,
 };
+use fuz_testing::account_handler_context;
 use serde_json::Value;
 
 /// The listed sessions as `(id, is_current)`, for a caller whose session hash
@@ -24,16 +25,10 @@ async fn list_sessions(
     session_hash: Option<&str>,
 ) -> Vec<(String, bool)> {
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
     let ctx = AccountActionContext {
-        auth,
         credential_type: Some(credential_type),
         session_hash,
-        audit: &audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: &closer,
-        notification_sender: common::noop_notification_sender(),
-        client_ip: None,
+        ..account_handler_context(auth, &audit)
     };
     let client = pool.get().await.expect("pool.get");
     let result = AccountActionSpecs::dispatch("account_session_list", &Value::Null, &ctx, &client)

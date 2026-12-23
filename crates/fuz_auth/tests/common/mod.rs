@@ -11,7 +11,8 @@
 //! - What the race suites share: seeded contexts holding a grant
 //!   ([`with_grant`], [`seed_admin_actor`], [`seed_keeper`]), an account's
 //!   removal on a transaction ([`remove`]), and assertions on an answer.
-//! - [`build_audit`], the emitter beside `fuz_testing::handler_context` for
+//! - [`doubles`], the hashers and closer more than one suite hands a handler.
+//! - [`build_audit`], the emitter beside `fuz_testing`'s handler contexts for
 //!   tests that dispatch a handler directly.
 //! - [`budgeted_pool`], the fault for a checkout made after the credential
 //!   walk's own.
@@ -24,6 +25,8 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
+pub mod doubles;
+
 use std::sync::Arc;
 
 use fuz_auth::request_context::RequestActorContext;
@@ -31,9 +34,9 @@ use fuz_auth::role::ROLE_ADMIN;
 use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext,
-    CollectingAuditPostCommit, ConnectionCloser, GrantPath, NoopConnectionCloser,
-    NoopNotificationSender, NotificationSender, OfferCreateAuthorize, OfferCreateAuthorizeInput,
-    OfferGrantorCheck, RoleRegistry, RoleSpec, ScopeExists, ScopeKindRegistry, ScopeKindSpec,
+    CollectingAuditPostCommit, GrantPath, NotificationSender, OfferCreateAuthorize,
+    OfferCreateAuthorizeInput, OfferGrantorCheck, RoleRegistry, RoleSpec, ScopeExists,
+    ScopeKindRegistry, ScopeKindSpec,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
@@ -259,14 +262,8 @@ pub fn with_grant(
 /// elevates to admin in-handler for cross-account deletes, so the context
 /// must actually hold the role (tests bypass the action-auth gates, so the
 /// dispatcher's gate isn't what's exercised here).
-pub fn with_admin(mut auth: RequestActorContext) -> RequestActorContext {
-    auth.role_grants.push(RoleGrantRow {
-        id: uuid::Uuid::new_v4(),
-        actor_id: auth.actor.id,
-        role: ROLE_ADMIN.to_owned(),
-        scope_id: None,
-    });
-    auth
+pub fn with_admin(auth: RequestActorContext) -> RequestActorContext {
+    with_grant(auth, ROLE_ADMIN, uuid::Uuid::new_v4())
 }
 
 /// An account holding the global `admin` grant, in the database and in hand.
@@ -323,17 +320,6 @@ pub fn assert_ok<T: std::fmt::Debug, E: std::fmt::Debug>(result: &Result<T, E>, 
 /// settle, since emit is fire-and-forget).
 pub fn build_audit(pool: Pool) -> Arc<AuditEmitter> {
     Arc::new(AuditEmitter::new(pool, Arc::default()))
-}
-
-/// A no-op connection closer, for a context built by hand.
-pub fn closer() -> Arc<dyn ConnectionCloser> {
-    Arc::new(NoopConnectionCloser)
-}
-
-/// A `'static` no-op notification sender, for a context built by hand.
-pub fn noop_notification_sender() -> &'static Arc<dyn NotificationSender> {
-    static SENDER: std::sync::OnceLock<Arc<dyn NotificationSender>> = std::sync::OnceLock::new();
-    SENDER.get_or_init(|| Arc::new(NoopNotificationSender))
 }
 
 /// A [`NotificationSender`] that records every send — the target account and

@@ -24,6 +24,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use common::storage::{StorageFault, TestingStorage};
 use common::*;
 use fuz_artifact::content_hash_from_binaries;
 use fuz_artifact::tools::FIRST_PARTY_TOOLS;
@@ -41,7 +42,7 @@ use fuz_sign::{
     BackfilledTarget, PublishOptions, SigningKey, backfill_release_log, plan_genesis, publish_tool,
     sign_genesis, sign_manifest,
 };
-use fuz_storage::{FileStorage, Storage, StorageBackendKind, StorageError};
+use fuz_storage::{FileStorage, Storage, StorageError};
 
 /// The clock every backfill here runs at.
 const CLOCK: &str = "2025-06-01T00:00:00Z";
@@ -681,43 +682,9 @@ async fn a_dry_run_writes_nothing_and_describes_the_real_run() {
     assert_eq!(fixture.storage_files(), storage);
 }
 
-/// Release storage that lists its keys in reverse.
-struct Reversed(FileStorage);
-
-impl Storage for Reversed {
-    fn backend_kind(&self) -> StorageBackendKind {
-        self.0.backend_kind()
-    }
-    async fn upload(&self, path: &str, data: &[u8]) -> Result<(), StorageError> {
-        self.0.upload(path, data).await
-    }
-    async fn download(&self, path: &str) -> Result<Vec<u8>, StorageError> {
-        self.0.download(path).await
-    }
-    async fn download_capped(&self, path: &str, max: u64) -> Result<Vec<u8>, StorageError> {
-        self.0.download_capped(path, max).await
-    }
-    async fn download_to_file(&self, path: &str, dest: &Path) -> Result<u64, StorageError> {
-        self.0.download_to_file(path, dest).await
-    }
-    async fn upload_file(&self, path: &str, src: &Path) -> Result<(), StorageError> {
-        self.0.upload_file(path, src).await
-    }
-    async fn exists(&self, path: &str) -> Result<bool, StorageError> {
-        self.0.exists(path).await
-    }
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
-        let mut keys = self.0.list(prefix).await?;
-        keys.reverse();
-        Ok(keys)
-    }
-    async fn delete(&self, path: &str) -> Result<(), StorageError> {
-        self.0.delete(path).await
-    }
-}
-
 /// The same storage, key, and clock give the same `head.json`, byte for byte —
-/// into any log repository, and whatever order storage lists its keys in.
+/// into any log repository, and whatever order storage lists its keys in. The
+/// report's stray keys keep one order too.
 #[tokio::test]
 async fn the_head_is_the_same_bytes_whatever_the_listing_order() {
     if !git_available() {
@@ -740,6 +707,8 @@ async fn the_head_is_the_same_bytes_whatever_the_listing_order() {
     .await;
     advertise_self(&fixture, "0.2.0", other, &content).await;
     place_tool(&fixture, "zap", "1.0.0", other, b"zap", &trusted_key(), NOW).await;
+    write_storage(&fixture, "fuz-notes.txt", b"notes");
+    write_storage(&fixture, "fuz-old.txt", b"old");
     let storage = fixture.storage_files();
 
     let first = backfill(&fixture, false).await.unwrap();
@@ -757,7 +726,7 @@ async fn the_head_is_the_same_bytes_whatever_the_listing_order() {
 
     let reversed_log = Fixture::new();
     let reversed = backfill_release_log(
-        &Reversed(fixture.storage()),
+        &TestingStorage::faulty(fixture.storage(), StorageFault::ListsReversed),
         &reversed_log.repo(),
         &trusted_key(),
         CLOCK,
@@ -773,6 +742,8 @@ async fn the_head_is_the_same_bytes_whatever_the_listing_order() {
     assert_eq!(second.pointers, first.pointers);
     assert_eq!(reversed.pointers, first.pointers);
     assert_eq!(reversed.rows, first.rows);
+    assert_eq!(first.unaccounted_keys, ["fuz-notes.txt", "fuz-old.txt"]);
+    assert_eq!(reversed.unaccounted_keys, first.unaccounted_keys);
     assert_eq!(first.pointers.len(), 2);
     for log in [&fixture, &second_log, &reversed_log] {
         assert_eq!(log.remote_tree(), fixture.remote_tree());

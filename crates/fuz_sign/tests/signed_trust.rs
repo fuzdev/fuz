@@ -21,10 +21,14 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
+mod common;
+
 use fuz_artifact::platform::test_stubs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use common::home::{SERIAL, fresh_home, make_self_artifact, trust_only};
+use common::{trusted_key, untrusted_key};
 use fuz_artifact::{
     ARTIFACT_DIR_MODE, ArtifactError, ArtifactMeta, ArtifactOutputs, setup_bin_symlinks,
     setup_tool_symlinks,
@@ -39,49 +43,6 @@ use fuz_release::{
 use fuz_sign::{PublishOptions, SigningKey, publish_artifact, publish_tool, sign_manifest};
 use fuz_storage::{FileStorage, Storage, StorageError};
 use fuz_sys::SECURE_DIR_MODE;
-
-/// Serializes the whole file. The trust anchor and home override are process
-/// globals, and cargo runs `#[test]`s on parallel threads. A tokio mutex (not
-/// std) so it can be held across `.await` without tripping `await_holding_lock`
-/// and without poisoning when an assertion panics.
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// A fresh temp home, pinned to `0700` and installed as the process-wide
-/// `~/.fuz` override for the test body. The returned `TempDir` must outlive it.
-///
-/// The mode is **set**, not inherited. `tempfile::tempdir()` creates at the std
-/// default `0o777` masked by the process umask, so under a permissive runner
-/// umask (`umask 000`, routine in containers) the home would arrive
-/// world-writable and every fetch/install below would refuse with
-/// `InsecureHome` before reaching the trust path these tests exist to exercise.
-/// [`SECURE_DIR_MODE`] is what a real `ensure_fuz_home` creates; the one test
-/// that wants a world-writable home chmods after this call.
-fn fresh_home() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(
-        home.path(),
-        std::fs::Permissions::from_mode(SECURE_DIR_MODE),
-    )
-    .unwrap();
-    fuz_home::set_fuz_home_override_for_testing(home.path());
-    home
-}
-
-/// A deterministic, distinct signing key the test trusts via the anchor.
-fn trusted_key() -> SigningKey {
-    SigningKey::from_bytes(&[11u8; 32])
-}
-
-/// A deterministic key the test never registers — it must stay untrusted.
-fn untrusted_key() -> SigningKey {
-    SigningKey::from_bytes(&[22u8; 32])
-}
-
-/// Reset the trust anchor to exactly `key` (called under `SERIAL`).
-fn trust_only(key: &SigningKey) {
-    fuz_crypto::clear_trusted_keys_for_testing();
-    fuz_crypto::add_trusted_key_for_testing(&key.verifying_key());
-}
 
 /// A valid fuz-only unsigned manifest (passes `Manifest` validation).
 fn sample_self_unsigned(version: &str, minimum_version: Option<&str>) -> ManifestUnsigned {
@@ -124,18 +85,6 @@ fn sample_tool_unsigned(tool: &str, version: &str) -> ManifestUnsigned {
         binaries,
         tool: Some(tool.to_string()),
     }
-}
-
-/// Build a fuz-only self artifact on disk (binary + matching meta.json) for the
-/// publish flows.
-fn make_self_artifact(dir: &Path, version: &str, content: &[u8]) -> ArtifactMeta {
-    std::fs::write(dir.join("fuz"), content).unwrap();
-    let outputs = ArtifactOutputs {
-        fuz: ContentHash::blake3(content),
-    };
-    let meta = ArtifactMeta::new_remote(outputs.content_hash(), version.to_string(), outputs);
-    meta.write(dir).unwrap();
-    meta
 }
 
 /// The headline composition: a manifest signed by the registered trusted key

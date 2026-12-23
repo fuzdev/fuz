@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::storage::TestingStorage;
 use common::{
     NOW, host_binary, other_target, other_witness_key, public_key, sign_sshsig, trust, trusted_key,
     untrusted_key, witness_key,
@@ -58,7 +59,7 @@ use fuz_release::{
     reconcile_heads, resolve_current_self, resolve_log, resolve_log_read_only, row_verdict,
 };
 use fuz_sign::{PublishOptions, publish_artifact, publish_tool, sign_head};
-use fuz_storage::{FileStorage, Storage, StorageBackendKind, StorageError};
+use fuz_storage::{FileStorage, Storage};
 use fuz_sys::secure_file::SecureFileError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -285,57 +286,6 @@ impl Funnel {
     }
 }
 
-/// A storage wrapper counting tarball downloads, so a test can assert a
-/// refusal came before any release bytes were fetched.
-struct Counting<S> {
-    inner: S,
-    tarballs: AtomicUsize,
-}
-
-impl<S> Counting<S> {
-    const fn new(inner: S) -> Self {
-        Self {
-            inner,
-            tarballs: AtomicUsize::new(0),
-        }
-    }
-
-    fn tarballs(&self) -> usize {
-        self.tarballs.load(Ordering::SeqCst)
-    }
-}
-
-impl<S: Storage> Storage for Counting<S> {
-    fn backend_kind(&self) -> StorageBackendKind {
-        self.inner.backend_kind()
-    }
-    async fn upload(&self, path: &str, data: &[u8]) -> Result<(), StorageError> {
-        self.inner.upload(path, data).await
-    }
-    async fn download(&self, path: &str) -> Result<Vec<u8>, StorageError> {
-        self.inner.download(path).await
-    }
-    async fn download_capped(&self, path: &str, max: u64) -> Result<Vec<u8>, StorageError> {
-        self.inner.download_capped(path, max).await
-    }
-    async fn download_to_file(&self, path: &str, dest: &Path) -> Result<u64, StorageError> {
-        self.tarballs.fetch_add(1, Ordering::SeqCst);
-        self.inner.download_to_file(path, dest).await
-    }
-    async fn upload_file(&self, path: &str, src: &Path) -> Result<(), StorageError> {
-        self.inner.upload_file(path, src).await
-    }
-    async fn exists(&self, path: &str) -> Result<bool, StorageError> {
-        self.inner.exists(path).await
-    }
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
-        self.inner.list(prefix).await
-    }
-    async fn delete(&self, path: &str) -> Result<(), StorageError> {
-        self.inner.delete(path).await
-    }
-}
-
 //
 // Heads
 //
@@ -535,7 +485,7 @@ async fn a_logged_release_installs_and_the_head_is_cached() {
             head(7, vec![filler_row(), ok_row(funnel.name(), &manifest)]),
         );
 
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         let report = confirmed(
             funnel
                 .install(
@@ -599,7 +549,7 @@ async fn a_revoked_release_is_refused_whatever_the_flags() {
         revoked.status = RowStatus::Revoked;
         serve(&witness, head(4, vec![revoked]));
 
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         for flags in [
             Flags::default(),
             Flags {
@@ -652,7 +602,7 @@ async fn a_revoked_release_already_on_disk_is_refused_too() {
     for funnel in FUNNELS {
         let world = World::new().await;
         let manifest = funnel.publish(&world, "0.3.0").await;
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         funnel
             .install(
                 &storage,
@@ -718,7 +668,7 @@ async fn a_release_the_log_does_not_record_is_refused() {
             ("target absent", vec![other_target_only]),
         ];
 
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         for (seq, (case, rows)) in (1..).zip(cases) {
             serve(&witness, head(seq, rows));
             // Each case stands alone: no baseline carried between them.
@@ -793,7 +743,7 @@ async fn a_release_the_log_records_differently_is_a_contradiction() {
             assert_eq!(cases.len(), 5, "the tool funnel covers the missing binary");
         }
 
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         for (seq, (case, target_row, expected)) in (1..).zip(cases) {
             serve(
                 &witness,
@@ -895,7 +845,7 @@ async fn an_unreachable_witness_does_not_soften_what_the_cache_says() {
         let name = funnel.name();
         let witness = world.witness("witness");
         let policy = || enforced(&[uri(&witness)]);
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
 
         let mut revoked = ok_row(name, &manifest);
         revoked.status = RowStatus::Revoked;
@@ -958,7 +908,7 @@ async fn an_unreachable_witness_with_no_covering_cache_is_unconfirmed() {
         let manifest = funnel.publish(&world, "0.3.0").await;
         let name = funnel.name();
         let witness = world.witness("witness");
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
 
         let other_target_only = row(
             name,
@@ -1138,7 +1088,7 @@ async fn an_unusable_cache_is_a_hard_error_through_both_funnels() {
         let good = head(3, vec![ok_row(funnel.name(), &manifest)]);
         serve(&witness, good.clone());
         let cache = world.cache_path();
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
 
         // A valid head, then one byte of a signed field changed.
         let valid = signed(good.clone()).to_json().unwrap();
@@ -1302,7 +1252,7 @@ async fn a_witness_that_contradicts_the_cache_is_refused() {
         }),
     ];
 
-    let storage = Counting::new(world.storage());
+    let storage = TestingStorage::new(world.storage());
     for (case, fresh, expect) in cases {
         seed_cache(&world, &cached);
         let before = std::fs::read(world.cache_path()).unwrap();
@@ -1615,7 +1565,7 @@ async fn witnesses_that_diverge_are_a_contradiction() {
         // the other.
         serve(&a, head(6, vec![filler_row(), release.clone()]));
         serve(&b, head(6, vec![release]));
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
 
         for (first, second) in [(&a, &b), (&b, &a)] {
             let error = log_error(
@@ -1656,7 +1606,7 @@ async fn a_bad_head_is_not_skipped_in_favor_of_another_witness() {
         let (good, bad) = (world.witness("good"), world.witness("bad"));
         serve(&good, head(6, vec![ok_row(funnel.name(), &manifest)]));
         std::fs::write(bad.join(HEAD_KEY), b"{ not a head").unwrap();
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
 
         for order in [[&good, &bad], [&bad, &good]] {
             let error = log_error(
@@ -1782,7 +1732,7 @@ async fn a_bad_head_from_a_witness_is_a_hard_failure() {
             ),
         ];
 
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         for (case, bytes, expect, security) in cases {
             std::fs::write(witness.join(HEAD_KEY), bytes).unwrap();
             let error = log_error(
@@ -2579,7 +2529,7 @@ async fn a_co_signers_origin_serving_bytes_it_did_not_co_sign_is_a_contradiction
             .to_json()
             .unwrap();
         std::fs::write(other.join(HEAD_KEY), &genuine).unwrap();
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
 
         // The co-signature is of the genuine bytes throughout; what the
         // origin serves beside it changes.
@@ -2829,7 +2779,7 @@ async fn an_unusable_co_signature_is_a_hard_failure_for_its_witness() {
         );
     }
 
-    let storage = Counting::new(world.storage());
+    let storage = TestingStorage::new(world.storage());
     for (case, file, expect, security) in cases {
         std::fs::write(witness.join(WITNESS_KEY), file).unwrap();
         for order in [[&witness, &good], [&good, &witness]] {
@@ -2886,7 +2836,7 @@ async fn a_co_signature_rescues_nothing_and_a_witness_key_signs_no_head() {
         let manifest = funnel.publish(&world, "0.3.0").await;
         let witness = world.witness("witness");
         let policy = || co_signed_policy(&[uri(&witness)], uri(&witness));
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         let install = || async {
             log_error(
                 funnel
@@ -3039,7 +2989,7 @@ async fn version_safety_is_reported_before_the_log() {
         let world = World::new().await;
         let old = funnel.publish(&world, "0.3.0").await;
         funnel.publish(&world, "0.5.0").await;
-        let storage = Counting::new(world.storage());
+        let storage = TestingStorage::new(world.storage());
         funnel
             .install(
                 &storage,

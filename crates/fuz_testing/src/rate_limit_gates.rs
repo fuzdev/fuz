@@ -28,7 +28,7 @@ pub struct ActionRateLimitGate {
     pub max_attempts: Option<u32>,
 }
 
-/// The login limiters' mode, from [`LOGIN_RATE_LIMIT_ENABLED_ENV`].
+/// The login limiters' mode, from `FUZ_LOGIN_RATE_LIMIT_ENABLED`.
 ///
 /// # Errors
 ///
@@ -40,8 +40,8 @@ pub fn login_rate_limiter_mode_from_vars(
     limiter_mode_from_var(get, LOGIN_RATE_LIMIT_ENABLED_ENV)
 }
 
-/// The action limiters' gate, from [`ACTION_RATE_LIMIT_ENABLED_ENV`] and
-/// [`ACTION_RATE_LIMIT_MAX_ATTEMPTS_ENV`].
+/// The action limiters' gate, from `FUZ_ACTION_RATE_LIMIT_ENABLED` and
+/// `FUZ_ACTION_RATE_LIMIT_MAX_ATTEMPTS`.
 ///
 /// # Errors
 ///

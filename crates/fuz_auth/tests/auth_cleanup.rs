@@ -44,10 +44,10 @@ use std::time::{Duration, SystemTime};
 use fuz_auth::{
     AUDIT_RETENTION_BATCH_SIZE, AUDIT_RETENTION_MAX_BATCHES_PER_PASS, AUDIT_RETENTION_MAX_DAYS,
     AuditEmitter, AuditLogEvent, AuditRetention, AuthCleanup, AuthCleanupError, AuthCleanupOptions,
-    AuthCleanupResult, ConnectionCloseTarget, ConnectionCloser, CreateRoleGrantOfferInput,
-    DEFAULT_AUDIT_RETENTION, NoopConnectionCloser, RoleGrantOffer, audit_retention_is_valid,
-    cleanup_expired_audit_log, cleanup_expired_role_grant_offers, cleanup_expired_sessions,
-    query_role_grant_offer_create, run_auth_cleanup, spawn_auth_cleanup,
+    AuthCleanupResult, ConnectionCloseTarget, CreateRoleGrantOfferInput, DEFAULT_AUDIT_RETENTION,
+    NoopConnectionCloser, RoleGrantOffer, audit_retention_is_valid, cleanup_expired_audit_log,
+    cleanup_expired_role_grant_offers, cleanup_expired_sessions, query_role_grant_offer_create,
+    run_auth_cleanup, spawn_auth_cleanup,
 };
 use fuz_db::Pool;
 use fuz_http::Upkeep as _;
@@ -60,6 +60,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::common;
+use common::doubles::CommitProbingCloser;
 use common::{fresh_db, fresh_postgres_db, seed_role_grant_direct};
 
 const HOUR: Duration = Duration::from_hours(1);
@@ -680,50 +681,6 @@ async fn a_session_sweep_whose_commit_fails_still_closes_and_the_next_pass_retri
     );
 }
 
-/// A `ConnectionCloser` that, at each session close, counts the `auth_session`
-/// rows left for that id on a fresh pooled connection — `0` once the delete
-/// has committed, `1` for a close made ahead of it.
-struct CommitProbingCloser {
-    pool: Pool,
-    /// `(session id, rows seen at its close)`.
-    seen_at_close: Mutex<Vec<(String, i64)>>,
-}
-
-impl fuz_http::ShutdownCloser for CommitProbingCloser {
-    fn close_all_connections(&self) -> usize {
-        0
-    }
-    fn wait_closed(&self) -> fuz_http::ShutdownFuture<'_> {
-        Box::pin(std::future::ready(()))
-    }
-}
-
-impl ConnectionCloser for CommitProbingCloser {
-    fn close_connections(&self, target: &ConnectionCloseTarget) -> usize {
-        let ConnectionCloseTarget::Session(target_hash) = target else {
-            unreachable!("the sweep closes sessions only")
-        };
-        let pool = self.pool.clone();
-        let session_id = target_hash.to_owned();
-        // `ConnectionCloser` is sync; `block_in_place` lets it read the DB from a
-        // multi-thread runtime.
-        let seen = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async move {
-                query_scalar::<i64>(
-                    &pool,
-                    "SELECT count(*) FROM auth_session WHERE id = $1",
-                    &[&session_id],
-                )
-                .await
-            })
-        });
-        self.seen_at_close
-            .lock()
-            .push((target_hash.to_owned(), seen));
-        0
-    }
-}
-
 /// **The sweep closes a session only once its delete has committed** — the
 /// rule every revocation close keeps. For an expired session it is not what
 /// refuses a recheck (`query_session_get_valid` already does, row or no
@@ -745,10 +702,7 @@ async fn the_session_sweep_closes_only_after_the_delete_commits() {
     )
     .await;
 
-    let closer = Arc::new(CommitProbingCloser {
-        pool: pool.clone(),
-        seen_at_close: Mutex::default(),
-    });
+    let closer = CommitProbingCloser::new(&pool);
     let options = AuthCleanupOptions {
         pool: pool.clone(),
         audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
@@ -757,7 +711,7 @@ async fn the_session_sweep_closes_only_after_the_delete_commits() {
     };
     assert_eq!(cleanup_expired_sessions(&options).await.unwrap(), 2);
 
-    let mut seen = closer.seen_at_close.lock().clone();
+    let mut seen = closer.seen_at_close();
     seen.sort();
     assert_eq!(
         seen,

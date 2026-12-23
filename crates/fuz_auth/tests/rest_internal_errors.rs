@@ -81,6 +81,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::common;
+use common::doubles::{BusyHasher, ParkedHasher};
 use common::{fresh_db, fresh_postgres_db};
 
 /// The body every internal failure answers, byte for byte.
@@ -2268,54 +2269,6 @@ async fn password_superseded_change_costs_an_attempt_on_each_bucket() {
     );
 }
 
-/// A [`PasswordHasher`] whose `verify` and `hash` never finish, signalling
-/// `started` once they are first polled — the Argon2 work a request is
-/// dropped in the middle of.
-struct ParkedHasher {
-    started: Arc<tokio::sync::Notify>,
-}
-
-impl ParkedHasher {
-    fn new() -> (Arc<Self>, Arc<tokio::sync::Notify>) {
-        let started = Arc::new(tokio::sync::Notify::new());
-        let hasher = Arc::new(Self {
-            started: Arc::clone(&started),
-        });
-        (hasher, started)
-    }
-}
-
-impl PasswordHasher for ParkedHasher {
-    fn hash(
-        &self,
-        _password: String,
-    ) -> BoxFuture<'static, Result<HashedPassword, PasswordHashError>> {
-        let started = Arc::clone(&self.started);
-        async move {
-            started.notify_one();
-            std::future::pending().await
-        }
-        .boxed()
-    }
-
-    fn verify(
-        &self,
-        _password: String,
-        _hash: String,
-    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
-        let started = Arc::clone(&self.started);
-        async move {
-            started.notify_one();
-            std::future::pending().await
-        }
-        .boxed()
-    }
-
-    fn dummy_hash(&self) -> &'static str {
-        "parked-dummy-hash"
-    }
-}
-
 /// Drive `request` until the hasher starts, then drop it — a client that
 /// disconnects mid-verify. False if the request finished first.
 async fn drop_once_parked(
@@ -2505,31 +2458,6 @@ async fn bootstrap_refused_audit_row_creates_nothing_and_keeps_the_token() {
     );
     assert!(available.load(Ordering::SeqCst), "the window stays open");
     assert_eq!(audit_rows(&pool, "bootstrap").await, 0);
-}
-
-/// A hasher whose every verify and hash is refused at admission, as the
-/// production gate refuses past its waiters or its wait bound.
-struct BusyHasher;
-
-impl PasswordHasher for BusyHasher {
-    fn hash(
-        &self,
-        _password: String,
-    ) -> BoxFuture<'static, Result<HashedPassword, PasswordHashError>> {
-        async { Err(PasswordHashError::Busy(fuz_auth::PasswordWorkBusy)) }.boxed()
-    }
-
-    fn verify(
-        &self,
-        _password: String,
-        _hash: String,
-    ) -> BoxFuture<'static, Result<bool, fuz_auth::PasswordWorkBusy>> {
-        async { Err(fuz_auth::PasswordWorkBusy) }.boxed()
-    }
-
-    fn dummy_hash(&self) -> &'static str {
-        "busy-dummy-hash"
-    }
 }
 
 /// A login whose verify is refused at admission answers the flat 503 and

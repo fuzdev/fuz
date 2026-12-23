@@ -69,6 +69,7 @@ use fuz_testing::{
 };
 
 use crate::common;
+use common::doubles::CommitProbingCloser;
 use common::{fresh_db, fresh_postgres_db};
 
 /// Sentinel returned by [`RecordingHasher::dummy_hash`] — the login handler
@@ -1078,52 +1079,10 @@ async fn newest_session_hash(pool: &Pool, account_id: &uuid::Uuid) -> String {
     .await
 }
 
-/// A `ConnectionCloser` that, when asked to close a session, counts that
-/// session's row over a **separate** pool connection — so it sees only
-/// committed state. A close issued inside login's transaction would still
-/// find the evicted row.
-struct CommitProbingCloser {
-    pool: Pool,
-    seen_at_close: Mutex<Vec<i64>>,
-}
-
-impl CommitProbingCloser {
-    fn probe(&self, session_hash: &str) -> usize {
-        let pool = self.pool.clone();
-        let session_hash = session_hash.to_owned();
-        // `ConnectionCloser` is sync; `block_in_place` lets it read the DB from a
-        // multi-thread runtime.
-        let seen = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async move {
-                query_scalar::<i64>(
-                    &pool,
-                    "SELECT count(*) FROM auth_session WHERE id = $1",
-                    &[&session_hash],
-                )
-                .await
-            })
-        });
-        self.seen_at_close.lock().unwrap().push(seen);
-        0
-    }
-}
-
-impl fuz_http::ShutdownCloser for CommitProbingCloser {
-    fn close_all_connections(&self) -> usize {
-        0
-    }
-    fn wait_closed(&self) -> fuz_http::ShutdownFuture<'_> {
-        Box::pin(std::future::ready(()))
-    }
-}
-
-impl ConnectionCloser for CommitProbingCloser {
-    fn close_connections(&self, target: &ConnectionCloseTarget) -> usize {
-        let ConnectionCloseTarget::Session(target_hash) = target else {
-            unreachable!("login closes sessions only")
-        };
-        self.probe(target_hash)
-    }
+/// The rows each session close found of its session, in close order.
+fn rows_at_close(closer: &CommitProbingCloser) -> Vec<i64> {
+    let seen = closer.seen_at_close();
+    seen.into_iter().map(|(_, rows)| rows).collect()
 }
 
 /// **Login closes an evicted session only once the eviction has committed.**
@@ -1137,10 +1096,7 @@ async fn login_closes_an_evicted_session_after_the_eviction_commits() {
     let (hasher, _) = RecordingHasher::new("correct-password");
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     let mut state = build_state(pool.clone(), hasher, audit, None, None);
-    let closer = Arc::new(CommitProbingCloser {
-        pool: pool.clone(),
-        seen_at_close: Mutex::new(Vec::new()),
-    });
+    let closer = CommitProbingCloser::new(&pool);
     state.connection_closer = Arc::<CommitProbingCloser>::clone(&closer);
 
     let logins = usize::try_from(DEFAULT_MAX_SESSIONS).expect("cap fits usize") + 1;
@@ -1149,7 +1105,7 @@ async fn login_closes_an_evicted_session_after_the_eviction_commits() {
         assert_eq!(response.status(), StatusCode::OK);
     }
     assert_eq!(
-        *closer.seen_at_close.lock().unwrap(),
+        rows_at_close(&closer),
         [0],
         "one close, for a row already gone when it ran"
     );
@@ -1167,10 +1123,7 @@ async fn login_failed_commit_closes_the_evicted_session_anyway() {
     let (hasher, _) = RecordingHasher::new("correct-password");
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     let mut state = build_state(pool.clone(), hasher, audit, None, None);
-    let closer = Arc::new(CommitProbingCloser {
-        pool: pool.clone(),
-        seen_at_close: Mutex::new(Vec::new()),
-    });
+    let closer = CommitProbingCloser::new(&pool);
     state.connection_closer = Arc::<CommitProbingCloser>::clone(&closer);
 
     let cap = usize::try_from(DEFAULT_MAX_SESSIONS).expect("cap fits usize");
@@ -1178,10 +1131,7 @@ async fn login_failed_commit_closes_the_evicted_session_anyway() {
         let response = call_login(&state, Some("9.9.9.9"), "alice", "correct-password").await;
         assert_eq!(response.status(), StatusCode::OK);
     }
-    assert!(
-        closer.seen_at_close.lock().unwrap().is_empty(),
-        "nothing evicted yet"
-    );
+    assert!(rows_at_close(&closer).is_empty(), "nothing evicted yet");
     // a deferred trigger on the eviction's DELETE: every statement passes, the
     // `COMMIT` fails
     execute_sql(
@@ -1199,7 +1149,7 @@ async fn login_failed_commit_closes_the_evicted_session_anyway() {
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
-        *closer.seen_at_close.lock().unwrap(),
+        rows_at_close(&closer),
         [1],
         "one close, for the evicted row the refused commit left in place"
     );

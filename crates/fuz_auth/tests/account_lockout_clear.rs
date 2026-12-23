@@ -15,14 +15,15 @@ use fuz_auth::account_rate_keys::{
 };
 use fuz_auth::admin_action_specs::AdminActionSpecs;
 use fuz_auth::{
-    AuthenticatedActionContext, CollectingAuditPostCommit, CredentialType, RateLimiter,
-    RateLimiterOptions, RoleRegistry,
+    AuthenticatedActionContext, CollectingAuditPostCommit, RateLimiter, RateLimiterOptions,
+    RoleRegistry,
 };
 use fuz_http::JsonrpcErrorCode;
+use fuz_testing::handler_context;
 use serde_json::{Value, json};
 
 use crate::common;
-use common::{build_audit, closer, fresh_db, noop_notification_sender, seed_account, seed_admin};
+use common::{build_audit, fresh_db, seed_account, seed_admin};
 
 const MAX_ATTEMPTS: u32 = 3;
 
@@ -67,16 +68,10 @@ async fn clears_the_targets_login_and_password_change_buckets_after_the_commit()
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let post_commit = CollectingAuditPostCommit::default();
     let ctx = AuthenticatedActionContext {
-        auth: &auth,
-        credential_type: Some(CredentialType::Session),
-        audit: &audit,
         post_commit: &post_commit,
-        connection_closer: &closer,
-        notification_sender: noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
+        ..handler_context(&auth, &audit)
     };
     let target = seed_account(&pool, "locked_out", None).await;
     let other = seed_account(&pool, "still_locked", None).await;
@@ -135,16 +130,10 @@ async fn a_missing_target_answers_404_writes_a_failure_row_and_clears_nothing() 
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
-    let closer = closer();
     let post_commit = CollectingAuditPostCommit::default();
     let ctx = AuthenticatedActionContext {
-        auth: &auth,
-        credential_type: Some(CredentialType::Session),
-        audit: &audit,
         post_commit: &post_commit,
-        connection_closer: &closer,
-        notification_sender: noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
+        ..handler_context(&auth, &audit)
     };
     let missing = uuid::Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").expect("uuid");
     let limiter = limiter();

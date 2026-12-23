@@ -2,10 +2,16 @@
 //! tracking it, and release storage, in one temp dir, with every `git` process
 //! run in an environment that ignores the developer's own configuration.
 //!
+//! [`home`] is the temp home the publish-to-install suites run in, and
+//! [`storage`] the release storage that misbehaves or counts.
+//!
 //! Heads are signed and verified for real, with the signing keys admitted
 //! through `fuz_crypto`'s dev-dependency-only `test_trust_anchor` seam.
 
 #![allow(dead_code, reason = "each test binary uses only part of this module")]
+
+pub mod home;
+pub mod storage;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -46,8 +52,9 @@ pub fn untrusted_key() -> SigningKey {
     SigningKey::from_bytes(&[22u8; 32])
 }
 
-/// Register the trusted keys, once. The registry is process-global and nothing
-/// in this file clears it, so the tests need no serialization.
+/// Register the trusted keys, once. The registry is process-global, so
+/// a binary that calls this must not also use [`home::trust_only`], which clears
+/// it; without that, its tests need no serialization.
 pub fn trust() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {

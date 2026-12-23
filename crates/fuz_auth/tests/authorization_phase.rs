@@ -14,11 +14,11 @@ use fuz_auth::account_queries::{
 use fuz_auth::action_auth::AuthSpec;
 use fuz_auth::actor_queries::query_actor_soft_delete;
 use fuz_auth::{
-    AccountActionContext, AccountActionSpecs, CredentialGate, CredentialType, NoopAuditPostCommit,
-    RequestContext, ResolvedAuthOwned, apply_authorization_phase,
+    AccountActionSpecs, CredentialGate, RequestContext, ResolvedAuthOwned,
+    apply_authorization_phase,
 };
 use fuz_http::JsonrpcErrorCode;
-use fuz_testing::seed_account_actor;
+use fuz_testing::{account_handler_context, seed_account_actor};
 use serde_json::json;
 
 use crate::common;
@@ -156,17 +156,7 @@ async fn account_verify_on_a_purged_account_answers_the_dead_credentials_401() {
     );
     let auth = RequestContext { account };
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = AccountActionContext {
-        auth: &auth,
-        credential_type: Some(CredentialType::Session),
-        session_hash: None,
-        audit: &audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: &closer,
-        notification_sender: common::noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
-    };
+    let ctx = account_handler_context(&auth, &audit);
     let error = AccountActionSpecs::dispatch("account_verify", &json!({}), &ctx, &client)
         .await
         .expect_err("the purged account");
@@ -189,17 +179,7 @@ async fn account_verify_on_a_deleted_account_answers_the_dead_credentials_401() 
         .unwrap();
     let auth = RequestContext { account };
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
-    let ctx = AccountActionContext {
-        auth: &auth,
-        credential_type: Some(CredentialType::Session),
-        session_hash: None,
-        audit: &audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: &closer,
-        notification_sender: common::noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
-    };
+    let ctx = account_handler_context(&auth, &audit);
     let error = AccountActionSpecs::dispatch("account_verify", &json!({}), &ctx, &client)
         .await
         .expect_err("the deleted account");

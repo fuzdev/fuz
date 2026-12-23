@@ -19,6 +19,8 @@
 //!     specs.push(my_own_testing_spec()); // what only this server mounts
 //!     Ok(specs)
 //! });
+//! let daemon_token_state =
+//!     fuz_testing::testing_server_start(NAME, invocation, &migrations, TOKEN_DIR_ENV).await?;
 //! run_app(RunAppOptions {
 //!     spine: fuz_testing::testing_spine_run_options(daemon_token_state, TESTING_DEFAULT_ADDR),
 //!     extra_action_specs_factory: Some(extra),
@@ -28,16 +30,23 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use fuz_actions::server::{
-    AppBackend, AppBackendSpec, SpineBackendOptions, SpineRunOptions, StartupError,
-    build_app_backend_with_pool_size,
+    AppBackend, AppBackendSpec, ServerInvocation, SpineBackendOptions, SpineRunOptions,
+    StartupError, build_app_backend_with_pool_size,
 };
 use fuz_actions::{ActionSpec, ExtraActionSpecsRuntime, FinalActionSpecsFactory};
 use fuz_auth::SharedDaemonTokenState;
 
+use crate::testing_action_manifest::create_testing_action_manifest_action_spec;
+use crate::testing_credential_read::create_testing_credential_read_action_spec;
+use crate::testing_db_invariants::create_testing_db_invariants_action_spec;
+use crate::testing_drain::create_testing_drain_effects_action_spec;
+use crate::testing_origin_check::create_testing_origin_check_action_spec;
 use crate::testing_reset::{ResetStateFn, TestingResetOptions, create_testing_reset_action_spec};
+use crate::testing_shorten_credential_expiry::create_testing_shorten_credential_expiry_action_spec;
 
 /// The backend options every `testing_*` server binary runs with.
 ///
@@ -164,8 +173,13 @@ pub const TESTING_STANDARD_BACKDOOR_METHODS: &[&str] = &[
 
 /// The backdoors every `testing_*` server mounts.
 ///
-/// [`testing_reset_specs`] (`_testing_reset` with `reset_state`, `_testing_drain_effects`,
-/// `_testing_db_invariants`), then the ones `fuz_app`'s conformance suites
+/// First what `fuz_app`'s cross-process setups call around each test:
+/// `_testing_reset` wipes the auth tables and seeds a fresh keeper as the
+/// runtime's daemon-token state, running `reset_state` (the server's domain
+/// state — [`truncate_reset_state`] over its tables) on the same transaction;
+/// `_testing_drain_effects` awaits the emitter's in-flight writes;
+/// `_testing_db_invariants` answers the rows breaking a database invariant,
+/// which the setup checks after each test. Then the ones its conformance suites
 /// drive — `_testing_credential_read` (over the runtime's keyring and cookie
 /// name), `_testing_origin_check`, `_testing_shorten_credential_expiry`, and
 /// `_testing_flood_notifications`.
@@ -176,48 +190,10 @@ pub const TESTING_STANDARD_BACKDOOR_METHODS: &[&str] = &[
 ///
 /// # Errors
 ///
-/// As [`testing_reset_specs`]: [`StartupError::Config`] (exit `2`) when
-/// `runtime` carries no daemon-token state.
-pub fn testing_standard_specs(
-    runtime: &ExtraActionSpecsRuntime,
-    reset_state: Option<ResetStateFn>,
-) -> Result<Vec<ActionSpec>, StartupError> {
-    let mut specs = testing_reset_specs(runtime, reset_state)?;
-    specs.extend([
-        crate::create_testing_credential_read_action_spec(
-            Arc::clone(&runtime.keyring),
-            runtime.session_cookie_name,
-        ),
-        crate::create_testing_origin_check_action_spec(),
-        crate::create_testing_shorten_credential_expiry_action_spec(),
-        crate::create_testing_flood_notifications_action_spec(),
-    ]);
-    Ok(specs)
-}
-
-/// The final factory a `testing_*` binary passes `run_app`: it mounts
-/// `_testing_action_manifest` over the assembled spec list, so the manifest
-/// reports every method mounted before it, plus its own entry.
-pub fn testing_action_manifest_factory() -> FinalActionSpecsFactory {
-    Box::new(|mounted| vec![crate::create_testing_action_manifest_action_spec(mounted)])
-}
-
-/// `_testing_reset`, `_testing_drain_effects` and `_testing_db_invariants`,
-/// the backdoors [`testing_standard_specs`] starts with — what `fuz_app`'s
-/// cross-process setups call around each test.
-///
-/// The reset wipes the auth tables and seeds a fresh keeper as the runtime's
-/// daemon-token state, running `reset_state` (the server's domain state —
-/// [`truncate_reset_state`] over its tables) on the same transaction; the
-/// drain awaits the emitter's in-flight writes; the invariants read answers the
-/// rows breaking a database invariant, which the setup checks after each test.
-///
-/// # Errors
-///
 /// [`StartupError::Config`] (exit `2`) when `runtime` carries no daemon-token
 /// state: the backend was built without one, so the reset has no keeper
 /// credential to authenticate.
-pub fn testing_reset_specs(
+pub fn testing_standard_specs(
     runtime: &ExtraActionSpecsRuntime,
     reset_state: Option<ResetStateFn>,
 ) -> Result<Vec<ActionSpec>, StartupError> {
@@ -236,9 +212,23 @@ pub fn testing_reset_specs(
             session_cookie_name: runtime.session_cookie_name,
             reset_state,
         }),
-        crate::create_testing_drain_effects_action_spec(Arc::clone(&runtime.background_writes)),
-        crate::create_testing_db_invariants_action_spec(),
+        create_testing_drain_effects_action_spec(Arc::clone(&runtime.background_writes)),
+        create_testing_db_invariants_action_spec(),
+        create_testing_credential_read_action_spec(
+            Arc::clone(&runtime.keyring),
+            runtime.session_cookie_name,
+        ),
+        create_testing_origin_check_action_spec(),
+        create_testing_shorten_credential_expiry_action_spec(),
+        crate::create_testing_flood_notifications_action_spec(),
     ])
+}
+
+/// The final factory a `testing_*` binary passes `run_app`: it mounts
+/// `_testing_action_manifest` over the assembled spec list, so the manifest
+/// reports every method mounted before it, plus its own entry.
+pub fn testing_action_manifest_factory() -> FinalActionSpecsFactory {
+    Box::new(|mounted| vec![create_testing_action_manifest_action_spec(mounted)])
 }
 
 /// Mint the daemon-token credential under the dir `var` names — the channel
@@ -281,6 +271,38 @@ pub async fn require_daemon_token(dir: &Path) -> Result<SharedDaemonTokenState, 
             dir.display()
         ))
     })
+}
+
+/// What a `testing_*` server's `main` does between reading its command line
+/// and calling its `run_app`.
+///
+/// For `db-status`, it prints the report over `migrations` and ends there. To
+/// serve, it says on stderr that `name` is starting on the test hasher,
+/// whatever the log filter, and mints the daemon token under the directory
+/// `daemon_token_dir_env` names ([`require_daemon_token_from_env`]), which it
+/// answers for [`testing_spine_run_options`].
+///
+/// `name` is the binary's, as its usage prints it. `invocation` is what
+/// `fuz_actions::server::server_invocation` answered; a `main` installs its log
+/// subscriber before this and keeps the guard until it returns.
+///
+/// # Errors
+///
+/// The exit code when the process ends here, for `main` to return as is: the
+/// report's, or `2`, its error printed, when the daemon token can't be minted.
+pub async fn testing_server_start(
+    name: &str,
+    invocation: ServerInvocation,
+    migrations: &[fuz_db::MigrationNamespace],
+    daemon_token_dir_env: &str,
+) -> Result<SharedDaemonTokenState, ExitCode> {
+    if invocation == ServerInvocation::DbStatus {
+        return Err(fuz_db::status::run_db_status_cli(migrations).await);
+    }
+    eprintln!("{name} starting (test-mode argon2 active)");
+    require_daemon_token_from_env(daemon_token_dir_env)
+        .await
+        .map_err(|e| fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()))
 }
 
 /// A `_testing_reset` domain callback that empties `tables` in one
@@ -429,50 +451,6 @@ pub fn census_app_backend(spec: &AppBackendSpec, db: &crate::TestDb) -> AppBacke
     )
 }
 
-/// Assert a `testing_*` server binary keeps the strict server command line.
-///
-/// Runs the real binary at `bin_path` with an empty environment: `--help`
-/// and `-h` exit `0` with usage naming `name` on stdout, and an unknown
-/// command, a flag, or an extra argument exits `2` with that usage on stderr,
-/// before the env is read and before the startup sentinel (`starting`).
-///
-/// `name` is the binary's name as its usage line prints it; call it with
-/// `env!("CARGO_BIN_EXE_<name>")`.
-///
-/// # Panics
-///
-/// When the binary can't be spawned, or any of the above doesn't hold.
-#[expect(
-    clippy::expect_used,
-    reason = "a test harness: a spawn fault panics loudly naming the binary"
-)]
-pub fn assert_strict_server_argv(bin_path: &str, name: &str) {
-    let run = |args: &[&str]| {
-        std::process::Command::new(bin_path)
-            .args(args)
-            .env_clear()
-            .output()
-            .expect("spawn the testing binary")
-    };
-    let usage = format!("Usage: {name} [command]");
-    for flag in ["--help", "-h"] {
-        let out = run(&[flag]);
-        assert_eq!(out.status.code(), Some(0), "{name} {flag}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.starts_with(&usage), "{name} {flag}: {stdout}");
-    }
-    for args in [&["strat"][..], &["--port", "1"], &["start", "extra"]] {
-        let out = run(args);
-        assert_eq!(out.status.code(), Some(2), "{name} {args:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(&usage), "{name} {args:?}: {stderr}");
-        assert!(
-            !stderr.contains("starting"),
-            "{name} {args:?}: refused before the startup sentinel: {stderr}"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,7 +545,7 @@ mod tests {
         let runtime =
             inert_app_backend(&TEST_SPEC, "http://localhost").extra_action_specs_runtime();
         assert!(runtime.daemon_token_state.is_none());
-        let error = testing_reset_specs(&runtime, None).expect_err("no daemon token");
+        let error = testing_standard_specs(&runtime, None).expect_err("no daemon token");
         assert_eq!(error.exit_code(), 2);
         assert!(
             error

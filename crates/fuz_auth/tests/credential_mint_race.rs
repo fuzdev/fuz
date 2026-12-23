@@ -53,15 +53,14 @@ use fuz_auth::role::ROLE_ADMIN;
 use fuz_auth::role_grant_schema::RoleGrantRow;
 use fuz_auth::{
     AccountActionContext, AccountActionSpecs, AccountRouteState, AccountRow, AuditEmitter,
-    ConnectionCloser, CredentialType, DEFAULT_MAX_SESSIONS, HashedPassword, NoopAuditPostCommit,
-    NoopConnectionCloser, PasswordHashError, PasswordHasher, RateLimiter, RateLimiterOptions,
-    RequestContext, create_capped_session, hash_session_token, login_handler, logout_handler,
-    password_handler,
+    ConnectionCloser, DEFAULT_MAX_SESSIONS, HashedPassword, NoopConnectionCloser,
+    PasswordHashError, PasswordHasher, RateLimiter, RateLimiterOptions, RequestContext,
+    create_capped_session, hash_session_token, login_handler, logout_handler, password_handler,
 };
 use fuz_db::Pool;
 use fuz_testing::{
-    backend_pid, execute_sql, handler_context, in_tx, query_scalar, race, seed_account_actor,
-    until_blocked_by,
+    account_handler_context, backend_pid, execute_sql, handler_context, in_tx, query_scalar, race,
+    seed_account_actor, until_blocked_by,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -306,16 +305,9 @@ async fn token_create_in(
         },
     };
     let audit = common::build_audit(pool.clone());
-    let closer = common::closer();
     let ctx = AccountActionContext {
-        auth: &auth,
-        credential_type: Some(CredentialType::Session),
         session_hash: Some(session_hash),
-        audit: &audit,
-        post_commit: &NoopAuditPostCommit,
-        connection_closer: &closer,
-        notification_sender: common::noop_notification_sender(),
-        client_ip: Some("127.0.0.1".to_owned()),
+        ..account_handler_context(&auth, &audit)
     };
     let params =
         json!({ "name": "race", "scope": {"kind": "full"}, "lifetime": {"kind": "eternal"} });

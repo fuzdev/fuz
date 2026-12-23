@@ -46,7 +46,7 @@ pub const TESTING_PRESENCE_PUBLISHED_METHOD: &str = "_testing_presence_published
 ///   `{holds, pending}`: [`PresenceRegistry::withdraw`].
 /// - `_testing_presence_publish` — `{set_id, params, actor_ids?}` →
 ///   `{sent}`: [`PresenceRegistry::publish`] with
-///   [`TESTING_PRESENCE_PUBLISHED_METHOD`] and `params` as given, or
+///   `_testing_presence_published` and `params` as given, or
 ///   [`PresenceRegistry::publish_to_actors`] when `actor_ids` is present.
 ///
 /// They let the cross suites drive what a consumer does to a presence
@@ -223,7 +223,7 @@ fn parse_evict(params: &Value) -> Result<EvictInput, JsonrpcError> {
         Some(fence) if fence.is_object() => {
             fuz_http::reject_unknown_keys(fence, &["set_id", "gate"])?;
             let gate = fuz_http::parse_str_param(fence, "gate")?;
-            if !crate::is_testing_gate_name(gate) {
+            if !crate::testing_gate::is_testing_gate_name(gate) {
                 return Err(invalid_input_params(
                     "fence.gate must be non-empty without a \":\"",
                     None,

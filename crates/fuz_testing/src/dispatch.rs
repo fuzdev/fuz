@@ -16,9 +16,10 @@ use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perf
 use fuz_actions::{ActionOutput, ActionRateLimits, ActionRegistry, ActionSpec};
 use fuz_auth::ResolvedAuth;
 use fuz_auth::{
-    AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext, ConnectionCloser,
-    CredentialType, NoopAuditPostCommit, NoopConnectionCloser, NoopNotificationSender,
-    NotificationSender, RateLimiterMode, RequestActorContext,
+    AccountActionContext, AccountRow, ActorRow, AuditEmitter, AuthenticatedActionContext,
+    ConnectionCloser, CredentialType, NoopAuditPostCommit, NoopConnectionCloser,
+    NoopNotificationSender, NotificationSender, RateLimiterMode, RequestActorContext,
+    RequestContext,
 };
 use fuz_db::Pool;
 use fuz_http::JsonrpcError;
@@ -246,15 +247,46 @@ pub fn handler_context<'a>(
     auth: &'a RequestActorContext,
     audit: &'a Arc<AuditEmitter>,
 ) -> AuthenticatedActionContext<'a> {
-    static CLOSER: OnceLock<Arc<dyn ConnectionCloser>> = OnceLock::new();
-    static SENDER: OnceLock<Arc<dyn NotificationSender>> = OnceLock::new();
     AuthenticatedActionContext {
         auth,
         credential_type: Some(CredentialType::Session),
         audit,
         post_commit: &NoopAuditPostCommit,
-        connection_closer: CLOSER.get_or_init(|| Arc::new(NoopConnectionCloser)),
-        notification_sender: SENDER.get_or_init(|| Arc::new(NoopNotificationSender)),
+        connection_closer: inert_closer(),
+        notification_sender: inert_notification_sender(),
         client_ip: Some("127.0.0.1".to_owned()),
     }
+}
+
+/// [`handler_context`] for a handler of an account-grain action, which has no
+/// acting actor.
+///
+/// It names no session. A test about the caller's own sets it with the
+/// struct-update syntax (`AccountActionContext { session_hash: Some(&hash),
+/// ..account_handler_context(auth, audit) }`).
+#[must_use]
+pub fn account_handler_context<'a>(
+    auth: &'a RequestContext,
+    audit: &'a Arc<AuditEmitter>,
+) -> AccountActionContext<'a> {
+    AccountActionContext {
+        auth,
+        credential_type: Some(CredentialType::Session),
+        session_hash: None,
+        audit,
+        post_commit: &NoopAuditPostCommit,
+        connection_closer: inert_closer(),
+        notification_sender: inert_notification_sender(),
+        client_ip: Some("127.0.0.1".to_owned()),
+    }
+}
+
+fn inert_closer() -> &'static Arc<dyn ConnectionCloser> {
+    static CLOSER: OnceLock<Arc<dyn ConnectionCloser>> = OnceLock::new();
+    CLOSER.get_or_init(|| Arc::new(NoopConnectionCloser))
+}
+
+fn inert_notification_sender() -> &'static Arc<dyn NotificationSender> {
+    static SENDER: OnceLock<Arc<dyn NotificationSender>> = OnceLock::new();
+    SENDER.get_or_init(|| Arc::new(NoopNotificationSender))
 }

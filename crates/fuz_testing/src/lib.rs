@@ -9,6 +9,14 @@
 //! crate lists `fuz_testing` under `[dependencies]`, so no symbol here is
 //! reachable from one. A `[dev-dependencies]` entry (the Postgres suites of
 //! the spine crates and of consumer servers) reaches test targets only.
+//! `cargo xtask check-release` refuses a runtime edge to this crate from any
+//! crate that isn't `testing_`-prefixed or `dev_only`.
+//!
+//! A `testing_*` server binary may link it, and must never ship: `fuzf`
+//! refuses to publish a tool release naming a `testing_*` binary
+//! (`fuz_release::is_test_binary_name`). One running anyway says so: the
+//! hasher warns when it is built ([`TestingArgon2idHasher::new`]) and
+//! [`testing_server_start`] prints a line whatever the log filter.
 //!
 //! Naming doesn't enumerate the test-only surface — the crate boundary does.
 //! The swap-in fixtures and option structs carry a `Testing` prefix
@@ -35,9 +43,10 @@
 //!   [`resolve_test_credential`]), and [`TestDir`], a temp directory removed on
 //!   drop.
 //! - **Races** — [`TestingTableLock`], the lock-wait observers
-//!   ([`until_lock_waiters`], [`until_blocked_by`]), and the [`in_tx!`] and
+//!   ([`until_lock_waiters`], [`until_blocked_by`]), the [`in_tx!`] and
 //!   [`race!`] macros, which commit as the dispatcher does
-//!   ([`commit_as_dispatcher`]).
+//!   ([`commit_as_dispatcher`]), and a `COMMIT` held open
+//!   ([`slow_commit_sql`], [`until_commit_sleeps`]).
 //! - **Doubles and the dispatcher harness** — [`RecordingConnectionCloser`],
 //!   [`InertActionPeer`], [`MemoryBootstrapTokenStore`],
 //!   [`dispatch_options`], [`perform_as`], [`perform_call`],
@@ -46,13 +55,16 @@
 //!   thread, each a [`CapturedEvent`] (level, target, message, fields).
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_spine_run_options`],
 //!   [`testing_standard_specs`], [`testing_action_manifest_factory`], the
-//!   `_testing_*` specs,
-//!   [`assert_strict_server_argv`]), a server's own boot in a test
+//!   `_testing_*` specs, and its `main`'s [`testing_server_start`]), any server
+//!   binary's command line ([`assert_server_argv`], and
+//!   [`assert_strict_server_argv`] for the toolkit's own) and its refusals to
+//!   start ([`refused_server_start`]), a server's own boot in a test
 //!   ([`testing_server_vars`], [`testing_boot_options`]), and an in-process
 //!   router test's core ([`test_app_backend`], [`inert_app_backend`], and
 //!   [`census_app_backend`], the one-client core the pool census and id seeding
 //!   run on) with its request and response ([`rpc_request`],
-//!   [`response_json`], [`response_text`]).
+//!   [`response_json`], [`response_text`]), or the router on a loopback socket
+//!   ([`serve_router`]).
 //! - **The request-reads census** —
 //!   [`assert_clippy_configs_disallow_lenient_readers`] and its siblings.
 //! - **The rate census** — [`assert_rate_limit_census`].
@@ -71,11 +83,11 @@
 //!
 //! Two scopes, for the two shapes the suites take:
 //!
-//! - **This database** ([`lock_waiters`], [`until_lock_waiters`],
-//!   [`until_lock_waiters_or`]): every session of the test's database waiting
-//!   on a lock. Each test has a database of its own, so the count is the
-//!   test's own sessions; a wait for `n` waiters observes a chain (a call
-//!   waiting on the holder, a second waiting on the first).
+//! - **This database** ([`until_lock_waiters`], [`until_lock_waiters_or`]):
+//!   every session of the test's database waiting on a lock. Each test has a
+//!   database of its own, so the count is the test's own sessions; a wait for
+//!   `n` waiters observes a chain (a call waiting on the holder, a second
+//!   waiting on the first).
 //! - **One holder** ([`blocked_by`], [`until_blocked_by`],
 //!   [`until_blocked_by_or`]): sessions blocked by the backend `holder_pid`
 //!   names ([`backend_pid`] reads it off the holding transaction), so another
@@ -95,20 +107,21 @@
 //! `pg_backend_pid` are unsupported functions (`0A000`), so a test that
 //! observes a lock wait opens its database with
 //! [`crate::TestEngine::Postgres`] and carries
-//! `#[ignore = "postgres-only: observes a lock wait"]`.
+//! `#[ignore = "postgres-only: observes a lock wait"]`. The same goes for a
+//! commit held open: pglet has no triggers.
 //!
 //! ## The dispatcher harness
 //!
 //! [`dispatch_options`] builds the dispatcher's options over a registry with
-//! inert side channels; [`perform_as`] mints and resolves a real credential for
-//! an account ([`crate::resolve_test_credential`]) and dispatches one call as
-//! it; [`perform_call`] dispatches an [`RpcCall`]: a credential the test
+//! inert side channels; [`perform_as`] mints and resolves a real credential
+//! for an account ([`crate::resolve_test_credential`]) and dispatches one call
+//! as it; [`perform_call`] dispatches an [`RpcCall`]: a credential the test
 //! resolved itself, or none, and where the test is about them, the client's
 //! address and its connection. [`assert_rpc_ok`], [`assert_rpc_err`], and
 //! [`rpc_refusal`] read the result. Below the dispatcher,
-//! [`request_actor_context`] and [`handler_context`] build what a handler
-//! receives, for a test that calls a spine handler phase directly in a
-//! transaction it holds.
+//! [`request_actor_context`], [`handler_context`], and
+//! [`account_handler_context`] build what a handler receives, for a test that
+//! calls a spine handler phase directly in a transaction it holds.
 //!
 //! Each call carries what an HTTP request does: request id `1`, a fresh
 //! [`fuz_realtime::SignalToken`], no span, the HTTP no-op notify, and no
@@ -180,31 +193,30 @@
 //! ## The rate census
 //!
 //! [`assert_rate_limit_census`] (over [`check_rate_limit_census`]) holds a
-//! spec set to the rule that every spec [`rate_limit_census_requires_class`]
-//! names — side-effecting or callable without an account (any account axis
-//! but `Required`), and not a [`RATE_LIMIT_CENSUS_SKIPPED_PREFIX`] backdoor —
-//! declares a rate class, or appears with a non-empty reason in
-//! [`SPINE_RATE_LIMIT_EXEMPTIONS`] or the caller's own `(method, reason)`
-//! table. A stale exemption fails too (a consumer entry whose method is
-//! unmounted or needs none, an inherited one whose mounted method needs none),
-//! as does a consumer entry repeating an inherited one, and a failure lists
-//! every offense. The spine
-//! runs it over its own spec set; `fuz_app`'s cross suites run the same rule
-//! over a consumer's live action manifest, and this is the helper for a
-//! consumer with no TS cross suite.
+//! spec set to the rule that every spec that is side-effecting or callable
+//! without an account (any account axis but `Required`), and not a
+//! [`RATE_LIMIT_CENSUS_SKIPPED_PREFIX`] backdoor, declares a rate class, or
+//! appears with a non-empty reason in [`SPINE_RATE_LIMIT_EXEMPTIONS`] or the
+//! caller's own `(method, reason)` table. A stale exemption fails too (a
+//! consumer entry whose method is unmounted or needs none, an inherited one
+//! whose mounted method needs none), as does a consumer entry repeating an
+//! inherited one, and a failure lists every offense. The spine runs it over
+//! its own spec set; `fuz_app`'s cross suites run the same rule over a
+//! consumer's live action manifest, and this is the helper for a consumer with
+//! no TS cross suite.
 //!
 //! ## The pool census
 //!
 //! [`assert_pool_census`] (over [`check_pool_census`]) dispatches every spec
 //! of a server, one at a time, on a pool of one client with an
-//! [`InertActionPeer`], and holds each to answering within
-//! [`POOL_CENSUS_ANSWER_DEADLINE`]. A handler that checks a second client out
-//! of the pool it captured while the dispatcher holds the first waits there
-//! for the whole checkout timeout, and in production a few such calls at once
-//! take every client; one that holds a captured client while it awaits its
-//! caller parks that client for as long as the caller stays silent. On a pool
-//! of one either shows as a call that hangs. The fix is to query through the
-//! context's own database handle (`ctx.db`).
+//! [`InertActionPeer`], and holds each to answering within a few seconds. A
+//! handler that checks a second client out of the pool it captured while the
+//! dispatcher holds the first waits there for the whole checkout timeout, and
+//! in production a few such calls at once take every client; one that holds a
+//! captured client while it awaits its caller parks that client for as long as
+//! the caller stays silent. On a pool of one either shows as a call that
+//! hangs. The fix is to query through the context's own database handle
+//! (`ctx.db`).
 //!
 //! The census builds the specs itself, from the caller's factory over the
 //! census backend, since a handler only waits on itself when the pool it
@@ -212,10 +224,10 @@
 //! migrated database with [`TestAppBackendOptions::pool_max_size`] at one;
 //! [`PoolCensusOptions`] carries the exemptions (the rate census's rules, plus
 //! staleness once a method answers), the params for a method whose handler
-//! only reaches the database past its input checks, and the methods the
-//! census can't call past those checks. A call answering `invalid_params`
-//! never reached its handler's work, so it fails as unexercised unless that
-//! table names it, and a call that panics fails. [`SPINE_POOL_CENSUS_EXEMPTIONS`] and
+//! only reaches the database past its input checks, and the methods the census
+//! can't call past those checks. A call answering `invalid_params` never
+//! reached its handler's work, so it fails as unexercised unless that table
+//! names it, and a call that panics fails. The spine's own exemptions and
 //! [`SPINE_POOL_CENSUS_INPUTS`] are inherited, and the
 //! [`RATE_LIMIT_CENSUS_SKIPPED_PREFIX`] backdoors are skipped. Rust only: the
 //! TS spine's pool takes no size, and its test databases already serialize
@@ -238,14 +250,13 @@
 //! `fuz_auth::IdAccess` kind per id field, reported as the
 //! `_testing_action_manifest` `id_access` column). It refuses a field declared
 //! twice in one spec; a path outside the grammar (keys joined by `.`, each
-//! `[A-Za-z_][A-Za-z0-9_]*`, then `[]` after an array and `{}` after a
-//! record, once per level); `admin:role` on a method that isn't admin-gated
-//! (admin-gated: at least one role, every one `admin` or `keeper`, since
-//! gates are any-of), and `admin:field` on one that is; and a
-//! `bound` field bound to itself, to a field the spec doesn't declare, or to
-//! another `bound` field. Lines sort by `{method}.{path}` in byte order, the
-//! [`ID_ACCESS_CENSUS_SKIPPED_PREFIX`] backdoors are skipped, and a failure
-//! lists every offense.
+//! `[A-Za-z_][A-Za-z0-9_]*`, then `[]` after an array and `{}` after a record,
+//! once per level); `admin:role` on a method that isn't admin-gated
+//! (admin-gated: at least one role, every one `admin` or `keeper`, since gates
+//! are any-of), and `admin:field` on one that is; and a `bound` field bound to
+//! itself, to a field the spec doesn't declare, or to another `bound` field.
+//! Lines sort by `{method}.{path}` in byte order, the `_testing_` backdoors
+//! are skipped, and a failure lists every offense.
 //!
 //! It takes no exemption or override table: a Rust spec carries no input
 //! schema, so the census can't find an id field the spec leaves undeclared.
@@ -274,18 +285,17 @@
 //!
 //! ## The id seeding runner
 //!
-//! [`assert_id_seeding`] (over [`check_id_seeding`]) checks what the
-//! id-access census can't: that a handler runs the check its declaration
-//! claims. Per spec with a masked field, a seeder ([`IdSeeder`]) builds two
-//! worlds through the public verbs, and the runner calls as one world's owner
-//! with the other world's id, then a nil id: the two answers must be equal,
-//! and the owner's own call must answer otherwise. It runs on the pool
-//! census's backend, every call held to the census's offenses, so a handler
-//! that misuses the pool past its first lookup fails here too.
-//! [`SPINE_ID_SEEDERS`] is inherited; the coverage lines
-//! ([`check_id_seeding_coverage`]) it shares with `fuz_app`'s twin match word
-//! for word (the TS twin's name-detected nil line has no Rust input schema to
-//! run on). The module doc of `id_seeding` has the rules.
+//! [`assert_id_seeding`] (over [`check_id_seeding`]) checks what the id-access
+//! census can't: that a handler runs the check its declaration claims. Per
+//! spec with a masked field, a seeder ([`IdSeeder`]) builds two worlds through
+//! the public verbs, and the runner calls as one world's owner with the other
+//! world's id, then a nil id: the two answers must be equal, and the owner's
+//! own call must answer otherwise. It runs on the pool census's backend, every
+//! call held to the census's offenses, so a handler that misuses the pool past
+//! its first lookup fails here too. [`SPINE_ID_SEEDERS`] is inherited; the
+//! coverage lines it shares with `fuz_app`'s twin match word for word (the TS
+//! twin's name-detected nil line has no Rust input schema to run on). The
+//! module doc of `id_seeding` has the rules.
 
 use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 
@@ -322,6 +332,8 @@ mod request_reads_census;
 mod schema_description;
 mod schema_fixture;
 mod seed;
+mod served_router;
+mod server_argv;
 mod sql;
 mod table_lock;
 mod test_dir;
@@ -350,49 +362,44 @@ pub use credentials::{
 };
 pub use daemon_token::init_daemon_token;
 pub use dispatch::{
-    RpcCall, RpcResult, assert_rpc_err, assert_rpc_ok, dispatch_options, handler_context,
-    perform_as, perform_call, request_actor_context, rpc_refusal,
+    RpcCall, RpcResult, account_handler_context, assert_rpc_err, assert_rpc_ok, dispatch_options,
+    handler_context, perform_as, perform_call, request_actor_context, rpc_refusal,
 };
 pub use doubles::{
     InertActionPeer, MemoryBootstrapTokenStore, RecordingConnectionCloser,
     UNREACHABLE_DATABASE_URL, unreachable_pool,
 };
 pub use fresh_db::{
-    FUZ_TEST_POSTGRES_URL, SUITE_NAME_LENGTH_MAX, TestDb, TestEngine, TestingDbOptions,
-    budgeted_pool, fresh_test_db,
+    FUZ_TEST_POSTGRES_URL, TestDb, TestEngine, TestingDbOptions, budgeted_pool, fresh_test_db,
 };
 pub use http_exchange::{response_json, response_text, rpc_request};
-pub use id_access_census::{
-    ID_ACCESS_CENSUS_SKIPPED_PREFIX, assert_id_access_census, check_id_access_census,
-};
+pub use id_access_census::{assert_id_access_census, check_id_access_census};
 pub use id_seeding::{
     IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions, IdWorldSeeder,
-    SPINE_ID_SEEDERS, assert_id_seeding, check_id_seeding, check_id_seeding_coverage,
+    SPINE_ID_SEEDERS, assert_id_seeding, check_id_seeding,
 };
 pub use list_paging_census::{
-    LIST_PAGING_CENSUS_SKIPPED_PREFIX, LIST_PAGING_CENSUS_SUFFIX, ListPagingEntry, ListPagingShape,
-    SPINE_LIST_PAGING, assert_list_paging_census, check_list_paging_census,
-    check_list_paging_census_inheriting, list_paging_census_covers,
+    ListPagingEntry, ListPagingShape, SPINE_LIST_PAGING, assert_list_paging_census,
+    check_list_paging_census, check_list_paging_census_inheriting,
 };
 pub use lock_wait::{
-    LOCK_WAIT_DEADLINE, backend_pid, blocked_by, commit_as_dispatcher, lock_waiters,
-    until_blocked_by, until_blocked_by_or, until_lock_waiters, until_lock_waiters_or,
+    LOCK_WAIT_DEADLINE, backend_pid, blocked_by, commit_as_dispatcher, slow_commit_sql,
+    until_blocked_by, until_blocked_by_or, until_commit_sleeps, until_lock_waiters,
+    until_lock_waiters_or,
 };
 pub use log_capture::{CapturedEvent, LogCapture};
 pub use migration_sql_hashes::assert_migration_sql_hashes;
 pub use migration_tables::migration_created_tables;
 pub use password_argon2::{TESTING_DUMMY_HASH, TestingArgon2idHasher};
 pub use pool_census::{
-    POOL_CENSUS_ANSWER_DEADLINE, PoolCensusOptions, SPINE_POOL_CENSUS_EXEMPTIONS,
-    SPINE_POOL_CENSUS_INPUTS, assert_pool_census, check_pool_census,
+    PoolCensusOptions, SPINE_POOL_CENSUS_INPUTS, assert_pool_census, check_pool_census,
 };
 pub use rate_limit_census::{
     RATE_LIMIT_CENSUS_SKIPPED_PREFIX, SPINE_RATE_LIMIT_EXEMPTIONS, assert_rate_limit_census,
-    check_rate_limit_census, rate_limit_census_requires_class,
+    check_rate_limit_census,
 };
 pub use rate_limit_gates::{
-    ACTION_RATE_LIMIT_ENABLED_ENV, ACTION_RATE_LIMIT_MAX_ATTEMPTS_ENV, ActionRateLimitGate,
-    LOGIN_RATE_LIMIT_ENABLED_ENV, action_rate_limit_cap_from_var, action_rate_limit_gate_from_vars,
+    ActionRateLimitGate, action_rate_limit_cap_from_var, action_rate_limit_gate_from_vars,
     login_rate_limiter_mode_from_vars,
 };
 pub use request_reads_census::{
@@ -408,26 +415,20 @@ pub use seed::{
     grant_role, grant_scoped_role, refuse_audit_rows, seed_account_actor, seed_actor,
     seed_extra_actor,
 };
+pub use served_router::{ServedRouter, serve_router};
+pub use server_argv::{
+    ServerArgv, assert_server_argv, assert_strict_server_argv, refused_server_start,
+};
 pub use sql::{execute_sql, query_scalar};
 pub use table_lock::TestingTableLock;
 pub use test_dir::TestDir;
-pub use testing_action_manifest::create_testing_action_manifest_action_spec;
-pub use testing_credential_read::create_testing_credential_read_action_spec;
-pub use testing_db_invariants::create_testing_db_invariants_action_spec;
-pub use testing_drain::create_testing_drain_effects_action_spec;
 pub use testing_flood_notifications::{
     TESTING_FLOOD_NOTIFICATION_METHOD, create_testing_flood_notifications_action_spec,
 };
-pub use testing_gate::{
-    ERROR_TESTING_GATE_WAIT_TIMEOUT, TESTING_GATE_PREFIX, TESTING_GATE_WAIT_TIMEOUT, TestingGate,
-    create_testing_gate_action_spec, is_testing_gate_name, split_testing_gate_key,
-};
+pub use testing_gate::{TestingGate, create_testing_gate_action_spec, split_testing_gate_key};
 pub use testing_migration_tracker::create_testing_migration_tracker_action_spec;
 pub use testing_mint_session::create_testing_mint_session_action_spec;
-pub use testing_origin_check::create_testing_origin_check_action_spec;
-pub use testing_presence::{
-    TESTING_PRESENCE_PUBLISHED_METHOD, create_testing_presence_action_specs,
-};
+pub use testing_presence::create_testing_presence_action_specs;
 pub use testing_put_fact::create_testing_put_fact_action_spec;
 pub use testing_reset::{
     BoxFutureResetResult, ResetStateFn, TestingResetOptions, create_testing_reset_action_spec,
@@ -435,13 +436,12 @@ pub use testing_reset::{
 pub use testing_rooms::create_testing_room_action_specs;
 pub use testing_schema_snapshot::create_testing_schema_snapshot_action_spec;
 pub use testing_server::{
-    TESTING_STANDARD_BACKDOOR_METHODS, TestAppBackendOptions, assert_strict_server_argv,
-    census_app_backend, inert_app_backend, require_daemon_token, require_daemon_token_from_env,
-    test_app_backend, testing_action_manifest_factory, testing_backend_options,
-    testing_boot_options, testing_reset_specs, testing_server_vars, testing_spine_run_options,
-    testing_standard_specs, truncate_reset_state,
+    TESTING_STANDARD_BACKDOOR_METHODS, TestAppBackendOptions, census_app_backend,
+    inert_app_backend, require_daemon_token, require_daemon_token_from_env, test_app_backend,
+    testing_action_manifest_factory, testing_backend_options, testing_boot_options,
+    testing_server_start, testing_server_vars, testing_spine_run_options, testing_standard_specs,
+    truncate_reset_state,
 };
-pub use testing_shorten_credential_expiry::create_testing_shorten_credential_expiry_action_spec;
 
 #[cfg(test)]
 mod auth_gate_tests {
@@ -459,16 +459,19 @@ mod auth_gate_tests {
     use fuz_auth::{AuthAxis, CredentialGate, CredentialType, DaemonTokenState, Keyring};
     use parking_lot::RwLock;
 
+    use super::testing_action_manifest::create_testing_action_manifest_action_spec;
+    use super::testing_credential_read::create_testing_credential_read_action_spec;
+    use super::testing_db_invariants::create_testing_db_invariants_action_spec;
+    use super::testing_drain::create_testing_drain_effects_action_spec;
+    use super::testing_origin_check::create_testing_origin_check_action_spec;
+    use super::testing_shorten_credential_expiry::create_testing_shorten_credential_expiry_action_spec;
     use super::{
         TESTING_ACTION_AUTH, TestingArgon2idHasher, TestingResetOptions,
-        create_testing_action_manifest_action_spec, create_testing_credential_read_action_spec,
-        create_testing_db_invariants_action_spec, create_testing_drain_effects_action_spec,
         create_testing_flood_notifications_action_spec,
         create_testing_migration_tracker_action_spec, create_testing_mint_session_action_spec,
-        create_testing_origin_check_action_spec, create_testing_presence_action_specs,
-        create_testing_put_fact_action_spec, create_testing_reset_action_spec,
-        create_testing_room_action_specs, create_testing_schema_snapshot_action_spec,
-        create_testing_shorten_credential_expiry_action_spec,
+        create_testing_presence_action_specs, create_testing_put_fact_action_spec,
+        create_testing_reset_action_spec, create_testing_room_action_specs,
+        create_testing_schema_snapshot_action_spec,
     };
 
     /// Keyring needed to build the reset / mint specs; never exercised (the

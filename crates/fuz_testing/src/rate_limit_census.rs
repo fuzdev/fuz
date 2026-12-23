@@ -141,10 +141,10 @@ fn census_problems(
 
 /// Assert the rate census over `specs`, listing every offense.
 ///
-/// Every spec that needs a class ([`rate_limit_census_requires_class`])
-/// carries one or appears in [`SPINE_RATE_LIMIT_EXEMPTIONS`] or the
-/// consumer's own `exemptions` with a non-empty reason, and no exemption is
-/// stale ([`check_rate_limit_census`]).
+/// Every spec with side effects or callable without an account, a `_testing_`
+/// backdoor aside, carries a rate class or appears in
+/// [`SPINE_RATE_LIMIT_EXEMPTIONS`] or the consumer's own `exemptions` with a
+/// non-empty reason, and no exemption is stale ([`check_rate_limit_census`]).
 ///
 /// # Panics
 ///
