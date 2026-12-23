@@ -185,13 +185,14 @@ pub const fn checkout_timeouts(timeout: Duration) -> Timeouts {
 /// assumes a co-located Postgres (localhost TCP or a Unix socket), so a
 /// remote-DB deployment needs TLS added here first. A URL that requires TLS
 /// (`sslmode=require`, `sslnegotiation=direct`, `channel_binding=require`) is
-/// refused rather than dialed in plaintext. Every checkout is bounded by
-/// `options.checkout_timeout` (module doc, "Checkout timeout").
+/// refused rather than dialed in plaintext, and so is one that sets `options`,
+/// which the pool sets itself (module doc, "Session timeouts"). Every checkout
+/// is bounded by `options.checkout_timeout` (module doc, "Checkout timeout").
 ///
 /// # Errors
 ///
 /// - [`DbError::InvalidUrl`] when the URL fails `tokio_postgres::Config`
-///   parsing or requires TLS.
+///   parsing, requires TLS, or sets `options`.
 /// - [`DbError::PoolBuild`] when `deadpool_postgres::Config::create_pool`
 ///   fails.
 pub fn create_pool(database_url: &str, options: &PoolOptions) -> Result<Pool, DbError> {
@@ -202,7 +203,9 @@ pub fn create_pool(database_url: &str, options: &PoolOptions) -> Result<Pool, Db
 
 /// [`pool_config`] plus the pool settings [`create_pool`] applies.
 fn pool_config_with_options(database_url: &str, options: &PoolOptions) -> Result<Config, DbError> {
-    refuse_tls_requirement(&parse_url(database_url)?)?;
+    let url_config = parse_url(database_url)?;
+    refuse_tls_requirement(&url_config)?;
+    refuse_options(&url_config)?;
     let mut cfg = pool_config(database_url)?;
     cfg.pool = Some(PoolConfig {
         timeouts: checkout_timeouts(options.checkout_timeout),
@@ -238,6 +241,17 @@ fn refuse_tls_requirement(config: &tokio_postgres::Config) -> Result<(), DbError
     )))
 }
 
+/// Refuse a URL that sets the startup `options`, which the pool's session
+/// timeouts would replace.
+fn refuse_options(config: &tokio_postgres::Config) -> Result<(), DbError> {
+    if config.get_options().is_none() {
+        return Ok(());
+    }
+    Err(DbError::InvalidUrl(
+        "database URL parameter options is refused: the pool sets it".to_owned(),
+    ))
+}
+
 /// Parse `database_url` and reduce it to the `deadpool_postgres::Config`
 /// [`create_pool`] dials — the one reduction, which `db-status` also renders its
 /// `url:` line from so the line names the server actually dialed.
@@ -251,7 +265,8 @@ fn refuse_tls_requirement(config: &tokio_postgres::Config) -> Result<(), DbError
 /// # Errors
 ///
 /// Returns [`DbError::InvalidUrl`] when the URL fails `tokio_postgres::Config`
-/// parsing. A URL that requires TLS still reduces: only dialing it is refused.
+/// parsing. A URL that requires TLS or sets `options` still reduces: only
+/// dialing it is refused.
 pub(crate) fn pool_config(database_url: &str) -> Result<Config, DbError> {
     let pg_config = parse_url(database_url)?;
 
@@ -377,6 +392,24 @@ mod tests {
             "postgres://u@localhost/db?sslmode=prefer",
         ] {
             create_pool(url, &PoolOptions::default()).expect(url);
+        }
+    }
+
+    /// The pool's own startup `options` would replace a URL's with no word of it.
+    #[test]
+    fn a_url_setting_options_is_refused() {
+        for url in [
+            "postgres://u:hunter2@localhost/db?options=-c%20search_path%3Dapp",
+            "postgres://u:hunter2@localhost/db?options=",
+        ] {
+            let error = create_pool(url, &PoolOptions::default()).expect_err(url);
+            assert!(matches!(error, DbError::InvalidUrl(_)), "{error:?}");
+            let text = error.to_string();
+            assert!(
+                text.contains("database URL parameter options is refused: the pool sets it"),
+                "{text}"
+            );
+            assert!(!text.contains("hunter2"), "{text}");
         }
     }
 

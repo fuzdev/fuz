@@ -12,8 +12,8 @@ use crate::status::{ChecksumMismatch, Divergence};
 /// Errors produced by `fuz_db` operations.
 #[derive(Debug, Error)]
 pub enum DbError {
-    /// `DATABASE_URL` could not be parsed by `tokio_postgres::Config`, or requires
-    /// TLS, which the pool does not speak.
+    /// `DATABASE_URL` could not be parsed by `tokio_postgres::Config`, requires
+    /// TLS, which the pool does not speak, or sets `options`, which the pool sets.
     #[error("invalid database URL: {0}")]
     InvalidUrl(String),
 

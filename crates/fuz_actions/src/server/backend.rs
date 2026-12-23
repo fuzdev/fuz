@@ -712,8 +712,8 @@ pub fn parse_expected_schema(json: &str) -> Result<fuz_db::ExpectedSchema, Start
 /// `read committed` ([`super::startup_error::REQUIRED_TRANSACTION_ISOLATION`]).
 ///
 /// One pooled connection answers for all: every connection the pool opens has
-/// the same server, database, role and startup options (a URL's `options`),
-/// and `fuz_db::create_pool` adds no per-connection setting. It is read once,
+/// the same server, database and role, and `fuz_db::create_pool` adds no
+/// per-connection setting but its timeouts. It is read once,
 /// at boot; a setting changed while the server runs reaches new connections
 /// unchecked until the next restart.
 ///
