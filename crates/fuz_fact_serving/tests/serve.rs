@@ -348,6 +348,56 @@ async fn cell_fact_public_cell_serves_embedded_200() {
     );
 }
 
+/// A stored type of only spaces and tabs is no type: an embedded fact, an
+/// external one handed to nginx, and one streamed from disk all answer
+/// `application/octet-stream`, never an empty `Content-Type`.
+#[tokio::test]
+async fn cell_fact_blank_content_type_is_served_as_octet_stream() {
+    let pool = DB.open().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let x_accel =
+        fuz_fact_serving::XAccelConfig::new("/internal_facts/", &internal_facts_nginx_config())
+            .expect("internal location validates");
+    let nginx_router = cell_fact_router(state(pool.clone(), keyring(), Some(x_accel)));
+    let disk_router = cell_fact_router(FactServingRouteState {
+        facts_dir: facts_dir.path().to_path_buf(),
+        ..state(pool.clone(), keyring(), None)
+    });
+    for (i, content_type) in ["", "  ", "\t "].into_iter().enumerate() {
+        let embedded = hash_of(format!("embedded-{i}").as_bytes());
+        seed_embedded_fact(&pool, &embedded, b"typed bytes", content_type).await;
+        let external = hash_of(format!("external-{i}").as_bytes());
+        seed_external_fact(&pool, &external, content_type).await;
+        // as many bytes as the seeded row's `size`
+        fuz_fact::write_fact_atomic(facts_dir.path(), &external, &[b'x'; 123])
+            .await
+            .unwrap();
+        for (branch, router, hash) in [
+            ("embedded", &nginx_router, &embedded),
+            ("nginx", &nginx_router, &external),
+            ("disk", &disk_router, &external),
+        ] {
+            let cell_id = seed_cell(&pool, "public", &[&hash.to_prefixed()], None).await;
+            let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
+            let response = get(router.clone(), &uri, None).await;
+            assert_eq!(response.status(), StatusCode::OK, "{branch}");
+            assert_eq!(
+                response.headers().contains_key("x-accel-redirect"),
+                branch == "nginx",
+                "{branch}"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/octet-stream"),
+                "{branch} fact stored with {content_type:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn cell_fact_served_response_carries_security_headers() {
     // Untrusted-content hardening: every served fact carries

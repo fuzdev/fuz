@@ -480,8 +480,11 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return fuz_http::internal_error_response_with_source("serve_fact: get_meta", &e),
     };
+    // The fact stores don't check the type a producer gives, and a blank one
+    // would go out as an empty `Content-Type`.
     let content_type = meta
         .content_type
+        .filter(|t| !t.trim_matches([' ', '\t']).is_empty())
         .unwrap_or_else(|| "application/octet-stream".to_owned());
 
     let Some(external_url) = meta.external_url else {
