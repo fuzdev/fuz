@@ -76,6 +76,7 @@ use fuz_http::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio_postgres::error::SqlState;
 
 use fuz_http::{
     db_unavailable_response_with_source, internal_error_response,
@@ -976,8 +977,9 @@ struct RowDeleteOptions<'a> {
 /// that type's input function (the same wire semantics as the TS backend's
 /// `pg` driver): index-scan deletes and canonical per-type semantics — any
 /// valid uuid spelling matches, citext keeps case-insensitivity, `'007'`
-/// matches bigint row `7`. An id refused with `22P02`, `22003` or `22021`
-/// maps to the same masked 404 as a typed miss.
+/// matches bigint row `7`. An id refused with `22P02`, `22003`, `22007`,
+/// `22008` or `22021` maps to the same masked 404 as a typed miss
+/// ([`is_uncoercible_id_error`]).
 ///
 /// The delete runs inside a [`timed_transaction`], and its
 /// `db_admin_row_delete` success row is written in that transaction, last
@@ -1095,19 +1097,8 @@ async fn perform_row_delete(
             post_commit.drain().await;
             Ok(Json(json!({"success": true})).into_response())
         }
-        // 22P02 invalid_text_representation / 22003 numeric_value_out_of_range
-        // / 22021 character_not_in_repertoire (a NUL byte in the id): the id
-        // cannot be coerced to the PK column's type — or cannot even be a
-        // text value — so no row can match; the same masked 404 as a typed
-        // miss.
-        Err(e)
-            if matches!(
-                classify_pg_error(&e),
-                PgErrorKind::InvalidTextRepresentation
-                    | PgErrorKind::NumericValueOutOfRange
-                    | PgErrorKind::CharacterNotInRepertoire
-            ) =>
-        {
+        // no row can match the id: the same masked 404 as a typed miss
+        Err(e) if is_uncoercible_id_error(&e) => {
             Err(rest_error_response(StatusCode::NOT_FOUND, "row_not_found"))
         }
         // 23503 foreign_key_violation / 23001 restrict_violation — the same
@@ -1129,6 +1120,27 @@ async fn perform_row_delete(
         }
         Err(e) => Err(internal_error_response_with_source("db.delete exec", &e)),
     }
+}
+
+/// Whether a row delete failed because its id cannot be a value of the key's
+/// type.
+///
+/// 22P02 `invalid_text_representation` / 22003 `numeric_value_out_of_range` /
+/// 22007 `invalid_datetime_format` / 22008 `datetime_field_overflow` (a
+/// malformed date or timestamp, and one the calendar doesn't have) / 22021
+/// `character_not_in_repertoire` (a NUL byte in the id, no text value at all,
+/// whatever the key's type). A trigger on the table that raises one of these
+/// itself reads the same.
+// TODO: other codes answer 500, such as bad `bytea` hex (22023)
+fn is_uncoercible_id_error(error: &tokio_postgres::Error) -> bool {
+    matches!(
+        classify_pg_error(error),
+        PgErrorKind::InvalidTextRepresentation
+            | PgErrorKind::NumericValueOutOfRange
+            | PgErrorKind::CharacterNotInRepertoire
+    ) || error.code().is_some_and(|code| {
+        *code == SqlState::INVALID_DATETIME_FORMAT || *code == SqlState::DATETIME_FIELD_OVERFLOW
+    })
 }
 
 /// Whether a `public`-schema table exists. `Err` is a logged 500. Generic
@@ -1423,8 +1435,8 @@ mod row_delete_pg_tests {
     /// real names), then one single-PK + one composite-PK + one bytea scratch
     /// table (text keys — the multi-column PK count, not the column types, is
     /// what the delete logic turns on; the real spine composite tables
-    /// `cell_field (source_id, name)` etc. are the motivation) plus uuid- and
-    /// bigint-keyed scratch tables for the typed-compare semantics (coercion
+    /// `cell_field (source_id, name)` etc. are the motivation) plus uuid-,
+    /// bigint- and date-keyed scratch tables for the typed-compare semantics (coercion
     /// failure → masked 404, non-canonical spellings match, canonical audit
     /// `id`) and a RESTRICT-FK pair for the 409 path.
     const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -1437,6 +1449,7 @@ mod row_delete_pg_tests {
              CREATE TABLE scratch_bytea (id text PRIMARY KEY, data bytea, note text); \
              CREATE TABLE scratch_uuid (id uuid PRIMARY KEY, label text); \
              CREATE TABLE scratch_int (id bigint PRIMARY KEY, label text); \
+             CREATE TABLE scratch_date (id date PRIMARY KEY, label text); \
              CREATE TABLE scratch_fk_parent (id text PRIMARY KEY, name text); \
              CREATE TABLE scratch_fk_child \
                (id text PRIMARY KEY, parent_id text NOT NULL \
@@ -1458,6 +1471,7 @@ mod row_delete_pg_tests {
         "scratch_bytea",
         "scratch_uuid",
         "scratch_int",
+        "scratch_date",
         "scratch_fk_parent",
         "scratch_fk_child",
         "audit_log",
@@ -1618,7 +1632,8 @@ mod row_delete_pg_tests {
             .batch_execute(
                 "INSERT INTO scratch_uuid (id, label) \
                    VALUES ('a3bb189e-8bf9-3888-9912-ace4e6543002', 'kept'); \
-                 INSERT INTO scratch_int (id, label) VALUES (7, 'kept');",
+                 INSERT INTO scratch_int (id, label) VALUES (7, 'kept'); \
+                 INSERT INTO scratch_date (id, label) VALUES ('2026-01-02', 'kept');",
             )
             .await
             .unwrap();
@@ -1647,6 +1662,21 @@ mod row_delete_pg_tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(error_code(resp).await, "row_not_found");
 
+        // 22007 invalid_datetime_format — not a date at all — and 22008
+        // datetime_field_overflow — a date the calendar doesn't have
+        for id in ["not-a-date", "2026-13-45"] {
+            let mut client = pool.get().await.unwrap();
+            let resp = perform_row_delete(
+                &mut client,
+                &audit,
+                delete_options("scratch_date", id, &[], &caller),
+            )
+            .await
+            .expect_err("uncoercible date id refuses");
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{id}");
+            assert_eq!(error_code(resp).await, "row_not_found", "{id}");
+        }
+
         // 22021 character_not_in_repertoire — a NUL byte is rejected by the
         // server encoding before any type coercion, even against a text PK
         let mut client = pool.get().await.unwrap();
@@ -1662,11 +1692,12 @@ mod row_delete_pg_tests {
 
         let counts: i64 = fuz_testing::query_scalar(
             &pool,
-            "SELECT (SELECT COUNT(*) FROM scratch_uuid) + (SELECT COUNT(*) FROM scratch_int)",
+            "SELECT (SELECT COUNT(*) FROM scratch_uuid) + (SELECT COUNT(*) FROM scratch_int) \
+             + (SELECT COUNT(*) FROM scratch_date)",
             &[],
         )
         .await;
-        assert_eq!(counts, 2, "no row deleted by an uncoercible id");
+        assert_eq!(counts, 3, "no row deleted by an uncoercible id");
     }
 
     #[tokio::test]
@@ -1804,7 +1835,7 @@ mod row_delete_pg_tests {
             .expect_err("the referenced parent refuses a raw delete");
         assert_eq!(
             raw.code(),
-            Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION),
+            Some(&SqlState::FOREIGN_KEY_VIOLATION),
             "a NO ACTION constraint raises 23503"
         );
 
