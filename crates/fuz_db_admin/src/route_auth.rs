@@ -21,6 +21,31 @@ use fuz_http::{
 };
 use uuid::Uuid;
 
+/// Why [`require_role`] or a read behind it refused, holding the response to
+/// answer with. A read marks every answer but [`Self::CredentialRead`]
+/// `no-store` ([`crate::no_store_answer`]).
+pub enum Refusal {
+    /// The credential walk's read failed. The TS twin answers this from its
+    /// auth middleware, ahead of the route and of the headers it declares.
+    CredentialRead(Response),
+    /// The route refused: a gate, its input, or its own read.
+    Route(Response),
+}
+
+impl From<Response> for Refusal {
+    fn from(response: Response) -> Self {
+        Self::Route(response)
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::CredentialRead(response) | Self::Route(response) => response,
+        }
+    }
+}
+
 /// Resolve the request's auth and its acting actor, and require
 /// `required_role` as a global grant **of that actor** — the TS db routes'
 /// `auth: {account: 'required', actor: 'required', roles: [<role>]}`.
@@ -55,21 +80,21 @@ use uuid::Uuid;
 ///
 /// # Errors
 ///
-/// Returns the denial `Response` (`Err`) when auth is absent, the acting
-/// selector fails to resolve, or the acting actor holds no global
-/// `required_role` grant; a logged 500 on a DB failure (503 when the database
-/// is unavailable).
+/// Returns the [`Refusal`] when auth is absent, the acting selector fails to
+/// resolve, or the acting actor holds no global `required_role` grant; a
+/// logged 500 on a DB failure (503 when the database is unavailable), as
+/// [`Refusal::CredentialRead`] when it is the credential walk's.
 pub async fn require_role(
     state: &crate::DbAdminRouteState,
     origin: OriginChecked<'_>,
     client_ip: &str,
     acting: Option<Uuid>,
-) -> Result<RequestActorContext, Response> {
+) -> Result<RequestActorContext, Refusal> {
     // the bearer leg records `client_ip` as `api_token.last_used_ip`
     let auth = match state.gate.resolve_credential(origin, client_ip).await {
         Ok(Some(auth)) => auth,
-        Ok(None) => return Err(authentication_required_response()),
-        Err(fault) => return Err(fault.into_response()),
+        Ok(None) => return Err(authentication_required_response().into()),
+        Err(fault) => return Err(Refusal::CredentialRead(fault.into_response())),
     };
 
     // Credential-channel gate — the axis the spine's `AuthSpec`s declare,
@@ -78,7 +103,7 @@ pub async fn require_role(
     // and role gates: a wrong channel learns nothing about the deployment's
     // token scoping or role structure.
     if !state.credential_gate.admits(Some(auth.credential_type())) {
-        return Err(credential_type_required_response(state.credential_gate));
+        return Err(credential_type_required_response(state.credential_gate).into());
     }
 
     // Token-scope surface gate — **the reason rule 3 exists**.
@@ -93,9 +118,7 @@ pub async fn require_role(
     // which would make the scope badge in the token UI a lie, and a
     // method-allowlist-only design a false promise.
     if !auth.scope().admits_non_rpc_surface() {
-        return Err(token_scope_surface_denied_response(
-            TokenSurface::DbAdmin.capability(),
-        ));
+        return Err(token_scope_surface_denied_response(TokenSurface::DbAdmin.capability()).into());
     }
 
     let client = state
@@ -122,6 +145,6 @@ pub async fn require_role(
     if ctx.has_scoped_role(state.required_role, None) {
         Ok(ctx)
     } else {
-        Err(insufficient_permissions_response(&[state.required_role]))
+        Err(insufficient_permissions_response(&[state.required_role]).into())
     }
 }

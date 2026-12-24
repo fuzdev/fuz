@@ -42,6 +42,11 @@
 //! `"{name}"` interpolation is safe; the row id is always parameterized (`$1`).
 //! Wire shapes + error codes mirror the TS spine schemas so the cross-backend
 //! suites see one contract on every backend. Mount under `/api/db`.
+//!
+//! What the three reads answer, refusals included, is `Cache-Control:
+//! no-store`, so no browser or proxy cache keeps a table's rows. A foreign
+//! origin's 403 and a failed credential read carry none: the TS twin answers
+//! both from middleware, ahead of the headers its routes declare.
 
 #![expect(
     clippy::result_large_err,
@@ -78,6 +83,8 @@ use fuz_http::{
 };
 
 mod route_auth;
+
+use route_auth::Refusal;
 
 /// The row-delete route's path, relative to where the router is nested.
 const ROW_DELETE_PATH: &str = "/tables/{name}/rows/{id}";
@@ -228,7 +235,7 @@ impl DbAdminRouteState {
         origin: OriginChecked<'_>,
         client_ip: &str,
         acting: Option<uuid::Uuid>,
-    ) -> Result<RequestActorContext, Response> {
+    ) -> Result<RequestActorContext, Refusal> {
         route_auth::require_role(self, origin, client_ip, acting).await
     }
 }
@@ -268,6 +275,21 @@ pub fn db_admin_router(state: DbAdminRouteState) -> Router {
         .with_state(state)
 }
 
+/// A read's answer, marked `Cache-Control: no-store` unless it is a failed
+/// credential read ([`Refusal::CredentialRead`]).
+fn no_store_answer(answer: Result<Response, Refusal>) -> Response {
+    match answer {
+        Ok(mut response) | Err(Refusal::Route(mut response)) => {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            response
+        }
+        Err(Refusal::CredentialRead(response)) => response,
+    }
+}
+
 async fn handle_health(
     State(state): State<DbAdminRouteState>,
     RawQuery(query): RawQuery,
@@ -278,22 +300,33 @@ async fn handle_health(
     // params or query are read, as the TS twin's origin middleware refuses it
     // ahead of the route.
     let origin = state.gate.check_origin(&headers)?;
+    Ok(no_store_answer(
+        read_health(
+            &state,
+            origin,
+            query.as_deref(),
+            ClientIp::as_str_or_unresolved(client_ip.as_ref()),
+        )
+        .await,
+    ))
+}
+
+/// `GET /health` past its origin check.
+async fn read_health(
+    state: &DbAdminRouteState,
+    origin: OriginChecked<'_>,
+    query: Option<&str>,
+    client_ip: &str,
+) -> Result<Response, Refusal> {
     // Query shape before auth — the TS pipeline's phase order (params →
     // query → 401/403), so the two backends answer a malformed query
     // identically whatever the caller's credentials.
     // every escape in the query decoded strictly first
-    let query_pairs =
-        read_query_pairs(query.as_deref()).map_err(|_| invalid_query_params_response())?;
+    let query_pairs = read_query_pairs(query).map_err(|_| invalid_query_params_response())?;
     assert_known_query_keys(&query_pairs, &["acting"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
-    state
-        .require_role(
-            origin,
-            ClientIp::as_str_or_unresolved(client_ip.as_ref()),
-            acting,
-        )
-        .await?;
+    state.require_role(origin, client_ip, acting).await?;
 
     // Any connectivity failure is an expected operational state → 503,
     // not a 500.
@@ -406,20 +439,31 @@ async fn handle_tables(
     // params or query are read, as the TS twin's origin middleware refuses it
     // ahead of the route.
     let origin = state.gate.check_origin(&headers)?;
-    // Query shape before auth — see `handle_health`.
+    Ok(no_store_answer(
+        read_tables(
+            &state,
+            origin,
+            query.as_deref(),
+            ClientIp::as_str_or_unresolved(client_ip.as_ref()),
+        )
+        .await,
+    ))
+}
+
+/// `GET /tables` past its origin check.
+async fn read_tables(
+    state: &DbAdminRouteState,
+    origin: OriginChecked<'_>,
+    query: Option<&str>,
+    client_ip: &str,
+) -> Result<Response, Refusal> {
+    // Query shape before auth — see `read_health`.
     // every escape in the query decoded strictly first
-    let query_pairs =
-        read_query_pairs(query.as_deref()).map_err(|_| invalid_query_params_response())?;
+    let query_pairs = read_query_pairs(query).map_err(|_| invalid_query_params_response())?;
     assert_known_query_keys(&query_pairs, &["acting"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
-    state
-        .require_role(
-            origin,
-            ClientIp::as_str_or_unresolved(client_ip.as_ref()),
-            acting,
-        )
-        .await?;
+    state.require_role(origin, client_ip, acting).await?;
 
     let mut client = state
         .gate
@@ -559,25 +603,50 @@ mod query_param_tests {
 
 async fn handle_table_detail(
     State(state): State<DbAdminRouteState>,
-    RouteParams(name): RouteParams<String>,
+    params: Result<RouteParams<String>, Response>,
     RawQuery(query): RawQuery,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
+    // The extractor's refusal, ahead of the origin check as on the row
+    // `DELETE`, taken here so it is marked with the rest.
+    let RouteParams(name) = match params {
+        Ok(params) => params,
+        Err(refused) => return Ok(no_store_answer(Err(refused.into()))),
+    };
     // The gate's origin check first — a foreign page is refused before its
     // params or query are read, as the TS twin's origin middleware refuses it
     // ahead of the route.
     let origin = state.gate.check_origin(&headers)?;
+    Ok(no_store_answer(
+        read_table_detail(
+            &state,
+            origin,
+            &name,
+            query.as_deref(),
+            ClientIp::as_str_or_unresolved(client_ip.as_ref()),
+        )
+        .await,
+    ))
+}
+
+/// `GET /tables/{name}` past its origin check.
+async fn read_table_detail(
+    state: &DbAdminRouteState,
+    origin: OriginChecked<'_>,
+    name: &str,
+    query: Option<&str>,
+    client_ip: &str,
+) -> Result<Response, Refusal> {
     // Params then query shape before auth — the TS pipeline's phase order.
     // `acting` is the spine actor selector, validated then discarded (the
     // raw-SQL row read is not actor-stamped) — mirrors the TS handler's
     // `void validated`.
-    if !is_valid_sql_identifier(&name) {
-        return Err(invalid_route_params_response());
+    if !is_valid_sql_identifier(name) {
+        return Err(invalid_route_params_response().into());
     }
     // every escape in the query decoded strictly first
-    let query_pairs =
-        read_query_pairs(query.as_deref()).map_err(|_| invalid_query_params_response())?;
+    let query_pairs = read_query_pairs(query).map_err(|_| invalid_query_params_response())?;
     assert_known_query_keys(&query_pairs, &["acting", "offset", "limit"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
     let (offset, limit) = parse_paging(
@@ -585,13 +654,7 @@ async fn handle_table_detail(
         query_first(&query_pairs, "limit"),
     )?;
 
-    state
-        .require_role(
-            origin,
-            ClientIp::as_str_or_unresolved(client_ip.as_ref()),
-            acting,
-        )
-        .await?;
+    state.require_role(origin, client_ip, acting).await?;
 
     let mut client = state
         .gate
@@ -603,7 +666,7 @@ async fn handle_table_detail(
     perform_table_detail(
         &mut client,
         TableDetailOptions {
-            name: &name,
+            name,
             offset,
             limit,
             browsable_tables: state.browsable_tables,
@@ -611,6 +674,7 @@ async fn handle_table_detail(
         },
     )
     .await
+    .map_err(Refusal::from)
 }
 
 /// Inputs for [`perform_table_detail`] beyond the DB handle — the request
@@ -814,7 +878,10 @@ async fn handle_row_delete(
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
     let ip = ClientIp::as_str_or_unresolved(client_ip.as_ref());
-    let actor_ctx = state.require_role(origin, ip, acting).await?;
+    let actor_ctx = state
+        .require_role(origin, ip, acting)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     let mut client = state
         .gate
@@ -1108,6 +1175,28 @@ async fn query_primary_key(
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
+/// The status and `Cache-Control` [`db_admin_router`] over `state` answers one
+/// request with.
+#[cfg(test)]
+async fn route_cache_control(
+    state: DbAdminRouteState,
+    method: &str,
+    path: &str,
+    headers: HeaderMap,
+) -> (u16, Option<String>) {
+    let mut request = axum::http::Request::new(axum::body::Body::empty());
+    *request.method_mut() = method.parse().unwrap();
+    *request.uri_mut() = path.parse().unwrap();
+    *request.headers_mut() = headers;
+    let router = db_admin_router(state);
+    let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
+    let cache_control = response
+        .headers()
+        .get(axum::http::header::CACHE_CONTROL)
+        .map(|v| v.to_str().unwrap().to_owned());
+    (response.status().as_u16(), cache_control)
+}
+
 /// Database-backed pins for the row-`DELETE` path, each test on a fresh database
 /// of its own (`fuz_testing::fresh_test_db`).
 ///
@@ -1146,6 +1235,23 @@ mod origin_gate_tests {
         headers
     }
 
+    /// Headers carrying a validly signed session cookie, so the credential
+    /// walk goes to the pool.
+    fn signed_headers() -> HeaderMap {
+        let set_cookie = fuz_auth::sign_session_cookie(
+            &fuz_testing::testing_keyring(),
+            &fuz_auth::generate_session_token(),
+            fuz_auth::SESSION_COOKIE_NAME,
+        )
+        .unwrap();
+        let mut headers = headers(None);
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(set_cookie.split(';').next().unwrap()).unwrap(),
+        );
+        headers
+    }
+
     /// Each handler answers `Result<Response, Response>`; either arm is the
     /// response.
     async fn answer(result: Result<Response, Response>) -> (StatusCode, String) {
@@ -1176,7 +1282,7 @@ mod origin_gate_tests {
             answer(
                 handle_table_detail(
                     State(state()),
-                    RouteParams("not a table".to_owned()),
+                    Ok(RouteParams("not a table".to_owned())),
                     bad_query(),
                     None,
                     foreign(),
@@ -1223,6 +1329,60 @@ mod origin_gate_tests {
         }
     }
 
+    /// Each read's refusal is `no-store` — an undecodable or invalid param, a
+    /// refused query, the anonymous 401 — while the row `DELETE`'s sets none.
+    #[tokio::test]
+    async fn every_refusal_of_a_read_is_no_store() {
+        let no_store = Some("no-store".to_owned());
+        for (path, status) in [
+            ("/health?nope=1", 400),
+            ("/health", 401),
+            ("/tables?nope=1", 400),
+            ("/tables", 401),
+            ("/tables/%FF", 400),
+            ("/tables/not%20a%20table", 400),
+            ("/tables/scratch?limit=0", 400),
+            ("/tables/scratch", 401),
+        ] {
+            assert_eq!(
+                route_cache_control(state(), "GET", path, headers(None)).await,
+                (status, no_store.clone()),
+                "{path}"
+            );
+        }
+        for (path, status) in [
+            ("/tables/%FF/rows/1", 400),
+            ("/tables/scratch/rows/1?nope=1", 400),
+            ("/tables/scratch/rows/1", 401),
+        ] {
+            assert_eq!(
+                route_cache_control(state(), "DELETE", path, headers(None)).await,
+                (status, None),
+                "{path}"
+            );
+        }
+    }
+
+    /// A refusal ahead of the read sets no `Cache-Control` — a foreign
+    /// origin, and a credential read that fails — as on the TS twin, where
+    /// both answer from middleware ahead of the route.
+    #[tokio::test]
+    async fn a_refusal_ahead_of_a_read_sets_no_cache_control() {
+        let foreign = || headers(Some("https://evil.example"));
+        for path in ["/health", "/tables", "/tables/scratch"] {
+            assert_eq!(
+                route_cache_control(state(), "GET", path, foreign()).await,
+                (403, None),
+                "{path}"
+            );
+            assert_eq!(
+                route_cache_control(state(), "GET", path, signed_headers()).await,
+                (503, None),
+                "{path}"
+            );
+        }
+    }
+
     /// A credential checkout that fails is not an unauthenticated request: a
     /// signed cookie sends the cookie leg to the dead pool, and the route
     /// answers the database-unavailable 503 — the TS twin's, where the
@@ -1230,18 +1390,7 @@ mod origin_gate_tests {
     /// not the 401.
     #[tokio::test]
     async fn a_failed_credential_checkout_answers_the_503() {
-        let set_cookie = fuz_auth::sign_session_cookie(
-            &fuz_testing::testing_keyring(),
-            &fuz_auth::generate_session_token(),
-            fuz_auth::SESSION_COOKIE_NAME,
-        )
-        .unwrap();
-        let mut headers = headers(None);
-        headers.insert(
-            axum::http::header::COOKIE,
-            axum::http::HeaderValue::from_str(set_cookie.split(';').next().unwrap()).unwrap(),
-        );
-        let response = handle_tables(State(state()), RawQuery(None), None, headers).await;
+        let response = handle_tables(State(state()), RawQuery(None), None, signed_headers()).await;
         let response = response.unwrap_or_else(|response| response);
         assert_eq!(
             response
@@ -2334,6 +2483,85 @@ mod row_delete_pg_tests {
         headers
     }
 
+    /// Each read's answer to a caller past the credential walk is `no-store`:
+    /// the 200, the masked 404, the role gate's 403, and a refused checkout's
+    /// 503 (the role gate's, then the handler's own).
+    #[tokio::test]
+    async fn every_answer_of_a_read_is_no_store() {
+        let pool = DB.open().await;
+        let admin = admin_headers(&pool, "db_admin_no_store").await;
+        let (account_id, _) = fuz_testing::seed_account_actor(&pool, "db_admin_plain").await;
+        let cookie = fuz_testing::mint_session_cookie(
+            &pool,
+            &fuz_testing::testing_keyring(),
+            account_id,
+            fuz_auth::SESSION_COOKIE_NAME,
+        )
+        .await;
+        let mut plain = HeaderMap::new();
+        plain.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(&cookie).unwrap(),
+        );
+        let no_store = Some("no-store".to_owned());
+        for path in ["/health", "/tables", "/tables/scratch_single"] {
+            for (label, pool, headers, status) in [
+                ("admin", pool.clone(), &admin, 200),
+                ("no role", pool.clone(), &plain, 403),
+                (
+                    "the role gate's checkout",
+                    fuz_testing::budgeted_pool(pool.url(), 1),
+                    &admin,
+                    503,
+                ),
+                (
+                    "the handler's checkout",
+                    fuz_testing::budgeted_pool(pool.url(), 2),
+                    &admin,
+                    503,
+                ),
+            ] {
+                assert_eq!(
+                    route_cache_control(route_state(pool), "GET", path, headers.clone()).await,
+                    (status, no_store.clone()),
+                    "{path}, {label}"
+                );
+            }
+        }
+        assert_eq!(
+            route_cache_control(
+                route_state(pool.clone()),
+                "GET",
+                "/tables/scratch_missing",
+                admin
+            )
+            .await,
+            (404, no_store.clone()),
+        );
+        // the channel is checked ahead of the scope, so one narrowed token meets both
+        let minted =
+            fuz_testing::mint_api_token(&pool, account_id, &fuz_testing::narrowed_scope(&[])).await;
+        let mut bearer = HeaderMap::new();
+        bearer.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", minted.token).parse().unwrap(),
+        );
+        for (label, credential_gate) in [
+            ("the channel gate", CredentialGate::SESSION_ONLY),
+            ("the scope gate", CredentialGate::Any),
+        ] {
+            let state = DbAdminRouteState {
+                credential_gate,
+                ..route_state(pool.clone())
+            };
+            assert_eq!(
+                route_cache_control(state, "GET", "/tables", bearer.clone()).await,
+                (403, no_store.clone()),
+                "{label}"
+            );
+        }
+    }
+
     /// Assert `result` is the flat 503 `service_unavailable`.
     async fn assert_unavailable(result: Result<Response, Response>, what: &str) {
         let response = result.unwrap_or_else(|response| response);
@@ -2371,7 +2599,7 @@ mod row_delete_pg_tests {
             assert_unavailable(
                 handle_table_detail(
                     state(),
-                    RouteParams("scratch_single".to_owned()),
+                    Ok(RouteParams("scratch_single".to_owned())),
                     RawQuery(None),
                     None,
                     headers.clone(),

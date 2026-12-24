@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use axum::Json;
 use axum::extract::{Extension, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fuz_http::{
     db_unavailable_response_with_source, internal_error_response_with_source, query_first,
@@ -17,6 +17,7 @@ use crate::actor_queries::{
     ResolveActingActorResult, query_role_grant_summaries_for_actor, resolve_acting_actor,
 };
 use crate::actor_schema::ActorRow;
+use crate::resolve::ResolvedAuth;
 use fuz_http::ClientIp;
 
 /// Authenticated `/status` body. Mirrors TS `AccountStatusOutput`:
@@ -69,6 +70,12 @@ struct StatusUnauthenticated {
 /// verification state, and the acting actor's role grants; a `403` would only
 /// tell the holder what dropping the header tells it anyway, so the route's
 /// own anonymous answer is the refusal.
+///
+/// The answer is per caller, so everything the handler answers past its
+/// preflight, refusals included, is `Cache-Control: no-store`: no browser or
+/// proxy cache may keep it. The preflight's own refusals — a foreign origin, a
+/// credential read that fails — carry none, as on the TS twin, where
+/// middleware ahead of the route answers them.
 pub async fn status_handler(
     State(state): State<AccountRouteState>,
     RawQuery(query): RawQuery,
@@ -82,7 +89,20 @@ pub async fn status_handler(
         Ok(resolved) => resolved,
         Err(refused) => return refused,
     };
+    let mut response = answer_status(&state, resolved, query.as_deref()).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
 
+/// `GET /status` past its preflight. Every response it gives is one
+/// [`status_handler`] marks `no-store`.
+async fn answer_status(
+    state: &AccountRouteState,
+    resolved: Option<ResolvedAuth>,
+    query: Option<&str>,
+) -> Response {
     // rule 3 in its anonymous-admitting disposition: a narrowed token is the
     // anonymous caller here, never a refusal
     let Some(r) = resolved.filter(|r| r.scope().admits_non_rpc_surface()) else {
@@ -106,7 +126,7 @@ pub async fn status_handler(
     // The query, decoded strictly, every key — read here, after the anonymous
     // 401, where the twin reads it, so a caller with no account learns
     // nothing of the query.
-    let Ok(query_pairs) = fuz_http::read_query_pairs(query.as_deref()) else {
+    let Ok(query_pairs) = fuz_http::read_query_pairs(query) else {
         return fuz_http::invalid_query_params_response();
     };
 

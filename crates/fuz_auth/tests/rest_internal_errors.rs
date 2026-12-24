@@ -594,12 +594,13 @@ fn signup_state(pool: Pool) -> SignupRouteState {
 
 // -- Requests -----------------------------------------------------------------
 
-/// What a route answered: status, `Content-Type`, `Set-Cookie`, and the body
-/// as text.
+/// What a route answered: status, `Content-Type`, `Cache-Control`,
+/// `Set-Cookie`, and the body as text.
 #[derive(Debug)]
 struct Reply {
     status: StatusCode,
     content_type: Option<String>,
+    cache_control: Option<String>,
     set_cookie: Option<String>,
     body: String,
 }
@@ -640,6 +641,10 @@ async fn send(
         .headers()
         .get(header::CONTENT_TYPE)
         .map(|v| v.to_str().expect("content-type is ascii").to_owned());
+    let cache_control = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .map(|v| v.to_str().expect("cache-control is ascii").to_owned());
     let set_cookie = response
         .headers()
         .get(header::SET_COOKIE)
@@ -648,6 +653,7 @@ async fn send(
     Reply {
         status,
         content_type,
+        cache_control,
         set_cookie,
         body,
     }
@@ -876,6 +882,53 @@ async fn status_role_grant_read_failure_answers_the_flat_500() {
     .await;
     let reply = get_status(account_routes(pool.clone()), &cookie).await;
     assert_flat_500(&reply);
+}
+
+/// Every answer `/status` gives past its credential walk is `no-store`: the
+/// account, the anonymous 401, a refused query, and its own failed checkout
+/// and read. A refusal ahead of that carries no `Cache-Control` — a foreign
+/// origin, and a credential read that fails — as on the TS twin, where both
+/// answer from middleware ahead of the route.
+#[tokio::test]
+async fn every_status_answer_past_the_credential_walk_is_no_store() {
+    let pool = fresh_db().await;
+    let (_, _, cookie) = seed_session(&pool, "status_no_store").await;
+    let routes = || account_routes(pool.clone());
+    let answer = |reply: Reply| (reply.status.as_u16(), reply.cache_control);
+    let no_store = || Some("no-store".to_owned());
+
+    let signed_in = get_status(routes(), &cookie).await;
+    assert_eq!(answer(signed_in), (200, no_store()), "the account");
+    let anonymous = send(routes(), "GET", "/status", &[], None).await;
+    assert_eq!(answer(anonymous), (401, no_store()), "anonymous");
+    let bad_query = send(
+        routes(),
+        "GET",
+        "/status?acting=%FF",
+        &[(header::COOKIE, &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(answer(bad_query), (400, no_store()), "a refused query");
+    let unavailable = get_status(account_routes(common::budgeted_pool(&pool, 1)), &cookie).await;
+    assert_eq!(answer(unavailable), (503, no_store()), "its own checkout");
+
+    let foreign = send(
+        routes(),
+        "GET",
+        "/status",
+        &[(header::ORIGIN, "https://evil.example")],
+        None,
+    )
+    .await;
+    assert_eq!(answer(foreign), (403, None), "a foreign origin");
+    let credential_fault = get_status(account_routes(unreachable_pool()), &cookie).await;
+    assert_eq!(answer(credential_fault), (503, None), "the credential read");
+
+    // last: the fault stays in the database
+    execute_sql(&pool, "ALTER TABLE actor RENAME TO actor_gone", &[]).await;
+    let failed_read = get_status(routes(), &cookie).await;
+    assert_eq!(answer(failed_read), (500, no_store()), "its own read");
 }
 
 // -- /login -------------------------------------------------------------------
@@ -1697,6 +1750,7 @@ async fn post_raw(
     Reply {
         status,
         content_type,
+        cache_control: None,
         set_cookie: None,
         body,
     }
