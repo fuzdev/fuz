@@ -196,7 +196,8 @@ recipe can both be green with a cell handler broken.
 
 `fuz_http`'s `request_header_conformance.json` and
 `request_target_conformance.json`, `fuz_testing`'s
-`credential_conformance.json`, `fuz_fact_serving`'s
+`credential_conformance.json`, `fuz_db`'s
+`src/list_page_cursor_vectors.json`, `fuz_fact_serving`'s
 `tests/fixtures/x_accel_corpus.json`, and `fuz_cell`'s
 `src/cell_role_scope_cases.json` are byte-identical copies of fuz_app's tables,
 run here by each module's unit test, the role-scope cases instead by
