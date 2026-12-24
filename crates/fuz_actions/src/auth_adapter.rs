@@ -91,7 +91,7 @@ pub fn build_account_specs(
 /// Build the canonical [`ActionSpec`] set for `fuz_auth`'s admin methods.
 ///
 /// `roles` is the app's [`RoleRegistry`], captured by each handler closure so
-/// `admin_account_list` can surface `roles.list_admin_grantable()` as its
+/// `admin_account_find` can surface `roles.list_admin_grantable()` as its
 /// `grantable_roles`. `login_account_rate_limiter` is the per-account
 /// failure limiter the account routes charge
 /// ([`crate::server::AppBackend::login_account_rate_limiter`]), which

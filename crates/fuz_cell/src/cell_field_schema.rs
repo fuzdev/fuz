@@ -9,7 +9,7 @@
 //! matching the rest of the crate. `CellFieldRow` serializes directly to
 //! the `CellFieldJson` wire shape (same 4 keys as the TS reference).
 
-use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind, ListPageNaturalKind};
+use fuz_db::find_page::{FindPageCursorGrammar, FindPageIdKind, FindPageNaturalKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -74,26 +74,26 @@ pub struct CellFieldRemoveInput {
     pub acting: Option<Uuid>,
 }
 
-/// The forward `cell_field_list` cursor grammar (`fuz_db::list_page`): a
+/// The forward `cell_field_find` cursor grammar (`fuz_db::find_page`): a
 /// source's fields in `name` order, bytewise, `v1.field_na.<name>`. The twin's
-/// `CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR`.
-pub const CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::natural(&["field_na"], ListPageNaturalKind::Name);
+/// `CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR`.
+pub const CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR: FindPageCursorGrammar =
+    FindPageCursorGrammar::natural(&["field_na"], FindPageNaturalKind::Name);
 
-/// The reverse `cell_field_list` cursor grammar.
+/// The reverse `cell_field_find` cursor grammar.
 ///
 /// The fields pointing at a target, oldest first — the field's `created_at` (which a re-point resets),
 /// then its source's id, then its name —
 /// `v1.field_ca.<micros>.<source_id>.<name>`, since a field has no id of its
-/// own. The twin's `CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR`.
-pub const CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::edge(
+/// own. The twin's `CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR`.
+pub const CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR: FindPageCursorGrammar =
+    FindPageCursorGrammar::edge(
         &["field_ca"],
-        ListPageIdKind::Uuid,
-        ListPageNaturalKind::Name,
+        FindPageIdKind::Uuid,
+        FindPageNaturalKind::Name,
     );
 
-/// `cell_field_list` input.
+/// `cell_field_find` input.
 ///
 /// Exactly one of `source_id` (forward fields) or `target_id` (reverse
 /// upfields). `limit` caps either direction (the verb
@@ -101,7 +101,7 @@ pub const CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
 /// `with_cells` answers the page's far-end cells beside it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct CellFieldListInput {
+pub struct CellFieldFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub source_id: Option<Uuid>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn the_cursor_name_grammar_is_the_field_name_grammar() {
         assert_eq!(
-            fuz_db::list_page::LIST_PAGE_NAME_LENGTH_MAX,
+            fuz_db::find_page::FIND_PAGE_NAME_LENGTH_MAX,
             CELL_FIELD_NAME_LENGTH_MAX
         );
         for name in [
@@ -139,7 +139,7 @@ mod tests {
             "a.b",
         ] {
             assert_eq!(
-                fuz_db::list_page::ListPageNaturalKind::Name.is_valid(name),
+                fuz_db::find_page::FindPageNaturalKind::Name.is_valid(name),
                 is_valid_field_name(name),
                 "{name}"
             );

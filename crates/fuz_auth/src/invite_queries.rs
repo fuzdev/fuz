@@ -3,25 +3,25 @@
 //! Mirrors `fuz_app`'s `auth/invite_queries.ts`. Ships the two queries
 //! the signup handler needs (the FOR UPDATE match-finder + the unscoped
 //! claim) plus the admin CRUD set (`query_create_invite`,
-//! `query_invite_list_all_with_usernames`, `query_invite_delete_unclaimed`)
+//! `query_invite_find_all_with_usernames`, `query_invite_delete_unclaimed`)
 //! that backs the `invite_*` admin RPC actions.
 
 use serde::Serialize;
 
-use fuz_db::list_page::{
-    ListPage, ListPageCursorGrammar, ListPageIdKind, ListPagePosition, ListPageQueryError,
-    list_page_after_sql, list_page_micros_sql, list_page_order_sql, to_list_page,
+use fuz_db::find_page::{
+    FindPage, FindPageCursorGrammar, FindPageIdKind, FindPagePosition, FindPageQueryError,
+    find_page_after_sql, find_page_micros_sql, find_page_order_sql, to_find_page,
 };
 
 use fuz_db::{col, is_pg_unique_violation, iso8601_timestamp_expr, qualify_columns};
 
 use crate::account_queries::query_account_lock_live_parties;
 
-/// The `invite_list` cursor grammar (`fuz_db::list_page`): `invite_cd`,
+/// The `invite_find` cursor grammar (`fuz_db::find_page`): `invite_cd`,
 /// newest first by `created_at`, over the invite's UUID. The twin's
-/// `INVITE_LIST_CURSOR_GRAMMAR`.
-pub const INVITE_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::new(&["invite_cd"], ListPageIdKind::Uuid);
+/// `INVITE_FIND_CURSOR_GRAMMAR`.
+pub const INVITE_FIND_CURSOR_GRAMMAR: FindPageCursorGrammar =
+    FindPageCursorGrammar::new(&["invite_cd"], FindPageIdKind::Uuid);
 
 /// The `invite` table's columns.
 ///
@@ -107,7 +107,7 @@ fn sql_create_invite() -> String {
 /// A page of invites with usernames, newest first, after a position when
 /// `after` (its micros `$2`, its id `$3`), `$1` rows at most. The page's
 /// micros follow the usernames.
-fn sql_list_invites_with_usernames(after: bool) -> String {
+fn sql_find_invites_with_usernames(after: bool) -> String {
     format!(
         "SELECT {columns},
                 act.name AS created_by_username,
@@ -120,16 +120,16 @@ fn sql_list_invites_with_usernames(after: bool) -> String {
          ORDER BY {order}
          LIMIT $1",
         columns = invite_columns("i"),
-        micros = list_page_micros_sql("i"),
+        micros = find_page_micros_sql("i"),
         filter = if after {
             format!(
                 "WHERE {}",
-                list_page_after_sql("i", 2, 3, ListPageIdKind::Uuid)
+                find_page_after_sql("i", 2, 3, FindPageIdKind::Uuid)
             )
         } else {
             String::new()
         },
-        order = list_page_order_sql("i"),
+        order = find_page_order_sql("i"),
     )
 }
 
@@ -233,25 +233,25 @@ pub async fn query_create_invite(
 /// A page of invites with the creator's name and the claimer's username joined
 /// in.
 ///
-/// Newest first (`fuz_db::list_page`), `limit` at most, after `after` when
+/// Newest first (`fuz_db::find_page`), `limit` at most, after `after` when
 /// given.
 ///
 /// Claimed invites are kept as the record of who signed up through which. A
 /// keyset page doesn't skip or repeat a row when invites are added between
-/// fetches. Mirrors `fuz_app`'s `query_invite_list_all_with_usernames`.
+/// fetches. Mirrors `fuz_app`'s `query_invite_find_all_with_usernames`.
 ///
 /// # Errors
 ///
-/// [`ListPageQueryError::Postgres`] from the underlying client, or
-/// [`ListPageQueryError::OutOfRange`] when the next page's row has a
+/// [`FindPageQueryError::Postgres`] from the underlying client, or
+/// [`FindPageQueryError::OutOfRange`] when the next page's row has a
 /// `created_at` no cursor can carry.
-pub async fn query_invite_list_all_with_usernames(
+pub async fn query_invite_find_all_with_usernames(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
-    after: Option<&ListPagePosition>,
-) -> Result<ListPage<InviteWithUsernames>, ListPageQueryError> {
+    after: Option<&FindPagePosition>,
+) -> Result<FindPage<InviteWithUsernames>, FindPageQueryError> {
     let fetch = limit.saturating_add(1);
-    let sql = sql_list_invites_with_usernames(after.is_some());
+    let sql = sql_find_invites_with_usernames(after.is_some());
     let rows = match after {
         Some(after) => {
             client
@@ -264,7 +264,7 @@ pub async fn query_invite_list_all_with_usernames(
         .into_iter()
         .map(|row| {
             let invite = decode_invite_row(&row);
-            let position = ListPagePosition {
+            let position = FindPagePosition {
                 micros: row.get(INVITE_COLUMNS.len() + 2),
                 id: invite.id.to_string(),
             };
@@ -278,10 +278,10 @@ pub async fn query_invite_list_all_with_usernames(
             )
         })
         .collect();
-    Ok(to_list_page(
+    Ok(to_find_page(
         rows,
         usize::try_from(limit).unwrap_or(0),
-        INVITE_LIST_CURSOR_GRAMMAR.tags[0],
+        INVITE_FIND_CURSOR_GRAMMAR.tags[0],
     )?)
 }
 

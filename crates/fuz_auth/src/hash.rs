@@ -97,7 +97,7 @@ mod tests {
 
     /// The grammar twins the TS `SessionId` brand, and the hasher's own
     /// output is the positive control — a predicate that rejected a real
-    /// digest would lock every caller out of their own session list.
+    /// digest would lock every caller out of their own session find.
     #[test]
     fn session_id_accepts_a_real_digest_and_rejects_everything_else() {
         assert!(is_valid_session_id(hash_session_token("abc").as_str()));

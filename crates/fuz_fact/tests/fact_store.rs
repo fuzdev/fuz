@@ -14,7 +14,7 @@ use common::{fresh_db, fresh_postgres_db, held_put, insert_cell_ref, system_put}
 use fuz_crypto::ContentHash;
 use fuz_fact::{
     FactContent, FactError, FactReferenceColumn, FactStore, PgFactStore, PutOptions,
-    fact_disk_path, mint_fact_file_url, query_orphan_facts_delete, query_orphan_facts_list,
+    fact_disk_path, mint_fact_file_url, query_orphan_facts_delete, query_orphan_facts_find,
     write_fact_atomic,
 };
 use fuz_testing::{execute_sql, seed_actor};
@@ -135,14 +135,14 @@ async fn orphan_predicate_tracks_cell_refs() {
     let a = store.put(b"fact A", system_put()).await.unwrap();
 
     // No cell references A → orphan.
-    let listed = query_orphan_facts_list(&pool.get().await.unwrap(), &[], None, 20)
+    let listed = query_orphan_facts_find(&pool.get().await.unwrap(), &[], None, 20)
         .await
         .unwrap();
     assert_eq!(listed.count, 1);
 
     // An active cell referencing A → A is no longer orphan.
     insert_cell_ref(&pool, &a.to_prefixed(), false).await;
-    let listed = query_orphan_facts_list(&pool.get().await.unwrap(), &[], None, 20)
+    let listed = query_orphan_facts_find(&pool.get().await.unwrap(), &[], None, 20)
         .await
         .unwrap();
     assert_eq!(listed.count, 0);
@@ -200,7 +200,7 @@ async fn listed_orphans(
     client: &impl deadpool_postgres::GenericClient,
     references: &[FactReferenceColumn],
 ) -> (i64, Vec<String>) {
-    let listed = query_orphan_facts_list(client, references, None, 20)
+    let listed = query_orphan_facts_find(client, references, None, 20)
         .await
         .unwrap();
     let mut hashes: Vec<String> = listed.sample.into_iter().map(|s| s.hash).collect();
@@ -325,7 +325,7 @@ async fn orphan_queries_refuse_an_invalid_reference_identifier() {
         ],
     ];
     for references in &invalid {
-        let listed = query_orphan_facts_list(&client, references, None, 20).await;
+        let listed = query_orphan_facts_find(&client, references, None, 20).await;
         assert!(
             matches!(listed, Err(FactError::InvalidReferenceColumn(_))),
             "list: {references:?} → {listed:?}"
@@ -354,7 +354,7 @@ async fn a_reference_to_the_fact_stores_own_table_is_refused() {
             table,
             column: "hash",
         }];
-        let listed = query_orphan_facts_list(&client, &references, None, 20).await;
+        let listed = query_orphan_facts_find(&client, &references, None, 20).await;
         assert!(
             matches!(listed, Err(FactError::ReservedReferenceTable(t)) if t == table),
             "list: {table} → {listed:?}"
@@ -515,7 +515,7 @@ async fn orphans_past_an_hour(pool: &fuz_db::Pool) -> Vec<String> {
         .await
         .unwrap()
         .get(0);
-    let preview = query_orphan_facts_list(&client, &[], Some(&cutoff), 20)
+    let preview = query_orphan_facts_find(&client, &[], Some(&cutoff), 20)
         .await
         .unwrap();
     let mut listed: Vec<String> = preview.sample.into_iter().map(|s| s.hash).collect();
@@ -579,7 +579,7 @@ async fn orphan_cutoff_keeps_a_fact_put_within_the_window() {
     // The cutoff is the whole grace filter: the unfiltered preview counts all.
     let client = pool.get().await.unwrap();
     assert_eq!(
-        query_orphan_facts_list(&client, &[], None, 20)
+        query_orphan_facts_find(&client, &[], None, 20)
             .await
             .unwrap()
             .count,

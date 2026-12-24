@@ -11,9 +11,9 @@ pub struct AuthSessionRow {
 
 /// Session row for listing (no token hash exposed). `fuz_app`'s
 /// `AuthSessionJson` less `account_id` and `is_current`, which the
-/// `account_session_list` handler adds.
+/// `account_session_find` handler adds.
 #[derive(Debug, Clone)]
-pub struct SessionListRow {
+pub struct SessionFindRow {
     pub id: String,
     pub created_at: String,
     pub expires_at: String,

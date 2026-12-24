@@ -12,7 +12,7 @@
 //! matching the rest of the crate. `CellItemRow` serializes directly to the
 //! `CellItemJson` wire shape (same 4 keys as the TS reference).
 
-use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind, ListPageNaturalKind};
+use fuz_db::find_page::{FindPageCursorGrammar, FindPageIdKind, FindPageNaturalKind};
 use fuz_sys::fractional_index::FRACTIONAL_INDEX_LENGTH_MAX;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,26 +84,26 @@ pub struct CellItemRemoveInput {
     pub acting: Option<Uuid>,
 }
 
-/// The forward `cell_item_list` cursor grammar (`fuz_db::list_page`): a
+/// The forward `cell_item_find` cursor grammar (`fuz_db::find_page`): a
 /// list's items in `position` order, bytewise, `v1.item_pa.<position>`. The
-/// twin's `CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR`.
-pub const CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::natural(&["item_pa"], ListPageNaturalKind::Position);
+/// twin's `CELL_ITEM_FIND_FORWARD_CURSOR_GRAMMAR`.
+pub const CELL_ITEM_FIND_FORWARD_CURSOR_GRAMMAR: FindPageCursorGrammar =
+    FindPageCursorGrammar::natural(&["item_pa"], FindPageNaturalKind::Position);
 
-/// The reverse `cell_item_list` cursor grammar.
+/// The reverse `cell_item_find` cursor grammar.
 ///
 /// The rows naming a cell, oldest first — the row's `created_at`, then its
 /// list's id, then its position — `v1.item_ca.<micros>.<list_id>.<position>`,
 /// since a `cell_item` row has no id of its own. The twin's
-/// `CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR`.
-pub const CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::edge(
+/// `CELL_ITEM_FIND_REVERSE_CURSOR_GRAMMAR`.
+pub const CELL_ITEM_FIND_REVERSE_CURSOR_GRAMMAR: FindPageCursorGrammar =
+    FindPageCursorGrammar::edge(
         &["item_ca"],
-        ListPageIdKind::Uuid,
-        ListPageNaturalKind::Position,
+        FindPageIdKind::Uuid,
+        FindPageNaturalKind::Position,
     );
 
-/// `cell_item_list` input.
+/// `cell_item_find` input.
 ///
 /// Exactly one of `list_id` (a list's items) or `item_id` (the lists
 /// holding a cell). `limit` caps either direction (the verb
@@ -111,7 +111,7 @@ pub const CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
 /// `with_cells` answers the page's far-end cells beside it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct CellItemListInput {
+pub struct CellItemFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub list_id: Option<Uuid>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
@@ -135,12 +135,12 @@ mod tests {
     #[test]
     fn the_cursor_position_cap_is_the_fractional_index_cap() {
         assert_eq!(
-            fuz_db::list_page::LIST_PAGE_POSITION_LENGTH_MAX,
+            fuz_db::find_page::FIND_PAGE_POSITION_LENGTH_MAX,
             FRACTIONAL_INDEX_LENGTH_MAX
         );
         for position in ["a0", "Zz09", "a-b", "a_b", "a.b", ""] {
             assert_eq!(
-                fuz_db::list_page::ListPageNaturalKind::Position.is_valid(position),
+                fuz_db::find_page::FindPageNaturalKind::Position.is_valid(position),
                 is_valid_position(position),
                 "{position}"
             );

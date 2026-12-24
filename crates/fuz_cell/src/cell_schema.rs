@@ -14,7 +14,7 @@
 //! contract is the TS `cell_action_specs.ts` schemas. The content a write
 //! carries decodes as [`CellData`], the twin of the TS `CellData` schema.
 
-use fuz_db::list_page::{ListPageCursorGrammar, ListPageDirection, ListPageIdKind};
+use fuz_db::find_page::{FindPageCursorGrammar, FindPageDirection, FindPageIdKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -50,24 +50,24 @@ impl CellVisibility {
     }
 }
 
-/// Field a `cell_list` query orders by.
+/// Field a `cell_find` query orders by.
 ///
-/// The wire carries `order_by` as a string; the `cell_list` handler refuses
+/// The wire carries `order_by` as a string; the `cell_find` handler refuses
 /// any value but `created_at` / `updated_at` (the TS schema's `literals`) and
 /// maps an absent one to [`Self::CreatedAt`], as the TS backend does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CellListOrderBy {
+pub enum CellFindOrderBy {
     #[default]
     CreatedAt,
     UpdatedAt,
 }
 
-impl CellListOrderBy {
+impl CellFindOrderBy {
     /// The sort key's SQL over the cell alias `c`: `created_at`, or for
     /// [`Self::UpdatedAt`] the cell's `updated_at`, its creation while that is
     /// NULL — `COALESCE(updated_at, created_at)`, never null, so it holds a
     /// keyset position and a new cell sorts where its creation puts it. Twin
-    /// of the TS `cell_list_key_sql`.
+    /// of the TS `cell_find_key_sql`.
     #[must_use]
     pub const fn key_sql(self) -> &'static str {
         match self {
@@ -77,34 +77,34 @@ impl CellListOrderBy {
     }
 }
 
-/// The tag a `cell_list` cursor names (`fuz_db::list_page`).
+/// The tag a `cell_find` cursor names (`fuz_db::find_page`).
 ///
 /// `cell_`, then the field's initial, `c` (`created_at`) or `u`
 /// (`updated_at`), then the direction's, `d` or `a` — `cell_cd`, `cell_ca`,
 /// `cell_ud`, `cell_ua`. A cursor minted under one order is refused under
-/// another. Twin of the TS `cell_list_order_tag`.
+/// another. Twin of the TS `cell_find_order_tag`.
 #[must_use]
-pub const fn cell_list_order_tag(
-    order_by: CellListOrderBy,
-    direction: ListPageDirection,
+pub const fn cell_find_order_tag(
+    order_by: CellFindOrderBy,
+    direction: FindPageDirection,
 ) -> &'static str {
     match (order_by, direction) {
-        (CellListOrderBy::CreatedAt, ListPageDirection::Desc) => "cell_cd",
-        (CellListOrderBy::CreatedAt, ListPageDirection::Asc) => "cell_ca",
-        (CellListOrderBy::UpdatedAt, ListPageDirection::Desc) => "cell_ud",
-        (CellListOrderBy::UpdatedAt, ListPageDirection::Asc) => "cell_ua",
+        (CellFindOrderBy::CreatedAt, FindPageDirection::Desc) => "cell_cd",
+        (CellFindOrderBy::CreatedAt, FindPageDirection::Asc) => "cell_ca",
+        (CellFindOrderBy::UpdatedAt, FindPageDirection::Desc) => "cell_ud",
+        (CellFindOrderBy::UpdatedAt, FindPageDirection::Asc) => "cell_ua",
     }
 }
 
-/// The `cell_list` cursor grammar.
+/// The `cell_find` cursor grammar.
 ///
-/// One tag per order it serves ([`cell_list_order_tag`]), over the cell's
+/// One tag per order it serves ([`cell_find_order_tag`]), over the cell's
 /// UUID. A cursor of the grammar
 /// naming another order than the request's is refused by the handler. The
-/// twin's `CELL_LIST_CURSOR_GRAMMAR`.
-pub const CELL_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar = ListPageCursorGrammar::new(
+/// twin's `CELL_FIND_CURSOR_GRAMMAR`.
+pub const CELL_FIND_CURSOR_GRAMMAR: FindPageCursorGrammar = FindPageCursorGrammar::new(
     &["cell_cd", "cell_ca", "cell_ud", "cell_ua"],
-    ListPageIdKind::Uuid,
+    FindPageIdKind::Uuid,
 );
 
 /// Decoded `cell` row.
@@ -300,19 +300,19 @@ pub struct CellDeleteInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_clone` input — source must be view-admitted (404 mask otherwise).
+/// `cell_clone` input — the original must be view-admitted (404 mask otherwise).
 ///
 /// The clone is owned by the caller; `path` is always nulled (admin-only
 /// paths can't auto-clone). `with_data_patch` shallow-merges over the
-/// source `data` (patch-last); a patch object carrying a `"kind"` key is
+/// original's `data` (patch-last); a patch object carrying a `"kind"` key is
 /// rejected (kind is the top-level `cell.kind` column, copied verbatim from
-/// the source — never `data`). `deep` recurses into `items[]` at depth 1
+/// the original — never `data`). `deep` recurses into `items[]` at depth 1
 /// (direct items).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellCloneInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
-    pub source_id: Uuid,
+    pub original_id: Uuid,
     #[serde(default)]
     pub deep: Option<bool>,
     #[serde(default)]
@@ -321,17 +321,17 @@ pub struct CellCloneInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_list` input. Every dimension optional and AND-combined; a keyset
+/// `cell_find` input. Every dimension optional and AND-combined; a keyset
 /// page (`limit`, `cursor`) unless `ids` is given, which is never paged.
 ///
 /// The whole input defaults to empty (the TS schema is `with_default_fn(..., () => ({}))`), so
-/// an **absent** params decodes to `CellListInput::default()`. A wire
+/// an **absent** params decodes to `CellFindInput::default()`. A wire
 /// `null` is refused at the envelope on the classified transports; the
 /// unclassified GET query-string path decodes it as `{}` via
 /// `fuz_http::parse_strict_params`, the same as absent.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct CellListInput {
+pub struct CellFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid_vec")]
     pub ids: Option<Vec<Uuid>>,
     pub kind: Option<String>,
@@ -370,7 +370,7 @@ pub struct CellListInput {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellCloneInput, CellCreateInput, CellData, CellDataError, CellGetInput, CellListInput,
+        CellCloneInput, CellCreateInput, CellData, CellDataError, CellFindInput, CellGetInput,
         CellUpdateInput,
     };
     use serde_json::{Value, json};
@@ -384,35 +384,35 @@ mod tests {
     /// A grammar-valid v4 — the only id shape Postgres ever mints.
     const CELL_ID: &str = "3f8a1c2e-1234-4abc-9def-0123456789ab";
 
-    /// The list pages read an integer as the twin does — every integral
+    /// The find pages read an integer as the twin does — every integral
     /// spelling, nothing fractional, nothing past the safe range — and the
-    /// relation lists' `limit` too. Decoded from text, since `json!` would
+    /// relation finds' `limit` too. Decoded from text, since `json!` would
     /// build an integer for `5.0`.
     #[test]
-    fn list_pages_read_integral_floats() {
-        use crate::cell_field_schema::CellFieldListInput;
-        use crate::cell_item_schema::CellItemListInput;
-        fn list(text: &str) -> Result<CellListInput, serde_json::Error> {
+    fn find_pages_read_integral_floats() {
+        use crate::cell_field_schema::CellFieldFindInput;
+        use crate::cell_item_schema::CellItemFindInput;
+        fn find(text: &str) -> Result<CellFindInput, serde_json::Error> {
             serde_json::from_str(text)
         }
-        assert_eq!(list(r#"{"limit":5.0}"#).unwrap().limit, Some(5));
-        assert_eq!(list(r#"{"limit":-0}"#).unwrap().limit, Some(0));
-        assert_eq!(list(r#"{"limit":1e1}"#).unwrap().limit, Some(10));
+        assert_eq!(find(r#"{"limit":5.0}"#).unwrap().limit, Some(5));
+        assert_eq!(find(r#"{"limit":-0}"#).unwrap().limit, Some(0));
+        assert_eq!(find(r#"{"limit":1e1}"#).unwrap().limit, Some(10));
         for text in [
             r#"{"limit":5.5}"#,
             r#"{"limit":"5"}"#,
             r#"{"limit":null}"#,
-            // `offset` is no field: `cell_list` pages by cursor
+            // `offset` is no field: `cell_find` pages by cursor
             r#"{"offset":0}"#,
         ] {
-            assert!(list(text).is_err(), "{text}");
+            assert!(find(text).is_err(), "{text}");
         }
-        let field: CellFieldListInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
+        let field: CellFieldFindInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
         assert_eq!(field.limit, Some(5));
-        let item: CellItemListInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
+        let item: CellItemFindInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
         assert_eq!(item.limit, Some(5));
-        assert!(serde_json::from_str::<CellFieldListInput>(r#"{"limit":5.5}"#).is_err());
-        assert!(serde_json::from_str::<CellItemListInput>(r#"{"limit":5.5}"#).is_err());
+        assert!(serde_json::from_str::<CellFieldFindInput>(r#"{"limit":5.5}"#).is_err());
+        assert!(serde_json::from_str::<CellItemFindInput>(r#"{"limit":5.5}"#).is_err());
     }
 
     /// The spellings `Uuid::parse_str` accepts and the TS `Uuid` refuses.
@@ -461,10 +461,11 @@ mod tests {
                 Some(canonical),
                 "id {raw}"
             );
-            let list: CellListInput = parse(json!({"ids": [raw]}))
+            let input: CellFindInput = parse(json!({"ids": [raw]}))
                 .unwrap_or_else(|e| panic!("ids [{raw}] must parse: {e}"));
             assert_eq!(
-                list.ids
+                input
+                    .ids
                     .map(|ids| ids.iter().map(ToString::to_string).collect::<Vec<_>>()),
                 Some(vec![canonical.to_owned()]),
                 "ids [{raw}]"
@@ -502,7 +503,7 @@ mod tests {
     fn an_optional_uuid_field_refuses_an_explicit_null() {
         assert!(parse::<CellGetInput>(json!({"id": Value::Null})).is_err());
         assert!(parse::<CellGetInput>(json!({"acting": Value::Null})).is_err());
-        assert!(parse::<CellListInput>(json!({"ids": Value::Null})).is_err());
+        assert!(parse::<CellFindInput>(json!({"ids": Value::Null})).is_err());
     }
 
     /// `cell_create.parent_id` is `optional(nullable(Uuid))` on the twin — `null` is a
@@ -522,17 +523,17 @@ mod tests {
 
     #[test]
     fn a_uuid_list_field_holds_every_element_to_the_grammar() {
-        assert!(parse::<CellListInput>(json!({"ids": [CELL_ID, CELL_ID]})).is_ok());
-        assert!(parse::<CellListInput>(json!({"ids": []})).is_ok());
+        assert!(parse::<CellFindInput>(json!({"ids": [CELL_ID, CELL_ID]})).is_ok());
+        assert!(parse::<CellFindInput>(json!({"ids": []})).is_ok());
         for raw in OFF_GRAMMAR_UUIDS {
             assert!(
-                parse::<CellListInput>(json!({"ids": [CELL_ID, raw]})).is_err(),
+                parse::<CellFindInput>(json!({"ids": [CELL_ID, raw]})).is_err(),
                 "ids element {raw} must be refused"
             );
         }
         // A non-string element is refused by the element type, not coerced.
-        assert!(parse::<CellListInput>(json!({"ids": [1]})).is_err());
-        assert!(parse::<CellListInput>(json!({"ids": [Value::Null]})).is_err());
+        assert!(parse::<CellFindInput>(json!({"ids": [1]})).is_err());
+        assert!(parse::<CellFindInput>(json!({"ids": [Value::Null]})).is_err());
     }
 
     /// `CellData` is the twin's `loose_object({label: optional(string),
@@ -588,7 +589,7 @@ mod tests {
                 "{bad}"
             );
             assert!(
-                parse::<CellCloneInput>(json!({"source_id": CELL_ID, "with_data_patch": bad}))
+                parse::<CellCloneInput>(json!({"original_id": CELL_ID, "with_data_patch": bad}))
                     .is_err(),
                 "{bad}"
             );
@@ -602,7 +603,7 @@ mod tests {
                 .is_ok_and(|input| input.data.is_none())
         );
         assert!(
-            parse::<CellCloneInput>(json!({"source_id": CELL_ID}))
+            parse::<CellCloneInput>(json!({"original_id": CELL_ID}))
                 .is_ok_and(|input| input.with_data_patch.is_none())
         );
     }

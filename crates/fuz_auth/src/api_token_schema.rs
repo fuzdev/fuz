@@ -21,7 +21,7 @@ pub struct ApiTokenRow {
 /// Timestamps of a freshly minted API token, in wire form (UTC ISO 8601).
 ///
 /// Read back off the INSERT's `RETURNING` so the response reports the DB's
-/// own rendering, matching `query_api_token_list_for_account`.
+/// own rendering, matching `query_api_token_find_for_account`.
 #[derive(Debug, Clone)]
 pub struct ApiTokenMintedRow {
     pub created_at: String,
@@ -32,7 +32,7 @@ pub struct ApiTokenMintedRow {
 /// Token row for listing — `ClientApiTokenJson` shape. Deliberately
 /// omits `token_hash`. Mirrors `fuz_app`'s `Omit<ApiToken, 'token_hash'>`.
 #[derive(Debug, Clone)]
-pub struct ApiTokenListRow {
+pub struct ApiTokenFindRow {
     pub id: String,
     pub account_id: uuid::Uuid,
     pub name: String,
@@ -41,7 +41,7 @@ pub struct ApiTokenListRow {
     pub last_used_ip: Option<String>,
     pub created_at: String,
     /// Human-readable scope label (`full` / `full (grandfathered)` /
-    /// `N methods`). A label rather than the document so the list stays a
+    /// `N methods`). A label rather than the document so the find stays a
     /// display surface — nothing authorizes off this.
     pub scope: String,
 }

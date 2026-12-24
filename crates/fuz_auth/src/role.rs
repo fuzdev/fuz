@@ -183,7 +183,7 @@ pub enum RoleRegistryError {
 /// [`is_admin_grantable`](RoleRegistry::is_admin_grantable) gates the
 /// offer/revoke paths and `role_grant_assign`;
 /// [`list_admin_grantable`](RoleRegistry::list_admin_grantable) feeds the
-/// `/admin` "+role" UI via `admin_account_list.grantable_roles`. The default registry (builtins only)
+/// `/admin` "+role" UI via `admin_account_find.grantable_roles`. The default registry (builtins only)
 /// admits exactly today's `["admin"]`, so behaviour is byte-identical when a
 /// consumer supplies nothing.
 ///
@@ -331,7 +331,7 @@ impl RoleRegistry {
     }
 
     /// Every admin-grantable role name, sorted (deterministic — `HashMap`
-    /// iteration order is not). Feeds `admin_account_list.grantable_roles`.
+    /// iteration order is not). Feeds `admin_account_find.grantable_roles`.
     #[must_use]
     pub fn list_admin_grantable(&self) -> Vec<String> {
         let mut out: Vec<String> = self

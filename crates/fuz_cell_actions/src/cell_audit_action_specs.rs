@@ -1,13 +1,13 @@
 //! Cell-audit RPC handler + [`build_cell_audit_spec_set`].
 //!
-//! One verb (`cell_audit_list`) — the per-cell audit timeline. Returns a page
+//! One verb (`cell_audit_find`) — the per-cell audit timeline. Returns a page
 //! of the audit rows referencing the cell on any cell-domain metadata key,
 //! newest first, narrowed to the `CellAuditEventJson` wire shape (no `ip`, no
 //! `metadata`, no account join). Mirrors the TS `cell_audit_actions.ts`.
 //!
 //! **Paged by keyset.** `seq_before` (exclusive) is the cursor and `limit`
-//! the page size ([`CELL_AUDIT_LIST_LIMIT_DEFAULT`] when omitted, at most
-//! [`CELL_AUDIT_LIST_LIMIT_MAX`]); the output carries no cursor, so a caller
+//! the page size ([`CELL_AUDIT_FIND_LIMIT_DEFAULT`] when omitted, at most
+//! [`CELL_AUDIT_FIND_LIMIT_MAX`]); the output carries no cursor, so a caller
 //! pages on with the last event's `seq`. Anyone who can emit audit rows
 //! naming a cell can bury its older rows under newer ones, so the whole
 //! timeline has to stay reachable rather than only its newest page. An
@@ -31,11 +31,11 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params};
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    cell_not_found, map_cell_error, require_viewable_cell, validate_list_limit,
+    cell_not_found, map_cell_error, require_viewable_cell, validate_find_limit,
 };
-use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
+use fuz_cell::cell_audit_queries::query_audit_log_find_by_cell;
 use fuz_cell::cell_audit_schema::{
-    CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditListInput,
+    CELL_AUDIT_FIND_LIMIT_DEFAULT, CELL_AUDIT_FIND_LIMIT_MAX, CellAuditFindInput,
 };
 
 /// Refuse a `seq_before` below 1 — the twin of its
@@ -45,17 +45,17 @@ use fuz_cell::cell_audit_schema::{
 fn validate_seq_before(seq_before: Option<i64>) -> Result<(), JsonrpcError> {
     if seq_before.is_some_and(|n| n < 1) {
         return Err(fuz_http::invalid_input_params(
-            "cell_audit_list seq_before must be at least 1",
+            "cell_audit_find seq_before must be at least 1",
             None,
         ));
     }
     Ok(())
 }
 
-async fn handle_audit_list<C: GenericClient + ?Sized>(
+async fn handle_audit_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: CellAuditListInput,
+    input: CellAuditFindInput,
 ) -> Result<Value, JsonrpcError> {
     // Global admin only: a non-admin gets the 404 a missing id gets, before
     // any read, so the answer can't differ by what the caller holds on the
@@ -67,8 +67,8 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
     let cell = require_viewable_cell(client, auth, input.cell_id)
         .await?
         .cell;
-    let limit = input.limit.unwrap_or(CELL_AUDIT_LIST_LIMIT_DEFAULT);
-    let rows = query_audit_log_list_by_cell(client, cell.id, input.seq_before, limit)
+    let limit = input.limit.unwrap_or(CELL_AUDIT_FIND_LIMIT_DEFAULT);
+    let rows = query_audit_log_find_by_cell(client, cell.id, input.seq_before, limit)
         .await
         .map_err(|e| map_cell_error(e, false))?;
     let events = rows
@@ -79,7 +79,7 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
     Ok(json!({ "events": events }))
 }
 
-/// Build the one `cell_audit_list` [`ActionSpec`].
+/// Build the one `cell_audit_find` [`ActionSpec`].
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`. Read-only;
 /// requires an authenticated actor (the global admin gate runs in the
@@ -90,23 +90,23 @@ async fn handle_audit_list<C: GenericClient + ?Sized>(
 pub fn build_cell_audit_spec_set() -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
-            "cell_audit_list",
+            "cell_audit_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
                 action_handler(move |params, ctx| {
                     Box::pin(async move {
-                        let input: CellAuditListInput = parse_strict_params(params)?;
+                        let input: CellAuditFindInput = parse_strict_params(params)?;
                         // the twin's schema step: bounds refuse ahead of every
                         // lookup, the admin gate's 404 included
-                        validate_list_limit(
+                        validate_find_limit(
                             input.limit,
-                            CELL_AUDIT_LIST_LIMIT_MAX,
-                            "cell_audit_list",
+                            CELL_AUDIT_FIND_LIMIT_MAX,
+                            "cell_audit_find",
                         )?;
                         validate_seq_before(input.seq_before)?;
                         let auth = ctx.auth.require_actor()?;
-                        fuz_db::action_db_call!(ctx, handle_audit_list(auth, input))
+                        fuz_db::action_db_call!(ctx, handle_audit_find(auth, input))
                     })
                 })
             },

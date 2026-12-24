@@ -4,7 +4,7 @@
 //! `::text`/`::jsonb` round-trip, the `to_char` timestamp projection, the
 //! `CASE WHEN provided` partial update (including tri-state `path` clear),
 //! soft-delete freeing the partial-unique `path`, the duplicate-`path`
-//! unique violation, and the first-cut `cell_list` visibility predicate.
+//! unique violation, and the first-cut `cell_find` visibility predicate.
 
 use crate::common;
 
@@ -12,8 +12,8 @@ use common::fresh_db;
 use fuz_cell::CellVisibility;
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_queries::{
-    CELL_LIST_LIMIT_MAX, CellListParams, query_cell_create, query_cell_delete, query_cell_get,
-    query_cell_get_by_path, query_cell_id_by_path, query_cell_list, query_cell_list_by_kind,
+    CELL_FIND_LIMIT_MAX, CellFindParams, query_cell_create, query_cell_delete, query_cell_find,
+    query_cell_find_by_kind, query_cell_get, query_cell_get_by_path, query_cell_id_by_path,
     query_cell_update,
 };
 use fuz_db::is_pg_unique_violation;
@@ -328,7 +328,7 @@ async fn duplicate_active_path_is_unique_violation() {
 }
 
 #[tokio::test]
-async fn list_visibility_predicate_filters_by_caller() {
+async fn find_visibility_predicate_filters_by_caller() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -359,7 +359,7 @@ async fn list_visibility_predicate_filters_by_caller() {
     .await
     .expect("create public");
 
-    let params = |actor: Option<uuid::Uuid>, is_admin: bool| CellListParams {
+    let params = |actor: Option<uuid::Uuid>, is_admin: bool| CellFindParams {
         caller: match (actor, is_admin) {
             (_, true) => CellCaller::Unrestricted,
             (Some(actor), false) => CellCaller::for_actor(actor, []),
@@ -370,17 +370,17 @@ async fn list_visibility_predicate_filters_by_caller() {
     };
 
     // Anonymous: public only.
-    let anon = query_cell_list(&client, &params(None, false))
+    let anon = query_cell_find(&client, &params(None, false))
         .await
-        .expect("anon list");
+        .expect("anon find");
     let anon_ids: Vec<_> = anon.iter().map(|c| c.cell.id).collect();
     assert!(anon_ids.contains(&public.id));
     assert!(!anon_ids.contains(&private.id), "private hidden from anon");
 
     // Owner: own private + public.
-    let owner_ids: Vec<_> = query_cell_list(&client, &params(Some(owner), false))
+    let owner_ids: Vec<_> = query_cell_find(&client, &params(Some(owner), false))
         .await
-        .expect("owner list")
+        .expect("owner find")
         .iter()
         .map(|c| c.cell.id)
         .collect();
@@ -388,9 +388,9 @@ async fn list_visibility_predicate_filters_by_caller() {
     assert!(owner_ids.contains(&private.id), "owner sees own private");
 
     // Stranger: public only (holds no grant).
-    let stranger_ids: Vec<_> = query_cell_list(&client, &params(Some(stranger), false))
+    let stranger_ids: Vec<_> = query_cell_find(&client, &params(Some(stranger), false))
         .await
-        .expect("stranger list")
+        .expect("stranger find")
         .iter()
         .map(|c| c.cell.id)
         .collect();
@@ -401,9 +401,9 @@ async fn list_visibility_predicate_filters_by_caller() {
     );
 
     // Admin: everything.
-    let admin_ids: Vec<_> = query_cell_list(&client, &params(None, true))
+    let admin_ids: Vec<_> = query_cell_find(&client, &params(None, true))
         .await
-        .expect("admin list")
+        .expect("admin find")
         .iter()
         .map(|c| c.cell.id)
         .collect();
@@ -411,9 +411,9 @@ async fn list_visibility_predicate_filters_by_caller() {
     assert!(admin_ids.contains(&private.id), "admin sees all");
 
     // `kind` filter matches the top-level `cell.kind` column (not `data`).
-    let by_kind = query_cell_list(
+    let by_kind = query_cell_find(
         &client,
-        &CellListParams {
+        &CellFindParams {
             kind: Some("open"),
             caller: CellCaller::Unrestricted,
             limit: 50,
@@ -421,7 +421,7 @@ async fn list_visibility_predicate_filters_by_caller() {
         },
     )
     .await
-    .expect("kind-filtered list");
+    .expect("kind-filtered find");
     let kind_ids: Vec<_> = by_kind.iter().map(|c| c.cell.id).collect();
     assert!(
         kind_ids.contains(&public.id),
@@ -434,14 +434,14 @@ async fn list_visibility_predicate_filters_by_caller() {
 }
 
 #[tokio::test]
-async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
+async fn find_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "kind_owner").await;
 
-    // Past the paged `CELL_LIST_LIMIT_MAX`, so a `limit: None` read that
+    // Past the paged `CELL_FIND_LIMIT_MAX`, so a `limit: None` read that
     // silently inherited that cap would come back short.
-    let total = usize::try_from(CELL_LIST_LIMIT_MAX).expect("cap fits usize") + 1;
+    let total = usize::try_from(CELL_FIND_LIMIT_MAX).expect("cap fits usize") + 1;
     let mut created = Vec::with_capacity(total);
     for i in 0..total {
         created.push(
@@ -473,9 +473,9 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     .await
     .expect("create other");
 
-    let all = query_cell_list_by_kind(&client, "bulk", None, 0)
+    let all = query_cell_find_by_kind(&client, "bulk", None, 0)
         .await
-        .expect("unbounded list");
+        .expect("unbounded find");
     assert_eq!(all.len(), total, "no limit means no truncation");
     assert!(all.iter().all(|c| c.kind.as_deref() == Some("bulk")));
     // `created_at DESC` — ties on the second-precision column keep every row,
@@ -495,25 +495,25 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
         )
         .await
         .expect("tie the timestamps");
-    let all = query_cell_list_by_kind(&client, "bulk", None, 0)
+    let all = query_cell_find_by_kind(&client, "bulk", None, 0)
         .await
-        .expect("unbounded list, tied");
+        .expect("unbounded find, tied");
     assert!(
         all.windows(2).all(|pair| pair[0].id > pair[1].id),
         "tied rows order by `id DESC`"
     );
 
     // `limit` / `offset` page the same set.
-    let page = query_cell_list_by_kind(&client, "bulk", Some(10), 5)
+    let page = query_cell_find_by_kind(&client, "bulk", Some(10), 5)
         .await
-        .expect("paged list");
+        .expect("paged find");
     assert_eq!(page.len(), 10);
     assert_eq!(page[0].id, all[5].id, "offset skips the first 5");
     // The tiebreak makes a page boundary between tied rows stable: paging one
     // row at a time walks the unbounded order.
     let mut walked = Vec::with_capacity(total);
     for offset in 0..i64::try_from(total).expect("a small count") {
-        let page = query_cell_list_by_kind(&client, "bulk", Some(1), offset)
+        let page = query_cell_find_by_kind(&client, "bulk", Some(1), offset)
             .await
             .expect("one-row page");
         walked.extend(page.into_iter().map(|c| c.id));
@@ -525,9 +525,9 @@ async fn list_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     query_cell_delete(&client, created[0].id, Some(owner))
         .await
         .expect("delete");
-    let after = query_cell_list_by_kind(&client, "bulk", None, 0)
+    let after = query_cell_find_by_kind(&client, "bulk", None, 0)
         .await
-        .expect("list after delete");
+        .expect("find after delete");
     assert_eq!(after.len(), total - 1);
     assert!(!after.iter().any(|c| c.id == created[0].id));
 }

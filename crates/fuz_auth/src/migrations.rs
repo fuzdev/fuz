@@ -86,7 +86,7 @@ const ROLE_GRANT_OFFER_AND_SCOPED_ROLE_GRANTS: &str =
 ///    table.
 /// 2. Every token already there is backfilled as full authority, flagged
 ///    `grandfathered`: it keeps working, and stays distinguishable from a
-///    deliberately minted full token, so the token list can label it and an
+///    deliberately minted full token, so the token find can label it and an
 ///    operator can count what needs re-minting.
 /// 3. `SET NOT NULL` makes "unscoped" unrepresentable from here on.
 ///
@@ -107,7 +107,7 @@ const API_TOKEN_HASH_UNIQUE_INDEX: &str =
 
 /// GIN on `audit_log.metadata`, which the per-cell audit timeline's
 /// `metadata @>` containment queries (`fuz_cell`'s
-/// `query_audit_log_list_by_cell`) read.
+/// `query_audit_log_find_by_cell`) read.
 ///
 /// `jsonb_path_ops` serves exactly `@>`, with a smaller, faster index than the
 /// default `jsonb_ops`. pglet parses the operator class and ignores it, serving

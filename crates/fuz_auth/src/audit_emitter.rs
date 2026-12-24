@@ -130,13 +130,13 @@ impl AuditLogInput {
     ///
     /// When `name` is off the audit event-type grammar
     /// ([`is_valid_audit_event_type_name`]) —
-    /// the name the `audit_log_list` filter accepts, so an off-grammar event
+    /// the name the `audit_log_find` filter accepts, so an off-grammar event
     /// could be written but never selected. Evaluated in `const` context the
     /// panic is a compile error. Twin of the TS startup refusal of an
     /// off-grammar `extra_events` key.
     ///
     /// Also when `name` is a spine [`AuditEventType`]'s wire string — the
-    /// revocation guard and the `audit_log_list` filter would read the
+    /// revocation guard and the `audit_log_find` filter would read the
     /// custom event as the spine's own (a custom `session_revoke_all` would
     /// fan out a revocation). Twin of the TS startup refusal of an
     /// `extra_events` key that shadows a built-in event type.
@@ -399,7 +399,7 @@ impl AuditEmitter {
     /// Waits until no tracked write is outstanding, so a write that starts
     /// while the drain is waiting (an emit from a post-commit effect) is
     /// awaited too; one that starts after the drain resolves is not. Once it
-    /// resolves, a following `audit_log_list` observes every row whose `emit`
+    /// resolves, a following `audit_log_find` observes every row whose `emit`
     /// ran before the drain was called. A tracked emit is the whole spawned
     /// task — the INSERT and the listener fan-out of the row it wrote — and it
     /// stops counting when that task ends however it ends: finished (a
@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(INPUT.outcome, Some(AuditOutcome::Success));
     }
 
-    /// An off-grammar name is refused at construction: the `audit_log_list`
+    /// An off-grammar name is refused at construction: the `audit_log_find`
     /// filter could never select the event it would write.
     #[test]
     #[should_panic(expected = "off the audit event-type grammar")]
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     /// A name past the shared cap is refused at construction, as the
-    /// `audit_log_list` filter refuses it.
+    /// `audit_log_find` filter refuses it.
     #[test]
     #[should_panic(expected = "at most 64 characters")]
     fn for_custom_event_panics_on_a_name_past_the_cap() {
@@ -1030,7 +1030,7 @@ mod tests {
     }
 
     /// A spine event type's wire string is refused at construction: the
-    /// revocation guard and the `audit_log_list` filter would read the
+    /// revocation guard and the `audit_log_find` filter would read the
     /// custom event as the spine's own.
     #[test]
     #[should_panic(expected = "collides with a spine audit event type")]

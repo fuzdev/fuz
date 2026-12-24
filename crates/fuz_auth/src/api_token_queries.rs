@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::api_token_schema::{ApiTokenListRow, ApiTokenMintedRow, ApiTokenRow};
+use crate::api_token_schema::{ApiTokenFindRow, ApiTokenMintedRow, ApiTokenRow};
 use crate::credential_deadline::{EXPIRES_IN_MS_SQL, remaining_from_db_ms};
 use crate::token_scope::TokenScopeDocument;
 use fuz_db::{col, iso8601_timestamp_column, iso8601_timestamp_expr, qualify_columns};
@@ -30,9 +30,9 @@ pub const API_TOKEN_COLUMNS: [&str; 9] = [
     "scope",
 ];
 
-/// The [`ApiTokenListRow`] column list — [`API_TOKEN_COLUMNS`] minus
+/// The [`ApiTokenFindRow`] column list — [`API_TOKEN_COLUMNS`] minus
 /// `token_hash` (the client-safe listing; mirrors TS
-/// `API_TOKEN_CLIENT_COLUMNS`). A literal so [`decode_api_token_list_row`]
+/// `API_TOKEN_CLIENT_COLUMNS`). A literal so [`decode_api_token_find_row`]
 /// can `col!` into it; the unit test pins it to the `omit_columns`
 /// derivation, whose unknown-name panic keeps a typo from leaving the hash
 /// on the wire.
@@ -47,7 +47,7 @@ const API_TOKEN_CLIENT_COLUMNS: [&str; 8] = [
     "scope",
 ];
 
-/// The [`ApiTokenListRow`] projection ([`API_TOKEN_CLIENT_COLUMNS`]),
+/// The [`ApiTokenFindRow`] projection ([`API_TOKEN_CLIENT_COLUMNS`]),
 /// timestamps as ISO-8601 wire strings and `scope` as text — Postgres's spaced
 /// form, which [`TokenScopeDocument::parse`] holds to the cap by its compact
 /// serialization.
@@ -64,9 +64,9 @@ fn api_token_client_columns() -> String {
 }
 
 /// Decode the [`api_token_client_columns`] projection positionally.
-fn decode_api_token_list_row(row: &tokio_postgres::Row) -> ApiTokenListRow {
+fn decode_api_token_find_row(row: &tokio_postgres::Row) -> ApiTokenFindRow {
     let scope_text: String = row.get(col!(API_TOKEN_CLIENT_COLUMNS, "scope"));
-    ApiTokenListRow {
+    ApiTokenFindRow {
         id: row.get(col!(API_TOKEN_CLIENT_COLUMNS, "id")),
         account_id: row.get(col!(API_TOKEN_CLIENT_COLUMNS, "account_id")),
         name: row.get(col!(API_TOKEN_CLIENT_COLUMNS, "name")),
@@ -75,7 +75,7 @@ fn decode_api_token_list_row(row: &tokio_postgres::Row) -> ApiTokenListRow {
         last_used_ip: row.get(col!(API_TOKEN_CLIENT_COLUMNS, "last_used_ip")),
         created_at: row.get(col!(API_TOKEN_CLIENT_COLUMNS, "created_at")),
         // Display-only, so an unreadable document degrades to a marker
-        // rather than failing the whole list — the opposite of the
+        // rather than failing the whole find — the opposite of the
         // resolve path, and deliberately so: this is the surface an
         // operator uses to *find* a bad token, so it must still render.
         scope: TokenScopeDocument::parse(&scope_text)
@@ -306,7 +306,7 @@ pub async fn query_create_api_token(
     })
 }
 
-/// List all API tokens for an account in `ClientApiTokenJson` shape.
+/// Find all API tokens for an account in `ClientApiTokenJson` shape.
 ///
 /// Projects `api_token_client_columns` — [`API_TOKEN_COLUMNS`] minus
 /// `token_hash` — so a column added to `api_token` reaches this listing
@@ -316,10 +316,10 @@ pub async fn query_create_api_token(
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_api_token_list_for_account(
+pub async fn query_api_token_find_for_account(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     account_id: &uuid::Uuid,
-) -> Result<Vec<ApiTokenListRow>, tokio_postgres::Error> {
+) -> Result<Vec<ApiTokenFindRow>, tokio_postgres::Error> {
     let sql = format!(
         "SELECT {columns}
          FROM api_token
@@ -328,7 +328,7 @@ pub async fn query_api_token_list_for_account(
         columns = api_token_client_columns(),
     );
     let rows = client.query(&sql, &[account_id]).await?;
-    Ok(rows.iter().map(decode_api_token_list_row).collect())
+    Ok(rows.iter().map(decode_api_token_find_row).collect())
 }
 
 /// Evict the oldest tokens past `max_tokens` for an account, never the one

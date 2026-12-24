@@ -440,7 +440,7 @@ pub fn deserialize_wire_uuid_vec<'de, D: serde::Deserializer<'de>>(
 /// non-string element.
 ///
 /// The list twin of [`deserialize_optional_wire_uuid`], for the
-/// id-list filters (`cell_list.ids`) the TS twin declares as
+/// id-list filters (`cell_find.ids`) the TS twin declares as
 /// `optional(array(Uuid))`. Same pairing with `#[serde(default)]`, and the
 /// same `null` refusal — here reported as "expected a sequence".
 ///

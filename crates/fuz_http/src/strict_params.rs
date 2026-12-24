@@ -75,7 +75,7 @@ pub fn parse_strict_params_allowing_null<T: DeserializeOwned>(
 ///
 /// The rule the `nullable` list encodes: a method may admit `null` on exactly
 /// the keys its TS twin declares nullable (`nullable`, or `optional` of one)
-/// (`cell_create.{kind,path,parent_id}`, `cell_update.path`, `cell_list.cursor`,
+/// (`cell_create.{kind,path,parent_id}`, `cell_update.path`, `cell_find.cursor`,
 /// the grant principal's `scope_id`), and nowhere
 /// else. Name them as a const beside the
 /// handler that passes them to [`parse_strict_params_allowing_null`], so the

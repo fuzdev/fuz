@@ -24,7 +24,7 @@ use crate::id_access::IdAccessDecls;
 /// only the dispatch-time metadata).
 #[derive(Debug, Clone, Copy)]
 pub struct AuthActionEntry {
-    /// Wire method name (`"admin_account_list"`, `"account_token_create"`,
+    /// Wire method name (`"admin_account_find"`, `"account_token_create"`,
     /// etc.). Used as the dispatcher's lookup key.
     pub method: &'static str,
     /// Auth axis required to reach this method's handler.
@@ -105,8 +105,8 @@ mod tests {
         assert_eq!(create.rate_limit, Some(RateLimitClass::Account));
         let accept = auth_action_entry("role_grant_offer_accept").expect("entry present");
         assert_eq!(accept.rate_limit, Some(RateLimitClass::Account));
-        let list = auth_action_entry("role_grant_offer_list").expect("entry present");
-        assert_eq!(list.rate_limit, None);
+        let find = auth_action_entry("role_grant_offer_find").expect("entry present");
+        assert_eq!(find.rate_limit, None);
     }
 
     #[test]

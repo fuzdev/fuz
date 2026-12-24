@@ -182,12 +182,12 @@ pub use account_logout::logout_handler;
 pub use account_password::{PasswordInput, password_handler};
 pub use account_queries::{
     ActorSummary, AdminAccount, AdminAccountEntry, PendingOfferSummary, RoleGrantSummary,
-    query_admin_account_list,
+    query_admin_account_find,
 };
 pub use account_route_state::AccountRouteState;
 pub use account_router::account_router;
 pub use account_schema::{
-    ADMIN_SESSION_LIST_CURSOR_GRAMMAR, AccountRow, AccountSummaryRow, AccountWithPasswordHash,
+    ADMIN_SESSION_FIND_CURSOR_GRAMMAR, AccountRow, AccountSummaryRow, AccountWithPasswordHash,
 };
 pub use account_status::status_handler;
 pub use acting::{ActingSelectorParseError, parse_acting_query, parse_acting_selector};
@@ -209,7 +209,7 @@ pub use api_token::{
     GeneratedApiToken, generate_api_token, hash_api_token, is_api_token_shaped,
     is_valid_api_token_id, to_api_token_id,
 };
-pub use api_token_schema::{ApiTokenListRow, ApiTokenRow};
+pub use api_token_schema::{ApiTokenFindRow, ApiTokenRow};
 pub use app_settings_schema::AppSettings;
 pub use audit_emitter::{
     AuditEmitter, AuditLogInput, AuditNotifyFn, AuditOutcome, AuditPostCommit,
@@ -223,9 +223,9 @@ pub use audit_event_type::{
 };
 pub use audit_listener::{AuditListenerFn, AuditListenerId};
 pub use audit_log_queries::{
-    AUDIT_LOG_LIST_LIMIT_DEFAULT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
-    AuditLogListFilters, query_audit_log_delete_expired, query_audit_log_list_role_grant_history,
-    query_audit_log_list_with_usernames,
+    AUDIT_LOG_FIND_LIMIT_DEFAULT, AUDIT_LOG_FIND_LIMIT_MAX, AuditLogEventWithUsernames,
+    AuditLogFindFilters, query_audit_log_delete_expired, query_audit_log_find_role_grant_history,
+    query_audit_log_find_with_usernames,
 };
 pub use auth_action_context::{AccountActionContext, AuthenticatedActionContext};
 pub use auth_action_entry::{AUTH_ACTION_ENTRY_REGISTRIES, AuthActionEntry, auth_action_entry};
@@ -258,10 +258,10 @@ pub use hash::{SESSION_ID_LENGTH, SessionHash, hash_session_token, is_valid_sess
 pub use id_access::{IdAccess, IdAccessAdminGate, IdAccessDecls, IdAccessGrain};
 pub use in_flight_accounts::{InFlightAccounts, InFlightClaim};
 pub use invite_queries::{
-    INVITE_LIST_CURSOR_GRAMMAR, Invite, InviteCreateError, InviteWithUsernames, LockedInvite,
+    INVITE_FIND_CURSOR_GRAMMAR, Invite, InviteCreateError, InviteWithUsernames, LockedInvite,
     query_create_invite, query_invite_claim_unscoped, query_invite_delete_unclaimed,
-    query_invite_delete_unclaimed_by_creators, query_invite_find_unclaimed_match_for_update,
-    query_invite_list_all_with_usernames,
+    query_invite_delete_unclaimed_by_creators, query_invite_find_all_with_usernames,
+    query_invite_find_unclaimed_match_for_update,
 };
 pub use keyring::{Keyring, KeyringError, KeyringErrors};
 pub use migrations::{
@@ -272,7 +272,7 @@ pub use name_schema::{NAME_LENGTH_MAX, is_valid_name};
 pub use notification_sender::{NoopNotificationSender, NotificationSender};
 pub use params_helpers::{
     ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID, ERROR_SINCE_SEQ_INVALID,
-    ListPageParams, PaginationParams, parse_list_page_params, parse_optional_since_seq_param,
+    FindPageParams, PaginationParams, parse_find_page_params, parse_optional_since_seq_param,
     parse_pagination_params,
 };
 pub use password::{
@@ -342,9 +342,9 @@ pub use session_cookie::{
 };
 pub use session_queries::{
     AdminSession, CappedSession, DEFAULT_MAX_SESSIONS, create_capped_session,
-    query_session_cleanup_expired, query_session_enforce_limit, query_session_list_all_active,
+    query_session_cleanup_expired, query_session_enforce_limit, query_session_find_all_active,
 };
-pub use session_schema::{AuthSessionRow, SessionListRow};
+pub use session_schema::{AuthSessionRow, SessionFindRow};
 pub use signup::{
     DEFAULT_SIGNUP_FAIL_FLOOR_MS, DEFAULT_SIGNUP_FAIL_JITTER_MS, SignupInput, SignupOptions,
     SignupSuccess, signup_handler,

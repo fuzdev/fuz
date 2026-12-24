@@ -34,10 +34,10 @@ const DEFAULT_TEST_PASSWORD: &str = "test-password-123";
 /// Restamps a seeded account's session at the wall clock, run right after
 /// the account is seeded. The reset seeds every account in one transaction,
 /// where `NOW()` is one instant, so the seeded sessions would tie on
-/// `created_at` and a list ordered by it (`admin_session_list`) would break
+/// `created_at` and a find ordered by it (`admin_session_find`) would break
 /// the tie by the random session hash — a different order per run and per
-/// spine. Stamped in seed order, they list the same on both. Byte for byte
-/// the statement of `fuz_app`'s TS reset (`RESET_SESSION_CLOCK_STAMP_SQL`);
+/// spine. Stamped in seed order, they come back in one order on both. Byte for
+/// byte the statement of `fuz_app`'s TS reset (`RESET_SESSION_CLOCK_STAMP_SQL`);
 /// the actor twin is [`query_create_actor_with_clock_timestamp`]. Kept a
 /// plain string literal, since `fuz_app`'s conformance copy test reads it out
 /// of this source.

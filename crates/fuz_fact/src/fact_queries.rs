@@ -334,7 +334,7 @@ pub struct OrphanFact {
 
 /// Summary + sample of the orphan set, for the admin preview.
 #[derive(Debug, Clone)]
-pub struct OrphanFactsListResult {
+pub struct OrphanFactsFindResult {
     pub count: i64,
     pub total_size_bytes: i64,
     pub sample: Vec<OrphanFactSample>,
@@ -355,7 +355,7 @@ pub struct OrphanFactSample {
 ///
 /// Each one adds `AND NOT EXISTS (SELECT 1 FROM <table> r WHERE r.<column> =
 /// f.hash)` beside the live-cell clause, in every place the orphan predicate
-/// is spliced: the count and the sample of [`query_orphan_facts_list`], and
+/// is spliced: the count and the sample of [`query_orphan_facts_find`], and
 /// the lock and the recheck-and-delete of [`query_orphan_facts_delete`].
 /// Identifiers can't be bound as parameters, so `table` and `column` are
 /// interpolated; each query refuses the whole call with
@@ -504,12 +504,12 @@ const ORPHAN_FACT_COLUMNS: [&str; 3] = ["hash", "size", "external_url"];
 /// identifier, and [`FactError::ReservedReferenceTable`] when its table is one
 /// of [`FACT_STORE_TABLES`], both before any query runs; [`FactError::Db`] on
 /// query failure.
-pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
+pub async fn query_orphan_facts_find<C: GenericClient + ?Sized>(
     client: &C,
     references: &[FactReferenceColumn],
     older_than: Option<&str>,
     sample_limit: i64,
-) -> Result<OrphanFactsListResult, FactError> {
+) -> Result<OrphanFactsFindResult, FactError> {
     let not_referenced = orphan_fact_not_referenced_sql(references)?;
     let summary = client
         .query_one(
@@ -542,7 +542,7 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
             &[&older_than, &sample_limit],
         )
         .await?;
-    Ok(OrphanFactsListResult {
+    Ok(OrphanFactsFindResult {
         count: summary.get(0),
         total_size_bytes: summary.get(1),
         sample: sample_rows
@@ -561,14 +561,14 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
 /// returning the deleted rows in hash order.
 ///
 /// `references` are the app's own typed references to facts, as for
-/// [`query_orphan_facts_list`]; pass the same set to both, or the preview and
+/// [`query_orphan_facts_find`]; pass the same set to both, or the preview and
 /// the sweep disagree. The admin sweep's one query, run on the caller's
 /// transaction. The caller
 /// unlinks each returned row's disk file once that transaction commits.
 ///
 /// `older_than` is required: bulk delete is always operator-scoped to a time
 /// window (a "delete all" sweep passes a far-future cutoff, not a skip). It
-/// is the same grace cutoff as [`query_orphan_facts_list`]: a fact put — or
+/// is the same grace cutoff as [`query_orphan_facts_find`]: a fact put — or
 /// re-put, deduplicated — by an actor within the window is kept, whatever its
 /// own `created_at`.
 ///

@@ -40,10 +40,10 @@
 //! audit queries, the caller's [`CellAccess`] level (view: admin ‖ owner ‖
 //! public ‖ grant-admit [scope-matched]; edit: admin ‖ owner ‖ an `editor`
 //! grant on an owned cell; manage: admin ‖ owner), the rule's SQL forms
-//! ([`cell_access_sql`]: the view predicate the relation lists, `cell_list`,
+//! ([`cell_access_sql`]: the view predicate the relation finds, `cell_find`,
 //! and `cell_clone` apply before their limit, and the level), the read a cell
 //! gate takes when it needs the row ([`cell_queries::query_cell_for_caller`]). The
-//! relation lists, the `cell_get` bundle included, keep only edges whose far
+//! relation finds, the `cell_get` bundle included, keep only edges whose far
 //! end the caller may view, before their limit. The RPC verbs
 //! that build on these live in `fuz_cell_actions`.
 
@@ -64,7 +64,7 @@ pub mod migrations;
 
 pub use cell_access_sql::{CellAccess, CellCaller};
 pub use cell_audit_schema::{
-    CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CellAuditEventRow,
+    CELL_AUDIT_FIND_LIMIT_DEFAULT, CELL_AUDIT_FIND_LIMIT_MAX, CellAuditEventRow,
 };
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};

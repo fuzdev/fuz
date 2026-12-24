@@ -313,7 +313,7 @@ shipped).
   cell-gated and admin-only routes.
 - `fuz_db_admin` — the allowlist-gated table browser.
 - `fuz_testing` — test-only spine fixtures, the test-database harness, and
-  the shared request-reads, rate, pool, id-access, and list-paging censuses
+  the shared request-reads, rate, pool, id-access, and find-paging censuses
   beside the id seeding runner.
 
 **Package engine and npm bridge** — `fuz_package` (the engine: plan types,

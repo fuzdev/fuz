@@ -504,13 +504,13 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
         ("cell_get", json!({"id": id})),
         ("cell_update", json!({"cell_id": id, "data": {}})),
         ("cell_delete", json!({"cell_id": id})),
-        ("cell_clone", json!({"source_id": id})),
+        ("cell_clone", json!({"original_id": id})),
         (
             "cell_grant_create",
             json!({"cell_id": id, "level": "viewer", "principal": {"kind": "actor", "actor_id": id}}),
         ),
         ("cell_grant_revoke", json!({"grant_id": id})),
-        ("cell_grant_list", json!({"cell_id": id})),
+        ("cell_grant_find", json!({"cell_id": id})),
         (
             "cell_field_set",
             json!({"source_id": id, "name": "pool_census", "target_id": id}),
@@ -519,7 +519,7 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
             "cell_field_remove",
             json!({"source_id": id, "name": "pool_census"}),
         ),
-        ("cell_field_list", json!({"source_id": id})),
+        ("cell_field_find", json!({"source_id": id})),
         (
             "cell_item_insert",
             json!({"list_id": id, "item_id": id, "position": "a0"}),
@@ -529,8 +529,8 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
             json!({"list_id": id, "position": "a0", "new_position": "a1"}),
         ),
         ("cell_item_remove", json!({"list_id": id, "position": "a0"})),
-        ("cell_item_list", json!({"list_id": id})),
-        ("cell_audit_list", json!({"cell_id": id})),
+        ("cell_item_find", json!({"list_id": id})),
+        ("cell_audit_find", json!({"cell_id": id})),
         // rooms
         ("room_join", json!({"room_id": "pool_census"})),
         ("room_leave", json!({"room_id": "pool_census"})),

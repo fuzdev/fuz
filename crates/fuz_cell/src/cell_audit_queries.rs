@@ -2,7 +2,7 @@
 //!
 //! Matches `audit_log` rows whose `metadata` jsonb names the cell on any of
 //! the keys cell-domain event envelopes use — `cell_id` (cell mutations +
-//! grants), `source_id` / `new_id` (clone), `source_id` / `target_id`
+//! grants), `original_id` / `new_id` (clone), `source_id` / `target_id`
 //! (field events), `list_id` / `item_id` (item events). Each
 //! `metadata @> jsonb_build_object(...)` clause hits `idx_audit_log_metadata`
 //! (the `jsonb_path_ops` GIN on `audit_log.metadata`, shipped by `fuz_auth`'s
@@ -25,6 +25,7 @@ use crate::error::CellError;
 const CELL_AUDIT_METADATA_KEYS: &[&str] = &[
     "cell_id",
     "source_id",
+    "original_id",
     "new_id",
     "list_id",
     "item_id",
@@ -57,7 +58,7 @@ const CELL_AUDIT_EVENT_COLUMNS: [&str; 6] = [
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
-pub async fn query_audit_log_list_by_cell<C: GenericClient + ?Sized>(
+pub async fn query_audit_log_find_by_cell<C: GenericClient + ?Sized>(
     client: &C,
     cell_id: Uuid,
     seq_before: Option<i64>,

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 /// tracker (`fuz_actions::server::AppBackend::background_writes`) — each
 /// fire-and-forget audit `emit`, each bearer token touch, the bootstrap
 /// write, each action's post-commit effects — so a following
-/// `audit_log_list` or database read is authoritative: the deterministic
+/// `audit_log_find` or database read is authoritative: the deterministic
 /// barrier the cross-backend conformance
 /// suite uses in place of a poll/sleep before asserting on audit rows or
 /// `api_token.last_used_at`.

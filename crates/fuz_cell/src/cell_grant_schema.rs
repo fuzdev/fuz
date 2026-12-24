@@ -9,7 +9,7 @@
 //! matching the rest of the crate. `CellGrantRow` serializes directly to
 //! the `CellGrantJson` wire shape (same 8 keys as the TS reference).
 
-use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind};
+use fuz_db::find_page::{FindPageCursorGrammar, FindPageIdKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -134,24 +134,24 @@ pub struct CellGrantRevokeInput {
     pub acting: Option<Uuid>,
 }
 
-/// The most grants a `cell_grant_list` page holds. The twin's
-/// `CELL_GRANT_LIST_LIMIT_MAX`.
-pub const CELL_GRANT_LIST_LIMIT_MAX: i64 = 200;
+/// The most grants a `cell_grant_find` page holds. The twin's
+/// `CELL_GRANT_FIND_LIMIT_MAX`.
+pub const CELL_GRANT_FIND_LIMIT_MAX: i64 = 200;
 
-/// The page size a `cell_grant_list` that omits `limit` gets. The twin's
-/// `CELL_GRANT_LIST_LIMIT_DEFAULT`.
-pub const CELL_GRANT_LIST_LIMIT_DEFAULT: i64 = 50;
+/// The page size a `cell_grant_find` that omits `limit` gets. The twin's
+/// `CELL_GRANT_FIND_LIMIT_DEFAULT`.
+pub const CELL_GRANT_FIND_LIMIT_DEFAULT: i64 = 50;
 
-/// The `cell_grant_list` cursor grammar (`fuz_db::list_page`): a cell's
+/// The `cell_grant_find` cursor grammar (`fuz_db::find_page`): a cell's
 /// grants oldest first, `v1.grant_ca.<micros>.<grant_id>`. The twin's
-/// `CELL_GRANT_LIST_CURSOR_GRAMMAR`.
-pub const CELL_GRANT_LIST_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::new(&["grant_ca"], ListPageIdKind::Uuid);
+/// `CELL_GRANT_FIND_CURSOR_GRAMMAR`.
+pub const CELL_GRANT_FIND_CURSOR_GRAMMAR: FindPageCursorGrammar =
+    FindPageCursorGrammar::new(&["grant_ca"], FindPageIdKind::Uuid);
 
-/// `cell_grant_list` input: a keyset page of a cell's grants.
+/// `cell_grant_find` input: a keyset page of a cell's grants.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CellGrantListInput {
+pub struct CellGrantFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub cell_id: Uuid,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]

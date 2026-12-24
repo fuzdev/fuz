@@ -132,7 +132,7 @@ pub enum ResolvedAuthContext<'a> {
 
 impl<'a> ResolvedAuthContext<'a> {
     /// The resolved actor context, or `None` for the anonymous / account-grain
-    /// states. Identity-aware reads (`cell_get` / `cell_list`) call this to get
+    /// states. Identity-aware reads (`cell_get` / `cell_find`) call this to get
     /// the `Option<&RequestActorContext>` their authz predicates take.
     #[must_use]
     pub const fn actor(self) -> Option<&'a RequestActorContext> {

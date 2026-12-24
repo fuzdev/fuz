@@ -14,10 +14,10 @@ use crate::account_queries::{
     AccountIdentitySnapshot, AdminAccountEntry, query_account_by_email, query_account_by_id,
     query_account_by_username, query_account_lock_for_purge, query_account_lock_live,
     query_account_purge_advisory_lock, query_account_soft_delete, query_account_undelete,
-    query_admin_account_list, query_purge_account,
+    query_admin_account_find, query_purge_account,
 };
 use crate::account_rate_keys::{login_account_rate_key, password_change_rate_key};
-use crate::account_schema::ADMIN_SESSION_LIST_CURSOR_GRAMMAR;
+use crate::account_schema::ADMIN_SESSION_FIND_CURSOR_GRAMMAR;
 use crate::action_auth::{AuthSpec, credential_type_required};
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
@@ -35,9 +35,9 @@ use crate::app_settings_schema::AppSettings;
 use crate::audit_emitter::AuditLogInput;
 use crate::audit_event_type::{AuditEventType, is_valid_audit_event_type_name};
 use crate::audit_log_queries::{
-    AUDIT_LOG_LIST_LIMIT_DEFAULT, AUDIT_LOG_LIST_LIMIT_MAX, AuditLogEventWithUsernames,
-    AuditLogListFilters, query_audit_log_list_role_grant_history,
-    query_audit_log_list_with_usernames,
+    AUDIT_LOG_FIND_LIMIT_DEFAULT, AUDIT_LOG_FIND_LIMIT_MAX, AuditLogEventWithUsernames,
+    AuditLogFindFilters, query_audit_log_find_role_grant_history,
+    query_audit_log_find_with_usernames,
 };
 use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
@@ -45,13 +45,13 @@ use crate::credential_type::CredentialGate;
 use crate::credential_type::CredentialType;
 use crate::id_access::{IdAccess, IdAccessAdminGate};
 use crate::invite_queries::{
-    INVITE_LIST_CURSOR_GRAMMAR, Invite, InviteCreateError, query_create_invite,
+    INVITE_FIND_CURSOR_GRAMMAR, Invite, InviteCreateError, query_create_invite,
     query_invite_delete_unclaimed, query_invite_delete_unclaimed_by_creators,
-    query_invite_list_all_with_usernames,
+    query_invite_find_all_with_usernames,
 };
 use crate::name_schema::NAME_LENGTH_MAX;
 use crate::params_helpers::{
-    ERROR_OUTCOME_INVALID, parse_list_page_params, parse_optional_since_seq_param,
+    ERROR_OUTCOME_INVALID, parse_find_page_params, parse_optional_since_seq_param,
     parse_pagination_params,
 };
 use crate::rate_limiter::RateLimiter;
@@ -76,27 +76,27 @@ use fuz_http::{
 /// TS `ERROR_INSUFFICIENT_PERMISSIONS`.
 const ERROR_INSUFFICIENT_PERMISSIONS: &str = "insufficient_permissions";
 use crate::connection_closer::ConnectionCloseTarget;
-use crate::session_queries::{query_session_list_all_active, query_session_revoke_all_for_account};
+use crate::session_queries::{query_session_find_all_active, query_session_revoke_all_for_account};
 
-/// Default page size for `admin_account_list`. Mirrors TS
-/// `ADMIN_ACCOUNT_LIST_LIMIT_DEFAULT`.
-pub const ADMIN_ACCOUNT_LIST_LIMIT_DEFAULT: i64 = 50;
-/// Hard cap on `limit` for `admin_account_list`. Mirrors TS
-/// `ADMIN_ACCOUNT_LIST_LIMIT_MAX`.
-pub const ADMIN_ACCOUNT_LIST_LIMIT_MAX: i64 = 200;
+/// Default page size for `admin_account_find`. Mirrors TS
+/// `ADMIN_ACCOUNT_FIND_LIMIT_DEFAULT`.
+pub const ADMIN_ACCOUNT_FIND_LIMIT_DEFAULT: i64 = 50;
+/// Hard cap on `limit` for `admin_account_find`. Mirrors TS
+/// `ADMIN_ACCOUNT_FIND_LIMIT_MAX`.
+pub const ADMIN_ACCOUNT_FIND_LIMIT_MAX: i64 = 200;
 
-/// Default page size for `invite_list`. Mirrors TS
-/// `INVITE_LIST_LIMIT_DEFAULT`.
-pub const INVITE_LIST_LIMIT_DEFAULT: i64 = 50;
-/// Hard cap on `limit` for `invite_list`. Mirrors TS `INVITE_LIST_LIMIT_MAX`.
-pub const INVITE_LIST_LIMIT_MAX: i64 = 200;
+/// Default page size for `invite_find`. Mirrors TS
+/// `INVITE_FIND_LIMIT_DEFAULT`.
+pub const INVITE_FIND_LIMIT_DEFAULT: i64 = 50;
+/// Hard cap on `limit` for `invite_find`. Mirrors TS `INVITE_FIND_LIMIT_MAX`.
+pub const INVITE_FIND_LIMIT_MAX: i64 = 200;
 
-/// Default page size for `admin_session_list`. Mirrors TS
-/// `ADMIN_SESSION_LIST_LIMIT_DEFAULT`.
-pub const ADMIN_SESSION_LIST_LIMIT_DEFAULT: i64 = 50;
-/// Hard cap on `limit` for `admin_session_list`. Mirrors TS
-/// `ADMIN_SESSION_LIST_LIMIT_MAX`.
-pub const ADMIN_SESSION_LIST_LIMIT_MAX: i64 = 200;
+/// Default page size for `admin_session_find`. Mirrors TS
+/// `ADMIN_SESSION_FIND_LIMIT_DEFAULT`.
+pub const ADMIN_SESSION_FIND_LIMIT_DEFAULT: i64 = 50;
+/// Hard cap on `limit` for `admin_session_find`. Mirrors TS
+/// `ADMIN_SESSION_FIND_LIMIT_MAX`.
+pub const ADMIN_SESSION_FIND_LIMIT_MAX: i64 = 200;
 
 /// `data.reason` value on the "account not found" failure. Mirrors
 /// `ERROR_ACCOUNT_NOT_FOUND` in `fuz_app/src/lib/http/error_schemas.ts`.
@@ -185,7 +185,7 @@ pub struct AdminActionSpecs;
 /// at its own entry below.
 pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
     AuthActionEntry {
-        method: "admin_account_list",
+        method: "admin_account_find",
         auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),
         input: InputShape::Object,
         side_effects: false,
@@ -193,12 +193,12 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[],
     },
     AuthActionEntry {
-        method: "admin_session_list",
+        method: "admin_session_find",
         auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),
         input: InputShape::Object,
         side_effects: false,
         rate_limit: Some(RateLimitClass::Account),
-        // the cursor's id is a session digest, any session: the list is admin-only
+        // the cursor's id is a session digest, any session: the find is admin-only
         id_access: &[("cursor", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     AuthActionEntry {
@@ -218,7 +218,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     AuthActionEntry {
-        method: "audit_log_list",
+        method: "audit_log_find",
         auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),
         input: InputShape::Object,
         side_effects: false,
@@ -242,7 +242,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[],
     },
     AuthActionEntry {
-        method: "invite_list",
+        method: "invite_find",
         auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),
         input: InputShape::Object,
         side_effects: false,
@@ -263,7 +263,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
     //
     // `account_delete` is `Authenticated` with no role gate — the handler
     // elevates to admin only when the target isn't the caller's own
-    // account (input-dependent elevation, like `role_grant_offer_list`).
+    // account (input-dependent elevation, like `role_grant_offer_find`).
     // The gate is `Any` for the admin path; the handler holds the self path
     // to a session (input-dependent credential gating, same 403 body).
     AuthActionEntry {
@@ -345,8 +345,8 @@ impl AdminActionSpecs {
     ) -> Result<Value, JsonrpcError> {
         // the typed-decode handlers take the params; the hand-decoded ones borrow
         match method {
-            "admin_account_list" => handle_admin_account_list(&params, db, roles).await,
-            "admin_session_list" => handle_admin_session_list(params, db).await,
+            "admin_account_find" => handle_admin_account_find(&params, db, roles).await,
+            "admin_session_find" => handle_admin_session_find(params, db).await,
             "admin_session_revoke_all" => {
                 handle_admin_revoke_all(
                     AuditEventType::SessionRevokeAll,
@@ -369,12 +369,12 @@ impl AdminActionSpecs {
                 )
                 .await
             }
-            "audit_log_list" => handle_audit_log_list(&params, db).await,
+            "audit_log_find" => handle_audit_log_find(&params, db).await,
             "audit_log_role_grant_history" => {
                 handle_audit_log_role_grant_history(&params, db).await
             }
             "invite_create" => handle_invite_create(&params, ctx, db).await,
-            "invite_list" => handle_invite_list(params, ctx, db).await,
+            "invite_find" => handle_invite_find(params, ctx, db).await,
             "invite_delete" => handle_invite_delete(&params, ctx, db).await,
             "account_delete" => handle_account_delete(&params, ctx, db).await,
             "account_purge" => handle_account_purge(&params, ctx, db).await,
@@ -401,12 +401,12 @@ mod keys {
     /// `admin_session_revoke_all` and `admin_token_revoke_all` — one shared
     /// handler, one shared shape.
     pub const ADMIN_REVOKE_ALL: &[&str] = &["account_id", "acting"];
-    /// `admin_account_list`.
-    pub const ADMIN_ACCOUNT_LIST: &[&str] = &["acting", "limit", "offset", "include_deleted"];
-    /// `admin_session_list` and `invite_list`, the keyset-paged reads.
-    pub const LIST_PAGE: &[&str] = &["acting", "limit", "cursor"];
-    /// `audit_log_list`.
-    pub const AUDIT_LOG_LIST: &[&str] = &[
+    /// `admin_account_find`.
+    pub const ADMIN_ACCOUNT_FIND: &[&str] = &["acting", "limit", "offset", "include_deleted"];
+    /// `admin_session_find` and `invite_find`, the keyset-paged reads.
+    pub const FIND_PAGE: &[&str] = &["acting", "limit", "cursor"];
+    /// `audit_log_find`.
+    pub const AUDIT_LOG_FIND: &[&str] = &[
         "event_type",
         "outcome",
         "account_id",
@@ -711,23 +711,23 @@ async fn handle_invite_create(
     serialize_result(InviteCreateResult { ok: true, invite })
 }
 
-async fn handle_invite_list(
+async fn handle_invite_find(
     params: Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    reject_unknown_keys(&params, keys::LIST_PAGE)?;
-    let page = parse_list_page_params(
+    reject_unknown_keys(&params, keys::FIND_PAGE)?;
+    let page = parse_find_page_params(
         &params,
-        &INVITE_LIST_CURSOR_GRAMMAR,
-        INVITE_LIST_LIMIT_DEFAULT,
-        INVITE_LIST_LIMIT_MAX,
+        &INVITE_FIND_CURSOR_GRAMMAR,
+        INVITE_FIND_LIMIT_DEFAULT,
+        INVITE_FIND_LIMIT_MAX,
     )?;
     // No audit emit: read-only `side_effects: false` (matches TS).
     let _ = ctx;
-    let invites = query_invite_list_all_with_usernames(db, page.limit, page.after.as_ref())
+    let invites = query_invite_find_all_with_usernames(db, page.limit, page.after.as_ref())
         .await
-        .map_err(|e| internal_error_with_source("invite_list query failed", &e))?;
+        .map_err(|e| internal_error_with_source("invite_find query failed", &e))?;
     serialize_result(invites)
 }
 
@@ -1125,7 +1125,7 @@ async fn void_unclaimed_invites(
 ///
 /// `account_id` is optional — omitted (or equal to the caller's own
 /// account) is a self-delete; a different account requires the admin role
-/// (input-dependent elevation, like `role_grant_offer_list`). A self-delete
+/// (input-dependent elevation, like `role_grant_offer_find`). A self-delete
 /// is **session-only**, enforced here rather than on the spec (whose gate
 /// stays `Any` so an admin deleting another account keeps any credential): an
 /// API or daemon token is refused with the dispatcher's own
@@ -1559,71 +1559,71 @@ async fn handle_account_undelete(
 }
 
 #[derive(Debug, Serialize)]
-struct AdminAccountListResult {
+struct AdminAccountFindResult {
     accounts: Vec<AdminAccountEntry>,
     /// Sorted admin-grantable role names from the [`RoleRegistry`].
     /// Wire-equivalent to TS `Array<RoleName>`.
     grantable_roles: Vec<String>,
 }
 
-async fn handle_admin_account_list(
+async fn handle_admin_account_find(
     params: &Value,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
-    reject_unknown_keys(params, keys::ADMIN_ACCOUNT_LIST)?;
+    reject_unknown_keys(params, keys::ADMIN_ACCOUNT_FIND)?;
     let page = parse_pagination_params(
         params,
-        ADMIN_ACCOUNT_LIST_LIMIT_DEFAULT,
-        ADMIN_ACCOUNT_LIST_LIMIT_MAX,
+        ADMIN_ACCOUNT_FIND_LIMIT_DEFAULT,
+        ADMIN_ACCOUNT_FIND_LIMIT_MAX,
     )?;
     // Active-only unless the caller opts into tombstoned rows (admin UI
     // "show deleted" view). Absent / `null` → false; any other non-boolean is
     // the `-32602` the twin's `optional(nullable(boolean))` answers.
     let include_deleted = parse_optional_bool_param(params, "include_deleted")?.unwrap_or(false);
-    let accounts = query_admin_account_list(db, page.limit, page.offset, include_deleted)
+    let accounts = query_admin_account_find(db, page.limit, page.offset, include_deleted)
         .await
-        .map_err(|e| internal_error_with_source("admin_account_list query failed", &e))?;
+        .map_err(|e| internal_error_with_source("admin_account_find query failed", &e))?;
     let grantable_roles = roles.list_admin_grantable();
-    serialize_result(AdminAccountListResult {
+    serialize_result(AdminAccountFindResult {
         accounts,
         grantable_roles,
     })
 }
 
-async fn handle_admin_session_list(
+async fn handle_admin_session_find(
     params: Value,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    reject_unknown_keys(&params, keys::LIST_PAGE)?;
-    let page = parse_list_page_params(
+    reject_unknown_keys(&params, keys::FIND_PAGE)?;
+    let page = parse_find_page_params(
         &params,
-        &ADMIN_SESSION_LIST_CURSOR_GRAMMAR,
-        ADMIN_SESSION_LIST_LIMIT_DEFAULT,
-        ADMIN_SESSION_LIST_LIMIT_MAX,
+        &ADMIN_SESSION_FIND_CURSOR_GRAMMAR,
+        ADMIN_SESSION_FIND_LIMIT_DEFAULT,
+        ADMIN_SESSION_FIND_LIMIT_MAX,
     )?;
-    let sessions = query_session_list_all_active(db, page.limit, page.after.as_ref())
+    let sessions = query_session_find_all_active(db, page.limit, page.after.as_ref())
         .await
-        .map_err(|e| internal_error_with_source("admin_session_list query failed", &e))?;
+        .map_err(|e| internal_error_with_source("admin_session_find query failed", &e))?;
     serialize_result(sessions)
 }
 
 #[derive(Debug, Serialize)]
-struct AuditLogListResult {
+struct AuditLogFindResult {
     events: Vec<AuditLogEventWithUsernames>,
 }
 
-async fn handle_audit_log_list(
+async fn handle_audit_log_find(
     params: &Value,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    reject_unknown_keys(params, keys::AUDIT_LOG_LIST)?;
+    reject_unknown_keys(params, keys::AUDIT_LOG_FIND)?;
     let page = parse_pagination_params(
         params,
-        AUDIT_LOG_LIST_LIMIT_DEFAULT,
-        AUDIT_LOG_LIST_LIMIT_MAX,
+        AUDIT_LOG_FIND_LIMIT_DEFAULT,
+        AUDIT_LOG_FIND_LIMIT_MAX,
     )?;
-    let filters = AuditLogListFilters {
+    let filters = AuditLogFindFilters {
         event_type: parse_event_type_filter(params)?,
         outcome: parse_optional_enum_param(
             params,
@@ -1635,13 +1635,13 @@ async fn handle_audit_log_list(
         account_id: parse_optional_uuid_param(params, "account_id")?,
         since_seq: parse_optional_since_seq_param(params)?,
     };
-    let events = query_audit_log_list_with_usernames(db, &filters, page.limit, page.offset)
+    let events = query_audit_log_find_with_usernames(db, &filters, page.limit, page.offset)
         .await
-        .map_err(|e| internal_error_with_source("audit_log_list query failed", &e))?;
-    serialize_result(AuditLogListResult { events })
+        .map_err(|e| internal_error_with_source("audit_log_find query failed", &e))?;
+    serialize_result(AuditLogFindResult { events })
 }
 
-/// Parse `audit_log_list`'s optional `event_type` filter, held to the twin's
+/// Parse `audit_log_find`'s optional `event_type` filter, held to the twin's
 /// `AuditEventTypeName` grammar and its length cap: a name off either is
 /// `invalid_params` with no reason, as the twin's schema answers, rather than
 /// a filter matching nothing.
@@ -1666,17 +1666,17 @@ async fn handle_audit_log_role_grant_history(
     reject_unknown_keys(params, keys::AUDIT_LOG_ROLE_GRANT_HISTORY)?;
     let page = parse_pagination_params(
         params,
-        AUDIT_LOG_LIST_LIMIT_DEFAULT,
-        AUDIT_LOG_LIST_LIMIT_MAX,
+        AUDIT_LOG_FIND_LIMIT_DEFAULT,
+        AUDIT_LOG_FIND_LIMIT_MAX,
     )?;
-    let events = query_audit_log_list_role_grant_history(db, page.limit, page.offset)
+    let events = query_audit_log_find_role_grant_history(db, page.limit, page.offset)
         .await
         .map_err(|e| internal_error_with_source("audit_log_role_grant_history query failed", &e))?;
-    // Same wire shape as `audit_log_list` — TS treats them as separate
+    // Same wire shape as `audit_log_find` — TS treats them as separate
     // `RoleGrantHistoryEventJson` vs `AuditLogEventWithUsernamesJson`
     // types with identical fields. The Rust port unifies on
     // `AuditLogEventWithUsernames`.
-    serialize_result(AuditLogListResult { events })
+    serialize_result(AuditLogFindResult { events })
 }
 
 #[derive(Debug, Serialize)]
@@ -1773,7 +1773,7 @@ mod tests {
 
     const ACTOR: &str = "3f8a1c2e-1234-4abc-9def-0123456789ab";
 
-    /// `audit_log_list`'s `event_type` filter holds the twin's
+    /// `audit_log_find`'s `event_type` filter holds the twin's
     /// `AuditEventTypeName` grammar and its length cap: absent and `null` are
     /// no filter, an on-grammar name filters, and an off-grammar one, or one
     /// past the cap, is `invalid_params` with no reason rather than a filter
@@ -1813,8 +1813,8 @@ mod tests {
     const KEY_TABLE: &[(&str, &[&str])] = &[
         ("admin_session_revoke_all", keys::ADMIN_REVOKE_ALL),
         ("admin_token_revoke_all", keys::ADMIN_REVOKE_ALL),
-        ("admin_account_list", keys::ADMIN_ACCOUNT_LIST),
-        ("audit_log_list", keys::AUDIT_LOG_LIST),
+        ("admin_account_find", keys::ADMIN_ACCOUNT_FIND),
+        ("audit_log_find", keys::AUDIT_LOG_FIND),
         (
             "audit_log_role_grant_history",
             keys::AUDIT_LOG_ROLE_GRANT_HISTORY,

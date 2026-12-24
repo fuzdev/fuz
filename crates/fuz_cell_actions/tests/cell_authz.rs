@@ -5,12 +5,12 @@
 //!
 //! - **The admin bypass is the global grant.** A scoped `admin` row (legacy
 //!   data — builtin roles are global-only, so no grant path mints one) gets
-//!   none of admin's reach: `cell_get` 404-masks a private cell, `cell_list`
+//!   none of admin's reach: `cell_get` 404-masks a private cell, `cell_find`
 //!   leaves it out, and a `path` write is `cell_path_admin_only`.
-//! - **`cell_list` refuses an out-of-range page.** A `limit` below 1 or past
-//!   `CELL_LIST_LIMIT_MAX`, or an `offset` (no field), is `invalid_params`
+//! - **`cell_find` refuses an out-of-range page.** A `limit` below 1 or past
+//!   `CELL_FIND_LIMIT_MAX`, or an `offset` (no field), is `invalid_params`
 //!   with no reason, as on the TS twin — never clamped.
-//! - **`cell_list` pages by cursor.** In each order, a page boundary between
+//! - **`cell_find` pages by cursor.** In each order, a page boundary between
 //!   equal timestamps neither repeats nor skips a row, a row added between two
 //!   fetches shifts no page, and a cursor of another order or another verb is
 //!   `cursor_invalid`. An `ids` batch is never paged: it answers every live,
@@ -18,14 +18,14 @@
 //! - **An account-grain caller has no actor for the filters.** A multi-actor
 //!   account naming no actor is refused `created_by` and `shared_with`.
 //! - **A cell answers by level.** `updated_by` is `null` below edit and
-//!   `grant_count` below manage, on `cell_get`, `cell_list` and
+//!   `grant_count` below manage, on `cell_get`, `cell_find` and
 //!   `cell_update`.
-//! - **`cell_audit_list` pages by keyset.** `limit` defaults to
-//!   `CELL_AUDIT_LIST_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_LIST_LIMIT_MAX`;
+//! - **`cell_audit_find` pages by keyset.** `limit` defaults to
+//!   `CELL_AUDIT_FIND_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_FIND_LIMIT_MAX`;
 //!   the last event's `seq` as the next `seq_before` reaches the rows a full
 //!   first page holds back. Out-of-range input is `invalid_params` with no
 //!   reason ahead of the admin gate's 404.
-//! - **`cell_audit_list` is a global admin's alone.** The owner, an editor, a
+//! - **`cell_audit_find` is a global admin's alone.** The owner, an editor, a
 //!   viewer, a stranger, a scoped `admin` and a `keeper` get the body a
 //!   missing id gets, as does the global admin naming a deleted cell.
 //! - **Write data is `CellData`.** A non-object `data` / `with_data_patch`, or
@@ -98,9 +98,9 @@ use fuz_auth::{
 };
 use fuz_cell::cell_field_queries::query_cell_field_set;
 use fuz_cell::cell_item_queries::query_cell_item_insert;
-use fuz_cell::cell_queries::{CELL_LIST_LIMIT_MAX, query_cell_create, query_cell_delete};
+use fuz_cell::cell_queries::{CELL_FIND_LIMIT_MAX, query_cell_create, query_cell_delete};
 use fuz_cell::{
-    CELL_AUDIT_LIST_LIMIT_DEFAULT, CELL_AUDIT_LIST_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
+    CELL_AUDIT_FIND_LIMIT_DEFAULT, CELL_AUDIT_FIND_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
 };
 use fuz_cell_actions::{
     CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellCreateAuthorize,
@@ -273,14 +273,14 @@ async fn count_cells(pool: &Pool) -> i64 {
     query_scalar(pool, "SELECT count(*) FROM cell", &[]).await
 }
 
-/// `cell_list` refuses an out-of-range page — `limit` below 1 or past
-/// `CELL_LIST_LIMIT_MAX` — rather than clamping it, as the TS twin's schema
+/// `cell_find` refuses an out-of-range page — `limit` below 1 or past
+/// `CELL_FIND_LIMIT_MAX` — rather than clamping it, as the TS twin's schema
 /// does: 400 `invalid_params` with the generic message and no `data` — and so
 /// are the enum-valued filters' other values (`shared_with`, `order_by`,
 /// `order_direction`) and `offset`, which is no field. A page inside the
 /// bounds is served.
 #[tokio::test]
-async fn cell_list_refuses_an_out_of_range_page() {
+async fn cell_find_refuses_an_out_of_range_page() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -290,14 +290,14 @@ async fn cell_list_refuses_an_out_of_range_page() {
 
     for params in [
         json!({"limit": 0}),
-        json!({"limit": CELL_LIST_LIMIT_MAX + 1}),
+        json!({"limit": CELL_FIND_LIMIT_MAX + 1}),
         json!({"limit": -1}),
         json!({"offset": 0}),
         json!({"shared_with": "bogus"}),
         json!({"order_by": "bogus"}),
         json!({"order_direction": "bogus"}),
     ] {
-        match run(&options, "cell_list", params.clone(), &owner).await {
+        match run(&options, "cell_find", params.clone(), &owner).await {
             Err(error) => {
                 let status = fuz_http::error_code_to_http_status(error.code);
                 assert_eq!(status.as_u16(), 400, "{params}");
@@ -316,27 +316,27 @@ async fn cell_list_refuses_an_out_of_range_page() {
     let at_max = assert_rpc_ok(
         run(
             &options,
-            "cell_list",
-            json!({"limit": CELL_LIST_LIMIT_MAX}),
+            "cell_find",
+            json!({"limit": CELL_FIND_LIMIT_MAX}),
             &owner,
         )
         .await,
     );
-    assert_eq!(at_max["items"].as_array().unwrap().len(), 3);
+    assert_eq!(at_max["rows"].as_array().unwrap().len(), 3);
     assert_eq!(at_max["next_cursor"], Value::Null);
 }
 
-/// The ids of a `cell_list` answer's `items`.
-fn item_ids(output: &Value) -> Vec<Uuid> {
-    output["items"]
+/// The ids of a `cell_find` answer's `rows`.
+fn row_ids(output: &Value) -> Vec<Uuid> {
+    output["rows"]
         .as_array()
-        .expect("items")
+        .expect("rows")
         .iter()
         .map(|c| c["id"].as_str().unwrap().parse().unwrap())
         .collect()
 }
 
-/// Every page of `cell_list` under `params`, following `next_cursor`.
+/// Every page of `cell_find` under `params`, following `next_cursor`.
 async fn all_pages(
     options: &PerformActionOptions,
     params: &Value,
@@ -347,8 +347,8 @@ async fn all_pages(
     loop {
         let mut page_params = params.clone();
         page_params["cursor"] = cursor;
-        let page = assert_rpc_ok(run(options, "cell_list", page_params, account).await);
-        pages.push(item_ids(&page));
+        let page = assert_rpc_ok(run(options, "cell_find", page_params, account).await);
+        pages.push(row_ids(&page));
         cursor = page["next_cursor"].clone();
         if cursor.is_null() {
             return pages;
@@ -357,13 +357,13 @@ async fn all_pages(
     }
 }
 
-/// `cell_list` pages by keyset cursor in each order, the twin's
-/// `cell_actions.list.db.test.ts` cases: a page boundary between equal
+/// `cell_find` pages by keyset cursor in each order, the twin's
+/// `cell_actions.find.db.test.ts` cases: a page boundary between equal
 /// timestamps neither repeats nor skips a row, a row added between two fetches
 /// shifts no page, `updated_at` reads the creation until a first edit, and a
 /// cursor of another order or another verb is `cursor_invalid`.
 #[tokio::test]
-async fn cell_list_pages_by_cursor() {
+async fn cell_find_pages_by_cursor() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -420,26 +420,26 @@ async fn cell_list_pages_by_cursor() {
     let first = assert_rpc_ok(
         run(
             &options,
-            "cell_list",
+            "cell_find",
             json!({"kind": "note", "limit": 2}),
             &owner,
         )
         .await,
     );
-    assert_eq!(item_ids(&first), vec![notes[3], notes[2]]);
+    assert_eq!(row_ids(&first), vec![notes[3], notes[2]]);
     let cursor = first["next_cursor"].as_str().unwrap().to_owned();
     assert!(cursor.starts_with("v1.cell_cd."), "{cursor}");
     let added = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
     let second = assert_rpc_ok(
         run(
             &options,
-            "cell_list",
+            "cell_find",
             json!({"kind": "note", "limit": 2, "cursor": cursor}),
             &owner,
         )
         .await,
     );
-    assert_eq!(item_ids(&second), vec![notes[1], notes[0]]);
+    assert_eq!(row_ids(&second), vec![notes[1], notes[0]]);
     // an edit moves a cell to the front of `updated_at`
     assert_rpc_ok(
         run(
@@ -453,14 +453,14 @@ async fn cell_list_pages_by_cursor() {
     let by_edit = assert_rpc_ok(
         run(
             &options,
-            "cell_list",
+            "cell_find",
             json!({"kind": "note", "order_by": "updated_at"}),
             &owner,
         )
         .await,
     );
     assert_eq!(
-        item_ids(&by_edit),
+        row_ids(&by_edit),
         vec![notes[0], added, notes[3], notes[2], notes[1]]
     );
 
@@ -472,7 +472,7 @@ async fn cell_list_pages_by_cursor() {
     ] {
         let mut params = order.clone();
         params["cursor"] = json!(cursor);
-        let refused = run(&options, "cell_list", params, &owner).await;
+        let refused = run(&options, "cell_find", params, &owner).await;
         assert_eq!(
             refusal(&refused),
             (400, "cursor_invalid".to_owned()),
@@ -489,7 +489,7 @@ async fn cell_list_pages_by_cursor() {
         json!(format!("v1.cell_cd.253402300800000000.{id}")),
         json!(7),
     ] {
-        let refused = run(&options, "cell_list", json!({"cursor": foreign}), &owner).await;
+        let refused = run(&options, "cell_find", json!({"cursor": foreign}), &owner).await;
         assert_eq!(
             refusal(&refused),
             (400, "cursor_invalid".to_owned()),
@@ -500,14 +500,14 @@ async fn cell_list_pages_by_cursor() {
 
 /// An `ids` batch is never paged: at its cap it answers every live, viewable
 /// id named with `next_cursor: null`, past the default page; a page field
-/// beside it is `cell_list_ids_unpaged`; a filter combines with it.
+/// beside it is `cell_find_ids_unpaged`; a filter combines with it.
 #[tokio::test]
-async fn cell_list_ids_is_one_unpaged_batch() {
+async fn cell_find_ids_is_one_unpaged_batch() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
     let (_, stranger_actor) = seed(&pool, "stranger").await;
-    let default_page = usize::try_from(fuz_cell::cell_queries::CELL_LIST_LIMIT_DEFAULT).unwrap();
+    let default_page = usize::try_from(fuz_cell::cell_queries::CELL_FIND_LIMIT_DEFAULT).unwrap();
     let mut named = Vec::new();
     for _ in 0..default_page + 2 {
         named.push(seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await);
@@ -518,11 +518,11 @@ async fn cell_list_ids_is_one_unpaged_batch() {
     assert!(query_cell_delete(&client, deleted, None).await.unwrap());
     let mut ids: Vec<Uuid> = named.clone();
     ids.extend([hidden, deleted]);
-    while ids.len() < usize::try_from(CELL_LIST_LIMIT_MAX).unwrap() {
+    while ids.len() < usize::try_from(CELL_FIND_LIMIT_MAX).unwrap() {
         ids.push(Uuid::new_v4());
     }
-    let batch = assert_rpc_ok(run(&options, "cell_list", json!({"ids": ids}), &owner).await);
-    let mut got = item_ids(&batch);
+    let batch = assert_rpc_ok(run(&options, "cell_find", json!({"ids": ids}), &owner).await);
+    let mut got = row_ids(&batch);
     got.sort_unstable();
     let mut want = named.clone();
     want.sort_unstable();
@@ -538,27 +538,27 @@ async fn cell_list_ids_is_one_unpaged_batch() {
     ] {
         let mut params = extra.clone();
         params["ids"] = pair.clone();
-        let refused = run(&options, "cell_list", params, &owner).await;
+        let refused = run(&options, "cell_find", params, &owner).await;
         assert_eq!(
             refusal(&refused),
-            (400, "cell_list_ids_unpaged".to_owned()),
+            (400, "cell_find_ids_unpaged".to_owned()),
             "{extra}"
         );
     }
     let filtered = assert_rpc_ok(
         run(
             &options,
-            "cell_list",
+            "cell_find",
             json!({"ids": pair, "kind": "other"}),
             &owner,
         )
         .await,
     );
-    assert!(item_ids(&filtered).is_empty());
+    assert!(row_ids(&filtered).is_empty());
     assert_rpc_ok(
         run(
             &options,
-            "cell_list",
+            "cell_find",
             json!({"ids": pair, "cursor": null}),
             &owner,
         )
@@ -567,10 +567,10 @@ async fn cell_list_ids_is_one_unpaged_batch() {
 }
 
 /// An account-grain caller — a multi-actor account naming no actor — is
-/// refused `created_by` and `shared_with` on `cell_list`, as an
+/// refused `created_by` and `shared_with` on `cell_find`, as an
 /// unauthenticated one is, and served both once it names an actor.
 #[tokio::test]
-async fn cell_list_refuses_filters_to_an_account_grain_caller() {
+async fn cell_find_refuses_filters_to_an_account_grain_caller() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -578,24 +578,24 @@ async fn cell_list_refuses_filters_to_an_account_grain_caller() {
     for (params, reason) in [
         (
             json!({"created_by": owner_actor}),
-            "cell_list_created_by_requires_auth",
+            "cell_find_created_by_requires_auth",
         ),
         (
             json!({"shared_with": "me"}),
-            "cell_list_shared_with_requires_auth",
+            "cell_find_shared_with_requires_auth",
         ),
     ] {
-        let refused = run(&options, "cell_list", params.clone(), &owner).await;
+        let refused = run(&options, "cell_find", params.clone(), &owner).await;
         assert_eq!(refusal(&refused), (400, reason.to_owned()), "{params}");
         let mut acting = params.clone();
         acting["acting"] = json!(owner_actor);
-        assert_rpc_ok(run(&options, "cell_list", acting, &owner).await);
+        assert_rpc_ok(run(&options, "cell_find", acting, &owner).await);
     }
-    assert_rpc_ok(run(&options, "cell_list", json!({}), &owner).await);
+    assert_rpc_ok(run(&options, "cell_find", json!({}), &owner).await);
 }
 
 /// Every verb answering a cell answers `updated_by` only to an editor and
-/// `grant_count` only to a manager: `cell_get` and `cell_list` by the
+/// `grant_count` only to a manager: `cell_get` and `cell_find` by the
 /// caller's level, `cell_update` by the editor's own.
 #[tokio::test]
 async fn a_cell_answers_updated_by_and_grant_count_by_level() {
@@ -647,8 +647,8 @@ async fn a_cell_answers_updated_by_and_grant_count_by_level() {
     ] {
         let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": cell_id}), account).await);
         let listed =
-            assert_rpc_ok(run(&options, "cell_list", json!({"ids": [cell_id]}), account).await);
-        for cell in [&got["cell"], &listed["items"][0]] {
+            assert_rpc_ok(run(&options, "cell_find", json!({"ids": [cell_id]}), account).await);
+        for cell in [&got["cell"], &listed["rows"][0]] {
             let seen =
                 json!({"updated_by": cell["updated_by"], "grant_count": cell["grant_count"]});
             assert_eq!(&seen, expected, "{}", account.username);
@@ -671,7 +671,7 @@ async fn insert_cell_audit_rows(pool: &Pool, actor: Uuid, cell: Uuid, count: usi
     }
 }
 
-/// The `seq`s of a `cell_audit_list` page, in wire order.
+/// The `seq`s of a `cell_audit_find` page, in wire order.
 #[track_caller]
 fn audit_seqs(output: &Value) -> Vec<i64> {
     output["events"]
@@ -682,15 +682,15 @@ fn audit_seqs(output: &Value) -> Vec<i64> {
         .collect()
 }
 
-/// `cell_audit_list` pages by keyset: `limit` defaults to
-/// `CELL_AUDIT_LIST_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_LIST_LIMIT_MAX`,
+/// `cell_audit_find` pages by keyset: `limit` defaults to
+/// `CELL_AUDIT_FIND_LIMIT_DEFAULT` and admits `1..=CELL_AUDIT_FIND_LIMIT_MAX`,
 /// and passing the last `seq` as `seq_before` walks the whole timeline, so a
 /// flood of newer rows can't bury older ones. Out of bounds — a `limit` of 0
 /// or past the max, a `seq_before` below 1, a fraction, an explicit `null`,
 /// an unknown key — is 400 `invalid_params` with the generic message and no
 /// `data`, as the TS twin's schema answers, ahead of the admin gate's 404.
 #[tokio::test]
-async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
+async fn cell_audit_find_pages_and_refuses_out_of_range_input() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -698,12 +698,12 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let (admin, admin_actor) = seed(&pool, "admin").await;
     grant_role(&pool, admin_actor, ROLE_ADMIN).await;
     let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
-    let total = usize::try_from(CELL_AUDIT_LIST_LIMIT_MAX).unwrap() + 5;
+    let total = usize::try_from(CELL_AUDIT_FIND_LIMIT_MAX).unwrap() + 5;
     insert_cell_audit_rows(&pool, owner_actor, cell, total).await;
 
     for params in [
         json!({"cell_id": cell, "limit": 0}),
-        json!({"cell_id": cell, "limit": CELL_AUDIT_LIST_LIMIT_MAX + 1}),
+        json!({"cell_id": cell, "limit": CELL_AUDIT_FIND_LIMIT_MAX + 1}),
         json!({"cell_id": cell, "limit": -1}),
         json!({"cell_id": cell, "limit": 1.5}),
         json!({"cell_id": cell, "limit": null}),
@@ -716,7 +716,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
         json!({"cell_id": cell, "offset": 0}),
     ] {
         for caller in [&admin, &owner, &stranger] {
-            match run(&options, "cell_audit_list", params.clone(), caller).await {
+            match run(&options, "cell_audit_find", params.clone(), caller).await {
                 Err(error) => {
                     assert_eq!(
                         error.code,
@@ -737,7 +737,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
             refusal(
                 &run(
                     &options,
-                    "cell_audit_list",
+                    "cell_audit_find",
                     json!({"cell_id": cell}),
                     caller
                 )
@@ -752,7 +752,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let default_page = assert_rpc_ok(
         run(
             &options,
-            "cell_audit_list",
+            "cell_audit_find",
             json!({"cell_id": cell}),
             &admin,
         )
@@ -761,13 +761,13 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let default_seqs = audit_seqs(&default_page);
     assert_eq!(
         default_seqs.len(),
-        usize::try_from(CELL_AUDIT_LIST_LIMIT_DEFAULT).unwrap()
+        usize::try_from(CELL_AUDIT_FIND_LIMIT_DEFAULT).unwrap()
     );
     assert!(default_seqs.windows(2).all(|w| w[0] > w[1]), "newest first");
     let one = assert_rpc_ok(
         run(
             &options,
-            "cell_audit_list",
+            "cell_audit_find",
             json!({"cell_id": cell, "limit": 1}),
             &admin,
         )
@@ -777,8 +777,8 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let at_max = assert_rpc_ok(
         run(
             &options,
-            "cell_audit_list",
-            json!({"cell_id": cell, "limit": CELL_AUDIT_LIST_LIMIT_MAX}),
+            "cell_audit_find",
+            json!({"cell_id": cell, "limit": CELL_AUDIT_FIND_LIMIT_MAX}),
             &admin,
         )
         .await,
@@ -786,14 +786,14 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let at_max = audit_seqs(&at_max);
     assert_eq!(
         at_max.len(),
-        usize::try_from(CELL_AUDIT_LIST_LIMIT_MAX).unwrap()
+        usize::try_from(CELL_AUDIT_FIND_LIMIT_MAX).unwrap()
     );
 
     // the cursor reaches the rows under the first full page, then runs out
     let rest = assert_rpc_ok(
         run(
             &options,
-            "cell_audit_list",
+            "cell_audit_find",
             json!({"cell_id": cell, "seq_before": at_max.last().unwrap(), "limit": 200}),
             &admin,
         )
@@ -805,7 +805,7 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     let past_oldest = assert_rpc_ok(
         run(
             &options,
-            "cell_audit_list",
+            "cell_audit_find",
             json!({"cell_id": cell, "seq_before": rest.last().unwrap()}),
             &admin,
         )
@@ -814,13 +814,13 @@ async fn cell_audit_list_pages_and_refuses_out_of_range_input() {
     assert!(audit_seqs(&past_oldest).is_empty());
 }
 
-/// `cell_audit_list` is a global admin's alone, no cell level's: the owner,
+/// `cell_audit_find` is a global admin's alone, no cell level's: the owner,
 /// an editor, a viewer, a stranger, the holder of an `admin` grant at a scope
 /// and a `keeper`, each able to `cell_get` the public cell, get the whole wire
 /// body a missing id gets, as does the global admin naming a deleted cell,
 /// while the global admin reads the live cell's timeline.
 #[tokio::test]
-async fn cell_audit_list_is_a_global_admins_alone() {
+async fn cell_audit_find_is_a_global_admins_alone() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -850,7 +850,7 @@ async fn cell_audit_list_is_a_global_admins_alone() {
     let timeline = assert_rpc_ok(
         run(
             &options,
-            "cell_audit_list",
+            "cell_audit_find",
             json!({"cell_id": cell}),
             &admin,
         )
@@ -860,7 +860,7 @@ async fn cell_audit_list_is_a_global_admins_alone() {
 
     let missing = run(
         &options,
-        "cell_audit_list",
+        "cell_audit_find",
         json!({"cell_id": Uuid::nil()}),
         &admin,
     )
@@ -871,7 +871,7 @@ async fn cell_audit_list_is_a_global_admins_alone() {
         assert_rpc_ok(run(&options, "cell_get", json!({"id": cell}), caller).await);
         let denied = run(
             &options,
-            "cell_audit_list",
+            "cell_audit_find",
             json!({"cell_id": cell}),
             caller,
         )
@@ -883,7 +883,7 @@ async fn cell_audit_list_is_a_global_admins_alone() {
     assert_rpc_ok(run(&options, "cell_delete", json!({"cell_id": cell}), &owner).await);
     let deleted = run(
         &options,
-        "cell_audit_list",
+        "cell_audit_find",
         json!({"cell_id": cell}),
         &admin,
     )
@@ -951,7 +951,7 @@ async fn cell_data_of_the_wrong_type_is_refused_before_any_cell_check() {
                 run(
                     &options,
                     "cell_clone",
-                    json!({"source_id": cell_id, "with_data_patch": data}),
+                    json!({"original_id": cell_id, "with_data_patch": data}),
                     as_who,
                 )
                 .await,
@@ -1008,18 +1008,18 @@ async fn the_cell_admin_bypass_requires_a_global_admin() {
     let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": private}), &global_admin).await);
     assert_eq!(got["cell"]["id"], json!(private));
 
-    // cell_list: the admin visibility branch is global-only.
+    // cell_find: the admin visibility branch is global-only.
     let listed = |value: &Value| {
-        value["items"]
+        value["rows"]
             .as_array()
             .unwrap()
             .iter()
             .any(|c| c["id"] == json!(private))
     };
-    let scoped_list = assert_rpc_ok(run(&options, "cell_list", json!({}), &scoped_admin).await);
-    assert!(!listed(&scoped_list), "a scoped admin doesn't list it");
-    let global_list = assert_rpc_ok(run(&options, "cell_list", json!({}), &global_admin).await);
-    assert!(listed(&global_list), "the global admin does");
+    let scoped_find = assert_rpc_ok(run(&options, "cell_find", json!({}), &scoped_admin).await);
+    assert!(!listed(&scoped_find), "a scoped admin doesn't find it");
+    let global_find = assert_rpc_ok(run(&options, "cell_find", json!({}), &global_admin).await);
+    assert!(listed(&global_find), "the global admin does");
 
     // `path` writes are admin-only — the global admin.
     let path_write = run(
@@ -1064,14 +1064,20 @@ async fn cell_clone_runs_the_create_authorizer() {
     let before = count_cells(&pool).await;
 
     // The member may not create a `space` root, so it may not clone one.
-    let denied = run(&options, "cell_clone", json!({"source_id": space}), &member).await;
+    let denied = run(
+        &options,
+        "cell_clone",
+        json!({"original_id": space}),
+        &member,
+    )
+    .await;
     assert_eq!(refusal(&denied), (403, "cell_create_forbidden".to_owned()));
     // A deep clone gates every cell it writes: the `space` child is refused and
     // the transaction takes the already-written root with it.
     let deep = run(
         &options,
         "cell_clone",
-        json!({"source_id": note, "deep": true}),
+        json!({"original_id": note, "deep": true}),
         &member,
     )
     .await;
@@ -1080,10 +1086,25 @@ async fn cell_clone_runs_the_create_authorizer() {
 
     // What the policy admits still clones: a shallow note clone (the child is
     // an edge, not a new cell), and the admin's space clone.
-    let shallow =
-        assert_rpc_ok(run(&options, "cell_clone", json!({"source_id": note}), &member).await);
+    let shallow = assert_rpc_ok(
+        run(
+            &options,
+            "cell_clone",
+            json!({"original_id": note}),
+            &member,
+        )
+        .await,
+    );
     assert_ne!(shallow["cell"]["id"], json!(note));
-    assert_rpc_ok(run(&options, "cell_clone", json!({"source_id": space}), &admin).await);
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_clone",
+            json!({"original_id": space}),
+            &admin,
+        )
+        .await,
+    );
 }
 
 /// Put `child` at `count` positions under `parent`, past the RPC budget.
@@ -1193,7 +1214,7 @@ async fn cell_clone_refuses_past_its_bounds() {
         run(
             &options,
             "cell_clone",
-            json!({"source_id": source, "deep": deep}),
+            json!({"original_id": source, "deep": deep}),
             caller,
         )
         .await
@@ -1216,7 +1237,7 @@ async fn cell_clone_refuses_past_its_bounds() {
     let both = run(
         &options,
         "cell_clone",
-        json!({"source_id": wide, "with_data_patch": {"kind": "x"}}),
+        json!({"original_id": wide, "with_data_patch": {"kind": "x"}}),
         &owner,
     )
     .await;
@@ -1260,7 +1281,7 @@ async fn cell_clone_refuses_past_its_bounds() {
     let halves = run(
         &options,
         "cell_clone",
-        json!({"source_id": source, "deep": true, "with_data_patch": patch("more")}),
+        json!({"original_id": source, "deep": true, "with_data_patch": patch("more")}),
         &owner,
     )
     .await;
@@ -1277,7 +1298,7 @@ async fn cell_clone_refuses_past_its_bounds() {
         run(
             &options,
             "cell_clone",
-            json!({"source_id": child, "with_data_patch": patch("one")}),
+            json!({"original_id": child, "with_data_patch": patch("one")}),
             &owner,
         )
         .await,
@@ -1285,7 +1306,7 @@ async fn cell_clone_refuses_past_its_bounds() {
     let grown_again = run(
         &options,
         "cell_clone",
-        json!({"source_id": grown["cell"]["id"], "with_data_patch": patch("two")}),
+        json!({"original_id": grown["cell"]["id"], "with_data_patch": patch("two")}),
         &owner,
     )
     .await;
@@ -1466,7 +1487,7 @@ async fn the_hooks_see_the_cell_and_parent_kinds() {
         run(
             &options,
             "cell_clone",
-            json!({"source_id": space_id, "deep": true, "with_data_patch": {"summary": "x"}}),
+            json!({"original_id": space_id, "deep": true, "with_data_patch": {"summary": "x"}}),
             &member,
         )
         .await,
@@ -2259,7 +2280,7 @@ async fn clone_carries_source_refs_per_row_without_holding() {
         .expect("attach child");
 
     // Shallow: the root row carries the source's ref.
-    assert_rpc_ok(run(&options, "cell_clone", json!({"source_id": source}), &bob).await);
+    assert_rpc_ok(run(&options, "cell_clone", json!({"original_id": source}), &bob).await);
     assert_eq!(
         refs_created_by(&pool, bob_actor).await,
         vec![vec![cover.clone()]]
@@ -2271,7 +2292,7 @@ async fn clone_carries_source_refs_per_row_without_holding() {
         run(
             &options,
             "cell_clone",
-            json!({"source_id": source, "deep": true}),
+            json!({"original_id": source, "deep": true}),
             &bob,
         )
         .await,
@@ -2292,7 +2313,7 @@ async fn clone_carries_source_refs_per_row_without_holding() {
     let patched = run(
         &options,
         "cell_clone",
-        json!({"source_id": source, "deep": true, "with_data_patch": {"extra": unstored_hash()}}),
+        json!({"original_id": source, "deep": true, "with_data_patch": {"extra": unstored_hash()}}),
         &bob,
     )
     .await;
@@ -2302,7 +2323,7 @@ async fn clone_carries_source_refs_per_row_without_holding() {
     let moved = run(
         &options,
         "cell_clone",
-        json!({"source_id": source, "with_data_patch": {"extra": attachment}}),
+        json!({"original_id": source, "with_data_patch": {"extra": attachment}}),
         &bob,
     )
     .await;
@@ -2405,7 +2426,7 @@ async fn ref_refusal_answers_after_the_masks_and_the_create_policy() {
     let r = run(
         &options,
         "cell_clone",
-        json!({"source_id": hidden, "with_data_patch": {"extra": unstored}}),
+        json!({"original_id": hidden, "with_data_patch": {"extra": unstored}}),
         &bob,
     )
     .await;
@@ -3121,7 +3142,7 @@ async fn count_move_audits(pool: &Pool) -> i64 {
     .await
 }
 
-/// `cell_item_move` reaches only the slots forward `cell_item_list` shows: an
+/// `cell_item_move` reaches only the slots forward `cell_item_find` shows: an
 /// editor moving a slot whose child is hidden from them, or soft-deleted, gets
 /// the empty slot's body — `404 cell_item not found`, reason `cell_not_found`
 /// — moving onto a free key and onto an occupied one alike (never
@@ -3131,7 +3152,7 @@ async fn count_move_audits(pool: &Pool) -> i64 {
 /// child's key is `position_taken`, and item and field removes of a hidden
 /// edge answer `deleted: true`.
 #[tokio::test]
-async fn item_move_reaches_only_listed_slots() {
+async fn item_move_reaches_only_found_slots() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -3267,7 +3288,7 @@ async fn insert_item(pool: &Pool, parent: Uuid, position: &str, child: Uuid) {
     .await;
 }
 
-/// Every page of a relation list under `params`, following `next_cursor`,
+/// Every page of a relation find under `params`, following `next_cursor`,
 /// each item read by `key`.
 async fn relation_pages(
     options: &PerformActionOptions,
@@ -3283,7 +3304,7 @@ async fn relation_pages(
         let mut page_params = params.clone();
         page_params["cursor"] = cursor;
         let page = assert_rpc_ok(run(options, method, page_params, account).await);
-        pages.push(page["items"].as_array().unwrap().iter().map(&key).collect());
+        pages.push(page["rows"].as_array().unwrap().iter().map(&key).collect());
         cursor = page["next_cursor"].clone();
         match cursor.as_str() {
             None => return (pages, cursors),
@@ -3293,14 +3314,14 @@ async fn relation_pages(
     }
 }
 
-/// The relation lists page by cursor, the twin's
-/// `cell_relation_list.paging.db.test.ts` cases: forward in bytewise key order
+/// The relation finds page by cursor, the twin's
+/// `cell_relation_find.paging.db.test.ts` cases: forward in bytewise key order
 /// (mixed-case positions, underscored names) on every engine, reverse oldest
-/// first through a `created_at` tie, hidden far ends neither listed nor
+/// first through a `created_at` tie, hidden far ends neither found nor
 /// crowding a page, `with_cells` each far end once by the caller's level, and
 /// a cursor of the other direction `cursor_invalid`.
 #[tokio::test]
-async fn relation_lists_page_by_cursor() {
+async fn relation_finds_page_by_cursor() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -3317,10 +3338,10 @@ async fn relation_lists_page_by_cursor() {
     let position = |i: &Value| i["position"].as_str().unwrap().to_owned();
     let params = json!({"list_id": parent, "limit": 2});
     let (pages, cursors) =
-        relation_pages(&options, "cell_item_list", &params, &reader, position).await;
+        relation_pages(&options, "cell_item_find", &params, &reader, position).await;
     assert_eq!(pages, [vec!["B", "Z"], vec!["Zz", "a"], vec!["a0"]]);
     assert_eq!(cursors, ["v1.item_pa.Z", "v1.item_pa.a"]);
-    let (pages, _) = relation_pages(&options, "cell_item_list", &params, &owner, position).await;
+    let (pages, _) = relation_pages(&options, "cell_item_find", &params, &owner, position).await;
     assert_eq!(pages.concat(), ["0a", "0b", "B", "Z", "Zz", "a", "a0"]);
     // `cell_get`'s bundle reads the same order
     let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": parent}), &reader).await);
@@ -3371,7 +3392,7 @@ async fn relation_lists_page_by_cursor() {
         )
     };
     let params = json!({"item_id": child, "limit": 3});
-    let (pages, cursors) = relation_pages(&options, "cell_item_list", &params, &reader, edge).await;
+    let (pages, cursors) = relation_pages(&options, "cell_item_find", &params, &reader, edge).await;
     assert_eq!(pages.concat(), expected);
     assert!(
         pages.iter().rev().skip(1).all(|p| p.len() == 3),
@@ -3382,7 +3403,7 @@ async fn relation_lists_page_by_cursor() {
     // a cursor of the other direction
     let refused = run(
         &options,
-        "cell_item_list",
+        "cell_item_find",
         json!({"item_id": child, "cursor": "v1.item_pa.a0"}),
         &reader,
     )
@@ -3393,7 +3414,7 @@ async fn relation_lists_page_by_cursor() {
     let with_cells = assert_rpc_ok(
         run(
             &options,
-            "cell_item_list",
+            "cell_item_find",
             json!({"list_id": parent, "with_cells": true}),
             &owner,
         )
@@ -3410,7 +3431,7 @@ async fn relation_lists_page_by_cursor() {
     let as_reader = assert_rpc_ok(
         run(
             &options,
-            "cell_item_list",
+            "cell_item_find",
             json!({"list_id": parent, "with_cells": true}),
             &reader,
         )
@@ -3421,7 +3442,7 @@ async fn relation_lists_page_by_cursor() {
     let plain = assert_rpc_ok(
         run(
             &options,
-            "cell_item_list",
+            "cell_item_find",
             json!({"list_id": parent}),
             &reader,
         )
@@ -3439,7 +3460,7 @@ async fn relation_lists_page_by_cursor() {
     let name = |f: &Value| f["name"].as_str().unwrap().to_owned();
     let (pages, cursors) = relation_pages(
         &options,
-        "cell_field_list",
+        "cell_field_find",
         &json!({"source_id": parent, "limit": 2}),
         &reader,
         name,
@@ -3454,7 +3475,7 @@ async fn relation_lists_page_by_cursor() {
     let source = |f: &Value| f["source_id"].as_str().unwrap().to_owned();
     let (pages, _) = relation_pages(
         &options,
-        "cell_field_list",
+        "cell_field_find",
         &json!({"target_id": child, "limit": 5}),
         &reader,
         source,
@@ -3463,11 +3484,11 @@ async fn relation_lists_page_by_cursor() {
     assert_eq!(pages, [vec![parent.to_string(); 5]]);
 }
 
-/// `cell_grant_list` pages a cell's grants oldest first by cursor, a tie on
+/// `cell_grant_find` pages a cell's grants oldest first by cursor, a tie on
 /// `created_at` broken by id and a grant added between fetches read after the
-/// cursor — the twin's `cell_relation_list.paging.db.test.ts` case.
+/// cursor — the twin's `cell_relation_find.paging.db.test.ts` case.
 #[tokio::test]
-async fn cell_grant_list_pages_by_cursor() {
+async fn cell_grant_find_pages_by_cursor() {
     let pool = DB.open().await;
     let options = options(&pool);
     let (owner, owner_actor) = seed(&pool, "owner").await;
@@ -3496,7 +3517,7 @@ async fn cell_grant_list_pages_by_cursor() {
     let actor = |g: &Value| g["actor_id"].as_str().unwrap().to_owned();
     let (pages, cursors) = relation_pages(
         &options,
-        "cell_grant_list",
+        "cell_grant_find",
         &json!({"cell_id": cell, "limit": 2}),
         &owner,
         actor,
@@ -3513,7 +3534,7 @@ async fn cell_grant_list_pages_by_cursor() {
     // ascending grant id inside the tie
     let (id_pages, _) = relation_pages(
         &options,
-        "cell_grant_list",
+        "cell_grant_find",
         &json!({"cell_id": cell, "limit": 2}),
         &owner,
         |g: &Value| g["id"].as_str().unwrap().to_owned(),
@@ -3528,7 +3549,7 @@ async fn cell_grant_list_pages_by_cursor() {
     let first = assert_rpc_ok(
         run(
             &options,
-            "cell_grant_list",
+            "cell_grant_find",
             json!({"cell_id": cell, "limit": 4}),
             &owner,
         )
@@ -3547,22 +3568,17 @@ async fn cell_grant_list_pages_by_cursor() {
     let rest = assert_rpc_ok(
         run(
             &options,
-            "cell_grant_list",
+            "cell_grant_find",
             json!({"cell_id": cell, "limit": 4, "cursor": first["next_cursor"]}),
             &owner,
         )
         .await,
     );
-    let rest: Vec<String> = rest["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(actor)
-        .collect();
+    let rest: Vec<String> = rest["rows"].as_array().unwrap().iter().map(actor).collect();
     assert_eq!(rest, [grantees[4].to_string(), late.to_string()]);
     let refused = run(
         &options,
-        "cell_grant_list",
+        "cell_grant_find",
         json!({"cell_id": cell, "cursor": "v1.cell_cd.1.00000000-0000-0000-0000-000000000000"}),
         &owner,
     )

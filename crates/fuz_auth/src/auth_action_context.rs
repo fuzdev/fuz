@@ -111,7 +111,7 @@ pub struct AccountActionContext<'a> {
     pub auth: &'a RequestContext,
     pub credential_type: Option<CredentialType>,
     /// blake3 hash of the session token the request authenticated with — the
-    /// `auth_session.id` `account_session_list` marks `is_current`. `None` for
+    /// `auth_session.id` `account_session_find` marks `is_current`. `None` for
     /// a bearer or daemon-token credential.
     pub session_hash: Option<&'a str>,
     pub audit: &'a Arc<AuditEmitter>,

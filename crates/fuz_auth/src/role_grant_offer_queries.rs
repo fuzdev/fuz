@@ -2,7 +2,7 @@
 //!
 //! Mirrors `fuz_app`'s `auth/role_grant_offer_queries.ts` across the full
 //! offer lifecycle: create (upsert on the pending unique index), the atomic
-//! accept+insert+supersede helper, decline, retract, the inbox list,
+//! accept+insert+supersede helper, decline, retract, the inbox find,
 //! per-account history, the expiry sweep, and the revoke cascades that
 //! supersede pending siblings.
 //!
@@ -352,7 +352,7 @@ const OFFER_EXTRA_COLUMN: usize = ROLE_GRANT_OFFER_COLUMNS.len();
 /// upsert's `ON CONFLICT` predicate (which must keep matching the partial
 /// unique index `role_grant_offer_pending_unique`), the decline / retract
 /// UPDATEs (accept's own UPDATE is gated by the `FOR UPDATE` claim lock
-/// instead), the inbox list, the expiry sweep, all three supersede cascades
+/// instead), the inbox find, the expiry sweep, all three supersede cascades
 /// (accept, revoke, revoke-for-scope), and
 /// [`classify_missed_transition`]'s classification of a missed UPDATE.
 ///
@@ -1425,17 +1425,17 @@ pub async fn query_role_grant_offer_retract(
     Err(classify_missed_transition(client, offer_id, OfferParty::Grantor(from_actor_id)).await)
 }
 
-/// List pending, non-expired offers for an account, soonest expiry
+/// Find pending, non-expired offers for an account, soonest expiry
 /// first.
 ///
 /// Expired offers are left out. An offer whose grantor can no longer confer it
 /// is still listed, and refused at the accept. Mirrors TS
-/// `query_role_grant_offer_list`.
+/// `query_role_grant_offer_find`.
 ///
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_role_grant_offer_list(
+pub async fn query_role_grant_offer_find(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     to_account_id: Uuid,
 ) -> Result<Vec<RoleGrantOffer>, tokio_postgres::Error> {
@@ -1452,7 +1452,7 @@ pub async fn query_role_grant_offer_list(
     Ok(rows.iter().map(decode_offer_row).collect())
 }
 
-/// List every offer involving an account (either direction), newest
+/// Find every offer involving an account (either direction), newest
 /// first. Includes terminal offers — used by the history view. Mirrors
 /// TS `query_role_grant_offer_history_for_account`.
 ///

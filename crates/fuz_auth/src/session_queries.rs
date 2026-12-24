@@ -12,13 +12,13 @@ use serde::Serialize;
 use crate::credential_deadline::{EXPIRES_IN_MS_SQL, remaining_from_db_ms};
 use crate::hash::hash_session_token;
 use crate::session_cookie::{SESSION_AGE_MAX, generate_session_token};
-use crate::session_schema::{AuthSessionRow, SessionListRow};
-use fuz_db::list_page::{
-    ListPage, ListPageIdKind, ListPagePosition, ListPageQueryError, list_page_after_sql,
-    list_page_micros_sql, list_page_order_sql, to_list_page,
+use crate::session_schema::{AuthSessionRow, SessionFindRow};
+use fuz_db::find_page::{
+    FindPage, FindPageIdKind, FindPagePosition, FindPageQueryError, find_page_after_sql,
+    find_page_micros_sql, find_page_order_sql, to_find_page,
 };
 
-use crate::account_schema::ADMIN_SESSION_LIST_CURSOR_GRAMMAR;
+use crate::account_schema::ADMIN_SESSION_FIND_CURSOR_GRAMMAR;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 /// The `auth_session` table's columns.
@@ -52,32 +52,32 @@ fn decode_admin_session_row(row: &tokio_postgres::Row) -> AdminSession {
     }
 }
 
-/// The [`SessionListRow`] column list — [`AUTH_SESSION_COLUMNS`] minus
+/// The [`SessionFindRow`] column list — [`AUTH_SESSION_COLUMNS`] minus
 /// `account_id` (the caller scopes by it). A literal so
-/// [`decode_session_list_row`] can `col!` into it; the unit test pins it to
+/// [`decode_session_find_row`] can `col!` into it; the unit test pins it to
 /// the `omit_columns` derivation.
-const SESSION_LIST_COLUMNS: [&str; 3] = ["id", "created_at", "expires_at"];
+const SESSION_FIND_COLUMNS: [&str; 3] = ["id", "created_at", "expires_at"];
 
-/// The [`SessionListRow`] projection ([`SESSION_LIST_COLUMNS`]), timestamps
+/// The [`SessionFindRow`] projection ([`SESSION_FIND_COLUMNS`]), timestamps
 /// as ISO-8601 wire strings.
-fn session_list_columns() -> String {
+fn session_find_columns() -> String {
     qualify_columns(
-        &SESSION_LIST_COLUMNS,
+        &SESSION_FIND_COLUMNS,
         "auth_session",
         iso8601_timestamp_expr(
-            &SESSION_LIST_COLUMNS,
+            &SESSION_FIND_COLUMNS,
             &["created_at", "expires_at"],
             "auth_session",
         ),
     )
 }
 
-/// Decode the [`session_list_columns`] projection positionally.
-fn decode_session_list_row(row: &tokio_postgres::Row) -> SessionListRow {
-    SessionListRow {
-        id: row.get(col!(SESSION_LIST_COLUMNS, "id")),
-        created_at: row.get(col!(SESSION_LIST_COLUMNS, "created_at")),
-        expires_at: row.get(col!(SESSION_LIST_COLUMNS, "expires_at")),
+/// Decode the [`session_find_columns`] projection positionally.
+fn decode_session_find_row(row: &tokio_postgres::Row) -> SessionFindRow {
+    SessionFindRow {
+        id: row.get(col!(SESSION_FIND_COLUMNS, "id")),
+        created_at: row.get(col!(SESSION_FIND_COLUMNS, "created_at")),
+        expires_at: row.get(col!(SESSION_FIND_COLUMNS, "expires_at")),
     }
 }
 
@@ -534,9 +534,9 @@ pub async fn query_session_revoke_all_for_account(
 
 /// A page of the active sessions across all accounts, usernames joined in.
 ///
-/// Newest first (`fuz_db::list_page`, the id a session's token digest),
+/// Newest first (`fuz_db::find_page`, the id a session's token digest),
 /// `limit` at most, after `after` when given. Mirrors `fuz_app`'s
-/// `query_session_list_all_active`.
+/// `query_session_find_all_active`.
 ///
 /// Only live sessions are listed: the `expires_at` filter stays in the
 /// `WHERE` beside the page predicate, so a cursor names a position only.
@@ -545,14 +545,14 @@ pub async fn query_session_revoke_all_for_account(
 ///
 /// # Errors
 ///
-/// [`ListPageQueryError::Postgres`] from the underlying client, or
-/// [`ListPageQueryError::OutOfRange`] when the next page's row has a
+/// [`FindPageQueryError::Postgres`] from the underlying client, or
+/// [`FindPageQueryError::OutOfRange`] when the next page's row has a
 /// `created_at` no cursor can carry.
-pub async fn query_session_list_all_active(
+pub async fn query_session_find_all_active(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
-    after: Option<&ListPagePosition>,
-) -> Result<ListPage<AdminSession>, ListPageQueryError> {
+    after: Option<&FindPagePosition>,
+) -> Result<FindPage<AdminSession>, FindPageQueryError> {
     let sql = format!(
         "SELECT {columns}, a.username, {micros}
          FROM auth_session s
@@ -561,16 +561,16 @@ pub async fn query_session_list_all_active(
          ORDER BY {order}
          LIMIT $1",
         columns = auth_session_columns("s"),
-        micros = list_page_micros_sql("s"),
+        micros = find_page_micros_sql("s"),
         filter = if after.is_some() {
             format!(
                 " AND {}",
-                list_page_after_sql("s", 2, 3, ListPageIdKind::Hash)
+                find_page_after_sql("s", 2, 3, FindPageIdKind::Hash)
             )
         } else {
             String::new()
         },
-        order = list_page_order_sql("s"),
+        order = find_page_order_sql("s"),
     );
     let fetch = limit.saturating_add(1);
     let rows = match after {
@@ -585,42 +585,42 @@ pub async fn query_session_list_all_active(
         .iter()
         .map(|row| {
             let session = decode_admin_session_row(row);
-            let position = ListPagePosition {
+            let position = FindPagePosition {
                 micros: row.get(AUTH_SESSION_COLUMNS.len() + 1),
                 id: session.id.clone(),
             };
             (session, position)
         })
         .collect();
-    Ok(to_list_page(
+    Ok(to_find_page(
         rows,
         usize::try_from(limit).unwrap_or(0),
-        ADMIN_SESSION_LIST_CURSOR_GRAMMAR.tags[0],
+        ADMIN_SESSION_FIND_CURSOR_GRAMMAR.tags[0],
     )?)
 }
 
-/// List sessions for an account (for `account_session_list`).
+/// Find sessions for an account (for `account_session_find`).
 ///
 /// Ordered by `created_at DESC` with a 50-row cap, matching
-/// `fuz_app`'s `query_session_list_for_account`.
+/// `fuz_app`'s `query_session_find_for_account`.
 ///
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_session_list_for_account(
+pub async fn query_session_find_for_account(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     account_id: &uuid::Uuid,
-) -> Result<Vec<SessionListRow>, tokio_postgres::Error> {
+) -> Result<Vec<SessionFindRow>, tokio_postgres::Error> {
     let sql = format!(
         "SELECT {columns}
          FROM auth_session
          WHERE account_id = $1
          ORDER BY created_at DESC, id DESC
          LIMIT 50",
-        columns = session_list_columns(),
+        columns = session_find_columns(),
     );
     let rows = client.query(&sql, &[account_id]).await?;
-    Ok(rows.iter().map(decode_session_list_row).collect())
+    Ok(rows.iter().map(decode_session_find_row).collect())
 }
 
 #[cfg(test)]
@@ -629,9 +629,9 @@ mod tests {
     use fuz_db::omit_columns;
 
     #[test]
-    fn session_list_columns_pin_to_the_derivation() {
+    fn session_find_columns_pin_to_the_derivation() {
         assert_eq!(
-            SESSION_LIST_COLUMNS.to_vec(),
+            SESSION_FIND_COLUMNS.to_vec(),
             omit_columns(&AUTH_SESSION_COLUMNS, &["account_id"])
         );
     }

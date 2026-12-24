@@ -8,14 +8,14 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// Audit log row over `AUDIT_LOG_COLUMNS`: what the emitter's `INSERT … RETURNING` and the admin list read.
+/// Audit log row over `AUDIT_LOG_COLUMNS`: what the emitter's `INSERT … RETURNING` and the admin find read.
 ///
 /// Mirrors `fuz_app`'s `AuditLogEvent`. Field nullability matches the
 /// table DDL. Listeners read this through the audit emitter chain.
 ///
 /// `Serialize` makes the row wire-shape-equivalent to TS
 /// `AuditLogEventJson` so [`crate::audit_log_queries::AuditLogEventWithUsernames`]
-/// can `#[serde(flatten)]` it under the `audit_log_list` RPC response.
+/// can `#[serde(flatten)]` it under the `audit_log_find` RPC response.
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditLogEvent {
     pub id: uuid::Uuid,

@@ -5,7 +5,7 @@
 //! cleanup). Both sides project [`AUDIT_LOG_COLUMNS`] through
 //! `audit_log_columns` and decode through `decode_audit_log_row` — the
 //! emitter's `INSERT … RETURNING` reads the same list, so the row a
-//! listener sees and the row an admin lists are one shape.
+//! listener sees and the row an admin finds are one shape.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -67,22 +67,22 @@ pub(crate) fn decode_audit_log_row(row: &tokio_postgres::Row) -> AuditLogEvent {
     }
 }
 
-/// Default page size for [`query_audit_log_list_with_usernames`] and
-/// [`query_audit_log_list_role_grant_history`]. Mirrors TS
-/// `AUDIT_LOG_LIST_LIMIT_DEFAULT`.
-pub const AUDIT_LOG_LIST_LIMIT_DEFAULT: i64 = 50;
+/// Default page size for [`query_audit_log_find_with_usernames`] and
+/// [`query_audit_log_find_role_grant_history`]. Mirrors TS
+/// `AUDIT_LOG_FIND_LIMIT_DEFAULT`.
+pub const AUDIT_LOG_FIND_LIMIT_DEFAULT: i64 = 50;
 
-/// Hard cap on `limit` for both `audit_log_list` and
-/// `audit_log_role_grant_history`. Mirrors TS `AUDIT_LOG_LIST_LIMIT_MAX`.
-pub const AUDIT_LOG_LIST_LIMIT_MAX: i64 = 200;
+/// Hard cap on `limit` for both `audit_log_find` and
+/// `audit_log_role_grant_history`. Mirrors TS `AUDIT_LOG_FIND_LIMIT_MAX`.
+pub const AUDIT_LOG_FIND_LIMIT_MAX: i64 = 200;
 
-/// Optional filters for [`query_audit_log_list_with_usernames`].
+/// Optional filters for [`query_audit_log_find_with_usernames`].
 ///
-/// Mirrors TS `AuditLogListOptions` (the subset the cross-process wire
+/// Mirrors TS `AuditLogFindOptions` (the subset the cross-process wire
 /// surfaces — `event_type_in` is in-process-only on the TS side; not
 /// ported here because no RPC method exposes it).
 #[derive(Debug, Clone, Default)]
-pub struct AuditLogListFilters {
+pub struct AuditLogFindFilters {
     pub event_type: Option<String>,
     pub outcome: Option<String>,
     /// Matches against both `account_id` AND `target_account_id` —
@@ -106,7 +106,7 @@ pub struct AuditLogListFilters {
 /// purged (the identity columns carry no FK, so the row keeps the id and
 /// the join finds no account).
 ///
-/// Same shape used for [`query_audit_log_list_role_grant_history`] — TS
+/// Same shape used for [`query_audit_log_find_role_grant_history`] — TS
 /// distinguishes `AuditLogEventWithUsernamesJson` from
 /// `RoleGrantHistoryEventJson` but they have identical fields. The
 /// Rust port unifies on this struct.
@@ -162,8 +162,8 @@ pub async fn query_audit_log_delete_expired(
 }
 
 /// Select list + 6-way LEFT JOIN used by both
-/// [`query_audit_log_list_with_usernames`] and
-/// [`query_audit_log_list_role_grant_history`]: [`audit_log_columns`] on the
+/// [`query_audit_log_find_with_usernames`] and
+/// [`query_audit_log_find_role_grant_history`]: [`audit_log_columns`] on the
 /// `al` alias, then the two resolved usernames. Owned `String` because the
 /// projection helpers return owned and splicing into a constant `&str`
 /// would require either `format!` per call or a `LazyLock` — both more
@@ -194,8 +194,8 @@ fn decode_with_usernames_row(row: &tokio_postgres::Row) -> AuditLogEventWithUser
     }
 }
 
-/// List audit-log rows with LEFT-JOINed usernames, newest first.
-/// Mirrors `fuz_app`'s `query_audit_log_list_with_usernames`.
+/// Find audit-log rows with LEFT-JOINed usernames, newest first.
+/// Mirrors `fuz_app`'s `query_audit_log_find_with_usernames`.
 ///
 /// 6-way LEFT JOIN through `actor` (for Stage-4-stamped events with
 /// `actor_id` set) falling back to the direct `account` JOIN for
@@ -210,9 +210,9 @@ fn decode_with_usernames_row(row: &tokio_postgres::Row) -> AuditLogEventWithUser
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_audit_log_list_with_usernames(
+pub async fn query_audit_log_find_with_usernames(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    filters: &AuditLogListFilters,
+    filters: &AuditLogFindFilters,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<AuditLogEventWithUsernames>, tokio_postgres::Error> {
@@ -276,9 +276,9 @@ pub async fn query_audit_log_list_with_usernames(
     Ok(rows.iter().map(decode_with_usernames_row).collect())
 }
 
-/// List `role_grant` grant/revoke audit events with LEFT-JOINed
+/// Find `role_grant` grant/revoke audit events with LEFT-JOINed
 /// usernames, newest first. Mirrors `fuz_app`'s
-/// `query_audit_log_list_role_grant_history`.
+/// `query_audit_log_find_role_grant_history`.
 ///
 /// Hardcoded `WHERE al.event_type IN ('role_grant_create',
 /// 'role_grant_revoke')` — deliberately narrower than the offer-side
@@ -289,7 +289,7 @@ pub async fn query_audit_log_list_with_usernames(
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_audit_log_list_role_grant_history(
+pub async fn query_audit_log_find_role_grant_history(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
     offset: i64,

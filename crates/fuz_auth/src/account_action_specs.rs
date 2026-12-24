@@ -20,7 +20,7 @@ use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
 use crate::api_token::generate_api_token;
 use crate::api_token_queries::{
-    query_api_token_enforce_limit, query_api_token_list_for_account, query_create_api_token,
+    query_api_token_enforce_limit, query_api_token_find_for_account, query_create_api_token,
     query_revoke_api_token_for_account,
 };
 use crate::audit_emitter::{AuditLogInput, AuditOutcome, credential_type_value};
@@ -31,7 +31,7 @@ use crate::connection_closer::ConnectionCloseTarget;
 use crate::credential_type::CredentialGate;
 use crate::id_access::{IdAccess, IdAccessGrain};
 use crate::session_queries::{
-    query_session_is_live, query_session_list_for_account, query_session_revoke_all_for_account,
+    query_session_find_for_account, query_session_is_live, query_session_revoke_all_for_account,
     query_session_revoke_for_account,
 };
 use crate::token_scope::{RawTokenScopeInput, TokenScopeDocument};
@@ -82,7 +82,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[],
     },
     AuthActionEntry {
-        method: "account_session_list",
+        method: "account_session_find",
         auth: AuthSpec::account_grain(CredentialGate::Any),
         input: InputShape::Void,
         side_effects: false,
@@ -90,7 +90,7 @@ pub static ACCOUNT_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[],
     },
     AuthActionEntry {
-        method: "account_token_list",
+        method: "account_token_find",
         auth: AuthSpec::account_grain(CredentialGate::Any),
         input: InputShape::Void,
         side_effects: false,
@@ -139,8 +139,8 @@ impl AccountActionSpecs {
     /// typed error.
     ///
     /// The four parameterless methods — `account_verify`,
-    /// `account_session_list`, `account_session_revoke_all`,
-    /// `account_token_list` — never read `params`: their TS twins declare
+    /// `account_session_find`, `account_session_revoke_all`,
+    /// `account_token_find` — never read `params`: their TS twins declare
     /// `fuz_schema`'s `void`, so their entries declare [`fuz_http::InputShape::Void`] and
     /// the dispatcher refuses every shape but the no-arg call before routing
     /// here.
@@ -157,11 +157,11 @@ impl AccountActionSpecs {
     ) -> Result<Value, JsonrpcError> {
         match method {
             "account_verify" => handle_account_verify(ctx, db).await,
-            "account_session_list" => handle_account_session_list(ctx, db).await,
+            "account_session_find" => handle_account_session_find(ctx, db).await,
             "account_session_revoke" => handle_account_session_revoke(params, ctx, db).await,
             "account_session_revoke_all" => handle_account_session_revoke_all(ctx, db).await,
             "account_token_create" => handle_account_token_create(params, ctx, db).await,
-            "account_token_list" => handle_account_token_list(ctx, db).await,
+            "account_token_find" => handle_account_token_find(ctx, db).await,
             "account_token_revoke" => handle_account_token_revoke(params, ctx, db).await,
             _ => Err(method_not_found(method)),
         }
@@ -191,7 +191,7 @@ struct AccountSessionInfo {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct AccountSessionListResult {
+struct AccountSessionFindResult {
     sessions: Vec<AccountSessionInfo>,
 }
 
@@ -237,7 +237,7 @@ struct ApiTokenInfo {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct AccountTokenListResult {
+struct AccountTokenFindResult {
     tokens: Vec<ApiTokenInfo>,
 }
 
@@ -264,15 +264,15 @@ async fn handle_account_verify(
     serialize_result(result)
 }
 
-async fn handle_account_session_list(
+async fn handle_account_session_find(
     ctx: &AccountActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     let account_id = ctx.auth.account.id;
 
-    let rows = query_session_list_for_account(db, &account_id)
+    let rows = query_session_find_for_account(db, &account_id)
         .await
-        .map_err(|e| internal_error_with_source("session list query failed", &e))?;
+        .map_err(|e| internal_error_with_source("session find query failed", &e))?;
 
     let account_id_str = account_id.to_string();
     let sessions: Vec<AccountSessionInfo> = rows
@@ -286,7 +286,7 @@ async fn handle_account_session_list(
         })
         .collect();
 
-    serialize_result(AccountSessionListResult { sessions })
+    serialize_result(AccountSessionFindResult { sessions })
 }
 
 /// Declared input keys per method, each the exact key set of the TS twin's
@@ -600,15 +600,15 @@ async fn handle_account_token_create(
     })
 }
 
-async fn handle_account_token_list(
+async fn handle_account_token_find(
     ctx: &AccountActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     let account_id = ctx.auth.account.id;
 
-    let rows = query_api_token_list_for_account(db, &account_id)
+    let rows = query_api_token_find_for_account(db, &account_id)
         .await
-        .map_err(|e| internal_error_with_source("token list query failed", &e))?;
+        .map_err(|e| internal_error_with_source("token find query failed", &e))?;
 
     let tokens: Vec<ApiTokenInfo> = rows
         .into_iter()
@@ -624,7 +624,7 @@ async fn handle_account_token_list(
         })
         .collect();
 
-    serialize_result(AccountTokenListResult { tokens })
+    serialize_result(AccountTokenFindResult { tokens })
 }
 
 async fn handle_account_token_revoke(
@@ -884,8 +884,8 @@ mod tests {
             any,
             [
                 "account_verify",
-                "account_session_list",
-                "account_token_list"
+                "account_session_find",
+                "account_token_find"
             ],
         );
     }
@@ -931,7 +931,7 @@ mod tests {
         assert_eq!(full.scope, TokenScope::Full);
         assert!(!full.grandfathered);
         let narrow = parse_token_scope_param(
-            &json!({"scope": {"kind": "methods", "methods": ["cell_get", "cell_get", "cell_list"]}}),
+            &json!({"scope": {"kind": "methods", "methods": ["cell_get", "cell_get", "cell_find"]}}),
         )
         .expect("methods");
         assert_eq!(narrow.label(), "2 methods");

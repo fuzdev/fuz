@@ -602,7 +602,7 @@ async fn cell_fact_narrowed_bearer_is_anonymous_on_a_private_cell_404() {
     let cell_id = seed_cell(&pool, "private", &[&hash.to_prefixed()], Some(owner)).await;
     let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
 
-    for names in [&[][..], &["cell_get"][..], &["cell_get", "cell_list"][..]] {
+    for names in [&[][..], &["cell_get"][..], &["cell_get", "cell_find"][..]] {
         let token = mint_api_token(&pool, account, &narrowed_scope(names))
             .await
             .token;

@@ -35,7 +35,7 @@
 //! ```json
 //! {"version": 1, "kind": "full"}
 //! {"version": 1, "kind": "full", "grandfathered": true}
-//! {"version": 1, "kind": "methods", "methods": ["cell_get", "cell_list"]}
+//! {"version": 1, "kind": "methods", "methods": ["cell_find", "cell_get"]}
 //! ```
 //!
 //! `version` is carried so the document can grow a `surfaces` arm (per-surface
@@ -133,7 +133,7 @@ impl TokenScope {
 ///
 /// `grandfathered` lives here rather than on [`TokenScope`] because it is a
 /// fact about the *row* (the `api_token_scope` migration wrote it; no minter
-/// chose it) that only the token-list read cares about. The enforcement path
+/// chose it) that only the token-find read cares about. The enforcement path
 /// never branches on it, which is what stops "grandfathered" from becoming a
 /// third authority level.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +142,7 @@ pub struct TokenScopeDocument {
     pub scope: TokenScope,
     /// `true` only for rows the `api_token_scope` migration backfilled — tokens
     /// minted before scoping existed, which hold full authority until
-    /// re-minted. Surfaced in the token list so the debt is a visible number
+    /// re-minted. Surfaced in the token find so the debt is a visible number
     /// rather than an invisible default; never consulted for authorization.
     pub grandfathered: bool,
 }
@@ -282,7 +282,7 @@ impl TokenScopeDocument {
         self.scope.clone()
     }
 
-    /// Stable label for the token list / UI: `full`, `full (grandfathered)`,
+    /// Stable label for the token find / UI: `full`, `full (grandfathered)`,
     /// or `N methods`.
     #[must_use]
     pub fn label(&self) -> String {
@@ -537,9 +537,9 @@ mod tests {
     /// Rule 2: anything not listed is denied.
     #[test]
     fn methods_denies_what_it_does_not_list() {
-        let scope = TokenScope::Methods(methods(&["cell_get", "cell_list"]));
+        let scope = TokenScope::Methods(methods(&["cell_get", "cell_find"]));
         assert!(scope.admits_method("cell_get"));
-        assert!(scope.admits_method("cell_list"));
+        assert!(scope.admits_method("cell_find"));
         assert!(!scope.admits_method("cell_create"));
         assert!(!scope.admits_method(""));
     }
@@ -553,7 +553,7 @@ mod tests {
         assert!(!narrow.admits_non_rpc_surface());
         // ...including a narrowed token that lists *every* method it knows of:
         // narrowing is the signal, not the size of the list.
-        let broad = TokenScope::Methods(methods(&["cell_get", "cell_list", "account_verify"]));
+        let broad = TokenScope::Methods(methods(&["cell_get", "cell_find", "account_verify"]));
         assert!(!broad.admits_non_rpc_surface());
         // The empty set is legal and inert, not an error.
         let inert = TokenScope::Methods(BTreeSet::new());
@@ -570,10 +570,10 @@ mod tests {
             full
         );
 
-        let narrow = TokenScopeDocument::methods(methods(&["cell_get", "cell_list"]));
+        let narrow = TokenScopeDocument::methods(methods(&["cell_find", "cell_get"]));
         assert_eq!(
             narrow.to_json().unwrap(),
-            r#"{"version":1,"kind":"methods","methods":["cell_get","cell_list"]}"#
+            r#"{"version":1,"kind":"methods","methods":["cell_find","cell_get"]}"#
         );
         assert_eq!(
             TokenScopeDocument::parse(&narrow.to_json().unwrap()).unwrap(),
@@ -676,10 +676,10 @@ mod tests {
     }
 
     /// Method names whose `methods` document is exactly `bytes` compact UTF-8
-    /// bytes: `account_token_list`, names ending in `filler`, and an ASCII
+    /// bytes: `account_token_find`, names ending in `filler`, and an ASCII
     /// pad. The twin's tests build the same list.
     fn methods_at_bytes(bytes: usize, filler: &str) -> Vec<String> {
-        let mut methods = vec!["account_token_list".to_owned()];
+        let mut methods = vec!["account_token_find".to_owned()];
         for i in 0.. {
             let next = format!("scope_cap_{i:03}_{filler}");
             let mut trial = methods.clone();

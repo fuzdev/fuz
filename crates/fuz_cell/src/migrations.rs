@@ -41,7 +41,7 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 ///   purge's cascade nor a stamp write waits on the other.
 /// - `cell_field.name` and `cell_item.position` (a fractional index) are
 ///   `COLLATE "C"`, where a database's locale (`en_US.UTF-8`) sorts `a` before
-///   `B`, so each primary key serves its forward list's order.
+///   `B`, so each primary key serves its forward find's order.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
 
 /// Flat ordered migration list. Editable: `full_cell_schema` is rewritten

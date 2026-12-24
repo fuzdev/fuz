@@ -866,11 +866,11 @@ fn text(value: &Value, pointer: &str) -> String {
 fn session_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld> {
     Box::pin(async move {
         let owner = ctx.account("seeded_session", &[]).await;
-        let listed = ctx.call(&owner, "account_session_list", Value::Null).await;
+        let listed = ctx.call(&owner, "account_session_find", Value::Null).await;
         let session = listed["sessions"]
             .as_array()
             .and_then(|s| s.iter().find(|s| s["is_current"] == true))
-            .expect("id seeding: the fresh account lists its current session");
+            .expect("id seeding: the fresh account finds its current session");
         let session_id = text(session, "/id");
         IdSeededWorld {
             owner,
@@ -951,7 +951,7 @@ fn offer_grantor_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSee
 /// child an item of the root and its `link` field, and a viewer grant on the
 /// root to another fresh account's actor. Where the backend migrated the fact
 /// tables, the child's data attaches a fact the owner holds, at
-/// `rows.fact_ref`, which `cell_list` filters by.
+/// `rows.fact_ref`, which `cell_find` filters by.
 ///
 /// Where the TS twin differs, it changes nothing tested: its grantee is the
 /// keeper's actor and its offer grantor the keeper, and it gives the child a
@@ -1046,7 +1046,7 @@ fn actor_search_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeed
     })
 }
 
-const CELL_LIST_REF_UNSEEDED: &str =
+const CELL_FIND_REF_UNSEEDED: &str =
     "a fact ref needs a fact the owner holds, which a backend without the fact tables can't hold";
 
 macro_rules! cell_seeder {
@@ -1078,7 +1078,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         }),
     ),
     (
-        "role_grant_offer_list",
+        "role_grant_offer_find",
         IdSeeder::new(account_world, |w| {
             vec![json!({"account_id": w.row("account_id")})]
         }),
@@ -1131,10 +1131,10 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         cell_seeder!(|w| vec![json!({"cell_id": w.row("root_id")})]),
     ),
     (
-        "cell_list",
+        "cell_find",
         IdSeeder {
-            unseeded: &[("ref", CELL_LIST_REF_UNSEEDED)],
-            // one filter per arm: `cell_list` ANDs its filters
+            unseeded: &[("ref", CELL_FIND_REF_UNSEEDED)],
+            // one filter per arm: `cell_find` ANDs its filters
             ..cell_seeder!(|w| {
                 let mut arms = vec![
                     json!({"ids": [w.row("child_id")]}),
@@ -1151,7 +1151,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     ),
     (
         "cell_clone",
-        cell_seeder!(|w| vec![json!({"source_id": w.row("root_id")})]),
+        cell_seeder!(|w| vec![json!({"original_id": w.row("root_id")})]),
     ),
     (
         "cell_grant_create",
@@ -1164,7 +1164,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         cell_seeder!(|w| vec![json!({"grant_id": w.row("grant_id")})]),
     ),
     (
-        "cell_grant_list",
+        "cell_grant_find",
         cell_seeder!(|w| vec![json!({"cell_id": w.row("root_id")})]),
     ),
     (
@@ -1178,7 +1178,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         cell_seeder!(|w| vec![json!({"source_id": w.row("root_id"), "name": "link"})]),
     ),
     (
-        "cell_field_list",
+        "cell_field_find",
         cell_seeder!(|w| vec![
             json!({"source_id": w.row("root_id")}),
             json!({"target_id": w.row("child_id")})
@@ -1201,7 +1201,7 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         cell_seeder!(|w| vec![json!({"list_id": w.row("root_id"), "position": "a0"})]),
     ),
     (
-        "cell_item_list",
+        "cell_item_find",
         cell_seeder!(|w| vec![
             json!({"list_id": w.row("root_id")}),
             json!({"item_id": w.row("child_id")})

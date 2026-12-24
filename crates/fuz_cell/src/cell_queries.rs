@@ -17,9 +17,9 @@ use std::sync::LazyLock;
 
 use deadpool_postgres::GenericClient;
 use fuz_auth::RequestActorContext;
-use fuz_db::list_page::{
-    ListPageDirection, ListPageIdKind, ListPagePosition, list_page_key_after_sql,
-    list_page_key_micros_sql, list_page_key_order_sql,
+use fuz_db::find_page::{
+    FindPageDirection, FindPageIdKind, FindPagePosition, find_page_key_after_sql,
+    find_page_key_micros_sql, find_page_key_order_sql,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns, query_opt_prepared};
 use serde_json::Value;
@@ -29,14 +29,14 @@ use crate::cell_access_sql::{
     CellAccess, CellCaller, CellCallerSqlParams, caller_role_grants_cte, can_view_cell_sql,
     cell_access_sql, cell_shared_with_caller_sql,
 };
-use crate::cell_schema::{CellListOrderBy, CellRow, CellVisibility};
+use crate::cell_schema::{CellFindOrderBy, CellRow, CellVisibility};
 use crate::error::CellError;
 
-/// Soft cap on a `cell_list` page (mirrors TS `CELL_LIST_LIMIT_MAX`).
-pub const CELL_LIST_LIMIT_MAX: i64 = 200;
-/// Default `cell_list` page size when the caller omits `limit` (mirrors
-/// TS `CELL_LIST_LIMIT_DEFAULT`).
-pub const CELL_LIST_LIMIT_DEFAULT: i64 = 50;
+/// Soft cap on a `cell_find` page (mirrors TS `CELL_FIND_LIMIT_MAX`).
+pub const CELL_FIND_LIMIT_MAX: i64 = 200;
+/// Default `cell_find` page size when the caller omits `limit` (mirrors
+/// TS `CELL_FIND_LIMIT_DEFAULT`).
+pub const CELL_FIND_LIMIT_DEFAULT: i64 = 50;
 
 /// Depth-first collect the string values in `data` that are exactly a fact
 /// hash. Returns `None` (not `Some([])`) when empty — the column is nullable
@@ -112,7 +112,7 @@ pub const CELL_COLUMNS: [&str; 14] = [
 /// The `CellRow` projection (decoded positionally by [`decode_row`]):
 /// [`CELL_COLUMNS`] qualified by `alias` plus the correlated `grant_count`
 /// subquery. `alias` is the row qualifier — the table name (`"cell"`) for
-/// single-table reads + `RETURNING`, the query alias (`"c"`) for `cell_list`.
+/// single-table reads + `RETURNING`, the query alias (`"c"`) for `cell_find`.
 /// `data` / `visibility` project through `::text` (no
 /// `with-serde_json` feature; the enum decodes by label) and the
 /// timestamps through `fuz_db`'s `iso8601_timestamp_column` for the spine's
@@ -752,25 +752,25 @@ pub async fn query_cell_delete<C: GenericClient + ?Sized>(
     Ok(row.is_some())
 }
 
-/// List active cells of one `kind`, newest first (ties by `id`), with **no** visibility
+/// Find active cells of one `kind`, newest first (ties by `id`), with **no** visibility
 /// predicate.
 ///
-/// Twin of `fuz_app`'s `query_cell_list_by_kind` (`db/cell_queries.ts`) —
+/// Twin of `fuz_app`'s `query_cell_find_by_kind` (`db/cell_queries.ts`) —
 /// same `kind = $1 AND deleted_at IS NULL` filter, same `created_at DESC`
 /// order, same nullable `LIMIT $2 OFFSET $3`, and the same projection as
-/// [`query_cell_list`]. `limit: None` is `LIMIT NULL`, i.e. unbounded: a
-/// consumer whose cell kind *is* its resource namespace lists the whole
-/// namespace, where [`query_cell_list`]'s paged `limit` would silently
+/// [`query_cell_find`]. `limit: None` is `LIMIT NULL`, i.e. unbounded: a
+/// consumer whose cell kind *is* its resource namespace finds the whole
+/// namespace, where [`query_cell_find`]'s paged `limit` would silently
 /// truncate it.
 ///
 /// Deliberately unfiltered by caller: a caller reaching for a whole kind has
 /// already made the authority decision at its own gate. Use
-/// [`query_cell_list`] where the visibility predicate is the point.
+/// [`query_cell_find`] where the visibility predicate is the point.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure.
-pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
+pub async fn query_cell_find_by_kind<C: GenericClient + ?Sized>(
     client: &C,
     kind: &str,
     limit: Option<i64>,
@@ -788,7 +788,7 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
     rows.iter().map(decode_row).collect()
 }
 
-/// Filter + visibility params for [`query_cell_list`].
+/// Filter + visibility params for [`query_cell_find`].
 ///
 /// The general predicate is the view rule ([`can_view_cell_sql`]): admit
 /// when admin, owner, `public`, or a `cell_grant` admits the caller (actor-
@@ -796,7 +796,7 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
 /// for the caller's grant footprint ([`cell_shared_with_caller_sql`]): cells
 /// the caller doesn't own that a grant admits it to.
 #[derive(Debug, Default)]
-pub struct CellListParams<'a> {
+pub struct CellFindParams<'a> {
     pub ids: Option<&'a [Uuid]>,
     pub kind: Option<&'a str>,
     pub visibility: Option<CellVisibility>,
@@ -816,44 +816,44 @@ pub struct CellListParams<'a> {
     /// [`cell_shared_with_caller_sql`]); the admin bypass is intentionally
     /// not consulted.
     pub shared_with_caller_only: bool,
-    pub order_by: CellListOrderBy,
-    pub order_direction: ListPageDirection,
+    pub order_by: CellFindOrderBy,
+    pub order_direction: FindPageDirection,
     /// The rows to read: a caller building a page reads one past it
-    /// ([`fuz_db::list_page::to_list_page`]).
+    /// ([`fuz_db::find_page::to_find_page`]).
     pub limit: i64,
     /// The position to read after, in this order (a parsed cursor); `None`
     /// for the first page.
-    pub after: Option<ListPagePosition>,
+    pub after: Option<FindPagePosition>,
 }
 
-/// A row [`query_cell_list`] reads: the cell, the caller's level on it, and its
-/// position under the page's order key. Twin of the TS `CellListRow`.
+/// A row [`query_cell_find`] reads: the cell, the caller's level on it, and its
+/// position under the page's order key. Twin of the TS `CellFindRow`.
 #[derive(Debug, Clone)]
-pub struct CellListRow {
+pub struct CellFindRow {
     pub cell: CellRow,
     /// The caller's level on the cell ([`cell_access_sql`]).
     pub access: CellAccess,
     /// The row's position under the order's key, for the next cursor.
-    pub position: ListPagePosition,
+    pub position: FindPagePosition,
 }
 
-/// List one keyset page of cells under the visibility predicate, or — when
+/// Find one keyset page of cells under the visibility predicate, or — when
 /// `shared_with_caller_only` — only cells the caller has a grant on, each with
 /// the caller's level and its page position.
 ///
-/// Rows come in the order's key ([`CellListOrderBy::key_sql`]) then `id`, both
+/// Rows come in the order's key ([`CellFindOrderBy::key_sql`]) then `id`, both
 /// in the order's direction, after `params.after` when given, so a page
 /// boundary between equal timestamps is stable and a row added between two
-/// fetches doesn't shift the next page. Twin of the TS `query_cell_list`.
+/// fetches doesn't shift the next page. Twin of the TS `query_cell_find`.
 ///
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure, an unknown `access` text
 /// included.
-pub async fn query_cell_list<C: GenericClient + ?Sized>(
+pub async fn query_cell_find<C: GenericClient + ?Sized>(
     client: &C,
-    params: &CellListParams<'_>,
-) -> Result<Vec<CellListRow>, CellError> {
+    params: &CellFindParams<'_>,
+) -> Result<Vec<CellFindRow>, CellError> {
     let key = params.order_by.key_sql();
     let direction = params.order_direction;
     let visibility = params.visibility.map(CellVisibility::as_str);
@@ -867,18 +867,18 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
         "{cols}, {access} AS access, {micros} AS page_micros",
         cols = cell_columns("c"),
         access = cell_access_sql("c", caller_params),
-        micros = list_page_key_micros_sql(key),
+        micros = find_page_key_micros_sql(key),
     );
     // The position after, when given, at `$14`–`$15`.
     let after = if params.after.is_some() {
         format!(
             "\n               AND {}",
-            list_page_key_after_sql(key, "c.id", 14, 15, ListPageIdKind::Uuid, direction)
+            find_page_key_after_sql(key, "c.id", 14, 15, FindPageIdKind::Uuid, direction)
         )
     } else {
         String::new()
     };
-    let order = list_page_key_order_sql(key, "c.id", direction);
+    let order = find_page_key_order_sql(key, "c.id", direction);
     // The caller's `(role, scope_id)` pairs materialize once via a CTE so
     // the role-grant predicate doesn't re-scan `unnest()` per outer row.
     // `starts_with(path, $5)` (not `LIKE`) so caller wildcards match
@@ -937,10 +937,10 @@ pub async fn query_cell_list<C: GenericClient + ?Sized>(
     rows.iter()
         .map(|row| {
             let id: Uuid = row.get(col!(CELL_COLUMNS, "id"));
-            Ok(CellListRow {
+            Ok(CellFindRow {
                 cell: decode_row(row)?,
                 access: decode_access(row)?,
-                position: ListPagePosition {
+                position: FindPagePosition {
                     micros: row.get("page_micros"),
                     id: id.to_string(),
                 },

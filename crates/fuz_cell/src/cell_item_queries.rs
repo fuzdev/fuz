@@ -15,10 +15,10 @@
 //! `tokio-postgres` has no time-type feature).
 
 use deadpool_postgres::GenericClient;
-use fuz_db::list_page::{
-    ListPageDirection, ListPageNaturalColumns, ListPageNaturalParams, ListPageNaturalPosition,
-    ListPagePosition, list_page_key_micros_sql, list_page_natural_after_sql,
-    list_page_natural_order_sql,
+use fuz_db::find_page::{
+    FindPageDirection, FindPageNaturalColumns, FindPageNaturalParams, FindPageNaturalPosition,
+    FindPagePosition, find_page_key_micros_sql, find_page_natural_after_sql,
+    find_page_natural_order_sql,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
@@ -39,7 +39,7 @@ pub const CELL_ITEM_COLUMNS: [&str; 4] = ["list_id", "position", "item_id", "cre
 /// The 4-column `CellItemRow` projection (decoded positionally by
 /// [`decode_item_row`]): [`CELL_ITEM_COLUMNS`] qualified by `alias`.
 /// `alias` qualifies the row — the table name (`"cell_item"`) for
-/// `RETURNING`, the join alias (`"i"`) for list reads.
+/// `RETURNING`, the join alias (`"i"`) for find reads.
 fn item_columns(alias: &str) -> String {
     qualify_columns(
         &CELL_ITEM_COLUMNS,
@@ -87,7 +87,7 @@ pub async fn query_cell_item_insert<C: GenericClient + ?Sized>(
 /// Move an item from `position_old` to `position_new` (same list), when
 /// its item cell is live and `caller` may view it.
 ///
-/// The move reaches exactly the slots [`query_cell_item_list_for_list`]
+/// The move reaches exactly the slots [`query_cell_item_find_for_list`]
 /// shows `caller`: the item cell's liveness and [`can_view_cell_sql`] sit in the
 /// one `UPDATE`, so a slot whose item cell is hidden or soft-deleted matches no
 /// row and answers `None`, as an empty slot does. Being one statement is
@@ -170,7 +170,7 @@ pub async fn query_cell_item_remove<C: GenericClient + ?Sized>(
     Ok(row.as_ref().map(decode_item_row))
 }
 
-/// Forward item list (a list's items), ordered by `position` bytewise.
+/// Forward item find (a list's items), ordered by `position` bytewise.
 ///
 /// The column is `COLLATE "C"` (the order a fractional index needs, whatever
 /// the database's collation), so the primary key serves the order and the
@@ -183,7 +183,7 @@ pub async fn query_cell_item_remove<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
-pub async fn query_cell_item_list_for_list<C: GenericClient + ?Sized>(
+pub async fn query_cell_item_find_for_list<C: GenericClient + ?Sized>(
     client: &C,
     caller: &CellCaller<'_>,
     list_id: Uuid,
@@ -228,11 +228,11 @@ pub async fn query_cell_item_list_for_list<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(decode_item_row).collect())
 }
 
-/// Reverse item list (the lists holding a cell), oldest item first.
+/// Reverse item find (the lists holding a cell), oldest item first.
 ///
 /// The item row's `created_at`, then its list's id, then its position
 /// bytewise — the order the `item_ca` cursor
-/// ([`crate::cell_item_schema::CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR`]) pages.
+/// ([`crate::cell_item_schema::CELL_ITEM_FIND_REVERSE_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) items whose list is live and one
 /// `caller` may view — filtered before the limit, so lists the caller can't
@@ -244,29 +244,29 @@ pub async fn query_cell_item_list_for_list<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
-pub async fn query_cell_item_list_for_item<C: GenericClient + ?Sized>(
+pub async fn query_cell_item_find_for_item<C: GenericClient + ?Sized>(
     client: &C,
     caller: &CellCaller<'_>,
     item_id: Uuid,
     limit: Option<i64>,
-    after: Option<&ListPageNaturalPosition>,
-) -> Result<Vec<(CellItemRow, ListPageNaturalPosition)>, CellError> {
+    after: Option<&FindPageNaturalPosition>,
+) -> Result<Vec<(CellItemRow, FindPageNaturalPosition)>, CellError> {
     // an edge position binds its micros and id; one without (a forward key)
     // pages from the start, which no caller passes
     let after = after.and_then(|a| a.edge.as_ref().map(|edge| (edge, a.key.as_str())));
     let after_sql = if after.is_some() {
         format!(
             "AND {}",
-            list_page_natural_after_sql(
-                ListPageNaturalColumns {
+            find_page_natural_after_sql(
+                FindPageNaturalColumns {
                     edge: Some(("i.created_at", "i.list_id")),
                     key: "i.position",
                 },
-                ListPageNaturalParams {
+                FindPageNaturalParams {
                     edge: Some((7, 8)),
                     key: 9,
                 },
-                ListPageDirection::Asc,
+                FindPageDirection::Asc,
             )
         )
     } else {
@@ -291,12 +291,12 @@ pub async fn query_cell_item_list_for_item<C: GenericClient + ?Sized>(
             }
         ),
         cols = item_columns("i"),
-        micros = list_page_key_micros_sql("i.created_at"),
-        order = list_page_natural_order_sql(
+        micros = find_page_key_micros_sql("i.created_at"),
+        order = find_page_natural_order_sql(
             "i.created_at",
             "i.list_id",
             "i.position",
-            ListPageDirection::Asc
+            FindPageDirection::Asc
         ),
     );
     let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
@@ -332,8 +332,8 @@ pub async fn query_cell_item_list_for_item<C: GenericClient + ?Sized>(
         .iter()
         .map(|row| {
             let item = decode_item_row(row);
-            let position = ListPageNaturalPosition {
-                edge: Some(ListPagePosition {
+            let position = FindPageNaturalPosition {
+                edge: Some(FindPagePosition {
                     micros: row.get("page_micros"),
                     id: item.list_id.to_string(),
                 }),

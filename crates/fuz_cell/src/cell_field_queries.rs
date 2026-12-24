@@ -13,10 +13,10 @@
 //! `tokio-postgres` has no time-type feature).
 
 use deadpool_postgres::GenericClient;
-use fuz_db::list_page::{
-    ListPageDirection, ListPageNaturalColumns, ListPageNaturalParams, ListPageNaturalPosition,
-    ListPagePosition, list_page_key_micros_sql, list_page_natural_after_sql,
-    list_page_natural_order_sql,
+use fuz_db::find_page::{
+    FindPageDirection, FindPageNaturalColumns, FindPageNaturalParams, FindPageNaturalPosition,
+    FindPagePosition, find_page_key_micros_sql, find_page_natural_after_sql,
+    find_page_natural_order_sql,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
@@ -37,7 +37,7 @@ pub const CELL_FIELD_COLUMNS: [&str; 4] = ["source_id", "name", "target_id", "cr
 /// The 4-column `CellFieldRow` projection (decoded positionally by
 /// [`decode_field_row`]): [`CELL_FIELD_COLUMNS`] qualified by `alias`.
 /// `alias` qualifies the row — the table name (`"cell_field"`) for
-/// `RETURNING`, the join alias (`"f"`) for list reads.
+/// `RETURNING`, the join alias (`"f"`) for find reads.
 fn field_columns(alias: &str) -> String {
     qualify_columns(
         &CELL_FIELD_COLUMNS,
@@ -103,7 +103,7 @@ pub async fn query_cell_field_remove<C: GenericClient + ?Sized>(
     Ok(row.as_ref().map(decode_field_row))
 }
 
-/// Forward fields list (`source.fields[]`), ordered by `name` bytewise.
+/// Forward fields find (`source.fields[]`), ordered by `name` bytewise.
 ///
 /// The column's own `COLLATE "C"` orders it, so both spines' engines agree
 /// whatever the database's collation and the primary key serves the order.
@@ -115,7 +115,7 @@ pub async fn query_cell_field_remove<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
-pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
+pub async fn query_cell_field_find_for_source<C: GenericClient + ?Sized>(
     client: &C,
     caller: &CellCaller<'_>,
     source_id: Uuid,
@@ -160,11 +160,11 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(decode_field_row).collect())
 }
 
-/// Reverse fields list (`target.upfields[]`), oldest field first.
+/// Reverse fields find (`target.upfields[]`), oldest field first.
 ///
 /// The field row's `created_at` (a re-point resets it), then its source's id,
 /// then its name bytewise — the order the `field_ca` cursor
-/// ([`crate::cell_field_schema::CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR`]) pages.
+/// ([`crate::cell_field_schema::CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR`]) pages.
 ///
 /// Up to `limit` (`None` = unbounded) fields whose source is live and one
 /// `caller` may view — filtered before the limit, so sources the caller can't
@@ -176,29 +176,29 @@ pub async fn query_cell_field_list_for_source<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError::Db`] on driver failure.
-pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
+pub async fn query_cell_field_find_for_target<C: GenericClient + ?Sized>(
     client: &C,
     caller: &CellCaller<'_>,
     target_id: Uuid,
     limit: Option<i64>,
-    after: Option<&ListPageNaturalPosition>,
-) -> Result<Vec<(CellFieldRow, ListPageNaturalPosition)>, CellError> {
+    after: Option<&FindPageNaturalPosition>,
+) -> Result<Vec<(CellFieldRow, FindPageNaturalPosition)>, CellError> {
     // an edge position binds its micros and id; one without (a forward key)
     // pages from the start, which no caller passes
     let after = after.and_then(|a| a.edge.as_ref().map(|edge| (edge, a.key.as_str())));
     let after_sql = if after.is_some() {
         format!(
             "AND {}",
-            list_page_natural_after_sql(
-                ListPageNaturalColumns {
+            find_page_natural_after_sql(
+                FindPageNaturalColumns {
                     edge: Some(("f.created_at", "f.source_id")),
                     key: "f.name",
                 },
-                ListPageNaturalParams {
+                FindPageNaturalParams {
                     edge: Some((7, 8)),
                     key: 9,
                 },
-                ListPageDirection::Asc,
+                FindPageDirection::Asc,
             )
         )
     } else {
@@ -223,12 +223,12 @@ pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
             }
         ),
         cols = field_columns("f"),
-        micros = list_page_key_micros_sql("f.created_at"),
-        order = list_page_natural_order_sql(
+        micros = find_page_key_micros_sql("f.created_at"),
+        order = find_page_natural_order_sql(
             "f.created_at",
             "f.source_id",
             "f.name",
-            ListPageDirection::Asc
+            FindPageDirection::Asc
         ),
     );
     let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
@@ -264,8 +264,8 @@ pub async fn query_cell_field_list_for_target<C: GenericClient + ?Sized>(
         .iter()
         .map(|row| {
             let field = decode_field_row(row);
-            let position = ListPageNaturalPosition {
-                edge: Some(ListPagePosition {
+            let position = FindPageNaturalPosition {
+                edge: Some(FindPagePosition {
                     micros: row.get("page_micros"),
                     id: field.source_id.to_string(),
                 }),

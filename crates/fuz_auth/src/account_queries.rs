@@ -229,7 +229,7 @@ pub struct AdminAccount {
 /// mirrors TS `ActorSummaryJson`.
 ///
 /// v1 surfaces a single actor per
-/// account (1:1 today; multi-actor lands when an `account_actor_list`
+/// account (1:1 today; multi-actor lands when an `account_actor_find`
 /// RPC ships).
 #[derive(Debug, Clone, Serialize)]
 pub struct ActorSummary {
@@ -1105,9 +1105,9 @@ fn decode_pending_offer_row(row: &tokio_postgres::Row) -> (uuid::Uuid, PendingOf
     )
 }
 
-/// List accounts with their actors, active `role_grants`, and pending
+/// Find accounts with their actors, active `role_grants`, and pending
 /// inbound `role_grant` offers for admin display. Mirrors `fuz_app`'s
-/// `query_admin_account_list`.
+/// `query_admin_account_find`.
 ///
 /// Sequential four-query fan-out: account page → actors batch →
 /// `role_grants` batch → `pending_offers` batch. The TS reference runs the
@@ -1129,7 +1129,7 @@ fn decode_pending_offer_row(row: &tokio_postgres::Row) -> (uuid::Uuid, PendingOf
 ///
 /// `actor_by_account` indexes by `account_id`, keeping each account's oldest
 /// actor (`created_at, name, id`) — this mirrors the "Multi-actor TODO" note in the
-/// TS twin's `query_admin_account_list` (`auth/account_queries.ts`): when a
+/// TS twin's `query_admin_account_find` (`auth/account_queries.ts`): when a
 /// single account hosts more than one actor, the entry shows only that one.
 /// The admin row shape will need to change to "account → `Vec<Actor>`"
 /// at that time.
@@ -1137,7 +1137,7 @@ fn decode_pending_offer_row(row: &tokio_postgres::Row) -> (uuid::Uuid, PendingOf
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_admin_account_list(
+pub async fn query_admin_account_find(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     limit: i64,
     offset: i64,

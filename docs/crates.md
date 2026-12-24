@@ -1079,10 +1079,10 @@ nothing). `query_cell_for_caller` reads a cell with the caller's level in one
 statement, and a gate that needs the row decides on it; the edit gate and the
 gate on a link's far end read the level alone (`query_cell_access_for_caller`).
 A missing id and a hidden one answer the same 404. Under a row lock the level is
-a second statement after the lock, never a column of the locking `SELECT`. Relation lists keep only edges whose far end the caller
+a second statement after the lock, never a column of the locking `SELECT`. Relation finds keep only edges whose far end the caller
 can see, before `LIMIT`; the `cell_get` bundle reads the same way, so
 `*_truncated` means more edges the caller may view. Slot verbs act by slot:
-`cell_item_move` reaches only the slots forward `cell_item_list` shows (a
+`cell_item_move` reaches only the slots forward `cell_item_find` shows (a
 hidden or soft-deleted item cell's slot answers as an empty one), while
 item and field removes and `cell_item_position_taken` reveal occupancy,
 never the item cell.
@@ -1355,13 +1355,13 @@ modules are private and its API is the crate root, one path per item
   spine runs it over its own specs
   (`fuz_cell_actions/tests/id_access_census.rs`). `_testing_action_manifest`
   reports the declarations as each entry's `id_access` column.
-- The list-paging census (`assert_list_paging_census`,
-  `check_list_paging_census`, `ListPagingEntry`): every `*_list` method a
+- The find-paging census (`assert_find_paging_census`,
+  `check_find_paging_census`, `FindPagingEntry`): every `*_find` method a
   backend mounts, the `_testing_*` ones aside, has an entry naming how it
   pages — a `cursor` entry its cursor tags, any other shape a reason — in the
-  spine's `SPINE_LIST_PAGING`, inherited, or the consumer's own; no two lists
+  spine's `SPINE_FIND_PAGING`, inherited, or the consumer's own; no two finds
   share a tag, and no own entry is stale. The spine runs it over its own specs
-  (`fuz_cell_actions/tests/list_paging_census.rs`).
+  (`fuz_cell_actions/tests/find_paging_census.rs`).
 - A dev-dependency of the spine crates other than `fuz_db` and `fuz_http` and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).

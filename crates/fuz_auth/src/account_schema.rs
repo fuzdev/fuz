@@ -43,13 +43,13 @@ impl std::fmt::Debug for AccountWithPasswordHash {
     }
 }
 
-/// The `admin_session_list` cursor grammar (`fuz_db::list_page`):
+/// The `admin_session_find` cursor grammar (`fuz_db::find_page`):
 /// `session_cd`, newest first by `created_at`, over the session's digest. The
-/// twin's `ADMIN_SESSION_LIST_CURSOR_GRAMMAR`.
-pub const ADMIN_SESSION_LIST_CURSOR_GRAMMAR: fuz_db::list_page::ListPageCursorGrammar =
-    fuz_db::list_page::ListPageCursorGrammar::new(
+/// twin's `ADMIN_SESSION_FIND_CURSOR_GRAMMAR`.
+pub const ADMIN_SESSION_FIND_CURSOR_GRAMMAR: fuz_db::find_page::FindPageCursorGrammar =
+    fuz_db::find_page::FindPageCursorGrammar::new(
         &["session_cd"],
-        fuz_db::list_page::ListPageIdKind::Hash,
+        fuz_db::find_page::FindPageIdKind::Hash,
     );
 
 #[cfg(test)]

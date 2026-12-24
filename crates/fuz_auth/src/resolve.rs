@@ -859,7 +859,7 @@ mod tests {
     }
 
     fn narrowed() -> TokenScope {
-        TokenScope::Methods(std::iter::once("thing_list".to_owned()).collect())
+        TokenScope::Methods(std::iter::once("thing_find".to_owned()).collect())
     }
 
     #[test]

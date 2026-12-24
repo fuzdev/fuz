@@ -11,16 +11,16 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// The most events one `cell_audit_list` page holds (mirrors the TS
-/// `CELL_AUDIT_LIST_LIMIT_MAX`). A `limit` past it is `invalid_params`, never
+/// The most events one `cell_audit_find` page holds (mirrors the TS
+/// `CELL_AUDIT_FIND_LIMIT_MAX`). A `limit` past it is `invalid_params`, never
 /// clamped.
-pub const CELL_AUDIT_LIST_LIMIT_MAX: i64 = 200;
+pub const CELL_AUDIT_FIND_LIMIT_MAX: i64 = 200;
 
-/// The page size a `cell_audit_list` call that omits `limit` gets (mirrors
-/// the TS `CELL_AUDIT_LIST_LIMIT_DEFAULT`).
-pub const CELL_AUDIT_LIST_LIMIT_DEFAULT: i64 = 50;
+/// The page size a `cell_audit_find` call that omits `limit` gets (mirrors
+/// the TS `CELL_AUDIT_FIND_LIMIT_DEFAULT`).
+pub const CELL_AUDIT_FIND_LIMIT_DEFAULT: i64 = 50;
 
-/// `cell_audit_list` input.
+/// `cell_audit_find` input.
 ///
 /// A page is the newest events with `seq < seq_before` (every event when
 /// `seq_before` is absent), up to `limit`. There is no cursor out: a caller
@@ -28,11 +28,11 @@ pub const CELL_AUDIT_LIST_LIMIT_DEFAULT: i64 = 50;
 /// rows written after the first page can't push older ones out of reach.
 /// Both numbers are optional, not nullable — an explicit `null` is refused,
 /// as is a fraction or a value past `Number.MAX_SAFE_INTEGER`; the range
-/// checks (`limit` in `1..=CELL_AUDIT_LIST_LIMIT_MAX`, `seq_before` at least
+/// checks (`limit` in `1..=CELL_AUDIT_FIND_LIMIT_MAX`, `seq_before` at least
 /// 1) are the handler's.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CellAuditListInput {
+pub struct CellAuditFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub cell_id: Uuid,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
@@ -58,9 +58,9 @@ pub struct CellAuditEventRow {
 
 #[cfg(test)]
 mod tests {
-    use super::CellAuditListInput;
+    use super::CellAuditFindInput;
 
-    fn parse(text: &str) -> Result<CellAuditListInput, serde_json::Error> {
+    fn parse(text: &str) -> Result<CellAuditFindInput, serde_json::Error> {
         serde_json::from_str(text)
     }
 

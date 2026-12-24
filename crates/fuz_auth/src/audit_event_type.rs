@@ -761,7 +761,7 @@ impl serde::Serialize for AuditEventKind {
 /// separator or digit, whitespace, control characters, non-ASCII letters and a
 /// name past the cap (bytes, which on the grammar are its UTF-16 code units)
 /// do not. It
-/// judges a name a caller supplies (the `audit_log_list` filter), not the
+/// judges a name a caller supplies (the `audit_log_find` filter), not the
 /// spine's own [`AuditEventType`] wire strings, which all pass.
 ///
 /// Hand-rolled instead of regex, for the same reason
@@ -792,7 +792,7 @@ pub const fn is_valid_audit_event_type_name(s: &str) -> bool {
 /// A `const fn` (indexed byte loops) so
 /// [`crate::AuditLogInput::for_custom_event`] can refuse a custom name that
 /// collides with a spine event — one the revocation guard and the
-/// `audit_log_list` filter would read as the spine's own.
+/// `audit_log_find` filter would read as the spine's own.
 #[must_use]
 pub(crate) const fn is_spine_audit_event_type_name(name: &str) -> bool {
     let name = name.as_bytes();

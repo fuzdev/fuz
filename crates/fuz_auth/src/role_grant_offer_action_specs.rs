@@ -3,7 +3,7 @@
 //!
 //! Mirrors `fuz_app`'s `auth/role_grant_offer_actions.ts`. Ships the
 //! full offer lifecycle (`_create` / `_accept` / `_decline` /
-//! `_retract` / `_list` / `_history`) plus `role_grant_revoke` and
+//! `_retract` / `_find` / `_history`) plus `role_grant_revoke` and
 //! `role_grant_assign` (admin-only). Handlers emit audit events through
 //! `ctx.audit_emit`
 //! and fan out WS notifications to the affected counterparty through
@@ -28,7 +28,7 @@ use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
     query_account_has_active_global_role, query_account_has_global_role,
     query_count_active_accounts_with_global_role_locked, query_create_role_grant,
-    query_role_grant_list_unrevoked_for_actor_roles,
+    query_role_grant_find_unrevoked_for_actor_roles,
 };
 use crate::audit_emitter::{
     AuditLogInput, AuditPostCommit, RoleGrantAuditGrant, role_grant_audit_metadata,
@@ -51,8 +51,8 @@ use crate::role_grant_offer_queries::{
     RoleGrantOfferError, SupersededOffer, default_expiry_from_now, query_accept_offer,
     query_actor_authority_context, query_revoke_role_grant,
     query_role_grant_find_active_role_for_actor, query_role_grant_offer_create,
-    query_role_grant_offer_decline, query_role_grant_offer_history_for_account,
-    query_role_grant_offer_list, query_role_grant_offer_lock_for_revoke_cascade,
+    query_role_grant_offer_decline, query_role_grant_offer_find,
+    query_role_grant_offer_history_for_account, query_role_grant_offer_lock_for_revoke_cascade,
     query_role_grant_offer_retract, query_scope_lock_shared,
 };
 use futures::future::BoxFuture;
@@ -454,7 +454,7 @@ impl OfferCreateAuthorize for AdminOfferAuthorize {
 }
 
 /// Role-grant-offer action registry — every method, in registration
-/// order: `_create` / `_accept` / `_decline` / `_retract` / `_list` /
+/// order: `_create` / `_accept` / `_decline` / `_retract` / `_find` /
 /// `_history` + `role_grant_revoke` + `role_grant_assign`.
 ///
 /// Auth: every method is `Authenticated` (no role gate at the
@@ -471,7 +471,7 @@ impl OfferCreateAuthorize for AdminOfferAuthorize {
 /// churn on accept (each call locks the offer row and reads the grant), and
 /// admin-side burn on the two grant mutations. `_decline` / `_retract` confer
 /// nothing but write, so they carry it too, bounding the audit rows a caller
-/// can produce. The reads `_list` / `_history` are ungated.
+/// can produce. The reads `_find` / `_history` are ungated.
 ///
 /// Id access: `role_grant_offer_create.to_actor_id` is bound to
 /// `to_account_id` — an actor that isn't the account's answers like a missing
@@ -541,7 +541,7 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[("offer_id", IdAccess::Own(IdAccessGrain::Actor))],
     },
     AuthActionEntry {
-        method: "role_grant_offer_list",
+        method: "role_grant_offer_find",
         auth: AuthSpec::authenticated(CredentialGate::Any),
         input: InputShape::Object,
         side_effects: false,
@@ -634,7 +634,7 @@ async fn dispatch_method(
         }
         "role_grant_offer_decline" => handle_role_grant_offer_decline(params, ctx, db).await,
         "role_grant_offer_retract" => handle_role_grant_offer_retract(params, ctx, db).await,
-        "role_grant_offer_list" => handle_role_grant_offer_list(params, ctx, db).await,
+        "role_grant_offer_find" => handle_role_grant_offer_find(params, ctx, db).await,
         "role_grant_offer_history" => handle_role_grant_offer_history(params, ctx, db).await,
         "role_grant_revoke" => {
             let check = OfferGrantorCheck {
@@ -1056,8 +1056,8 @@ mod keys {
     pub const OFFER_DECLINE: &[&str] = &["offer_id", "reason", "acting"];
     /// `role_grant_offer_retract`.
     pub const OFFER_RETRACT: &[&str] = &["offer_id", "acting"];
-    /// `role_grant_offer_list`.
-    pub const OFFER_LIST: &[&str] = &["account_id", "acting"];
+    /// `role_grant_offer_find`.
+    pub const OFFER_FIND: &[&str] = &["account_id", "acting"];
     /// `role_grant_offer_history`.
     pub const OFFER_HISTORY: &[&str] = &["account_id", "limit", "offset", "acting"];
     /// `role_grant_revoke`.
@@ -1730,14 +1730,14 @@ async fn handle_role_grant_offer_retract(
     Ok(serde_json::json!({ "offer": &retracted }))
 }
 
-// --- list ------------------------------------------------------------
+// --- find ------------------------------------------------------------
 
-async fn handle_role_grant_offer_list(
+async fn handle_role_grant_offer_find(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
-    reject_unknown_keys(params, keys::OFFER_LIST)?;
+    reject_unknown_keys(params, keys::OFFER_FIND)?;
     let requested_account_id = parse_optional_uuid_param(params, "account_id")?;
     let caller_account_id = ctx.auth.account.id;
     let target = requested_account_id.unwrap_or(caller_account_id);
@@ -1748,9 +1748,9 @@ async fn handle_role_grant_offer_list(
         return Err(forbidden("admin required to inspect another account", None));
     }
 
-    let offers = query_role_grant_offer_list(db, target)
+    let offers = query_role_grant_offer_find(db, target)
         .await
-        .map_err(|e| internal_error_with_source("role_grant_offer_list query failed", &e))?;
+        .map_err(|e| internal_error_with_source("role_grant_offer_find query failed", &e))?;
     Ok(serde_json::json!({ "offers": offers }))
 }
 
@@ -2056,7 +2056,7 @@ pub async fn role_grant_revoke_apply(
     // Twin of the TS revoke handler's cascade.
     if !dependent_roles.is_empty() {
         let dependents =
-            query_role_grant_list_unrevoked_for_actor_roles(db, &target_actor_id, dependent_roles)
+            query_role_grant_find_unrevoked_for_actor_roles(db, &target_actor_id, dependent_roles)
                 .await
                 .map_err(|e| {
                     internal_error_with_source("revoked_with dependents read failed", &e)
@@ -2528,7 +2528,7 @@ mod tests {
         ("role_grant_offer_accept", keys::OFFER_ACCEPT),
         ("role_grant_offer_decline", keys::OFFER_DECLINE),
         ("role_grant_offer_retract", keys::OFFER_RETRACT),
-        ("role_grant_offer_list", keys::OFFER_LIST),
+        ("role_grant_offer_find", keys::OFFER_FIND),
         ("role_grant_offer_history", keys::OFFER_HISTORY),
         ("role_grant_revoke", keys::ROLE_GRANT_REVOKE),
         ("role_grant_assign", keys::ROLE_GRANT_ASSIGN),

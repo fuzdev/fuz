@@ -1,26 +1,26 @@
-//! The list-paging census: every list method a backend mounts declares how it
-//! pages, so an unbounded list can't land silently.
+//! The find-paging census: every find method a backend mounts declares how it
+//! pages, so an unbounded find can't land silently.
 //!
-//! The overview is the crate doc § The list-paging census. A `cursor` entry
-//! names the tags its cursors carry, and no two lists, the inherited and the
-//! own together, share a tag, so no list's cursor is well-formed on another. Twin of `fuz_app`'s
-//! `testing/cross_backend/list_paging_census.ts`, with an identical spine
+//! The overview is the crate doc § The find-paging census. A `cursor` entry
+//! names the tags its cursors carry, and no two finds, the inherited and the
+//! own together, share a tag, so no find's cursor is well-formed on another. Twin of `fuz_app`'s
+//! `testing/cross_backend/find_paging_census.ts`, with an identical spine
 //! table; the lines both twins emit are byte-identical, in the same order.
 
 use crate::rate_limit_census::has_reason;
 
-/// How a list method pages.
+/// How a find method pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListPagingShape {
-    /// The keyset page shape (`fuz_db::list_page`): `{limit?, cursor?}` to
-    /// `{items, next_cursor}` under a tagged cursor, over a row's sort key and
+pub enum FindPagingShape {
+    /// The keyset page shape (`fuz_db::find_page`): `{limit?, cursor?}` to
+    /// `{rows, next_cursor}` under a tagged cursor, over a row's sort key and
     /// id or a natural key (an item `position`, a field `name`). The one shape
-    /// a growing list converts to.
+    /// a growing find converts to.
     Cursor,
     /// `limit` / `offset`, to convert: a row inserted or deleted between
     /// fetches shifts the next page, and an offset costs its depth.
     Offset,
-    /// A keyset on the list's own monotonic key carried as a plain input (an
+    /// A keyset on the find's own monotonic key carried as a plain input (an
     /// audit `seq`), with no tagged cursor.
     NaturalKey,
     /// The newest N rows, the older ones unreachable; to convert.
@@ -32,8 +32,8 @@ pub enum ListPagingShape {
     Bounded,
 }
 
-impl ListPagingShape {
-    /// The shape's name in the census lines, the TS twin's `ListPagingShape`.
+impl FindPagingShape {
+    /// The shape's name in the census lines, the TS twin's `FindPagingShape`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -47,108 +47,108 @@ impl ListPagingShape {
     }
 }
 
-/// A list method's paging entry.
+/// A find method's paging entry.
 ///
-/// Its shape, and why, for every shape but [`ListPagingShape::Cursor`] (empty
+/// Its shape, and why, for every shape but [`FindPagingShape::Cursor`] (empty
 /// there), and for that shape the tags its cursors carry
-/// (`fuz_db::list_page::ListPageCursorGrammar::tags`; empty for every other).
+/// (`fuz_db::find_page::FindPageCursorGrammar::tags`; empty for every other).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListPagingEntry {
-    pub shape: ListPagingShape,
+pub struct FindPagingEntry {
+    pub shape: FindPagingShape,
     pub reason: &'static str,
     pub tags: &'static [&'static str],
 }
 
-/// The name suffix that makes a method a list method.
-pub const LIST_PAGING_CENSUS_SUFFIX: &str = "_list";
+/// The name suffix that makes a method a find method.
+pub const FIND_PAGING_CENSUS_SUFFIX: &str = "_find";
 
 /// The method-name prefix of the testing backdoors, which the census skips.
-pub const LIST_PAGING_CENSUS_SKIPPED_PREFIX: &str = "_testing_";
+pub const FIND_PAGING_CENSUS_SKIPPED_PREFIX: &str = "_testing_";
 
-const fn entry(shape: ListPagingShape, reason: &'static str) -> ListPagingEntry {
-    ListPagingEntry {
+const fn entry(shape: FindPagingShape, reason: &'static str) -> FindPagingEntry {
+    FindPagingEntry {
         shape,
         reason,
         tags: &[],
     }
 }
 
-const fn cursor(tags: &'static [&'static str]) -> ListPagingEntry {
-    ListPagingEntry {
-        shape: ListPagingShape::Cursor,
+const fn cursor(tags: &'static [&'static str]) -> FindPagingEntry {
+    FindPagingEntry {
+        shape: FindPagingShape::Cursor,
         reason: "",
         tags,
     }
 }
 
-/// The spine's own list methods and how each pages. Twin of `fuz_app`'s
-/// `SPINE_LIST_PAGING`, entry for entry.
-pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
+/// The spine's own find methods and how each pages. Twin of `fuz_app`'s
+/// `SPINE_FIND_PAGING`, entry for entry.
+pub const SPINE_FIND_PAGING: &[(&str, FindPagingEntry)] = &[
     (
-        "account_session_list",
+        "account_session_find",
         entry(
-            ListPagingShape::Bounded,
+            FindPagingShape::Bounded,
             "an account's live sessions, capped at DEFAULT_MAX_SESSIONS at every session creation",
         ),
     ),
     (
-        "account_token_list",
+        "account_token_find",
         entry(
-            ListPagingShape::Bounded,
+            FindPagingShape::Bounded,
             "an account's API tokens, capped at DEFAULT_MAX_TOKENS at every mint",
         ),
     ),
     (
-        "admin_account_list",
+        "admin_account_find",
         entry(
-            ListPagingShape::Offset,
+            FindPagingShape::Offset,
             "limit and offset over every account",
         ),
     ),
-    ("admin_session_list", cursor(&["session_cd"])),
+    ("admin_session_find", cursor(&["session_cd"])),
     (
-        "audit_log_list",
+        "audit_log_find",
         entry(
-            ListPagingShape::Offset,
+            FindPagingShape::Offset,
             "limit and offset, with since_seq gap-fill for the audit stream",
         ),
     ),
     (
-        "cell_audit_list",
+        "cell_audit_find",
         entry(
-            ListPagingShape::NaturalKey,
+            FindPagingShape::NaturalKey,
             "a keyset on the event seq (seq_before)",
         ),
     ),
-    ("cell_field_list", cursor(&["field_na", "field_ca"])),
-    ("cell_grant_list", cursor(&["grant_ca"])),
-    ("cell_item_list", cursor(&["item_pa", "item_ca"])),
+    ("cell_field_find", cursor(&["field_na", "field_ca"])),
     (
-        "cell_list",
+        "cell_find",
         cursor(&["cell_cd", "cell_ca", "cell_ud", "cell_ua"]),
     ),
-    ("invite_list", cursor(&["invite_cd"])),
+    ("cell_grant_find", cursor(&["grant_ca"])),
+    ("cell_item_find", cursor(&["item_pa", "item_ca"])),
+    ("invite_find", cursor(&["invite_cd"])),
     (
-        "role_grant_offer_list",
+        "role_grant_offer_find",
         entry(
-            ListPagingShape::Unbounded,
+            FindPagingShape::Unbounded,
             "an account's pending offers, each expiring, none capped",
         ),
     ),
 ];
 
-/// Whether `method` is a list method the census covers.
+/// Whether `method` is a find method the census covers.
 #[must_use]
-pub fn list_paging_census_covers(method: &str) -> bool {
-    method.ends_with(LIST_PAGING_CENSUS_SUFFIX)
-        && !method.starts_with(LIST_PAGING_CENSUS_SKIPPED_PREFIX)
+pub fn find_paging_census_covers(method: &str) -> bool {
+    method.ends_with(FIND_PAGING_CENSUS_SUFFIX)
+        && !method.starts_with(FIND_PAGING_CENSUS_SKIPPED_PREFIX)
 }
 
-fn find<'a>(table: &'a [(&str, ListPagingEntry)], method: &str) -> Option<&'a ListPagingEntry> {
+fn find<'a>(table: &'a [(&str, FindPagingEntry)], method: &str) -> Option<&'a FindPagingEntry> {
     table.iter().find(|(m, _)| *m == method).map(|(_, e)| e)
 }
 
-fn sorted<'a>(table: &'a [(&'a str, ListPagingEntry)]) -> Vec<(&'a str, &'a ListPagingEntry)> {
+fn sorted<'a>(table: &'a [(&'a str, FindPagingEntry)]) -> Vec<(&'a str, &'a FindPagingEntry)> {
     let mut rows: Vec<_> = table.iter().map(|(m, e)| (*m, e)).collect();
     rows.sort_by_key(|(m, _)| *m);
     rows
@@ -156,46 +156,46 @@ fn sorted<'a>(table: &'a [(&'a str, ListPagingEntry)]) -> Vec<(&'a str, &'a List
 
 /// The census's pure half: one line per problem, every problem listed, empty
 /// when the census holds. `table` is the backend's own entries;
-/// [`SPINE_LIST_PAGING`] is inherited.
+/// [`SPINE_FIND_PAGING`] is inherited.
 ///
 /// The lines: the table's own (a shape other than `cursor` without a reason, a
 /// `cursor` entry without tags or another shape with them, an own entry
-/// repeating an inherited one), then each tag two lists share, then each
-/// mounted list method with no entry, then each stale own entry (no such method
-/// mounted, or not a list method); each group in method order, but the shared
+/// repeating an inherited one), then each tag two finds share, then each
+/// mounted find method with no entry, then each stale own entry (no such method
+/// mounted, or not a find method); each group in method order, but the shared
 /// tags by tag, and the inherited table's lines ahead of the own. The TS twin's
 /// word for word.
 #[must_use]
-pub fn check_list_paging_census(
+pub fn check_find_paging_census(
     methods: &[&str],
-    table: &[(&str, ListPagingEntry)],
+    table: &[(&str, FindPagingEntry)],
 ) -> Vec<String> {
-    check_list_paging_census_inheriting(methods, table, SPINE_LIST_PAGING)
+    check_find_paging_census_inheriting(methods, table, SPINE_FIND_PAGING)
 }
 
-/// [`check_list_paging_census`] over an explicit inherited table, so its rules
+/// [`check_find_paging_census`] over an explicit inherited table, so its rules
 /// test against any.
 #[must_use]
-pub fn check_list_paging_census_inheriting(
+pub fn check_find_paging_census_inheriting(
     methods: &[&str],
-    table: &[(&str, ListPagingEntry)],
-    inherited: &[(&str, ListPagingEntry)],
+    table: &[(&str, FindPagingEntry)],
+    inherited: &[(&str, FindPagingEntry)],
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let entry_problems =
-        |problems: &mut Vec<String>, method: &str, entry: &ListPagingEntry, prefix: &str| {
+        |problems: &mut Vec<String>, method: &str, entry: &FindPagingEntry, prefix: &str| {
             let shape = entry.shape.as_str();
-            if entry.shape != ListPagingShape::Cursor && !has_reason(entry.reason) {
+            if entry.shape != FindPagingShape::Cursor && !has_reason(entry.reason) {
                 problems.push(format!(
                     "{prefix}paging entry without a reason: {method} ({shape})"
                 ));
             }
             let tagged = !entry.tags.is_empty();
-            if entry.shape == ListPagingShape::Cursor && !tagged {
+            if entry.shape == FindPagingShape::Cursor && !tagged {
                 problems.push(format!(
                     "{prefix}cursor paging entry without tags: {method}"
                 ));
-            } else if entry.shape != ListPagingShape::Cursor && tagged {
+            } else if entry.shape != FindPagingShape::Cursor && tagged {
                 problems.push(format!(
                     "{prefix}paging entry with tags but not the cursor shape: {method} ({shape})"
                 ));
@@ -223,22 +223,22 @@ pub fn check_list_paging_census_inheriting(
         if methods.len() > 1 {
             let methods: Vec<&str> = methods.into_iter().collect();
             problems.push(format!(
-                "cursor tag shared: {tag} — {} (a list's cursor must be refused by every other)",
+                "cursor tag shared: {tag} — {} (a find's cursor must be refused by every other)",
                 methods.join(", ")
             ));
         }
     }
-    let mut lists: Vec<&str> = methods
+    let mut finds: Vec<&str> = methods
         .iter()
         .copied()
-        .filter(|m| list_paging_census_covers(m))
+        .filter(|m| find_paging_census_covers(m))
         .collect();
-    lists.sort_unstable();
-    lists.dedup();
-    for method in lists {
+    finds.sort_unstable();
+    finds.dedup();
+    for method in finds {
         if find(table, method).is_none() && find(inherited, method).is_none() {
             problems.push(format!(
-                "list without a paging entry: {method} — page it with the cursor shape, or name its shape and reason"
+                "find without a paging entry: {method} — page it with the cursor shape, or name its shape and reason"
             ));
         }
     }
@@ -247,24 +247,24 @@ pub fn check_list_paging_census_inheriting(
             problems.push(format!(
                 "stale paging entry: {method} — no such method is mounted"
             ));
-        } else if !list_paging_census_covers(method) {
-            problems.push(format!("stale paging entry: {method} — not a list method"));
+        } else if !find_paging_census_covers(method) {
+            problems.push(format!("stale paging entry: {method} — not a find method"));
         }
     }
     problems
 }
 
-/// Panic listing every problem of the list-paging census.
+/// Panic listing every problem of the find-paging census.
 ///
 /// # Panics
 ///
-/// When the census finds a problem: an undeclared list, or a stale or
+/// When the census finds a problem: an undeclared find, or a stale or
 /// reasonless entry.
-pub fn assert_list_paging_census(methods: &[&str], table: &[(&str, ListPagingEntry)]) {
-    let problems = check_list_paging_census(methods, table);
+pub fn assert_find_paging_census(methods: &[&str], table: &[(&str, FindPagingEntry)]) {
+    let problems = check_find_paging_census(methods, table);
     assert!(
         problems.is_empty(),
-        "list paging census failed:\n  {}",
+        "find paging census failed:\n  {}",
         problems.join("\n  ")
     );
 }

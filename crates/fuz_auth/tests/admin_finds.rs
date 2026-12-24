@@ -1,12 +1,12 @@
 //! Integration tests for the four admin-read RPC methods —
-//! `admin_account_list`, `admin_session_list`, `audit_log_list`,
+//! `admin_account_find`, `admin_session_find`, `audit_log_find`,
 //! `audit_log_role_grant_history` — against a live database.
 
 use fuz_auth::ROLE_ADMIN;
 use fuz_auth::admin_action_specs::{
-    ADMIN_ACCOUNT_LIST_LIMIT_MAX, ADMIN_SESSION_LIST_LIMIT_MAX, ERROR_ACCOUNT_NOT_FOUND,
+    ADMIN_ACCOUNT_FIND_LIMIT_MAX, ADMIN_SESSION_FIND_LIMIT_MAX, ERROR_ACCOUNT_NOT_FOUND,
 };
-use fuz_auth::audit_log_queries::AUDIT_LOG_LIST_LIMIT_MAX;
+use fuz_auth::audit_log_queries::AUDIT_LOG_FIND_LIMIT_MAX;
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID};
 use fuz_http::JsonrpcErrorCode;
 use fuz_testing::{execute_sql, handler_context, seed_account_actor, seed_actor};
@@ -16,11 +16,11 @@ use crate::common;
 use common::{build_audit, fresh_db, seed_admin, seed_audit_log_row, seed_role_grant_direct};
 
 // ============================================================
-// admin_account_list
+// admin_account_find
 // ============================================================
 
 #[tokio::test]
-async fn admin_account_list_returns_seeded_accounts_and_grantable_roles() {
+async fn admin_account_find_returns_seeded_accounts_and_grantable_roles() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -29,9 +29,9 @@ async fn admin_account_list_returns_seeded_accounts_and_grantable_roles() {
     seed_actor(&pool, "user_two").await;
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("admin_account_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("admin_account_find", &json!({}), &ctx, &client)
         .await
-        .expect("admin_account_list");
+        .expect("admin_account_find");
 
     let accounts = out["accounts"].as_array().expect("accounts array");
     // admin_keeper + user_one + user_two = 3
@@ -49,7 +49,7 @@ async fn admin_account_list_returns_seeded_accounts_and_grantable_roles() {
 }
 
 #[tokio::test]
-async fn admin_account_list_each_entry_has_account_actor_and_lists() {
+async fn admin_account_find_each_entry_has_account_actor_and_lists() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -57,9 +57,9 @@ async fn admin_account_list_each_entry_has_account_actor_and_lists() {
     seed_account_actor(&pool, "u1").await;
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("admin_account_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("admin_account_find", &json!({}), &ctx, &client)
         .await
-        .expect("admin_account_list");
+        .expect("admin_account_find");
 
     for entry in out["accounts"].as_array().expect("accounts array") {
         assert!(entry["account"]["id"].is_string(), "account.id missing");
@@ -96,7 +96,7 @@ async fn admin_account_list_each_entry_has_account_actor_and_lists() {
 /// order them alike. The TS twin's
 /// `account_queries.db.test.ts` seeds the same rows and asserts the same order.
 #[tokio::test]
-async fn admin_account_list_orders_rows_sharing_created_at_by_shared_keys() {
+async fn admin_account_find_orders_rows_sharing_created_at_by_shared_keys() {
     let id = |n: u128| uuid::Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | n);
     let (account_1, account_2) = (id(0x01), id(0x02));
     let (actor_1, actor_2) = (id(0x11), id(0x12));
@@ -141,9 +141,9 @@ async fn admin_account_list_orders_rows_sharing_created_at_by_shared_keys() {
     .expect("insert role_grant_offers");
     tx.commit().await.expect("commit");
 
-    let entries = fuz_auth::query_admin_account_list(&client, 50, 0, false)
+    let entries = fuz_auth::query_admin_account_find(&client, 50, 0, false)
         .await
-        .expect("admin_account_list");
+        .expect("admin_account_find");
     let usernames: Vec<&str> = entries
         .iter()
         .map(|e| e.account.username.as_str())
@@ -166,7 +166,7 @@ async fn admin_account_list_orders_rows_sharing_created_at_by_shared_keys() {
 }
 
 #[tokio::test]
-async fn admin_account_list_pagination_default_and_max_ok() {
+async fn admin_account_find_pagination_default_and_max_ok() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -174,14 +174,14 @@ async fn admin_account_list_pagination_default_and_max_ok() {
 
     let client = pool.get().await.expect("pool.get");
     // Default limit (50, but no pagination param) — should succeed.
-    common::admin_dispatch("admin_account_list", &json!({}), &ctx, &client)
+    common::admin_dispatch("admin_account_find", &json!({}), &ctx, &client)
         .await
         .expect("default page ok");
 
     // Max-limit page — should succeed.
     common::admin_dispatch(
-        "admin_account_list",
-        &json!({"limit": ADMIN_ACCOUNT_LIST_LIMIT_MAX}),
+        "admin_account_find",
+        &json!({"limit": ADMIN_ACCOUNT_FIND_LIMIT_MAX}),
         &ctx,
         &client,
     )
@@ -190,7 +190,7 @@ async fn admin_account_list_pagination_default_and_max_ok() {
 
     // Explicit offset >= 0 ok.
     common::admin_dispatch(
-        "admin_account_list",
+        "admin_account_find",
         &json!({"limit": 10, "offset": 0}),
         &ctx,
         &client,
@@ -200,7 +200,7 @@ async fn admin_account_list_pagination_default_and_max_ok() {
 }
 
 #[tokio::test]
-async fn admin_account_list_rejects_limit_over_max() {
+async fn admin_account_find_rejects_limit_over_max() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -208,8 +208,8 @@ async fn admin_account_list_rejects_limit_over_max() {
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch(
-        "admin_account_list",
-        &json!({"limit": ADMIN_ACCOUNT_LIST_LIMIT_MAX + 1}),
+        "admin_account_find",
+        &json!({"limit": ADMIN_ACCOUNT_FIND_LIMIT_MAX + 1}),
         &ctx,
         &client,
     )
@@ -226,14 +226,14 @@ async fn admin_account_list_rejects_limit_over_max() {
 }
 
 #[tokio::test]
-async fn admin_account_list_rejects_negative_offset() {
+async fn admin_account_find_rejects_negative_offset() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
     let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
-    let err = common::admin_dispatch("admin_account_list", &json!({"offset": -1}), &ctx, &client)
+    let err = common::admin_dispatch("admin_account_find", &json!({"offset": -1}), &ctx, &client)
         .await
         .expect_err("negative offset should reject");
     assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
@@ -247,11 +247,11 @@ async fn admin_account_list_rejects_negative_offset() {
 }
 
 // ============================================================
-// admin_session_list
+// admin_session_find
 // ============================================================
 
 #[tokio::test]
-async fn admin_session_list_returns_active_sessions_with_usernames() {
+async fn admin_session_find_returns_active_sessions_with_usernames() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -268,11 +268,11 @@ async fn admin_session_list_returns_active_sessions_with_usernames() {
     .await;
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("admin_session_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("admin_session_find", &json!({}), &ctx, &client)
         .await
-        .expect("admin_session_list");
+        .expect("admin_session_find");
 
-    let sessions = out["items"].as_array().expect("items array");
+    let sessions = out["rows"].as_array().expect("rows array");
     assert_eq!(sessions.len(), 1);
     assert_eq!(out["next_cursor"], Value::Null, "one session, one page");
     let entry = &sessions[0];
@@ -287,7 +287,7 @@ async fn admin_session_list_returns_active_sessions_with_usernames() {
 }
 
 #[tokio::test]
-async fn admin_session_list_excludes_expired() {
+async fn admin_session_find_excludes_expired() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -305,18 +305,18 @@ async fn admin_session_list_excludes_expired() {
     .await;
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("admin_session_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("admin_session_find", &json!({}), &ctx, &client)
         .await
-        .expect("admin_session_list");
+        .expect("admin_session_find");
 
-    assert_eq!(out["items"].as_array().expect("items array").len(), 0);
+    assert_eq!(out["rows"].as_array().expect("rows array").len(), 0);
 }
 
 /// Sessions that share one `created_at` to the microsecond, with an expired
 /// one among them, page newest first and by id: each walk visits every live
 /// session once, and never the expired one.
 #[tokio::test]
-async fn admin_session_list_walks_every_live_session_once() {
+async fn admin_session_find_walks_every_live_session_once() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -345,7 +345,7 @@ async fn admin_session_list_walks_every_live_session_once() {
 
     for limit in [1, 2, 3, 7, 8] {
         let seen: Vec<String> =
-            common::admin_list_walk("admin_session_list", limit, 10, &ctx, &client)
+            common::admin_find_walk("admin_session_find", limit, 10, &ctx, &client)
                 .await
                 .iter()
                 .map(|s| s["id"].as_str().expect("id").to_owned())
@@ -355,7 +355,7 @@ async fn admin_session_list_walks_every_live_session_once() {
 }
 
 #[tokio::test]
-async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
+async fn admin_session_find_refuses_a_malformed_cursor_or_limit() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -364,12 +364,12 @@ async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
 
     let hash = "0".repeat(64);
     for (params, reason) in [
-        // a UUID id under the list's tag: the session list's ids are digests
+        // a UUID id under the find's tag: the session find's ids are digests
         (
             json!({"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
             ERROR_CURSOR_INVALID,
         ),
-        // another list's tag, an untagged cursor, micros past the range
+        // another find's tag, an untagged cursor, micros past the range
         (
             json!({"cursor": format!("v1.invite_cd.1.{hash}")}),
             ERROR_CURSOR_INVALID,
@@ -390,33 +390,33 @@ async fn admin_session_list_refuses_a_malformed_cursor_or_limit() {
         (json!({"cursor": ""}), ERROR_CURSOR_INVALID),
         (json!({"limit": 0}), ERROR_LIMIT_INVALID),
         (
-            json!({"limit": ADMIN_SESSION_LIST_LIMIT_MAX + 1}),
+            json!({"limit": ADMIN_SESSION_FIND_LIMIT_MAX + 1}),
             ERROR_LIMIT_INVALID,
         ),
     ] {
-        let err = common::admin_dispatch("admin_session_list", &params, &ctx, &client)
+        let err = common::admin_dispatch("admin_session_find", &params, &ctx, &client)
             .await
             .expect_err("refused");
         assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
         assert_eq!(common::error_reason(&err), Some(reason), "{params}");
     }
     let out = common::admin_dispatch(
-        "admin_session_list",
+        "admin_session_find",
         &json!({"cursor": format!("v1.session_cd.1.{hash}"), "limit": null}),
         &ctx,
         &client,
     )
     .await
     .expect("a well-formed cursor reads, here past every row");
-    assert_eq!(out, json!({"items": [], "next_cursor": null}));
+    assert_eq!(out, json!({"rows": [], "next_cursor": null}));
 }
 
 // ============================================================
-// audit_log_list
+// audit_log_find
 // ============================================================
 
 #[tokio::test]
-async fn audit_log_list_returns_seeded_rows_newest_first() {
+async fn audit_log_find_returns_seeded_rows_newest_first() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -446,9 +446,9 @@ async fn audit_log_list_returns_seeded_rows_newest_first() {
     .await;
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("audit_log_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("audit_log_find", &json!({}), &ctx, &client)
         .await
-        .expect("audit_log_list");
+        .expect("audit_log_find");
 
     let events = out["events"].as_array().expect("events array");
     assert!(events.len() >= 2);
@@ -458,7 +458,7 @@ async fn audit_log_list_returns_seeded_rows_newest_first() {
 }
 
 #[tokio::test]
-async fn audit_log_list_filters_by_event_type() {
+async fn audit_log_find_filters_by_event_type() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -500,13 +500,13 @@ async fn audit_log_list_filters_by_event_type() {
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch(
-        "audit_log_list",
+        "audit_log_find",
         &json!({"event_type": "logout"}),
         &ctx,
         &client,
     )
     .await
-    .expect("audit_log_list event_type filter");
+    .expect("audit_log_find event_type filter");
 
     let events = out["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
@@ -514,7 +514,7 @@ async fn audit_log_list_filters_by_event_type() {
 }
 
 #[tokio::test]
-async fn audit_log_list_filters_by_outcome() {
+async fn audit_log_find_filters_by_outcome() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -545,13 +545,13 @@ async fn audit_log_list_filters_by_outcome() {
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch(
-        "audit_log_list",
+        "audit_log_find",
         &json!({"outcome": "failure"}),
         &ctx,
         &client,
     )
     .await
-    .expect("audit_log_list outcome filter");
+    .expect("audit_log_find outcome filter");
 
     let events = out["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
@@ -559,7 +559,7 @@ async fn audit_log_list_filters_by_outcome() {
 }
 
 #[tokio::test]
-async fn audit_log_list_filters_by_account_id_matches_either_direction() {
+async fn audit_log_find_filters_by_account_id_matches_either_direction() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -606,13 +606,13 @@ async fn audit_log_list_filters_by_account_id_matches_either_direction() {
 
     let client = pool.get().await.expect("pool.get");
     let out = common::admin_dispatch(
-        "audit_log_list",
+        "audit_log_find",
         &json!({"account_id": target_acct.to_string()}),
         &ctx,
         &client,
     )
     .await
-    .expect("audit_log_list account_id filter");
+    .expect("audit_log_find account_id filter");
 
     let events = out["events"].as_array().expect("events array");
     // Both target-as-actor and target-as-target should match.
@@ -620,7 +620,7 @@ async fn audit_log_list_filters_by_account_id_matches_either_direction() {
 }
 
 #[tokio::test]
-async fn audit_log_list_since_seq_cursor_advances() {
+async fn audit_log_find_since_seq_cursor_advances() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -652,20 +652,20 @@ async fn audit_log_list_since_seq_cursor_advances() {
     let client = pool.get().await.expect("pool.get");
 
     // First read — get the max seq.
-    let out = common::admin_dispatch("audit_log_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("audit_log_find", &json!({}), &ctx, &client)
         .await
-        .expect("audit_log_list");
+        .expect("audit_log_find");
     let first_seq = out["events"][0]["seq"].as_i64().expect("seq number");
 
     // Since-seq gap-fill from the max — should return nothing new.
     let out2 = common::admin_dispatch(
-        "audit_log_list",
+        "audit_log_find",
         &json!({"since_seq": first_seq}),
         &ctx,
         &client,
     )
     .await
-    .expect("audit_log_list since_seq");
+    .expect("audit_log_find since_seq");
     assert_eq!(out2["events"].as_array().expect("events array").len(), 0);
 
     // Insert a new row; since-seq from the previous max returns just it.
@@ -681,13 +681,13 @@ async fn audit_log_list_since_seq_cursor_advances() {
     )
     .await;
     let out3 = common::admin_dispatch(
-        "audit_log_list",
+        "audit_log_find",
         &json!({"since_seq": first_seq}),
         &ctx,
         &client,
     )
     .await
-    .expect("audit_log_list since_seq after insert");
+    .expect("audit_log_find since_seq after insert");
     let events = out3["events"].as_array().expect("events array");
     assert_eq!(events.len(), 1);
     assert_eq!(
@@ -697,7 +697,7 @@ async fn audit_log_list_since_seq_cursor_advances() {
 }
 
 #[tokio::test]
-async fn audit_log_list_resolves_usernames_via_actor_chain() {
+async fn audit_log_find_resolves_usernames_via_actor_chain() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -730,9 +730,9 @@ async fn audit_log_list_resolves_usernames_via_actor_chain() {
     .await;
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("audit_log_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("audit_log_find", &json!({}), &ctx, &client)
         .await
-        .expect("audit_log_list");
+        .expect("audit_log_find");
     let events = out["events"].as_array().expect("events array");
     assert_eq!(events.len(), 2);
 
@@ -748,7 +748,7 @@ async fn audit_log_list_resolves_usernames_via_actor_chain() {
 }
 
 #[tokio::test]
-async fn audit_log_list_rejects_limit_over_max() {
+async fn audit_log_find_rejects_limit_over_max() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -756,8 +756,8 @@ async fn audit_log_list_rejects_limit_over_max() {
 
     let client = pool.get().await.expect("pool.get");
     let err = common::admin_dispatch(
-        "audit_log_list",
-        &json!({"limit": AUDIT_LOG_LIST_LIMIT_MAX + 1}),
+        "audit_log_find",
+        &json!({"limit": AUDIT_LOG_FIND_LIMIT_MAX + 1}),
         &ctx,
         &client,
     )
@@ -774,16 +774,16 @@ async fn audit_log_list_rejects_limit_over_max() {
 }
 
 #[tokio::test]
-async fn audit_log_list_empty_result_on_no_rows() {
+async fn audit_log_find_empty_result_on_no_rows() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
     let ctx = handler_context(&auth, &audit);
 
     let client = pool.get().await.expect("pool.get");
-    let out = common::admin_dispatch("audit_log_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("audit_log_find", &json!({}), &ctx, &client)
         .await
-        .expect("audit_log_list");
+        .expect("audit_log_find");
     assert_eq!(out["events"].as_array().expect("events array").len(), 0);
 }
 

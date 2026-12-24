@@ -133,8 +133,8 @@ pub const DEFAULT_ACTION_MUTATION_RATE_LIMIT: RateLimiterOptions = RateLimiterOp
 /// Default per-IP action-dispatcher rate limit (600 attempts / 15 min).
 ///
 /// Matches `fuz_app`'s `default_action_ip_rate_limit`. The `Ip`-classed spine
-/// methods — `peer/ping` and the four cell reads (`cell_get` / `cell_list` /
-/// `cell_field_list` / `cell_item_list`) — are live at this bound on every
+/// methods — `peer/ping` and the four cell reads (`cell_get` / `cell_find` /
+/// `cell_field_find` / `cell_item_find`) — are live at this bound on every
 /// consumer that mounts them and wires this constant into its RPC/WS
 /// transport state. Keyed by the canonicalized client IP, with an unresolved
 /// address bucketing under `fuz_http::UNRESOLVED_CLIENT_IP` rather than

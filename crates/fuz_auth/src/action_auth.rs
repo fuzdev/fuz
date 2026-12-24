@@ -153,8 +153,8 @@ impl AuthSpec {
 
     /// Identity-aware optional auth (`account: Optional, actor: Optional`).
     ///
-    /// The shape for public-but-identity-aware reads (`cell_get` / `cell_list`
-    /// / `cell_field_list` / `cell_item_list`): an authenticated single-actor
+    /// The shape for public-but-identity-aware reads (`cell_get` / `cell_find`
+    /// / `cell_field_find` / `cell_item_find`): an authenticated single-actor
     /// caller resolves to the `Actor` variant for per-row authz; an anonymous
     /// (or multi-actor-no-`acting`) caller falls back to anonymous /
     /// account-grain. Never 401s a live caller — only one whose account was

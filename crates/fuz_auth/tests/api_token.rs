@@ -11,7 +11,7 @@
 //! the cap query's return — the ids `account_token_create` closes connections
 //! for. The scope-cap tests pin `MAX_TOKEN_SCOPE_BYTES` as compact UTF-8 bytes
 //! on both legs: a document at the cap, written as either spine writes it,
-//! resolves and lists although `scope::text` prints it past the cap, and one
+//! resolves and is found although `scope::text` prints it past the cap, and one
 //! byte past it is refused at mint and failed closed at read.
 
 #![expect(
@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 use fuz_auth::{
     AccountActionContext, AccountActionSpecs, AccountRow, RequestContext,
     api_token_queries::{
-        query_api_token_enforce_limit, query_api_token_list_for_account, query_create_api_token,
+        query_api_token_enforce_limit, query_api_token_find_for_account, query_create_api_token,
         query_validate_api_token,
     },
     generate_api_token,
@@ -434,10 +434,10 @@ fn compact_methods_json(methods: &[String]) -> String {
 }
 
 /// Method names whose `methods` document is exactly `bytes` compact UTF-8
-/// bytes: `account_token_list`, names ending in `filler`, and an ASCII pad —
+/// bytes: `account_token_find`, names ending in `filler`, and an ASCII pad —
 /// the list `fuz_app`'s tests build.
 fn methods_at_bytes(bytes: usize, filler: &str) -> Vec<String> {
-    let mut methods = vec!["account_token_list".to_owned()];
+    let mut methods = vec!["account_token_find".to_owned()];
     for i in 0.. {
         let next = format!("scope_cap_{i:03}_{filler}");
         let mut trial = methods.clone();
@@ -480,7 +480,7 @@ async fn store_scope_text(
 /// The two-byte document is exactly `MAX_TOKEN_SCOPE_BYTES` compact, far under
 /// it in UTF-16 code units, and `scope::text` prints it past the cap. Written
 /// as this spine writes it (methods sorted) and as the twin does (in the
-/// caller's order), it resolves to its methods and lists as `N methods`; one
+/// caller's order), it resolves to its methods and is found as `N methods`; one
 /// byte past the cap, stored directly, fails closed on both reads.
 #[tokio::test]
 async fn a_scope_at_the_byte_cap_reads_whichever_spine_wrote_it() {
@@ -535,9 +535,9 @@ async fn a_scope_at_the_byte_cap_reads_whichever_spine_wrote_it() {
         "a scope past the cap fails closed"
     );
 
-    let labels: Vec<(String, String)> = query_api_token_list_for_account(&client, &account_id)
+    let labels: Vec<(String, String)> = query_api_token_find_for_account(&client, &account_id)
         .await
-        .expect("list")
+        .expect("find")
         .into_iter()
         .map(|row| (row.name, row.scope))
         .collect();

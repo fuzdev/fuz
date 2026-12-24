@@ -1,14 +1,14 @@
 //! Cell-item RPC handlers + [`build_cell_item_spec_set`].
 //!
 //! Four verbs (`cell_item_insert` / `cell_item_move` / `cell_item_remove` /
-//! `cell_item_list`) bound to canonical [`ActionSpec`]s, concatenated into
+//! `cell_item_find`) bound to canonical [`ActionSpec`]s, concatenated into
 //! the cell spec set by `build_cell_spec_set`.
 //!
 //! - `insert` — admin / owner / editor-grant on the list may insert; the
 //!   item cell must be view-admitted. `cell_item_position_taken` on a
 //!   `(list_id, position)` unique violation.
 //! - `move` — admin / owner / editor-grant on the list, and only a slot the
-//!   forward `list` shows the caller: a slot whose item cell is hidden or
+//!   forward `find` shows the caller: a slot whose item cell is hidden or
 //!   soft-deleted answers the same 404 as an empty slot (the view check is
 //!   in the move's one `UPDATE`, so a hidden slot never reaches the
 //!   collision check). `cell_item_position_taken` when a listed slot moves
@@ -17,9 +17,9 @@
 //!   reaches any slot: `removed` reports occupancy even when the item cell is
 //!   hidden (never its identity), so an editor can clear an edge to a cell
 //!   they can't view. The item cell itself is untouched.
-//! - `list` — bidirectional, either direction a keyset page
-//!   (`fuz_db::list_page`) of up to `limit`
-//!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) items whose other
+//! - `find` — bidirectional, either direction a keyset page
+//!   (`fuz_db::find_page`) of up to `limit`
+//!   ([`CELL_RELATION_FIND_LIMIT_DEFAULT`] when omitted) items whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
 //!   limit — with each still viewable far end's cell once on `with_cells`.
 //!   Forward (`list_id`) gates on view of the list, then pages the items
@@ -51,38 +51,38 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_param
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, bump_cell_revision,
-    emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error, parse_relation_list_cursor,
-    relation_list_cursor_in_direction, require_link_end_viewable,
-    require_viewable_cell_optional_auth, validate_list_limit, validate_with_cells_limit,
+    CELL_RELATION_FIND_LIMIT_DEFAULT, CELL_RELATION_FIND_LIMIT_MAX, bump_cell_revision,
+    emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error, parse_relation_find_cursor,
+    relation_find_cursor_in_direction, require_link_end_viewable,
+    require_viewable_cell_optional_auth, validate_find_limit, validate_with_cells_limit,
 };
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_item_queries::{
-    query_cell_item_insert, query_cell_item_list_for_item, query_cell_item_list_for_list,
+    query_cell_item_find_for_item, query_cell_item_find_for_list, query_cell_item_insert,
     query_cell_item_move, query_cell_item_remove,
 };
 use fuz_cell::cell_item_schema::{
-    CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR, CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR,
-    CellItemInsertInput, CellItemListInput, CellItemMoveInput, CellItemRemoveInput, CellItemRow,
+    CELL_ITEM_FIND_FORWARD_CURSOR_GRAMMAR, CELL_ITEM_FIND_REVERSE_CURSOR_GRAMMAR,
+    CellItemFindInput, CellItemInsertInput, CellItemMoveInput, CellItemRemoveInput, CellItemRow,
     is_valid_position,
 };
 use fuz_cell::error::CellError;
-use fuz_db::list_page::{ListPageNaturalKind, ListPageNaturalPosition, to_list_page_natural};
+use fuz_db::find_page::{FindPageNaturalKind, FindPageNaturalPosition, to_find_page_natural};
 use uuid::Uuid;
 
 // -- Error reasons (mirror TS `cell_item_action_specs.ts`) ------------------
 
-/// `cell_item_list` got neither `list_id` nor `item_id` (or both).
-pub const ERROR_CELL_ITEM_LIST_REQUIRES_LIST_OR_ITEM: &str = "cell_item_list_requires_list_or_item";
+/// `cell_item_find` got neither `list_id` nor `item_id` (or both).
+pub const ERROR_CELL_ITEM_FIND_REQUIRES_LIST_OR_ITEM: &str = "cell_item_find_requires_list_or_item";
 /// `(list_id, position)` collision on insert / move. The client refreshes
 /// its fractional-index bracket and retries.
 pub const ERROR_CELL_ITEM_POSITION_TAKEN: &str = "cell_item_position_taken";
 
 // -- Helpers ----------------------------------------------------------------
 
-/// `cell_item_list` keys whose TS twin is `optional(nullable(…))`: a `null`
+/// `cell_item_find` keys whose TS twin is `optional(nullable(…))`: a `null`
 /// `cursor` is the first page, as an absent one is.
-const RELATION_LIST_NULLABLE: &[&str] = &["cursor"];
+const RELATION_FIND_NULLABLE: &[&str] = &["cursor"];
 
 /// Reject a position outside the base62 fractional-index grammar (mirrors
 /// the TS `CellItemPosition` brand). Validated before any fetch.
@@ -163,7 +163,7 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
         "position_old": input.position,
         "position_new": input.new_position,
     });
-    // Only a slot forward `cell_item_list` shows the caller moves; a hidden
+    // Only a slot forward `cell_item_find` shows the caller moves; a hidden
     // or soft-deleted item cell's slot answers as an empty one.
     let row = query_cell_item_move(
         client,
@@ -213,21 +213,21 @@ async fn handle_item_remove<C: GenericClient + ?Sized>(
     Ok(json!({ "ok": true, "removed": removed.is_some() }))
 }
 
-async fn handle_item_list<C: GenericClient + ?Sized>(
+async fn handle_item_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
-    input: CellItemListInput,
+    input: CellItemFindInput,
 ) -> Result<Value, JsonrpcError> {
-    validate_list_limit(input.limit, CELL_RELATION_LIST_LIMIT_MAX, "cell_item_list")?;
-    let limit = input.limit.unwrap_or(CELL_RELATION_LIST_LIMIT_DEFAULT);
+    validate_find_limit(input.limit, CELL_RELATION_FIND_LIMIT_MAX, "cell_item_find")?;
+    let limit = input.limit.unwrap_or(CELL_RELATION_FIND_LIMIT_DEFAULT);
     // The cursor's grammar, either direction's, as the twin's schema holds it
     // — last of its checks, `cursor` being its last field.
-    let cursor = parse_relation_list_cursor(
+    let cursor = parse_relation_find_cursor(
         input.cursor.as_ref(),
-        "cell_item_list",
+        "cell_item_find",
         [
-            &CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR,
-            &CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR,
+            &CELL_ITEM_FIND_FORWARD_CURSOR_GRAMMAR,
+            &CELL_ITEM_FIND_REVERSE_CURSOR_GRAMMAR,
         ],
     )?;
     // Exactly one endpoint — after the checks the TS twin's schema makes, as
@@ -237,20 +237,20 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         (None, Some(item_id)) => (false, item_id),
         _ => {
             return Err(fuz_http::invalid_input_params(
-                "cell_item_list requires exactly one of list_id or item_id",
-                Some(ERROR_CELL_ITEM_LIST_REQUIRES_LIST_OR_ITEM),
+                "cell_item_find requires exactly one of list_id or item_id",
+                Some(ERROR_CELL_ITEM_FIND_REQUIRES_LIST_OR_ITEM),
             ));
         }
     };
-    validate_with_cells_limit(input.with_cells, input.limit, "cell_item_list")?;
+    validate_with_cells_limit(input.with_cells, input.limit, "cell_item_find")?;
     // A cursor is a position in the direction that minted it, named by its
     // tag: in the other it is no position, and refused.
     let grammar = if forward {
-        &CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR
+        &CELL_ITEM_FIND_FORWARD_CURSOR_GRAMMAR
     } else {
-        &CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR
+        &CELL_ITEM_FIND_REVERSE_CURSOR_GRAMMAR
     };
-    let after = relation_list_cursor_in_direction(cursor, "cell_item_list", grammar)?;
+    let after = relation_find_cursor_in_direction(cursor, "cell_item_find", grammar)?;
     let caller = CellCaller::new(auth);
     // one past the page, to learn whether a next one exists
     let fetch = Some(limit + 1);
@@ -261,7 +261,7 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         let list = require_viewable_cell_optional_auth(client, auth, end_id)
             .await?
             .cell;
-        let rows = query_cell_item_list_for_list(
+        let rows = query_cell_item_find_for_list(
             client,
             &caller,
             list.id,
@@ -273,16 +273,16 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         let rows = rows
             .into_iter()
             .map(|row| {
-                let position = ListPageNaturalPosition {
+                let position = FindPageNaturalPosition {
                     edge: None,
                     key: row.position.clone(),
                 };
                 (row, position)
             })
             .collect();
-        let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Position)
-            .map_err(|e| fuz_http::internal_error_with_source("cell_item_list page", &e))?;
-        let far_ends: Vec<Uuid> = page.items.iter().map(|i| i.item_id).collect();
+        let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Position)
+            .map_err(|e| fuz_http::internal_error_with_source("cell_item_find page", &e))?;
+        let far_ends: Vec<Uuid> = page.rows.iter().map(|i| i.item_id).collect();
         (page, far_ends)
     } else {
         // Reverse: 2-layer authz. Gate on view of the item cell, then page the
@@ -291,21 +291,21 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
         let item = require_viewable_cell_optional_auth(client, auth, end_id)
             .await?
             .cell;
-        let rows = query_cell_item_list_for_item(client, &caller, item.id, fetch, after.as_ref())
+        let rows = query_cell_item_find_for_item(client, &caller, item.id, fetch, after.as_ref())
             .await
             .map_err(|e| map_cell_error(e, false))?;
-        let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Position)
-            .map_err(|e| fuz_http::internal_error_with_source("cell_item_list page", &e))?;
-        let far_ends: Vec<Uuid> = page.items.iter().map(|i| i.list_id).collect();
+        let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Position)
+            .map_err(|e| fuz_http::internal_error_with_source("cell_item_find page", &e))?;
+        let far_ends: Vec<Uuid> = page.rows.iter().map(|i| i.list_id).collect();
         (page, far_ends)
     };
-    let items = page
-        .items
+    let rows = page
+        .rows
         .iter()
         .map(item_to_value)
         .collect::<Result<Vec<Value>, _>>()?;
     let mut response = serde_json::Map::new();
-    response.insert("items".to_owned(), Value::Array(items));
+    response.insert("rows".to_owned(), Value::Array(rows));
     response.insert(
         "next_cursor".to_owned(),
         page.next_cursor.map_or(Value::Null, Value::String),
@@ -325,7 +325,7 @@ async fn handle_item_list<C: GenericClient + ?Sized>(
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`. `insert` /
 /// `move` / `remove` carry side effects and require an authenticated actor;
-/// `list` is a public read (the view predicate filters each page in SQL).
+/// `find` is a public read (the view predicate filters each page in SQL).
 #[must_use]
 pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
     vec![
@@ -378,15 +378,15 @@ pub fn build_cell_item_spec_set() -> Vec<ActionSpec> {
         .with_rate_limit(RateLimitClass::Mutation)
         .with_id_access(&[("list_id", IdAccess::Edit)]),
         ActionSpec::read_only(
-            "cell_item_list",
+            "cell_item_find",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
             {
                 action_handler(|params, ctx| {
                     Box::pin(async move {
-                        let input: CellItemListInput =
-                            parse_strict_params_allowing_null(params, RELATION_LIST_NULLABLE)?;
-                        fuz_db::action_db_call!(ctx, handle_item_list(ctx.auth.actor(), input))
+                        let input: CellItemFindInput =
+                            parse_strict_params_allowing_null(params, RELATION_FIND_NULLABLE)?;
+                        fuz_db::action_db_call!(ctx, handle_item_find(ctx.auth.actor(), input))
                     })
                 })
             },

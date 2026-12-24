@@ -44,23 +44,23 @@
 //! ## Current scope
 //!
 //! The verbs span these families: the core verbs (`cell_create` / `cell_get` /
-//! `cell_update` / `cell_delete` / `cell_list` / `cell_clone`), the
-//! `cell_grant_*` ACL verbs (`create` / `revoke` / `list`), the
-//! `cell_field_*` named-relation verbs (`set` / `remove` / `list`), the
-//! `cell_item_*` list-item verbs (`insert` / `move` / `remove` / `list`),
-//! and `cell_audit_list` (the per-cell timeline).
+//! `cell_update` / `cell_delete` / `cell_find` / `cell_clone`), the
+//! `cell_grant_*` ACL verbs (`create` / `revoke` / `find`), the
+//! `cell_field_*` named-relation verbs (`set` / `remove` / `find`), the
+//! `cell_item_*` list-item verbs (`insert` / `move` / `remove` / `find`),
+//! and `cell_audit_find` (the per-cell timeline).
 //!
 //! Authz consults the `cell_grant` branch (actor- and role-shaped admits),
-//! and `cell_list` honors it too — grant-admitted cells appear, and
-//! `shared_with: 'me'` returns the caller's grant footprint. `cell_list`
-//! answers a keyset page (`fuz_db::list_page`) whose cursor names its order,
+//! and `cell_find` honors it too — grant-admitted cells appear, and
+//! `shared_with: 'me'` returns the caller's grant footprint. `cell_find`
+//! answers a keyset page (`fuz_db::find_page`) whose cursor names its order,
 //! except for an `ids` batch, which is never paged. Every verb answering a
 //! cell projects it for the caller's level: `updated_by` is `null` below
 //! edit and `grant_count` below manage. `cell_get`
 //! bundles the forward fields + items whose far end the caller may view,
 //! filtered in SQL before [`CELL_RELATIONS_BUNDLE_LIMIT`], so `*_truncated`
 //! means more edges the caller may view. Relation
-//! reads (`cell_field_list` / `cell_item_list`) are bidirectional: the
+//! reads (`cell_field_find` / `cell_item_find`) are bidirectional: the
 //! cell named is view-gated, and a page holds the edges whose other end the
 //! caller may view, filtered in SQL before the limit.
 //!
@@ -80,7 +80,7 @@
 //! [`ERROR_CELL_REF_NOT_HELD`] and the `cell_ref_admission` module.
 //!
 //! Every write verb emits its audit event in-tx with the mutation
-//! (routing via [`fuz_auth::AUDIT_EVENT_SPECS`]); `cell_audit_list` reads
+//! (routing via [`fuz_auth::AUDIT_EVENT_SPECS`]); `cell_audit_find` reads
 //! that per-cell timeline, for a global admin alone.
 
 pub mod cell_action_specs;
@@ -93,16 +93,17 @@ mod cell_ref_admission;
 pub use cell_action_specs::{
     CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellCreateAuthorize,
     CellCreateAuthorizeInput, CellCreateVerdict, CellDataValidator, CellSpecSetOptions,
-    ERROR_CELL_CLONE_TOO_LARGE, ERROR_CELL_CREATE_FORBIDDEN, ERROR_CELL_GET_REQUIRES_ID_OR_PATH,
-    ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA, ERROR_CELL_LIST_CREATED_BY_REQUIRES_AUTH,
-    ERROR_CELL_LIST_IDS_UNPAGED, ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_NOT_FOUND,
+    ERROR_CELL_CLONE_TOO_LARGE, ERROR_CELL_CREATE_FORBIDDEN,
+    ERROR_CELL_FIND_CREATED_BY_REQUIRES_AUTH, ERROR_CELL_FIND_IDS_UNPAGED,
+    ERROR_CELL_FIND_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_GET_REQUIRES_ID_OR_PATH,
+    ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA, ERROR_CELL_NOT_FOUND,
     ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN, ERROR_CELL_REF_NOT_HELD,
-    ERROR_CELL_RELATION_LIST_WITH_CELLS_LIMIT, ERROR_CELL_VISIBILITY_MANAGE_ONLY,
+    ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT, ERROR_CELL_VISIBILITY_MANAGE_ONLY,
     build_cell_spec_set, cell_to_value,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
 pub use cell_field_action_specs::{
-    ERROR_CELL_FIELD_LIST_REQUIRES_SOURCE_OR_TARGET, build_cell_field_spec_set,
+    ERROR_CELL_FIELD_FIND_REQUIRES_SOURCE_OR_TARGET, build_cell_field_spec_set,
 };
 pub use cell_grant_action_specs::{
     CellGrantCreateAuthorize, CellGrantCreateAuthorizeInput, CellGrantRevokeAuthorize,
@@ -110,6 +111,6 @@ pub use cell_grant_action_specs::{
     ERROR_CELL_GRANT_PRINCIPAL_IS_OWNER, ERROR_CELL_GRANT_UNKNOWN_ROLE, build_cell_grant_spec_set,
 };
 pub use cell_item_action_specs::{
-    ERROR_CELL_ITEM_LIST_REQUIRES_LIST_OR_ITEM, ERROR_CELL_ITEM_POSITION_TAKEN,
+    ERROR_CELL_ITEM_FIND_REQUIRES_LIST_OR_ITEM, ERROR_CELL_ITEM_POSITION_TAKEN,
     build_cell_item_spec_set,
 };

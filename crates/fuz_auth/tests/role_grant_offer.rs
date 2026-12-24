@@ -61,7 +61,7 @@ async fn offer_dispatch(
 ///
 /// The handler-level suites dispatch directly (no dispatcher role gate), so a
 /// context carries exactly the grants a test hands it — `role_grant_assign`
-/// re-checks the **global** admin grant in-handler, and the list/history
+/// re-checks the **global** admin grant in-handler, and the find/history
 /// verbs gate cross-account reads on it.
 fn with_grant(
     mut auth: RequestActorContext,
@@ -2106,7 +2106,7 @@ async fn accept_refuses_a_legacy_scoped_builtin_offer() {
 }
 
 /// Cross-account inbox reads are global-admin authority: a scoped `admin`
-/// can't list or page another account's offers.
+/// can't find or page another account's offers.
 #[tokio::test]
 async fn offer_inbox_reads_of_another_account_require_a_global_admin() {
     let pool = fresh_db().await;
@@ -2120,7 +2120,7 @@ async fn offer_inbox_reads_of_another_account_require_a_global_admin() {
     let ctx = handler_context(&scoped_admin, &audit);
     let client = pool.get().await.expect("pool.get");
 
-    for method in ["role_grant_offer_list", "role_grant_offer_history"] {
+    for method in ["role_grant_offer_find", "role_grant_offer_history"] {
         let err = offer_dispatch(
             method,
             &json!({ "account_id": other_account }),

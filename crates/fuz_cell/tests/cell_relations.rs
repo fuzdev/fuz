@@ -17,18 +17,18 @@ use crate::common;
 
 use common::fresh_db;
 use fuz_cell::cell_access_sql::CellCaller;
-use fuz_cell::cell_audit_queries::query_audit_log_list_by_cell;
+use fuz_cell::cell_audit_queries::query_audit_log_find_by_cell;
 use fuz_cell::cell_field_queries::{
-    query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_remove,
+    query_cell_field_find_for_source, query_cell_field_find_for_target, query_cell_field_remove,
     query_cell_field_set,
 };
 use fuz_cell::cell_grant_queries::{
-    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_get,
-    query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
+    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_find_for_cell,
+    query_cell_grant_get, query_cell_grants_for_caller_in_cells,
 };
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_item_queries::{
-    query_cell_item_insert, query_cell_item_list_for_item, query_cell_item_list_for_list,
+    query_cell_item_find_for_item, query_cell_item_find_for_list, query_cell_item_insert,
     query_cell_item_move, query_cell_item_remove,
 };
 use fuz_cell::cell_queries::{
@@ -102,9 +102,9 @@ async fn grant_actor_upserts_and_round_trips() {
         .expect("present");
     assert_eq!(fetched.level, CellGrantLevel::Editor);
 
-    let listed = query_cell_grant_list_for_cell(&client, cell, None, None)
+    let listed = query_cell_grant_find_for_cell(&client, cell, None, None)
         .await
-        .expect("list_for_cell");
+        .expect("find_for_cell");
     assert_eq!(listed.len(), 1);
 
     // A delete fenced to a level the grant no longer holds matches nothing.
@@ -167,9 +167,9 @@ async fn grant_role_shape_lists_on_its_cell() {
         (cell_a, CellGrantLevel::Viewer),
         (cell_b, CellGrantLevel::Editor),
     ] {
-        let listed = query_cell_grant_list_for_cell(&client, cell, None, None)
+        let listed = query_cell_grant_find_for_cell(&client, cell, None, None)
             .await
-            .expect("list_for_cell")
+            .expect("find_for_cell")
             .into_iter()
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
@@ -266,38 +266,38 @@ async fn field_set_upserts_and_soft_delete_filters() {
         .await
         .expect("second field");
 
-    // Forward list is name-ordered; both targets active.
+    // Forward find is name-ordered; both targets active.
     let fwd =
-        query_cell_field_list_for_source(&client, &CellCaller::Unrestricted, source, None, None)
+        query_cell_field_find_for_source(&client, &CellCaller::Unrestricted, source, None, None)
             .await
-            .expect("list_for_source");
+            .expect("find_for_source");
     assert_eq!(fwd.len(), 2);
     assert_eq!(fwd[0].name, "author");
     assert_eq!(fwd[1].name, "cover");
 
-    // Reverse list: target_a is pointed at by `cover` only now.
+    // Reverse find: target_a is pointed at by `cover` only now.
     let rev =
-        query_cell_field_list_for_target(&client, &CellCaller::Unrestricted, target_a, None, None)
+        query_cell_field_find_for_target(&client, &CellCaller::Unrestricted, target_a, None, None)
             .await
-            .expect("list_for_target")
+            .expect("find_for_target")
             .into_iter()
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
     assert_eq!(rev.len(), 1);
     assert_eq!(rev[0].name, "cover");
-    // `limit` caps the reverse list too
+    // `limit` caps the reverse find too
     query_cell_field_set(&client, source, "badge", target_a)
         .await
         .expect("third field");
     let rev_all =
-        query_cell_field_list_for_target(&client, &CellCaller::Unrestricted, target_a, None, None)
+        query_cell_field_find_for_target(&client, &CellCaller::Unrestricted, target_a, None, None)
             .await
-            .expect("list_for_target unbounded")
+            .expect("find_for_target unbounded")
             .into_iter()
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
     assert_eq!(rev_all.len(), 2);
-    let rev_page = query_cell_field_list_for_target(
+    let rev_page = query_cell_field_find_for_target(
         &client,
         &CellCaller::Unrestricted,
         target_a,
@@ -305,7 +305,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
         None,
     )
     .await
-    .expect("list_for_target limited")
+    .expect("find_for_target limited")
     .into_iter()
     .map(|(row, _)| row)
     .collect::<Vec<_>>();
@@ -315,15 +315,15 @@ async fn field_set_upserts_and_soft_delete_filters() {
         .await
         .expect("drop the third field");
 
-    // Soft-delete target_b → `author` edge drops from the forward list
+    // Soft-delete target_b → `author` edge drops from the forward find
     // (the JOIN filters `deleted_at IS NULL` on the target).
     query_cell_delete(&client, target_b, Some(owner))
         .await
         .expect("soft delete target_b");
     let fwd_after =
-        query_cell_field_list_for_source(&client, &CellCaller::Unrestricted, source, None, None)
+        query_cell_field_find_for_source(&client, &CellCaller::Unrestricted, source, None, None)
             .await
-            .expect("list after delete");
+            .expect("find after delete");
     assert_eq!(fwd_after.len(), 1);
     assert_eq!(fwd_after[0].name, "cover");
 
@@ -342,7 +342,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
 }
 
 #[tokio::test]
-async fn field_forward_list_cursor_and_limit() {
+async fn field_forward_find_cursor_and_limit() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -354,14 +354,14 @@ async fn field_forward_list_cursor_and_limit() {
             .expect("set");
     }
     let page =
-        query_cell_field_list_for_source(&client, &CellCaller::Unrestricted, source, Some(2), None)
+        query_cell_field_find_for_source(&client, &CellCaller::Unrestricted, source, Some(2), None)
             .await
             .expect("limited");
     assert_eq!(page.len(), 2);
     assert_eq!(page[0].name, "a");
     assert_eq!(page[1].name, "b");
     // Cursor: names strictly after "b".
-    let next = query_cell_field_list_for_source(
+    let next = query_cell_field_find_for_source(
         &client,
         &CellCaller::Unrestricted,
         source,
@@ -422,12 +422,12 @@ async fn item_insert_collision_move_delete() {
     );
 }
 
-/// A move reaches only the slots the forward list shows its caller: a slot
+/// A move reaches only the slots the forward find shows its caller: a slot
 /// whose child is private to someone else, or soft-deleted, matches nothing —
 /// onto a free key and onto an occupied one alike, so no collision is tried —
 /// while the child's owner and an unrestricted caller move it.
 #[tokio::test]
-async fn item_move_reaches_only_slots_the_caller_lists() {
+async fn item_move_reaches_only_slots_the_caller_finds() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -493,7 +493,7 @@ async fn item_move_reaches_only_slots_the_caller_lists() {
 }
 
 #[tokio::test]
-async fn item_lists_lex_order_cursor_and_soft_delete() {
+async fn item_finds_lex_order_cursor_and_soft_delete() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let owner = seed_actor(&pool, "owner").await;
@@ -501,7 +501,7 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
     let child_a = seed_cell(&pool, owner).await;
     let child_b = seed_cell(&pool, owner).await;
 
-    // Insert out of lex order; the list must come back sorted by position.
+    // Insert out of lex order; the find must come back sorted by position.
     query_cell_item_insert(&client, parent, "c", child_a)
         .await
         .expect("c");
@@ -513,14 +513,14 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
         .expect("b");
 
     let items =
-        query_cell_item_list_for_list(&client, &CellCaller::Unrestricted, parent, None, None)
+        query_cell_item_find_for_list(&client, &CellCaller::Unrestricted, parent, None, None)
             .await
-            .expect("list_for_parent");
+            .expect("find_for_parent");
     let positions: Vec<&str> = items.iter().map(|i| i.position.as_str()).collect();
     assert_eq!(positions, vec!["a", "b", "c"]);
 
     // Cursor + limit.
-    let page = query_cell_item_list_for_list(
+    let page = query_cell_item_find_for_list(
         &client,
         &CellCaller::Unrestricted,
         parent,
@@ -532,34 +532,34 @@ async fn item_lists_lex_order_cursor_and_soft_delete() {
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].position, "b");
 
-    // Reverse list: child_a is at two positions under one parent.
+    // Reverse find: child_a is at two positions under one parent.
     let rev =
-        query_cell_item_list_for_item(&client, &CellCaller::Unrestricted, child_a, None, None)
+        query_cell_item_find_for_item(&client, &CellCaller::Unrestricted, child_a, None, None)
             .await
-            .expect("list_for_child")
+            .expect("find_for_child")
             .into_iter()
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
     assert_eq!(rev.len(), 2);
-    // `limit` caps the reverse list too, oldest item first
+    // `limit` caps the reverse find too, oldest item first
     let rev_page =
-        query_cell_item_list_for_item(&client, &CellCaller::Unrestricted, child_a, Some(1), None)
+        query_cell_item_find_for_item(&client, &CellCaller::Unrestricted, child_a, Some(1), None)
             .await
-            .expect("list_for_child limited")
+            .expect("find_for_child limited")
             .into_iter()
             .map(|(row, _)| row)
             .collect::<Vec<_>>();
     assert_eq!(rev_page.len(), 1);
     assert_eq!(rev_page[0].position, rev[0].position);
 
-    // Soft-delete child_b → its item drops from the forward list.
+    // Soft-delete child_b → its item drops from the forward find.
     query_cell_delete(&client, child_b, Some(owner))
         .await
         .expect("delete child_b");
     let after =
-        query_cell_item_list_for_list(&client, &CellCaller::Unrestricted, parent, None, None)
+        query_cell_item_find_for_list(&client, &CellCaller::Unrestricted, parent, None, None)
             .await
-            .expect("list after delete");
+            .expect("find after delete");
     assert_eq!(after.len(), 2);
     assert!(after.iter().all(|i| i.position != "b"));
 }
@@ -639,7 +639,7 @@ async fn load_many_within_weighs_each_slot_the_caller_sees() {
 // -- cell_audit -------------------------------------------------------------
 
 #[tokio::test]
-async fn audit_list_by_cell_matches_each_metadata_key() {
+async fn audit_find_by_cell_matches_each_metadata_key() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let actor = seed_actor(&pool, "actor").await;
@@ -649,6 +649,7 @@ async fn audit_list_by_cell_matches_each_metadata_key() {
     for (i, key) in [
         "cell_id",
         "source_id",
+        "original_id",
         "new_id",
         "list_id",
         "item_id",
@@ -677,10 +678,10 @@ async fn audit_list_by_cell_matches_each_metadata_key() {
         .await
         .expect("insert unrelated row");
 
-    let events = query_audit_log_list_by_cell(&client, cell, None, 50)
+    let events = query_audit_log_find_by_cell(&client, cell, None, 50)
         .await
-        .expect("audit list");
-    assert_eq!(events.len(), 6, "one match per cell-domain key");
+        .expect("audit find");
+    assert_eq!(events.len(), 7, "one match per cell-domain key");
     // Newest-first by seq (the last-inserted matching row leads).
     assert!(
         events.windows(2).all(|w| w[0].seq > w[1].seq),
@@ -689,7 +690,7 @@ async fn audit_list_by_cell_matches_each_metadata_key() {
     assert!(events.iter().all(|e| e.outcome == "success"));
 
     // Limit caps the page.
-    let capped = query_audit_log_list_by_cell(&client, cell, None, 2)
+    let capped = query_audit_log_find_by_cell(&client, cell, None, 2)
         .await
         .expect("capped");
     assert_eq!(capped.len(), 2);
@@ -720,7 +721,7 @@ async fn insert_cell_audit_rows(
 /// last `seq` reaches every row once, newest first, with no gap or repeat, and
 /// a cursor of the oldest row's `seq` is an empty page.
 #[tokio::test]
-async fn audit_list_by_cell_pages_by_seq_before_without_gaps() {
+async fn audit_find_by_cell_pages_by_seq_before_without_gaps() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let actor = seed_actor(&pool, "actor").await;
@@ -730,7 +731,7 @@ async fn audit_list_by_cell_pages_by_seq_before_without_gaps() {
     insert_cell_audit_rows(&client, actor, Uuid::new_v4(), "cell_update", 3).await;
     insert_cell_audit_rows(&client, actor, cell, "cell_update", 2).await;
 
-    let all = query_audit_log_list_by_cell(&client, cell, None, 100)
+    let all = query_audit_log_find_by_cell(&client, cell, None, 100)
         .await
         .expect("whole timeline");
     assert_eq!(all.len(), 13);
@@ -739,7 +740,7 @@ async fn audit_list_by_cell_pages_by_seq_before_without_gaps() {
     let mut cursor = None;
     let mut pages = 0;
     loop {
-        let page = query_audit_log_list_by_cell(&client, cell, cursor, 4)
+        let page = query_audit_log_find_by_cell(&client, cell, cursor, 4)
             .await
             .expect("page");
         pages += 1;
@@ -759,7 +760,7 @@ async fn audit_list_by_cell_pages_by_seq_before_without_gaps() {
     );
     let oldest = all.last().expect("rows").seq;
     assert!(
-        query_audit_log_list_by_cell(&client, cell, Some(oldest), 4)
+        query_audit_log_find_by_cell(&client, cell, Some(oldest), 4)
             .await
             .expect("past the oldest")
             .is_empty()
@@ -770,7 +771,7 @@ async fn audit_list_by_cell_pages_by_seq_before_without_gaps() {
 /// first page fills with the flood, and the cursor still reaches every row
 /// written before it.
 #[tokio::test]
-async fn audit_list_by_cell_reaches_rows_under_a_flood() {
+async fn audit_find_by_cell_reaches_rows_under_a_flood() {
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
     let actor = seed_actor(&pool, "actor").await;
@@ -778,7 +779,7 @@ async fn audit_list_by_cell_reaches_rows_under_a_flood() {
     insert_cell_audit_rows(&client, actor, cell, "cell_create", 3).await;
     insert_cell_audit_rows(&client, actor, cell, "cell_field_set", 60).await;
 
-    let first = query_audit_log_list_by_cell(&client, cell, None, 50)
+    let first = query_audit_log_find_by_cell(&client, cell, None, 50)
         .await
         .expect("first page");
     assert_eq!(first.len(), 50);
@@ -787,7 +788,7 @@ async fn audit_list_by_cell_reaches_rows_under_a_flood() {
     let mut cursor = first.last().map(|e| e.seq);
     let mut older = Vec::new();
     while let Some(before) = cursor {
-        let page = query_audit_log_list_by_cell(&client, cell, Some(before), 50)
+        let page = query_audit_log_find_by_cell(&client, cell, Some(before), 50)
             .await
             .expect("older page");
         cursor = page.last().map(|e| e.seq);
@@ -805,7 +806,7 @@ async fn audit_list_by_cell_reaches_rows_under_a_flood() {
 }
 
 #[tokio::test]
-async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
+async fn reverse_finds_break_a_created_at_tie_by_the_edge_key() {
     let pool = fresh_db().await;
     let owner = seed_actor(&pool, "owner").await;
     let hub = seed_cell(&pool, owner).await;
@@ -840,9 +841,9 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         (high, "a2".to_owned()),
     ];
     let caller = CellCaller::Unrestricted;
-    let items = query_cell_item_list_for_item(&client, &caller, hub, None, None)
+    let items = query_cell_item_find_for_item(&client, &caller, hub, None, None)
         .await
-        .expect("list_for_child")
+        .expect("find_for_child")
         .into_iter()
         .map(|(row, _)| row)
         .collect::<Vec<_>>();
@@ -854,9 +855,9 @@ async fn reverse_lists_break_a_created_at_tie_by_the_edge_key() {
         expected,
         "items: parent, then position"
     );
-    let fields = query_cell_field_list_for_target(&client, &caller, hub, None, None)
+    let fields = query_cell_field_find_for_target(&client, &caller, hub, None, None)
         .await
-        .expect("list_for_target")
+        .expect("find_for_target")
         .into_iter()
         .map(|(row, _)| row)
         .collect::<Vec<_>>();

@@ -1,4 +1,4 @@
-//! `account_session_list` marks the caller's own session `is_current` — the
+//! `account_session_find` marks the caller's own session `is_current` — the
 //! row whose id is the request's session hash — and none for a credential no
 //! session authenticated (bearer, daemon token).
 
@@ -18,7 +18,7 @@ use serde_json::Value;
 
 /// The listed sessions as `(id, is_current)`, for a caller whose session hash
 /// is `session_hash`.
-async fn list_sessions(
+async fn find_sessions(
     pool: &fuz_db::Pool,
     auth: &RequestContext,
     credential_type: CredentialType,
@@ -31,9 +31,9 @@ async fn list_sessions(
         ..account_handler_context(auth, &audit)
     };
     let client = pool.get().await.expect("pool.get");
-    let result = AccountActionSpecs::dispatch("account_session_list", &Value::Null, &ctx, &client)
+    let result = AccountActionSpecs::dispatch("account_session_find", &Value::Null, &ctx, &client)
         .await
-        .expect("account_session_list");
+        .expect("account_session_find");
     result["sessions"]
         .as_array()
         .expect("sessions array")
@@ -48,9 +48,9 @@ async fn list_sessions(
 }
 
 #[tokio::test]
-async fn session_list_marks_the_callers_session_current() {
+async fn session_find_marks_the_callers_session_current() {
     let pool = common::fresh_db().await;
-    let account_id = common::seed_account(&pool, "session_list_user", None).await;
+    let account_id = common::seed_account(&pool, "session_find_user", None).await;
     let client = pool.get().await.expect("pool.get");
     let first = create_capped_session(&client, &account_id)
         .await
@@ -61,13 +61,13 @@ async fn session_list_marks_the_callers_session_current() {
     let auth = RequestContext {
         account: AccountRow {
             id: account_id,
-            username: "session_list_user".to_owned(),
+            username: "session_find_user".to_owned(),
         },
     };
 
     for token in [&first.token, &second.token] {
         let hash = hash_session_token(token);
-        let listed = list_sessions(&pool, &auth, CredentialType::Session, Some(&hash)).await;
+        let listed = find_sessions(&pool, &auth, CredentialType::Session, Some(&hash)).await;
         let current: Vec<&str> = listed
             .iter()
             .filter(|(_, is_current)| *is_current)
@@ -77,7 +77,7 @@ async fn session_list_marks_the_callers_session_current() {
         assert_eq!(listed.len(), 2);
     }
 
-    let listed = list_sessions(&pool, &auth, CredentialType::ApiToken, None).await;
+    let listed = find_sessions(&pool, &auth, CredentialType::ApiToken, None).await;
     assert_eq!(listed.len(), 2);
     assert!(
         listed.iter().all(|(_, is_current)| !is_current),

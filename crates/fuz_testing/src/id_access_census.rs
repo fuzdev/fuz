@@ -213,7 +213,7 @@ mod tests {
                 Some(ADMIN),
                 &[("thing_id", IdAccess::Admin(IdAccessAdminGate::Role))],
             ),
-            spec("thing_list", None, &[]),
+            spec("thing_find", None, &[]),
         ];
         assert!(check_id_access_census(&specs).is_empty());
     }

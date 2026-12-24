@@ -6,21 +6,21 @@
 //! sides alike. The stated cases (`cell_for_caller.rs`, and the role-scope
 //! cases below) hold the rule itself.
 //!
-//! The relation lists and `cell_list` filter in SQL, before their limit; a verb
+//! The relation finds and `cell_find` filter in SQL, before their limit; a verb
 //! gate that needs the row takes the one read (`query_cell_for_caller`). This seeds a
 //! matrix — visibility × grant (none, actor-shaped, role-shaped, each at
 //! `viewer` and `editor`) × owner (an actor, system) — links each cell into all
-//! four relation lists, and checks, for every caller kind (anonymous, owner,
-//! actor grant holder, role grant holder, stranger, admin), that each list and
-//! `cell_list` return exactly the cells the one read admits the caller to view.
+//! four relation finds, and checks, for every caller kind (anonymous, owner,
+//! actor grant holder, role grant holder, stranger, admin), that each find and
+//! `cell_find` return exactly the cells the one read admits the caller to view.
 //! A tombstoned cell rides along to pin the liveness clause.
 //!
 //! Beside the comparison, what a comparison with the one read (which reads a
 //! live row) can't make: no listing form returns a deleted cell, whatever
-//! grants it kept; the `shared_with` list never holds a cell the caller owns;
+//! grants it kept; the `shared_with` find never holds a cell the caller owns;
 //! and the stated role-scope cases (`src/cell_role_scope_cases.json`, the
 //! table both spines run), each answer written out, run against the SQL forms
-//! (each `query_cell_list` shape, `load_many_within`, a relation list standing
+//! (each `query_cell_find` shape, `load_many_within`, a relation find standing
 //! for the rest, `grants_for_caller`) and the one read's level.
 //! Mirrors the TS `src/test/db/cell_access_sql.db.test.ts`,
 //! `cell_queries.shared_with.db.test.ts` and `cell_access_sql.role_scope.db.test.ts`.
@@ -35,17 +35,17 @@ use fuz_cell::CellAccess;
 use fuz_cell::CellError;
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_field_queries::{
-    query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_set,
+    query_cell_field_find_for_source, query_cell_field_find_for_target, query_cell_field_set,
 };
 use fuz_cell::cell_grant_queries::{
-    query_cell_grant_create, query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
+    query_cell_grant_create, query_cell_grant_find_for_cell, query_cell_grants_for_caller_in_cells,
 };
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_item_queries::{
-    query_cell_item_insert, query_cell_item_list_for_item, query_cell_item_list_for_list,
+    query_cell_item_find_for_item, query_cell_item_find_for_list, query_cell_item_insert,
 };
 use fuz_cell::cell_queries::{
-    CellListParams, query_cell_create, query_cell_delete, query_cell_for_caller, query_cell_list,
+    CellFindParams, query_cell_create, query_cell_delete, query_cell_find, query_cell_for_caller,
     query_cell_load_many_within,
 };
 use fuz_cell::cell_schema::CellVisibility;
@@ -256,7 +256,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
         }
         let caller = CellCaller::new(auth);
         let forward_fields: BTreeSet<Uuid> =
-            query_cell_field_list_for_source(&client, &caller, source, None, None)
+            query_cell_field_find_for_source(&client, &caller, source, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -264,7 +264,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(forward_fields, expected, "{label}: forward fields");
         let reverse_fields: BTreeSet<Uuid> =
-            query_cell_field_list_for_target(&client, &caller, target, None, None)
+            query_cell_field_find_for_target(&client, &caller, target, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -275,7 +275,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(reverse_fields, expected, "{label}: reverse fields");
         let forward_items: BTreeSet<Uuid> =
-            query_cell_item_list_for_list(&client, &caller, parent, None, None)
+            query_cell_item_find_for_list(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -283,7 +283,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(forward_items, expected, "{label}: forward items");
         let reverse_items: BTreeSet<Uuid> =
-            query_cell_item_list_for_item(&client, &caller, child, None, None)
+            query_cell_item_find_for_item(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -294,14 +294,14 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(reverse_items, expected, "{label}: reverse items");
 
-        // `cell_list` embeds the same predicate.
-        let listed: BTreeSet<Uuid> = query_cell_list(
+        // `cell_find` embeds the same predicate.
+        let listed: BTreeSet<Uuid> = query_cell_find(
             &client,
-            &CellListParams {
+            &CellFindParams {
                 ids: Some(&matrix),
                 caller: CellCaller::new(auth),
                 limit: 1_000,
-                ..CellListParams::default()
+                ..CellFindParams::default()
             },
         )
         .await
@@ -309,7 +309,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
         .iter()
         .map(|c| c.cell.id)
         .collect();
-        assert_eq!(listed, expected, "{label}: cell_list");
+        assert_eq!(listed, expected, "{label}: cell_find");
     }
 }
 
@@ -354,7 +354,7 @@ async fn the_view_filter_runs_before_the_limit() {
         .unwrap();
 
     let anonymous = CellCaller::new(None);
-    let fields = query_cell_field_list_for_target(&client, &anonymous, target, Some(1), None)
+    let fields = query_cell_field_find_for_target(&client, &anonymous, target, Some(1), None)
         .await
         .unwrap()
         .into_iter()
@@ -364,7 +364,7 @@ async fn the_view_filter_runs_before_the_limit() {
         fields.iter().map(|f| f.source_id).collect::<Vec<_>>(),
         [visible]
     );
-    let items = query_cell_item_list_for_item(&client, &anonymous, child, Some(1), None)
+    let items = query_cell_item_find_for_item(&client, &anonymous, child, Some(1), None)
         .await
         .unwrap()
         .into_iter()
@@ -522,7 +522,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
         assert!(expected.len() < matrix.len(), "{label}: refuses something");
         let caller = CellCaller::new(auth);
         let got: BTreeSet<Uuid> =
-            query_cell_field_list_for_source(&client, &caller, source, None, None)
+            query_cell_field_find_for_source(&client, &caller, source, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -530,7 +530,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: forward fields");
         let got: BTreeSet<Uuid> =
-            query_cell_field_list_for_target(&client, &caller, target, None, None)
+            query_cell_field_find_for_target(&client, &caller, target, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -541,7 +541,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: reverse fields");
         let got: BTreeSet<Uuid> =
-            query_cell_item_list_for_list(&client, &caller, parent, None, None)
+            query_cell_item_find_for_list(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -549,7 +549,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: forward items");
         let got: BTreeSet<Uuid> =
-            query_cell_item_list_for_item(&client, &caller, child, None, None)
+            query_cell_item_find_for_item(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -562,21 +562,21 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
     }
 }
 
-/// The ids `query_cell_list` answers `viewer`, in either shape.
-async fn list_ids(
+/// The ids `query_cell_find` answers `viewer`, in either shape.
+async fn find_ids(
     client: &deadpool_postgres::Object,
     viewer: &RequestActorContext,
     ids: Option<&[Uuid]>,
     shared_with_caller_only: bool,
 ) -> Result<BTreeSet<Uuid>, CellError> {
-    let rows = query_cell_list(
+    let rows = query_cell_find(
         client,
-        &CellListParams {
+        &CellFindParams {
             ids,
             caller: CellCaller::new(Some(viewer)),
             shared_with_caller_only,
             limit: 1_000,
-            ..CellListParams::default()
+            ..CellFindParams::default()
         },
     )
     .await?;
@@ -688,7 +688,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
     }
     let mut kept = 0;
     for cell in &deleted {
-        kept += query_cell_grant_list_for_cell(&client, *cell, None, None)
+        kept += query_cell_grant_find_for_cell(&client, *cell, None, None)
             .await
             .unwrap()
             .len();
@@ -705,13 +705,13 @@ async fn no_listing_form_returns_a_deleted_cell() {
         let caller = CellCaller::new(auth);
         let mut forms: Vec<(&str, BTreeSet<Uuid>)> = Vec::new();
         for shared_with_caller_only in [false, true] {
-            let listed = query_cell_list(
+            let listed = query_cell_find(
                 &client,
-                &CellListParams {
+                &CellFindParams {
                     caller: CellCaller::new(auth),
                     shared_with_caller_only,
                     limit: 1_000,
-                    ..CellListParams::default()
+                    ..CellFindParams::default()
                 },
             )
             .await
@@ -720,9 +720,9 @@ async fn no_listing_form_returns_a_deleted_cell() {
             .map(|c| c.cell.id)
             .collect();
             let name = if shared_with_caller_only {
-                "cell_list shared_with"
+                "cell_find shared_with"
             } else {
-                "cell_list"
+                "cell_find"
             };
             forms.push((name, listed));
         }
@@ -733,7 +733,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         forms.push(("load_many_within", within.iter().map(|c| c.id).collect()));
         forms.push((
             "forward fields",
-            query_cell_field_list_for_source(&client, &caller, source, None, None)
+            query_cell_field_find_for_source(&client, &caller, source, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -742,7 +742,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "reverse fields",
-            query_cell_field_list_for_target(&client, &caller, target, None, None)
+            query_cell_field_find_for_target(&client, &caller, target, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -754,7 +754,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "forward items",
-            query_cell_item_list_for_list(&client, &caller, parent, None, None)
+            query_cell_item_find_for_list(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
@@ -763,7 +763,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
         ));
         forms.push((
             "reverse items",
-            query_cell_item_list_for_item(&client, &caller, child, None, None)
+            query_cell_item_find_for_item(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -785,11 +785,11 @@ async fn no_listing_form_returns_a_deleted_cell() {
     }
 }
 
-/// `shared_with: 'me'` lists what a grant lets the caller view and the caller
+/// `shared_with: 'me'` finds what a grant lets the caller view and the caller
 /// doesn't own: an owned cell never appears, even under a grant naming the
 /// caller by actor or by a role it holds.
 #[tokio::test]
-async fn shared_with_never_lists_a_cell_the_caller_owns() {
+async fn shared_with_never_finds_a_cell_the_caller_owns() {
     let pool = fresh_db().await;
     let caller = seed_caller(&pool, "caller", &[MEMBER_ROLE]).await;
     let other = seed_caller(&pool, "other", &[]).await;
@@ -835,7 +835,7 @@ async fn shared_with_never_lists_a_cell_the_caller_owns() {
     };
     let owned = granted_cell(caller.actor.id).await;
     let shared = granted_cell(other.actor.id).await;
-    let listed = list_ids(&client, &caller, None, true).await.unwrap();
+    let listed = find_ids(&client, &caller, None, true).await.unwrap();
     assert_eq!(listed, BTreeSet::from([shared]));
     assert!(!listed.contains(&owned));
 }
@@ -896,7 +896,7 @@ struct ScopeCase {
 }
 
 /// The stated role-scope cases, each answer written out, against every SQL
-/// form: `cell_list` in both shapes, `load_many_within` and a relation list
+/// form: `cell_find` in both shapes, `load_many_within` and a relation find
 /// give the cell exactly when the case gives view; `grants_for_caller` returns
 /// the grant exactly when it names the caller, whatever its level; and the
 /// one read answers the level the case gives
@@ -991,16 +991,16 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
         }
         let answers = [
             (
-                "cell_list",
-                list_ids(&client, &caller_ctx, Some(&[cell]), false)
+                "cell_find",
+                find_ids(&client, &caller_ctx, Some(&[cell]), false)
                     .await
                     .unwrap()
                     .contains(&cell),
                 c.view,
             ),
             (
-                "cell_list shared_with",
-                list_ids(&client, &caller_ctx, Some(&[cell]), true)
+                "cell_find shared_with",
+                find_ids(&client, &caller_ctx, Some(&[cell]), true)
                     .await
                     .unwrap()
                     .contains(&cell),
@@ -1017,8 +1017,8 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
                 c.view,
             ),
             (
-                "item_list_for_list",
-                query_cell_item_list_for_list(&client, &caller, hub, None, None)
+                "item_find_for_list",
+                query_cell_item_find_for_list(&client, &caller, hub, None, None)
                     .await
                     .unwrap()
                     .iter()

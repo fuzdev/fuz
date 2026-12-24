@@ -1,6 +1,6 @@
 //! Cell-field RPC handlers + [`build_cell_field_spec_set`].
 //!
-//! Three verbs (`cell_field_set` / `cell_field_remove` / `cell_field_list`)
+//! Three verbs (`cell_field_set` / `cell_field_remove` / `cell_field_find`)
 //! bound to canonical [`ActionSpec`]s, concatenated into the cell spec set
 //! by `build_cell_spec_set`.
 //!
@@ -11,9 +11,9 @@
 //!   reaches any field: `removed` reports the name is set even when its
 //!   target is hidden (never the target), so an editor can clear a field
 //!   pointing at a cell they can't view. The target cell is untouched.
-//! - `list` — bidirectional, either direction a keyset page
-//!   (`fuz_db::list_page`) of up to `limit`
-//!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) fields whose other
+//! - `find` — bidirectional, either direction a keyset page
+//!   (`fuz_db::find_page`) of up to `limit`
+//!   ([`CELL_RELATION_FIND_LIMIT_DEFAULT`] when omitted) fields whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
 //!   limit — with each still viewable far end's cell once on `with_cells`.
 //!   Forward (`source_id`) gates on view of `source`, then pages the fields
@@ -43,32 +43,32 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_param
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    CELL_RELATION_LIST_LIMIT_DEFAULT, CELL_RELATION_LIST_LIMIT_MAX, bump_cell_revision,
-    emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error, parse_relation_list_cursor,
-    relation_list_cursor_in_direction, require_link_end_viewable,
-    require_viewable_cell_optional_auth, validate_list_limit, validate_with_cells_limit,
+    CELL_RELATION_FIND_LIMIT_DEFAULT, CELL_RELATION_FIND_LIMIT_MAX, bump_cell_revision,
+    emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error, parse_relation_find_cursor,
+    relation_find_cursor_in_direction, require_link_end_viewable,
+    require_viewable_cell_optional_auth, validate_find_limit, validate_with_cells_limit,
 };
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_field_queries::{
-    query_cell_field_list_for_source, query_cell_field_list_for_target, query_cell_field_remove,
+    query_cell_field_find_for_source, query_cell_field_find_for_target, query_cell_field_remove,
     query_cell_field_set,
 };
 use fuz_cell::cell_field_schema::{
-    CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR, CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR,
-    CellFieldListInput, CellFieldRemoveInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
+    CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR, CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR,
+    CellFieldFindInput, CellFieldRemoveInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
 };
-use fuz_db::list_page::{ListPageNaturalKind, ListPageNaturalPosition, to_list_page_natural};
+use fuz_db::find_page::{FindPageNaturalKind, FindPageNaturalPosition, to_find_page_natural};
 use uuid::Uuid;
 
 // -- Error reasons (mirror TS `cell_field_action_specs.ts`) -----------------
 
-/// `cell_field_list` got neither `source_id` nor `target_id` (or both).
-pub const ERROR_CELL_FIELD_LIST_REQUIRES_SOURCE_OR_TARGET: &str =
-    "cell_field_list_requires_source_or_target";
+/// `cell_field_find` got neither `source_id` nor `target_id` (or both).
+pub const ERROR_CELL_FIELD_FIND_REQUIRES_SOURCE_OR_TARGET: &str =
+    "cell_field_find_requires_source_or_target";
 
-/// `cell_field_list` keys whose TS twin is `optional(nullable(…))`: a `null`
+/// `cell_field_find` keys whose TS twin is `optional(nullable(…))`: a `null`
 /// `cursor` is the first page, as an absent one is.
-const RELATION_LIST_NULLABLE: &[&str] = &["cursor"];
+const RELATION_FIND_NULLABLE: &[&str] = &["cursor"];
 
 // -- Helpers ----------------------------------------------------------------
 
@@ -143,21 +143,21 @@ async fn handle_field_remove<C: GenericClient + ?Sized>(
     Ok(json!({ "ok": true, "removed": removed.is_some() }))
 }
 
-async fn handle_field_list<C: GenericClient + ?Sized>(
+async fn handle_field_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
-    input: CellFieldListInput,
+    input: CellFieldFindInput,
 ) -> Result<Value, JsonrpcError> {
-    validate_list_limit(input.limit, CELL_RELATION_LIST_LIMIT_MAX, "cell_field_list")?;
-    let limit = input.limit.unwrap_or(CELL_RELATION_LIST_LIMIT_DEFAULT);
+    validate_find_limit(input.limit, CELL_RELATION_FIND_LIMIT_MAX, "cell_field_find")?;
+    let limit = input.limit.unwrap_or(CELL_RELATION_FIND_LIMIT_DEFAULT);
     // The cursor's grammar, either direction's, as the twin's schema holds it
     // — last of its checks, `cursor` being its last field.
-    let cursor = parse_relation_list_cursor(
+    let cursor = parse_relation_find_cursor(
         input.cursor.as_ref(),
-        "cell_field_list",
+        "cell_field_find",
         [
-            &CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR,
-            &CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR,
+            &CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR,
+            &CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR,
         ],
     )?;
     // Exactly one endpoint — after the checks the TS twin's schema makes, as
@@ -167,20 +167,20 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
         (None, Some(target_id)) => (false, target_id),
         _ => {
             return Err(fuz_http::invalid_input_params(
-                "cell_field_list requires exactly one of source_id or target_id",
-                Some(ERROR_CELL_FIELD_LIST_REQUIRES_SOURCE_OR_TARGET),
+                "cell_field_find requires exactly one of source_id or target_id",
+                Some(ERROR_CELL_FIELD_FIND_REQUIRES_SOURCE_OR_TARGET),
             ));
         }
     };
-    validate_with_cells_limit(input.with_cells, input.limit, "cell_field_list")?;
+    validate_with_cells_limit(input.with_cells, input.limit, "cell_field_find")?;
     // A cursor is a position in the direction that minted it, named by its
     // tag: in the other it is no position, and refused.
     let grammar = if forward {
-        &CELL_FIELD_LIST_FORWARD_CURSOR_GRAMMAR
+        &CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR
     } else {
-        &CELL_FIELD_LIST_REVERSE_CURSOR_GRAMMAR
+        &CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR
     };
-    let after = relation_list_cursor_in_direction(cursor, "cell_field_list", grammar)?;
+    let after = relation_find_cursor_in_direction(cursor, "cell_field_find", grammar)?;
     let caller = CellCaller::new(auth);
     // one past the page, to learn whether a next one exists
     let fetch = Some(limit + 1);
@@ -191,7 +191,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
         let source = require_viewable_cell_optional_auth(client, auth, end_id)
             .await?
             .cell;
-        let rows = query_cell_field_list_for_source(
+        let rows = query_cell_field_find_for_source(
             client,
             &caller,
             source.id,
@@ -203,16 +203,16 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
         let rows = rows
             .into_iter()
             .map(|row| {
-                let position = ListPageNaturalPosition {
+                let position = FindPageNaturalPosition {
                     edge: None,
                     key: row.name.clone(),
                 };
                 (row, position)
             })
             .collect();
-        let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Name)
-            .map_err(|e| fuz_http::internal_error_with_source("cell_field_list page", &e))?;
-        let far_ends: Vec<Uuid> = page.items.iter().map(|f| f.target_id).collect();
+        let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Name)
+            .map_err(|e| fuz_http::internal_error_with_source("cell_field_find page", &e))?;
+        let far_ends: Vec<Uuid> = page.rows.iter().map(|f| f.target_id).collect();
         (page, far_ends)
     } else {
         // Reverse: 2-layer authz. Gate on view of target, then page the
@@ -222,21 +222,21 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
             .await?
             .cell;
         let rows =
-            query_cell_field_list_for_target(client, &caller, target.id, fetch, after.as_ref())
+            query_cell_field_find_for_target(client, &caller, target.id, fetch, after.as_ref())
                 .await
                 .map_err(|e| map_cell_error(e, false))?;
-        let page = to_list_page_natural(rows, page_size, tag, ListPageNaturalKind::Name)
-            .map_err(|e| fuz_http::internal_error_with_source("cell_field_list page", &e))?;
-        let far_ends: Vec<Uuid> = page.items.iter().map(|f| f.source_id).collect();
+        let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Name)
+            .map_err(|e| fuz_http::internal_error_with_source("cell_field_find page", &e))?;
+        let far_ends: Vec<Uuid> = page.rows.iter().map(|f| f.source_id).collect();
         (page, far_ends)
     };
-    let items = page
-        .items
+    let rows = page
+        .rows
         .iter()
         .map(field_to_value)
         .collect::<Result<Vec<Value>, _>>()?;
     let mut response = serde_json::Map::new();
-    response.insert("items".to_owned(), Value::Array(items));
+    response.insert("rows".to_owned(), Value::Array(rows));
     response.insert(
         "next_cursor".to_owned(),
         page.next_cursor.map_or(Value::Null, Value::String),
@@ -255,7 +255,7 @@ async fn handle_field_list<C: GenericClient + ?Sized>(
 /// Build the three `cell_field_*` [`ActionSpec`]s.
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`. `set` /
-/// `remove` carry side effects and require an authenticated actor; `list`
+/// `remove` carry side effects and require an authenticated actor; `find`
 /// is a public read (the view predicate filters each page in SQL).
 #[must_use]
 pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
@@ -293,15 +293,15 @@ pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
         .with_rate_limit(RateLimitClass::Mutation)
         .with_id_access(&[("source_id", IdAccess::Edit)]),
         ActionSpec::read_only(
-            "cell_field_list",
+            "cell_field_find",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
             {
                 action_handler(|params, ctx| {
                     Box::pin(async move {
-                        let input: CellFieldListInput =
-                            parse_strict_params_allowing_null(params, RELATION_LIST_NULLABLE)?;
-                        fuz_db::action_db_call!(ctx, handle_field_list(ctx.auth.actor(), input))
+                        let input: CellFieldFindInput =
+                            parse_strict_params_allowing_null(params, RELATION_FIND_NULLABLE)?;
+                        fuz_db::action_db_call!(ctx, handle_field_find(ctx.auth.actor(), input))
                     })
                 })
             },

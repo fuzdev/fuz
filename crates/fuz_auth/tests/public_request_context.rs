@@ -207,7 +207,7 @@ async fn public_context_downgrades_a_narrowed_bearer_to_anonymous() {
     let keyring = testing_keyring();
     let (account_id, _actor_id) = seed_account_actor(&pool, "narrow_bearer").await;
 
-    for names in [&[][..], &["cell_get"][..], &["cell_get", "cell_list"][..]] {
+    for names in [&[][..], &["cell_get"][..], &["cell_get", "cell_find"][..]] {
         let headers = bearer_headers(&pool, account_id, &narrowed_scope(names)).await;
         assert!(
             resolve(&pool, &keyring, &headers).await.is_none(),

@@ -234,7 +234,7 @@ pub async fn resolve_acting_actor(
     }
 }
 
-/// List every actor on an account (newest-deterministic order), **including
+/// Find every actor on an account (newest-deterministic order), **including
 /// soft-deleted (tombstoned) rows**.
 ///
 /// Used by the account delete/purge/undelete handlers to emit a per-actor
@@ -262,7 +262,7 @@ pub async fn query_actors_by_account(
     Ok(rows.iter().map(decode_actor_row).collect())
 }
 
-/// List **active** (non-tombstoned) actors on an account, newest-deterministic
+/// Find **active** (non-tombstoned) actors on an account, newest-deterministic
 /// order.
 ///
 /// Filters `deleted_at IS NULL` so a soft-deleted actor can never be resolved
@@ -289,7 +289,7 @@ pub async fn query_active_actors_by_account(
     Ok(rows.iter().map(decode_actor_row).collect())
 }
 
-/// Batch-list every actor on any of `account_ids` (tombstoned included).
+/// Batch-find every actor on any of `account_ids` (tombstoned included).
 ///
 /// The admin account listing's actors fan-out, ordered `created_at, name, id`,
 /// so the caller indexing by `account_id` can keep each account's oldest.
@@ -385,7 +385,7 @@ pub async fn query_actor_on_account(
 /// Look up active (non-revoked, non-expired) role grants for an actor.
 ///
 /// Oldest first; grants of one instant (bootstrap's keeper and admin) by role,
-/// scope and id — the admin account list's order, and the TS twin's.
+/// scope and id — the admin account find's order, and the TS twin's.
 ///
 /// Tombstone-blind — call only off a resolved active actor.
 ///
@@ -488,13 +488,13 @@ pub async fn query_active_actor_holds_any_global_role(
     Ok(row.get(0))
 }
 
-/// List active role-grant **summaries** for an actor.
+/// Find active role-grant **summaries** for an actor.
 ///
 /// Returns the full [`RoleGrantSummary`] shape (`id, role, scope_kind,
 /// scope_id, created_at, expires_at, granted_by`), mirroring TS
 /// `RoleGrantSummaryJson`. Same active filter, projection
 /// (`role_grant_summary_columns`) and order as the admin account-listing
-/// query (`query_admin_account_list`), scoped to one actor. Used by
+/// query (`query_admin_account_find`), scoped to one actor. Used by
 /// `GET /api/account/status` (which returns the full summary), distinct
 /// from [`query_role_grant_find_active_for_actor`] (the narrow `RoleGrantRow` the
 /// per-request auth context carries for ACL checks).
@@ -697,12 +697,12 @@ pub async fn query_account_global_role_revoke_stands(
 /// read here is then revoked through
 /// [`crate::role_grant_offer_queries::query_revoke_role_grant`], whose update
 /// re-checks it. Empty `roles` reads nothing. Twin of TS
-/// `query_role_grant_list_unrevoked_for_actor_roles`.
+/// `query_role_grant_find_unrevoked_for_actor_roles`.
 ///
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_role_grant_list_unrevoked_for_actor_roles(
+pub async fn query_role_grant_find_unrevoked_for_actor_roles(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     actor_id: &uuid::Uuid,
     roles: &[String],

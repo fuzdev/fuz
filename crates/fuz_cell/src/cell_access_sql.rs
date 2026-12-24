@@ -4,10 +4,10 @@
 //! holds only rows the caller may view, and the caller's level on a cell.
 //!
 //! [`can_view_cell_sql`] is the one SQL form of the view rule:
-//! `query_cell_list` embeds it, and the relation lists apply it to the cell at
+//! `query_cell_find` embeds it, and the relation finds apply it to the cell at
 //! the other end of each edge. [`cell_access_sql`] answers the caller's
 //! [`CellAccess`] on a cell, its view arm that same predicate.
-//! [`cell_shared_with_caller_sql`] is the `shared_with: 'me'` list's rule, the
+//! [`cell_shared_with_caller_sql`] is the `shared_with: 'me'` find's rule, the
 //! caller's grant footprint.
 //! [`query_cell_for_caller`](crate::cell_queries::query_cell_for_caller)
 //! reads a cell with the caller's level on it. Each binds the caller through a
@@ -240,7 +240,7 @@ pub fn can_view_cell_sql(c: &str, params: CellCallerSqlParams<'_>) -> String {
 /// deletion, visibility and grants), [`Self::Edit`] (its content, fields and
 /// items), [`Self::View`], or [`Self::None`]. Twin of TS `CellAccess`. The
 /// cell's audit timeline is no level's: only a global `admin` reads it
-/// (`cell_audit_list`).
+/// (`cell_audit_find`).
 ///
 /// Compared by variant, never by order: the levels are ordered by today's
 /// rules, not by the type.
@@ -296,7 +296,7 @@ impl CellAccess {
 /// - `'manage'` — the global admin flag, or the owner (`created_by` is the
 ///   acting actor). A system cell (`created_by` NULL) has no owner.
 /// - `'edit'` — the cell is owned and an `editor` grant admits the caller.
-/// - `'view'` — [`can_view_cell_sql`] itself, so the level and the list
+/// - `'view'` — [`can_view_cell_sql`] itself, so the level and the find
 ///   filter can't disagree.
 /// - `'none'` otherwise.
 ///
@@ -332,7 +332,7 @@ pub fn cell_access_sql(c: &str, params: CellCallerSqlParams<'_>) -> String {
 /// One `EXISTS`, which the planner pulls up to a semi-join.
 ///
 /// The caller is never the owner. `IS DISTINCT FROM`, not `<>`, so a system
-/// cell (NULL `created_by`) a grant admits the caller to still lists. Needs
+/// cell (NULL `created_by`) a grant admits the caller to is still found. Needs
 /// the [`caller_role_grants_cte`] in scope; liveness is the query's own
 /// clause.
 #[must_use]

@@ -76,10 +76,10 @@ pub async fn admin_dispatch(
     .await
 }
 
-/// Walk a keyset-paged admin list (`fuz_db::list_page`) to its end, `limit`
+/// Walk a keyset-paged admin find (`fuz_db::find_page`) to its end, `limit`
 /// rows a page, returning every item in the order the pages gave them.
 /// Fails past `max_pages`, so a cursor that never ends fails the test.
-pub async fn admin_list_walk(
+pub async fn admin_find_walk(
     method: &str,
     limit: usize,
     max_pages: usize,
@@ -96,10 +96,10 @@ pub async fn admin_list_walk(
             db,
         )
         .await
-        .expect("a list page");
-        let items = page["items"].as_array().expect("items array");
-        assert!(items.len() <= limit, "{method}: a page holds at most limit");
-        seen.extend(items.iter().cloned());
+        .expect("a find page");
+        let rows = page["rows"].as_array().expect("rows array");
+        assert!(rows.len() <= limit, "{method}: a page holds at most limit");
+        seen.extend(rows.iter().cloned());
         cursor = page["next_cursor"].clone();
         if cursor.is_null() {
             return seen;
@@ -185,7 +185,7 @@ pub async fn seed_account(pool: &Pool, username: &str, email: Option<&str>) -> u
 }
 
 /// Seed an `audit_log` row directly, bypassing the emitter. Used by
-/// `admin_lists.rs` to populate forensic data for `audit_log_list`
+/// `admin_finds.rs` to populate forensic data for `audit_log_find`
 /// filter tests without driving real handler flows.
 ///
 /// `metadata` is passed as `serde_json::Value`; the column is JSONB.

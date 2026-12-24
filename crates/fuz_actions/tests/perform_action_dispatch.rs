@@ -718,10 +718,10 @@ async fn a_scoped_admin_cannot_escalate_or_reach_admin_actions() {
 
     // Every admin-gated spine verb refuses it, reads and writes alike.
     for (method, params) in [
-        ("admin_account_list", json!({})),
-        ("admin_session_list", json!({})),
-        ("invite_list", json!({})),
-        ("audit_log_list", json!({})),
+        ("admin_account_find", json!({})),
+        ("admin_session_find", json!({})),
+        ("invite_find", json!({})),
+        ("audit_log_find", json!({})),
         (
             "role_grant_revoke",
             json!({"actor_id": actor_id, "role_grant_id": uuid::Uuid::new_v4()}),

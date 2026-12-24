@@ -1,9 +1,9 @@
-//! Integration tests for the `invite_create` / `invite_list` /
+//! Integration tests for the `invite_create` / `invite_find` /
 //! `invite_delete` admin RPC actions against a live database.
 
 use fuz_auth::admin_action_specs::{
     ERROR_INVITE_ACCOUNT_EXISTS_EMAIL, ERROR_INVITE_ACCOUNT_EXISTS_USERNAME,
-    ERROR_INVITE_DUPLICATE, ERROR_INVITE_NOT_FOUND, INVITE_LIST_LIMIT_MAX,
+    ERROR_INVITE_DUPLICATE, ERROR_INVITE_NOT_FOUND, INVITE_FIND_LIMIT_MAX,
 };
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID};
 use fuz_http::JsonrpcErrorCode;
@@ -139,7 +139,7 @@ async fn invite_create_rejects_duplicate_unclaimed_invite() {
 }
 
 #[tokio::test]
-async fn invite_list_returns_rows_with_usernames() {
+async fn invite_find_returns_rows_with_usernames() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -148,7 +148,7 @@ async fn invite_list_returns_rows_with_usernames() {
     let client = pool.get().await.expect("pool.get");
     common::admin_dispatch(
         "invite_create",
-        &json!({"username": "list_user_a"}),
+        &json!({"username": "find_user_a"}),
         &ctx,
         &client,
     )
@@ -156,31 +156,31 @@ async fn invite_list_returns_rows_with_usernames() {
     .expect("first create");
     common::admin_dispatch(
         "invite_create",
-        &json!({"email": "list_b@example.com"}),
+        &json!({"email": "find_b@example.com"}),
         &ctx,
         &client,
     )
     .await
     .expect("second create");
 
-    let out = common::admin_dispatch("invite_list", &json!({}), &ctx, &client)
+    let out = common::admin_dispatch("invite_find", &json!({}), &ctx, &client)
         .await
-        .expect("invite_list");
+        .expect("invite_find");
 
-    let invites = out["items"].as_array().expect("items array");
+    let invites = out["rows"].as_array().expect("rows array");
     assert_eq!(out["next_cursor"], Value::Null, "two invites, one page");
     assert_eq!(invites.len(), 2, "two unclaimed invites visible");
     // ORDER BY created_at DESC → second create (email-only) comes first.
     assert_eq!(
         invites[0]["email"],
-        Value::String("list_b@example.com".into())
+        Value::String("find_b@example.com".into())
     );
     assert_eq!(
         invites[0]["created_by_username"],
         Value::String("admin_keeper".into())
     );
     assert_eq!(invites[0]["claimed_by_username"], Value::Null);
-    assert_eq!(invites[1]["username"], Value::String("list_user_a".into()));
+    assert_eq!(invites[1]["username"], Value::String("find_user_a".into()));
 }
 
 #[tokio::test]
@@ -211,10 +211,10 @@ async fn invite_delete_removes_unclaimed() {
     .expect("delete");
     assert_eq!(out, json!({"ok": true}));
 
-    let listed = common::admin_dispatch("invite_list", &json!({}), &ctx, &client)
+    let listed = common::admin_dispatch("invite_find", &json!({}), &ctx, &client)
         .await
-        .expect("list");
-    assert_eq!(listed["items"].as_array().expect("array").len(), 0);
+        .expect("invite_find");
+    assert_eq!(listed["rows"].as_array().expect("array").len(), 0);
 }
 
 #[tokio::test]
@@ -345,7 +345,7 @@ async fn query_create_invite_refuses_an_inactive_issuer_and_a_duplicate() {
 /// Invites that share one `created_at` to the microsecond page newest first
 /// and by id: each walk visits every invite once.
 #[tokio::test]
-async fn invite_list_walks_every_invite_once() {
+async fn invite_find_walks_every_invite_once() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -376,7 +376,7 @@ async fn invite_list_walks_every_invite_once() {
     assert_eq!(expected.len(), 7);
 
     for limit in [1, 2, 3, 7, 8] {
-        let seen: Vec<String> = common::admin_list_walk("invite_list", limit, 10, &ctx, &client)
+        let seen: Vec<String> = common::admin_find_walk("invite_find", limit, 10, &ctx, &client)
             .await
             .iter()
             .map(|i| i["id"].as_str().expect("id").to_owned())
@@ -386,7 +386,7 @@ async fn invite_list_walks_every_invite_once() {
 }
 
 #[tokio::test]
-async fn invite_list_refuses_a_malformed_cursor_or_limit() {
+async fn invite_find_refuses_a_malformed_cursor_or_limit() {
     let pool = fresh_db().await;
     let auth = seed_admin(&pool).await;
     let audit = build_audit(pool.clone());
@@ -394,12 +394,12 @@ async fn invite_list_refuses_a_malformed_cursor_or_limit() {
     let client = pool.get().await.expect("pool.get");
 
     for (params, reason) in [
-        // a digest id under the list's tag: invite ids are UUIDs
+        // a digest id under the find's tag: invite ids are UUIDs
         (
             json!({"cursor": format!("v1.invite_cd.1.{}", "0".repeat(64))}),
             ERROR_CURSOR_INVALID,
         ),
-        // another list's tag, an untagged cursor, micros past the range
+        // another find's tag, an untagged cursor, micros past the range
         (
             json!({"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"}),
             ERROR_CURSOR_INVALID,
@@ -419,17 +419,17 @@ async fn invite_list_refuses_a_malformed_cursor_or_limit() {
         (json!({"cursor": {}}), ERROR_CURSOR_INVALID),
         (json!({"limit": 0}), ERROR_LIMIT_INVALID),
         (
-            json!({"limit": INVITE_LIST_LIMIT_MAX + 1}),
+            json!({"limit": INVITE_FIND_LIMIT_MAX + 1}),
             ERROR_LIMIT_INVALID,
         ),
     ] {
-        let err = common::admin_dispatch("invite_list", &params, &ctx, &client)
+        let err = common::admin_dispatch("invite_find", &params, &ctx, &client)
             .await
             .expect_err("refused");
         assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
         assert_eq!(common::error_reason(&err), Some(reason), "{params}");
     }
-    let err = common::admin_dispatch("invite_list", &json!({"offset": 0}), &ctx, &client)
+    let err = common::admin_dispatch("invite_find", &json!({"offset": 0}), &ctx, &client)
         .await
         .expect_err("offset is not a key of a keyset page");
     assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);

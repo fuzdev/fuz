@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 
-use fuz_db::list_page::{ListPageCursorGrammar, ListPagePosition};
+use fuz_db::find_page::{FindPageCursorGrammar, FindPagePosition};
 use fuz_http::{
     JsonrpcError, SAFE_INTEGER_MAX, invalid_input_params, parse_optional_i64_param, parse_str_param,
 };
@@ -32,7 +32,7 @@ pub const ERROR_LIMIT_INVALID: &str = "limit_invalid";
 /// [`ERROR_LIMIT_INVALID`].
 pub const ERROR_OFFSET_INVALID: &str = "offset_invalid";
 
-/// `data.reason` on every refusal of `audit_log_list`'s `since_seq` cursor:
+/// `data.reason` on every refusal of `audit_log_find`'s `since_seq` cursor:
 /// negative, past `Number.MAX_SAFE_INTEGER`, or not an integer. A declared
 /// reason, like [`ERROR_LIMIT_INVALID`].
 ///
@@ -43,12 +43,12 @@ pub const ERROR_SINCE_SEQ_INVALID: &str = "since_seq_invalid";
 
 /// `data.reason` on every refusal of a keyset-paged read's `cursor`.
 ///
-/// Not a string, not one of the list's cursors (`fuz_db::list_page`: its tag,
+/// Not a string, not one of the find's cursors (`fuz_db::find_page`: its tag,
 /// micros in range, its id kind), or one naming another of its orders than
 /// the request's. A declared reason, like [`ERROR_LIMIT_INVALID`].
 pub const ERROR_CURSOR_INVALID: &str = "cursor_invalid";
 
-/// `data.reason` on every refusal of `audit_log_list`'s `outcome` filter: a
+/// `data.reason` on every refusal of `audit_log_find`'s `outcome` filter: a
 /// string outside the closed enum (`'success' | 'failure'`), or not a string.
 /// A declared reason, like [`ERROR_LIMIT_INVALID`].
 pub const ERROR_OUTCOME_INVALID: &str = "outcome_invalid";
@@ -115,7 +115,7 @@ pub struct PaginationParams {
 /// [`ERROR_LIMIT_INVALID`] for `limit`, [`ERROR_OFFSET_INVALID`] for
 /// `offset` — whatever the fault: out of range, past [`SAFE_INTEGER_MAX`], or
 /// not an integer. The twin declares the same reasons on the
-/// `AdminAccountListInput` / `AuditLogListInput` /
+/// `AdminAccountFindInput` / `AuditLogFindInput` /
 /// `AuditLogRoleGrantHistoryInput` / `RoleGrantOfferHistoryInput` fields, and
 /// its dispatcher answers them on every refusal of the field.
 ///
@@ -153,34 +153,34 @@ pub fn parse_pagination_params(
     Ok(PaginationParams { limit, offset })
 }
 
-/// Validated keyset page shape returned by [`parse_list_page_params`].
+/// Validated keyset page shape returned by [`parse_find_page_params`].
 #[derive(Debug, Clone)]
-pub struct ListPageParams {
+pub struct FindPageParams {
     /// `1..=max_limit` enforced by the parser.
     pub limit: i64,
     /// The position to read after, `None` for the first page.
-    pub after: Option<ListPagePosition>,
+    pub after: Option<FindPagePosition>,
 }
 
-/// Parse a keyset-paged read's `{limit?, cursor?}` (`fuz_db::list_page`).
+/// Parse a keyset-paged read's `{limit?, cursor?}` (`fuz_db::find_page`).
 ///
 /// `limit` defaults to `default_limit` and is held to `[1, max_limit]`, as in
 /// [`parse_pagination_params`]; `cursor`, absent or `null` for the first page,
 /// must be one of `grammar`'s: its own tag, micros in range, its id kind.
 /// Every refusal carries its field's declared reason: [`ERROR_LIMIT_INVALID`]
 /// or [`ERROR_CURSOR_INVALID`], as the twin's `page_limit`,
-/// `InviteListCursor`, and `AdminSessionListCursor` fields declare them.
+/// `InviteFindCursor`, and `AdminSessionFindCursor` fields declare them.
 ///
 /// # Errors
 ///
 /// `invalid_params` with the field's reason on a bad `limit` or a malformed
 /// `cursor`.
-pub fn parse_list_page_params(
+pub fn parse_find_page_params(
     params: &Value,
-    grammar: &ListPageCursorGrammar,
+    grammar: &FindPageCursorGrammar,
     default_limit: i64,
     max_limit: i64,
-) -> Result<ListPageParams, JsonrpcError> {
+) -> Result<FindPageParams, JsonrpcError> {
     let limit = parse_optional_reasoned_i64_param(params, "limit", ERROR_LIMIT_INVALID)?
         .unwrap_or(default_limit);
     if limit < 1 || limit > max_limit {
@@ -201,7 +201,7 @@ pub fn parse_list_page_params(
                 })?,
         ),
     };
-    Ok(ListPageParams { limit, after })
+    Ok(FindPageParams { limit, after })
 }
 
 /// Parse the optional `since_seq` gap-fill cursor, bounded at zero.

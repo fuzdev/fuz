@@ -8,9 +8,9 @@
 //! audits. `created_at` projects SQL-side as a UTC ISO-8601 string.
 
 use deadpool_postgres::GenericClient;
-use fuz_db::list_page::{
-    ListPageDirection, ListPageIdKind, ListPagePosition, list_page_key_after_sql,
-    list_page_key_order_sql, list_page_micros_sql,
+use fuz_db::find_page::{
+    FindPageDirection, FindPageIdKind, FindPagePosition, find_page_key_after_sql,
+    find_page_key_order_sql, find_page_micros_sql,
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
@@ -164,9 +164,9 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
     row.as_ref().map(decode_grant_row).transpose()
 }
 
-/// List the grants on a cell, oldest first (`created_at`, then `id`).
+/// Find the grants on a cell, oldest first (`created_at`, then `id`).
 ///
-/// What `cell_grant_list` pages; a re-grant updates its row in place and keeps its
+/// What `cell_grant_find` pages; a re-grant updates its row in place and keeps its
 /// place. No gate reads it: a cell gate decides on the caller's level, which
 /// [`crate::cell_queries::query_cell_for_caller`] answers with the row and
 /// [`crate::cell_queries::query_cell_access_for_caller`] without it.
@@ -177,22 +177,22 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError`] on driver / decode failure.
-pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
+pub async fn query_cell_grant_find_for_cell<C: GenericClient + ?Sized>(
     client: &C,
     cell_id: Uuid,
     limit: Option<i64>,
-    after: Option<&ListPagePosition>,
-) -> Result<Vec<(CellGrantRow, ListPagePosition)>, CellError> {
+    after: Option<&FindPagePosition>,
+) -> Result<Vec<(CellGrantRow, FindPagePosition)>, CellError> {
     let after_sql = if after.is_some() {
         format!(
             "AND {}",
-            list_page_key_after_sql(
+            find_page_key_after_sql(
                 "cell_grant.created_at",
                 "cell_grant.id",
                 3,
                 4,
-                ListPageIdKind::Uuid,
-                ListPageDirection::Asc,
+                FindPageIdKind::Uuid,
+                FindPageDirection::Asc,
             )
         )
     } else {
@@ -202,11 +202,11 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
         "SELECT {cols}, {micros} AS page_micros FROM cell_grant WHERE cell_id = $1 {after_sql}
          ORDER BY {order} LIMIT $2",
         cols = grant_columns("cell_grant"),
-        micros = list_page_micros_sql("cell_grant"),
-        order = list_page_key_order_sql(
+        micros = find_page_micros_sql("cell_grant"),
+        order = find_page_key_order_sql(
             "cell_grant.created_at",
             "cell_grant.id",
-            ListPageDirection::Asc
+            FindPageDirection::Asc
         ),
     );
     let rows = match after {
@@ -220,7 +220,7 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
     rows.iter()
         .map(|row| {
             let grant = decode_grant_row(row)?;
-            let position = ListPagePosition {
+            let position = FindPagePosition {
                 micros: row.get("page_micros"),
                 id: grant.id.to_string(),
             };
@@ -235,7 +235,7 @@ pub async fn query_cell_grant_list_for_cell<C: GenericClient + ?Sized>(
 /// actor-shaped grant on its actor, or a role-shaped grant matching one of
 /// its `(role, scope_id)` role-grant pairs (a NULL grant scope matches any),
 /// the predicate [`cell_grant_admits_caller_sql`] —
-/// whatever their level; its admin flag is not consulted. Feeds `cell_list`'s `cell_grants` map on the `shared_with: 'me'`
+/// whatever their level; its admin flag is not consulted. Feeds `cell_find`'s `cell_grants` map on the `shared_with: 'me'`
 /// path so the UI can label each shared cell with the caller's own grants.
 /// Twin of the TS
 /// `query_cell_grants_for_caller_in_cells`.

@@ -116,7 +116,7 @@ pub fn iso8601_timestamp_expr<'a>(
 ///
 /// `alias` must be non-empty — the projection is always qualified, which is
 /// what lets one const serve both the single-table reads and the aliased
-/// JOIN / list reads.
+/// JOIN / find reads.
 #[must_use]
 pub fn qualify_columns(
     columns: &[&str],

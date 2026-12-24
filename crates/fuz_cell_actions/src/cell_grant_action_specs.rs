@@ -1,7 +1,7 @@
 //! Cell-grant ACL RPC handlers + [`build_cell_grant_spec_set`].
 //!
 //! Three verbs (`cell_grant_create` / `cell_grant_revoke` /
-//! `cell_grant_list`) bound to canonical [`ActionSpec`]s, concatenated
+//! `cell_grant_find`) bound to canonical [`ActionSpec`]s, concatenated
 //! into the cell spec set by `build_cell_spec_set`.
 //!
 //! Grant management is **manage-tier only** ([`CellAccess::Manage`]: admin
@@ -59,23 +59,23 @@ use fuz_auth::{
     RoleRegistry,
 };
 use fuz_db::ActionDb;
-use fuz_db::list_page::to_list_page;
+use fuz_db::find_page::to_find_page;
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_params_allowing_null};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cell_action_specs::{
     cell_not_found, emit_cell_audit, lock_cell_for_grant_change, map_cell_error,
-    require_manageable_cell, validate_list_limit,
+    require_manageable_cell, validate_find_limit,
 };
 use fuz_cell::cell_access_sql::CellAccess;
 use fuz_cell::cell_grant_queries::{
-    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_get,
-    query_cell_grant_list_for_cell,
+    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_find_for_cell,
+    query_cell_grant_get,
 };
 use fuz_cell::cell_grant_schema::{
-    CELL_GRANT_LIST_CURSOR_GRAMMAR, CELL_GRANT_LIST_LIMIT_DEFAULT, CELL_GRANT_LIST_LIMIT_MAX,
-    CellGrantCreateInput, CellGrantLevel, CellGrantListInput, CellGrantPrincipalInput,
+    CELL_GRANT_FIND_CURSOR_GRAMMAR, CELL_GRANT_FIND_LIMIT_DEFAULT, CELL_GRANT_FIND_LIMIT_MAX,
+    CellGrantCreateInput, CellGrantFindInput, CellGrantLevel, CellGrantPrincipalInput,
     CellGrantRevokeInput, CellGrantRow,
 };
 use fuz_cell::cell_queries::{CellForCaller, query_cell_access_for_caller, query_cell_for_caller};
@@ -464,28 +464,28 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     Ok(json!({ "ok": true, "still_admitted": still_admitted }))
 }
 
-/// `cell_grant_list` keys whose TS twin is `optional(nullable(…))`: a `null`
+/// `cell_grant_find` keys whose TS twin is `optional(nullable(…))`: a `null`
 /// `cursor` is the first page, as an absent one is.
-const GRANT_LIST_NULLABLE: &[&str] = &["cursor"];
+const GRANT_FIND_NULLABLE: &[&str] = &["cursor"];
 
-async fn handle_grant_list<C: GenericClient + ?Sized>(
+async fn handle_grant_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: CellGrantListInput,
+    input: CellGrantFindInput,
 ) -> Result<Value, JsonrpcError> {
     // The twin's schema: `limit` in range, then the cursor's grammar under
     // its declared reason, `cursor` being its last field.
-    validate_list_limit(input.limit, CELL_GRANT_LIST_LIMIT_MAX, "cell_grant_list")?;
+    validate_find_limit(input.limit, CELL_GRANT_FIND_LIMIT_MAX, "cell_grant_find")?;
     let after = match &input.cursor {
         None => None,
         Some(cursor) => Some(
             cursor
                 .as_str()
-                .and_then(|c| CELL_GRANT_LIST_CURSOR_GRAMMAR.parse(c))
+                .and_then(|c| CELL_GRANT_FIND_CURSOR_GRAMMAR.parse(c))
                 .map(|(_, position)| position)
                 .ok_or_else(|| {
                     fuz_http::invalid_input_params(
-                        "cell_grant_list cursor is malformed",
+                        "cell_grant_find cursor is malformed",
                         Some(ERROR_CURSOR_INVALID),
                     )
                 })?,
@@ -496,24 +496,24 @@ async fn handle_grant_list<C: GenericClient + ?Sized>(
     let cell = require_manageable_cell(client, auth, input.cell_id)
         .await?
         .cell;
-    let limit = input.limit.unwrap_or(CELL_GRANT_LIST_LIMIT_DEFAULT);
+    let limit = input.limit.unwrap_or(CELL_GRANT_FIND_LIMIT_DEFAULT);
     // one past the page, to learn whether a next one exists
-    let rows = query_cell_grant_list_for_cell(client, cell.id, Some(limit + 1), after.as_ref())
+    let rows = query_cell_grant_find_for_cell(client, cell.id, Some(limit + 1), after.as_ref())
         .await
         .map_err(|e| map_cell_error(e, false))?;
-    let page = to_list_page(
+    let page = to_find_page(
         rows,
         usize::try_from(limit).unwrap_or(0),
-        CELL_GRANT_LIST_CURSOR_GRAMMAR.tags[0],
+        CELL_GRANT_FIND_CURSOR_GRAMMAR.tags[0],
     )
-    .map_err(|e| fuz_http::internal_error_with_source("cell_grant_list page", &e))?;
-    let items = page
-        .items
+    .map_err(|e| fuz_http::internal_error_with_source("cell_grant_find page", &e))?;
+    let rows = page
+        .rows
         .iter()
         .map(grant_to_value)
         .collect::<Result<Vec<Value>, _>>()?;
     Ok(json!({
-        "items": items,
+        "rows": rows,
         "next_cursor": page.next_cursor,
     }))
 }
@@ -523,7 +523,7 @@ async fn handle_grant_list<C: GenericClient + ?Sized>(
 /// Build the three `cell_grant_*` [`ActionSpec`]s.
 ///
 /// Concatenated into the cell spec set by `build_cell_spec_set`. `create`
-/// / `revoke` carry side effects (DB writes); `list` is read-only. All
+/// / `revoke` carry side effects (DB writes); `find` is read-only. All
 /// require an authenticated actor (manage-tier authz runs per-cell in the
 /// handler). `roles` is the role registry the `cell_grant_create` handler
 /// validates role-shaped principals against; `authorizer` is the
@@ -584,16 +584,16 @@ pub fn build_cell_grant_spec_set(
         // manage of the grant's cell, or the grant's own holder
         .with_id_access(&[("grant_id", IdAccess::Manage)]),
         ActionSpec::read_only(
-            "cell_grant_list",
+            "cell_grant_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             {
                 action_handler(|params, ctx| {
                     Box::pin(async move {
-                        let input: CellGrantListInput =
-                            parse_strict_params_allowing_null(params, GRANT_LIST_NULLABLE)?;
+                        let input: CellGrantFindInput =
+                            parse_strict_params_allowing_null(params, GRANT_FIND_NULLABLE)?;
                         let auth = ctx.auth.require_actor()?;
-                        fuz_db::action_db_call!(ctx, handle_grant_list(auth, input))
+                        fuz_db::action_db_call!(ctx, handle_grant_find(auth, input))
                     })
                 })
             },

@@ -1,7 +1,7 @@
 {
-	"about": "List-page cursor vectors: every list's grammar (its tags, its id kind and its natural kind), the cursors each reads, and the strings each refuses. A cursor is v1.<tag>.<micros>.<id> for a list keyed by a row's sort key and id, v1.<tag>.<key> for one keyed by a natural key (an item position, a field name), and v1.<tag>.<micros>.<id>.<key> for an edge list (a reverse relation list: the edge's created_at, its far end's id, its key); the tag names the list and its order, the micros are within 0..=253402300799999999. A valid row round-trips: minting its micros, id and key under its tag gives its cursor, and parsing its cursor under its list's grammar gives the tag, micros, id and key back. A malformed row parses to none under its list's grammar. Byte-identical copies are read by both twins - fuz_app src/test/db/list_page_cursor_vectors.json and the Rust fuz_db crate src/list_page_cursor_vectors.json - so change both together.",
+	"about": "Find-page cursor vectors: every find's grammar (its tags, its id kind and its natural kind), the cursors each reads, and the strings each refuses. A cursor is v1.<tag>.<micros>.<id> for a find keyed by a row's sort key and id, v1.<tag>.<key> for one keyed by a natural key (an item position, a field name), and v1.<tag>.<micros>.<id>.<key> for an edge find (a reverse relation find: the edge's created_at, its far end's id, its key); the tag names the find and its order, the micros are within 0..=253402300799999999. A valid row round-trips: minting its micros, id and key under its tag gives its cursor, and parsing its cursor under its find's grammar gives the tag, micros, id and key back. A malformed row parses to none under its find's grammar. Byte-identical copies are read by both twins - fuz_app src/test/db/find_page_cursor_vectors.json and the Rust fuz_db crate src/find_page_cursor_vectors.json - so change both together.",
 	"grammars": {
-		"cell_list": {
+		"cell_find": {
 			"tags": [
 				"cell_cd",
 				"cell_ca",
@@ -10,47 +10,47 @@
 			],
 			"id_kind": "uuid"
 		},
-		"invite_list": {
+		"invite_find": {
 			"tags": [
 				"invite_cd"
 			],
 			"id_kind": "uuid"
 		},
-		"admin_session_list": {
+		"admin_session_find": {
 			"tags": [
 				"session_cd"
 			],
 			"id_kind": "hash"
 		},
-		"cell_item_list_forward": {
+		"cell_item_find_forward": {
 			"tags": [
 				"item_pa"
 			],
 			"id_kind": null,
 			"natural_kind": "position"
 		},
-		"cell_item_list_reverse": {
+		"cell_item_find_reverse": {
 			"tags": [
 				"item_ca"
 			],
 			"id_kind": "uuid",
 			"natural_kind": "position"
 		},
-		"cell_field_list_forward": {
+		"cell_field_find_forward": {
 			"tags": [
 				"field_na"
 			],
 			"id_kind": null,
 			"natural_kind": "name"
 		},
-		"cell_field_list_reverse": {
+		"cell_field_find_reverse": {
 			"tags": [
 				"field_ca"
 			],
 			"id_kind": "uuid",
 			"natural_kind": "name"
 		},
-		"cell_grant_list": {
+		"cell_grant_find": {
 			"tags": [
 				"grant_ca"
 			],
@@ -60,157 +60,157 @@
 	"valid": [
 		{
 			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_cd",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_cd.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_cd",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_cd.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_cd",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ca",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ca",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ca",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ud.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ud",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ud.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ud",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ud.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ud",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ua.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ua",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ua.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ua",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.cell_ua.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"tag": "cell_ua",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"tag": "invite_cd",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.invite_cd.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"tag": "invite_cd",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.invite_cd.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"tag": "invite_cd",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"tag": "session_cd",
 			"micros": "0",
 			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
 		},
 		{
 			"cursor": "v1.session_cd.1767225600000001.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"tag": "session_cd",
 			"micros": "1767225600000001",
 			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
 		},
 		{
 			"cursor": "v1.session_cd.253402300799999999.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"tag": "session_cd",
 			"micros": "253402300799999999",
 			"id": "4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"tag": "item_pa",
 			"key": "a0"
 		},
 		{
 			"cursor": "v1.item_pa.Zz09",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"tag": "item_pa",
 			"key": "Zz09"
 		},
 		{
 			"cursor": "v1.item_pa.V",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"tag": "item_pa",
 			"key": "V"
 		},
 		{
 			"cursor": "v1.item_pa.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"tag": "item_pa",
 			"key": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"tag": "item_ca",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
@@ -218,7 +218,7 @@
 		},
 		{
 			"cursor": "v1.item_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.Zz09",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"tag": "item_ca",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
@@ -226,7 +226,7 @@
 		},
 		{
 			"cursor": "v1.item_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"tag": "item_ca",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
@@ -234,31 +234,31 @@
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"tag": "field_na",
 			"key": "tags"
 		},
 		{
 			"cursor": "v1.field_na.a",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"tag": "field_na",
 			"key": "a"
 		},
 		{
 			"cursor": "v1.field_na.cover_image_2",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"tag": "field_na",
 			"key": "cover_image_2"
 		},
 		{
 			"cursor": "v1.field_na.az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"tag": "field_na",
 			"key": "az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"tag": "field_ca",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
@@ -266,7 +266,7 @@
 		},
 		{
 			"cursor": "v1.field_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"tag": "field_ca",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
@@ -274,7 +274,7 @@
 		},
 		{
 			"cursor": "v1.field_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.az_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9z_9",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"tag": "field_ca",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
@@ -282,21 +282,21 @@
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_grant_list",
+			"find": "cell_grant_find",
 			"tag": "grant_ca",
 			"micros": "0",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.grant_ca.1767225600000001.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_grant_list",
+			"find": "cell_grant_find",
 			"tag": "grant_ca",
 			"micros": "1767225600000001",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
 		},
 		{
 			"cursor": "v1.grant_ca.253402300799999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_grant_list",
+			"find": "cell_grant_find",
 			"tag": "grant_ca",
 			"micros": "253402300799999999",
 			"id": "0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10"
@@ -305,832 +305,832 @@
 	"malformed": [
 		{
 			"cursor": "v1.invite_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
-			"why": "a tag of invite_list, the id of cell_list"
+			"find": "cell_find",
+			"why": "a tag of invite_find, the id of cell_find"
 		},
 		{
 			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
-			"why": "a tag of admin_session_list, the id of cell_list"
+			"find": "cell_find",
+			"why": "a tag of admin_session_find, the id of cell_find"
 		},
 		{
 			"cursor": "v1.session_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_list",
-			"why": "a cursor of admin_session_list"
+			"find": "cell_find",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "untagged"
 		},
 		{
 			"cursor": "v1.cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
-			"why": "an order with no list"
+			"find": "cell_find",
+			"why": "an order with no find"
 		},
 		{
 			"cursor": "v1.cell_cd.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "micros one past the range"
 		},
 		{
 			"cursor": "v1.cell_cd.999999999999999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "micros far past the range"
 		},
 		{
 			"cursor": "v1.cell_cd.1000000000000000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "micros of 19 digits"
 		},
 		{
 			"cursor": "v1.cell_cd.-1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "negative micros"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "a tag of cell_list, the id of invite_list"
+			"find": "invite_find",
+			"why": "a tag of cell_find, the id of invite_find"
 		},
 		{
 			"cursor": "v1.cell_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "a tag of cell_list, the id of invite_list"
+			"find": "invite_find",
+			"why": "a tag of cell_find, the id of invite_find"
 		},
 		{
 			"cursor": "v1.cell_ud.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "a tag of cell_list, the id of invite_list"
+			"find": "invite_find",
+			"why": "a tag of cell_find, the id of invite_find"
 		},
 		{
 			"cursor": "v1.cell_ua.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "a tag of cell_list, the id of invite_list"
+			"find": "invite_find",
+			"why": "a tag of cell_find, the id of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "a tag of admin_session_list, the id of invite_list"
+			"find": "invite_find",
+			"why": "a tag of admin_session_find, the id of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "invite_list",
-			"why": "a cursor of admin_session_list"
+			"find": "invite_find",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"why": "untagged"
 		},
 		{
 			"cursor": "v1.cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "an order with no list"
+			"find": "invite_find",
+			"why": "an order with no find"
 		},
 		{
 			"cursor": "v1.invite_cd.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"why": "micros one past the range"
 		},
 		{
 			"cursor": "v1.invite_cd.999999999999999999.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"why": "micros far past the range"
 		},
 		{
 			"cursor": "v1.invite_cd.1000000000000000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"why": "micros of 19 digits"
 		},
 		{
 			"cursor": "v1.invite_cd.-1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
+			"find": "invite_find",
 			"why": "negative micros"
 		},
 		{
 			"cursor": "v1.cell_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
-			"why": "a tag of cell_list, the id of admin_session_list"
+			"find": "admin_session_find",
+			"why": "a tag of cell_find, the id of admin_session_find"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_list"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.cell_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
-			"why": "a tag of cell_list, the id of admin_session_list"
+			"find": "admin_session_find",
+			"why": "a tag of cell_find, the id of admin_session_find"
 		},
 		{
 			"cursor": "v1.cell_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_list"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.cell_ud.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
-			"why": "a tag of cell_list, the id of admin_session_list"
+			"find": "admin_session_find",
+			"why": "a tag of cell_find, the id of admin_session_find"
 		},
 		{
 			"cursor": "v1.cell_ud.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_list"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.cell_ua.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
-			"why": "a tag of cell_list, the id of admin_session_list"
+			"find": "admin_session_find",
+			"why": "a tag of cell_find, the id of admin_session_find"
 		},
 		{
 			"cursor": "v1.cell_ua.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_list"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.invite_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
-			"why": "a tag of invite_list, the id of admin_session_list"
+			"find": "admin_session_find",
+			"why": "a tag of invite_find, the id of admin_session_find"
 		},
 		{
 			"cursor": "v1.invite_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
-			"why": "a cursor of invite_list"
+			"find": "admin_session_find",
+			"why": "a cursor of invite_find"
 		},
 		{
 			"cursor": "v1.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "untagged"
 		},
 		{
 			"cursor": "v1.cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
-			"why": "an order with no list"
+			"find": "admin_session_find",
+			"why": "an order with no find"
 		},
 		{
 			"cursor": "v1.session_cd.253402300800000000.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "micros one past the range"
 		},
 		{
 			"cursor": "v1.session_cd.999999999999999999.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "micros far past the range"
 		},
 		{
 			"cursor": "v1.session_cd.1000000000000000000.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "micros of 19 digits"
 		},
 		{
 			"cursor": "v1.session_cd.-1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "negative micros"
 		},
 		{
 			"cursor": "",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "empty"
 		},
 		{
 			"cursor": "v1",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "version only"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a trailing dot"
 		},
 		{
 			"cursor": "v2.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "another version"
 		},
 		{
 			"cursor": "V1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "an uppercase version"
 		},
 		{
 			"cursor": "v1.cell_cd..0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "no micros"
 		},
 		{
 			"cursor": "v1.cell_cd.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a leading zero"
 		},
 		{
 			"cursor": "v1.cell_cd.+1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a sign"
 		},
 		{
 			"cursor": "v1.cell_cd.1e3.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "an exponent"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0B1E9C3A-5D7F-4E21-9A6B-3C8D2F4E5A10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "an uppercase id"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0b1e9c3a5d7f4e219a6b3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "an unhyphenated id"
 		},
 		{
 			"cursor": "v1.cell_cd.1.{0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10}",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a braced id"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10 ",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a trailing space"
 		},
 		{
 			"cursor": " v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a leading space"
 		},
 		{
 			"cursor": "v1.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10\n",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a trailing newline"
 		},
 		{
 			"cursor": "v1.CELL_CD.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "an uppercase tag"
 		},
 		{
 			"cursor": "v1.cellcd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a tag without its underscore"
 		},
 		{
 			"cursor": "v1.cell_cd.cell_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "a tag twice"
 		},
 		{
 			"cursor": "v1..1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
+			"find": "cell_find",
 			"why": "an empty tag"
 		},
 		{
 			"cursor": "v1.session_cd.1.4F2A9C0E7B1D3856A0C4E9F17B2D6A83C5E0F9A1B7D4C2E8F6A3B0D9C1E5F702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "an uppercase digest"
 		},
 		{
 			"cursor": "v1.session_cd.1.f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "a short digest"
 		},
 		{
 			"cursor": "v1.session_cd.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f7020",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "a long digest"
 		},
 		{
 			"cursor": "v1.session_cd.01.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "a leading zero"
 		},
 		{
 			"cursor": "v1.session_cd.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
+			"find": "admin_session_find",
 			"why": "a UUID for a digest"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "cell_list",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "cell_find",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_list",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "cell_find",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "cell_list",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "cell_find",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_list",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "cell_find",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_list",
-			"why": "a cursor of cell_grant_list"
+			"find": "cell_find",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "invite_list",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "invite_find",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "invite_list",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "invite_find",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "invite_list",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "invite_find",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "invite_list",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "invite_find",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "invite_list",
-			"why": "a cursor of cell_grant_list"
+			"find": "invite_find",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "admin_session_list",
-			"why": "a cursor of cell_grant_list"
+			"find": "admin_session_find",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of cell_list"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of invite_list"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of admin_session_list"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_forward",
-			"why": "a cursor of cell_grant_list"
+			"find": "cell_item_find_forward",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of cell_list"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of invite_list"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of admin_session_list"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_reverse",
-			"why": "a cursor of cell_grant_list"
+			"find": "cell_item_find_reverse",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of cell_list"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of invite_list"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of admin_session_list"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_forward",
-			"why": "a cursor of cell_grant_list"
+			"find": "cell_field_find_forward",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of cell_list"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of invite_list"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of admin_session_list"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.grant_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_reverse",
-			"why": "a cursor of cell_grant_list"
+			"find": "cell_field_find_reverse",
+			"why": "a cursor of cell_grant_find"
 		},
 		{
 			"cursor": "v1.cell_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_grant_list",
-			"why": "a cursor of cell_list"
+			"find": "cell_grant_find",
+			"why": "a cursor of cell_find"
 		},
 		{
 			"cursor": "v1.invite_cd.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_grant_list",
-			"why": "a cursor of invite_list"
+			"find": "cell_grant_find",
+			"why": "a cursor of invite_find"
 		},
 		{
 			"cursor": "v1.session_cd.0.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_grant_list",
-			"why": "a cursor of admin_session_list"
+			"find": "cell_grant_find",
+			"why": "a cursor of admin_session_find"
 		},
 		{
 			"cursor": "v1.item_pa.a0",
-			"list": "cell_grant_list",
-			"why": "a cursor of cell_item_list_forward"
+			"find": "cell_grant_find",
+			"why": "a cursor of cell_item_find_forward"
 		},
 		{
 			"cursor": "v1.item_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_grant_list",
-			"why": "a cursor of cell_item_list_reverse"
+			"find": "cell_grant_find",
+			"why": "a cursor of cell_item_find_reverse"
 		},
 		{
 			"cursor": "v1.field_na.tags",
-			"list": "cell_grant_list",
-			"why": "a cursor of cell_field_list_forward"
+			"find": "cell_grant_find",
+			"why": "a cursor of cell_field_find_forward"
 		},
 		{
 			"cursor": "v1.field_ca.0.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_grant_list",
-			"why": "a cursor of cell_field_list_reverse"
+			"find": "cell_grant_find",
+			"why": "a cursor of cell_field_find_reverse"
 		},
 		{
 			"cursor": "v1.item_pa.",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "an empty key"
 		},
 		{
 			"cursor": "v1.item_pa.a0.",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "a trailing dot"
 		},
 		{
 			"cursor": "v1.item_pa.a0.a0",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "a key twice"
 		},
 		{
 			"cursor": "v1.item_pa.a0 ",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "a trailing space"
 		},
 		{
 			"cursor": "v2.item_pa.a0",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "another version"
 		},
 		{
 			"cursor": "v1.item_pa.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "a position one past its cap"
 		},
 		{
 			"cursor": "v1.item_pa.a-b",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "a position off its alphabet"
 		},
 		{
 			"cursor": "v1.item_pa.a_b",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "an underscore in a position"
 		},
 		{
 			"cursor": "v1.item_pa.a.b",
-			"list": "cell_item_list_forward",
+			"find": "cell_item_find_forward",
 			"why": "a dot in a position"
 		},
 		{
 			"cursor": "v1.item_pa.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_item_list_forward",
-			"why": "an edge position on a forward list"
+			"find": "cell_item_find_forward",
+			"why": "an edge position on a forward find"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "an empty key"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0.",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a trailing dot"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a key twice"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0 ",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a trailing space"
 		},
 		{
 			"cursor": "v2.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "another version"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a position one past its cap"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a-b",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a position off its alphabet"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a_b",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "an underscore in a position"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a.b",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a dot in a position"
 		},
 		{
 			"cursor": "v1.item_ca.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a key with no edge"
 		},
 		{
 			"cursor": "v1.item_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "an edge with no key"
 		},
 		{
 			"cursor": "v1.item_ca.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "micros one past the range"
 		},
 		{
 			"cursor": "v1.item_ca.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a leading zero"
 		},
 		{
 			"cursor": "v1.item_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "a digest for a UUID"
 		},
 		{
 			"cursor": "v1.item_ca.1.0B1E9C3A-5D7F-4E21-9A6B-3C8D2F4E5A10.a0",
-			"list": "cell_item_list_reverse",
+			"find": "cell_item_find_reverse",
 			"why": "an uppercase id"
 		},
 		{
 			"cursor": "v1.field_na.",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "an empty key"
 		},
 		{
 			"cursor": "v1.field_na.tags.",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a trailing dot"
 		},
 		{
 			"cursor": "v1.field_na.tags.tags",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a key twice"
 		},
 		{
 			"cursor": "v1.field_na.tags ",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a trailing space"
 		},
 		{
 			"cursor": "v2.field_na.tags",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "another version"
 		},
 		{
 			"cursor": "v1.field_na.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a name one past its cap"
 		},
 		{
 			"cursor": "v1.field_na.Tags",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "an uppercase name"
 		},
 		{
 			"cursor": "v1.field_na.2tags",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a name with a leading digit"
 		},
 		{
 			"cursor": "v1.field_na._tags",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a name with a leading underscore"
 		},
 		{
 			"cursor": "v1.field_na.a.b",
-			"list": "cell_field_list_forward",
+			"find": "cell_field_find_forward",
 			"why": "a dot in a name"
 		},
 		{
 			"cursor": "v1.field_na.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_field_list_forward",
-			"why": "an edge position on a forward list"
+			"find": "cell_field_find_forward",
+			"why": "an edge position on a forward find"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "an empty key"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags.",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a trailing dot"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a key twice"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags ",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a trailing space"
 		},
 		{
 			"cursor": "v2.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "another version"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a name one past its cap"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.Tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "an uppercase name"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.2tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a name with a leading digit"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10._tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a name with a leading underscore"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a.b",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a dot in a name"
 		},
 		{
 			"cursor": "v1.field_ca.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a key with no edge"
 		},
 		{
 			"cursor": "v1.field_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "an edge with no key"
 		},
 		{
 			"cursor": "v1.field_ca.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "micros one past the range"
 		},
 		{
 			"cursor": "v1.field_ca.01.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a leading zero"
 		},
 		{
 			"cursor": "v1.field_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "a digest for a UUID"
 		},
 		{
 			"cursor": "v1.field_ca.1.0B1E9C3A-5D7F-4E21-9A6B-3C8D2F4E5A10.tags",
-			"list": "cell_field_list_reverse",
+			"find": "cell_field_find_reverse",
 			"why": "an uppercase id"
 		},
 		{
 			"cursor": "v1.grant_ca.253402300800000000.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10",
-			"list": "cell_grant_list",
+			"find": "cell_grant_find",
 			"why": "micros one past the range"
 		},
 		{
 			"cursor": "v1.grant_ca.1.4f2a9c0e7b1d3856a0c4e9f17b2d6a83c5e0f9a1b7d4c2e8f6a3b0d9c1e5f702",
-			"list": "cell_grant_list",
+			"find": "cell_grant_find",
 			"why": "a digest for a UUID"
 		},
 		{
 			"cursor": "v1.grant_ca.1.0b1e9c3a-5d7f-4e21-9a6b-3c8d2f4e5a10.a0",
-			"list": "cell_grant_list",
+			"find": "cell_grant_find",
 			"why": "a key after a keyed position"
 		}
 	]
