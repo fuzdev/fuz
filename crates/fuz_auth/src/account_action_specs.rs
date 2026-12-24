@@ -423,11 +423,10 @@ fn parse_token_scope_param(params: &Value) -> Result<TokenScopeDocument, Jsonrpc
 /// with `1 ≤ days ≤ TOKEN_TTL_DAYS_MAX`.
 ///
 /// There is deliberately no default — an omitted lifetime is a 400, never an
-/// eternal token, so `expires_at IS NULL` always records a deliberate choice.
-/// Unknown keys on the lifetime object are rejected, twinning the TS
-/// `TokenLifetimeInput`, a `variant` of strict `object` arms, exactly (the
-/// manifest parity gate is blind to param schemas, so this parser is the only
-/// thing holding the two spines to the same input shape). `pub` so
+/// eternal token. Unknown keys on the lifetime object are rejected, twinning
+/// the TS `TokenLifetimeInput`, a `variant` of strict `object` arms, exactly
+/// (the manifest parity gate is blind to param schemas, so this parser is the
+/// only thing holding the two spines to the same input shape). `pub` so
 /// `fuz_forge_server`'s inlined mint parses the identical shape instead of
 /// growing a drifting copy.
 ///

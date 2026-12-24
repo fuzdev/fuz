@@ -20,9 +20,10 @@
 //! - **`presence_unwatch`** and **`presence_release`** end the connection's
 //!   own watches and holds of the sets named, answering the sets they ended.
 //!
-//! A set the caller may not watch or hold, one an eviction reached in flight,
-//! and one whose cap refused a new actor, are simply absent from the answer
-//! (the IDOR mask), never an error. A batch names at most
+//! A set the caller may not watch or hold, one an eviction, a withdrawal, or a
+//! release refused in flight, one already held whose hold any of them ended
+//! meanwhile, and one whose cap refused a new actor, are simply absent from the
+//! answer (the IDOR mask), never an error. A batch names at most
 //! [`PRESENCE_SET_IDS_MAX`] ids, repeats included, a bound in the input
 //! schema (`invalid_params` past it, with no reason), and each set once in
 //! its answer.
@@ -79,9 +80,10 @@
 //!
 //! ## Wire
 //!
-//! Refusals carry `data.reason`: the `ERROR_PRESENCE_*` constants. The
-//! notifications are the `PRESENCE_*_METHOD` constants `fuz_realtime` fans
-//! out (its `presence_registry` module doc says what each promises).
+//! A batch that would pass the connection's bound on watches or holds is
+//! refused with `data.reason`, one of the `ERROR_PRESENCE_*` constants. The notifications
+//! are the `PRESENCE_*_METHOD` constants `fuz_realtime` fans out (its
+//! `presence_registry` module doc says what each promises).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -593,7 +595,7 @@ impl Presence {
             })?;
             held.extend(admitted.into_iter().flatten().map(|held| held.set_id));
             // a set held before the read may have lost its hold during it (an
-            // eviction or a withdrawal, told by `presence_hold_lost`): answered
+            // eviction, a withdrawal, or the connection's own release): answered
             // only while still held, so the answer never names a set already lost
             held.retain(|set_id| self.registry.holds(connection_id, actor_id, set_id));
         }

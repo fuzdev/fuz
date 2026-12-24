@@ -152,12 +152,11 @@ pub const ERROR_PURGE_NOT_CONFIRMED: &str = "purge_not_confirmed";
 
 /// `data.reason` (403) on `account_delete` / `account_purge` for a keeper target.
 ///
-/// The keeper account is never API-removable: auth resolution and
-/// daemon-token resolution both pivot on it, so tombstoning or cascading it
-/// away would brick keeper/daemon auth with no recovery (the keeper role is
-/// not web-revocable, and `account_purge` itself requires keeper auth).
-/// Keeper-account removal stays out-of-band (bootstrap / DB). Mirrors
-/// `fuz_app`'s `ERROR_CANNOT_DELETE_KEEPER`.
+/// The keeper account is never API-removable: daemon-token resolution pivots on
+/// it, so tombstoning or cascading it away would brick keeper/daemon auth with
+/// no recovery (the keeper role is not web-revocable, and `account_purge`
+/// itself requires keeper auth). Keeper-account removal stays out-of-band
+/// (bootstrap / DB). Mirrors `fuz_app`'s `ERROR_CANNOT_DELETE_KEEPER`.
 pub const ERROR_CANNOT_DELETE_KEEPER: &str = "cannot_delete_keeper";
 
 /// `data.reason` (403) on `account_delete` / `account_purge` for the last admin.
@@ -464,8 +463,8 @@ enum RevokeKind {
 
 /// `account_lockout_clear` — clear the target account's login and
 /// password-change failure buckets once the success row commits, so a
-/// rolled-back clear clears nothing. A tombstoned account is cleared like a
-/// live one; it still can't log in. The buckets are this process's.
+/// rolled-back clear clears nothing. A tombstoned account is not found. The
+/// buckets are this process's.
 async fn handle_account_lockout_clear(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
@@ -807,9 +806,9 @@ struct AdminAccountUndeleteResult {
 /// protections, each emitting a forensic `outcome: 'failure'` audit row
 /// (fail-loud) before returning 403:
 ///
-/// - **Keeper** — the keeper account is never API-removable (auth +
-///   daemon-token resolution both pivot on it; keeper role is
-///   non-web-revocable and purge needs keeper auth). Out-of-band only.
+/// - **Keeper** — the keeper account is never API-removable (daemon-token
+///   resolution pivots on it; keeper role is non-web-revocable and purge needs
+///   keeper auth). Out-of-band only.
 /// - **Last admin** — the sole remaining *active* admin is protected
 ///   (soft-deleted admins can't log in, so they don't count). The count locks
 ///   the rows it counted, so two removals racing for the last two admins
@@ -1200,7 +1199,7 @@ pub async fn account_delete_lock(
     // (`account_purge_lock` has why): the guard's read of whether the target
     // is an admin took no lock, and an accept making it one can commit before
     // the tombstone takes the row. A row already gone or tombstoned skips the
-    // second pass; the tombstone then finds nothing.
+    // second pass.
     let live = query_account_lock_live(db, &target_account_id)
         .await
         .map_err(|e| internal_error_with_source("account lock failed", &e))?;
@@ -1333,9 +1332,9 @@ async fn handle_account_purge(
 /// The purge's advisory lock first, holding nothing; the keeper and
 /// last-admin guards (the last-admin one locks every admin's account row in
 /// id order); the target's account row `FOR UPDATE`
-/// ([`query_account_lock_for_purge`]), the lock every other writer of an
-/// account conflicts with; then the guards again under it. Refuses as the
-/// handler does: a guard's refusal, or `account_not_found`, each audited.
+/// ([`query_account_lock_for_purge`]); then the guards again under it. Refuses
+/// as the handler does: a guard's refusal, or `account_not_found`, each
+/// audited.
 ///
 /// [`account_purge_cascade`] is the second phase, in the same transaction.
 /// The handler runs the two back to back; they're public so a consumer's race
@@ -1361,8 +1360,8 @@ pub async fn account_purge_lock(
     // Keeper + last-admin guards (fail-loud, before the cascade).
     guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountPurge).await?;
 
-    // The account row before any write, as every writer of the account takes
-    // it — `query_account_lock_for_purge` has why.
+    // The account row before any write (`query_account_lock_for_purge` has
+    // why).
     let locked = query_account_lock_for_purge(db, &target_account_id)
         .await
         .map_err(|e| internal_error_with_source("account lock failed", &e))?;
@@ -1386,7 +1385,7 @@ pub async fn account_purge_lock(
     // another — out of the guards' id order. A deadlock error then rolls one
     // of the two transactions back whole, removing nothing: this purge, or the
     // other, which may be a removal that would have committed (it answers
-    // 500).
+    // 503).
     guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountPurge).await?;
     Ok(())
 }

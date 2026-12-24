@@ -269,7 +269,8 @@ pub struct PresenceEvicted {
     pub watches: usize,
     /// Holds and watches in flight it reached: refused outright by an actor,
     /// actor-in-set, or set target; marked by a scope or actor-in-scope
-    /// target (refused at admission only if their verdict names the scope).
+    /// target (refused at admission if their verdict names the scope, or
+    /// outright past the bound on marks).
     pub pending: usize,
 }
 

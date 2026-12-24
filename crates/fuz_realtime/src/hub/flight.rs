@@ -2,12 +2,13 @@
 //!
 //! A reserve puts an entry in flight ([`Flight::insert`]) before the
 //! authorizer reads anything, and hands its caller a [`FlightTicket`]; the
-//! admit takes the entry back out ([`Flight::take`]) and admits it unless
+//! admit takes the entry back out ([`Flight::take`]) and doesn't admit it if
 //! something refused it meanwhile. While in flight an entry is reachable: an
-//! eviction that names its actor or key refuses it, one that names a scope
-//! marks it ([`FlightEntry::poisoned_by`]), since its scope is the verdict's
-//! and not known yet; past the registry's bound on marks it is refused
-//! outright. A closed connection refuses every entry it has in flight
+//! eviction by its actor, its key, or its actor at its key refuses it, one by a
+//! scope, or by its actor in a scope, marks it ([`FlightEntry::poisoned_by`]),
+//! since its scope is the verdict's and not known yet; past the registry's
+//! bound on marks it is refused outright. A closed connection refuses every
+//! entry it has in flight that nothing refused yet
 //! ([`Flight::release_connection`]).
 //!
 //! The ticket's drop removes an entry its owner let go of — any refusal, a
@@ -30,7 +31,7 @@ pub enum FlightRefusal {
     /// An eviction, a withdrawal, a clear, or too many scope marks reached
     /// it.
     Revoked,
-    /// Its connection's own later call (a leave) overtook it.
+    /// Its connection's own later call overtook it, such as a leave.
     Superseded,
     /// Its connection closed.
     ConnectionClosed,
@@ -165,9 +166,9 @@ impl<K: PartialEq, T> Flight<K, T> {
         refused
     }
 
-    /// The connection closed: refuse every entry it has in flight
-    /// ([`FlightRefusal::ConnectionClosed`]) and forget its index. Each
-    /// entry stays until its ticket is taken.
+    /// The connection closed: refuse every entry it has in flight that nothing
+    /// refused yet ([`FlightRefusal::ConnectionClosed`]) and forget its index.
+    /// Each entry stays until its ticket is taken.
     pub fn release_connection(&mut self, connection_id: ConnectionId) {
         let Some(tickets) = self.by_connection.remove(&connection_id) else {
             return;
@@ -181,9 +182,10 @@ impl<K: PartialEq, T> Flight<K, T> {
         }
     }
 
-    /// Reach the entries `target` names: refuse those of an actor, a key, or
-    /// an actor at a key, and mark those of a scope, or of an actor within
-    /// it, with the scope. Returns how many it reached.
+    /// Refuse the entries of an actor, a key, or an actor at a key. An entry's
+    /// scope isn't known yet, so a scope target marks every entry not yet
+    /// refused with the scope, and an actor-in-scope one every such entry of
+    /// the actor. Returns how many it reached.
     pub fn evict(&mut self, target: &EvictTarget<'_, K>) -> usize {
         let max = self.max_poisoned;
         let mut reached = 0;

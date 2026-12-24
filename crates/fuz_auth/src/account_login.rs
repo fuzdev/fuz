@@ -4,15 +4,15 @@
 //! (`query_account_with_password_hash`), supporting a single login field
 //! that accepts either. Identifier canonicalization at the boundary
 //! (`fuz_http::trim_js_whitespace` — the JS `String.prototype.trim` set, not
-//! Rust's `trim` — then lowercased); per-IP + per-account rate limit before any
-//! DB / argon2 work, and a per-account bound on successful logins before the
-//! argon2 verify; dummy-hash timing equalization on missing accounts;
-//! audit row on both success and failure — the success row written in the
-//! session's transaction, last before its commit, so a refused row mints no
-//! session; the failure row spawned on the pool, never holding the 401. The
-//! audit `username` metadata
-//! field carries the canonicalized identifier as submitted (the email on
-//! an email login), matching the TS side.
+//! Rust's `trim` — then lowercased); a per-IP rate limit before any DB work, a
+//! per-account one after the lookup and before argon2, and a per-account bound
+//! on successful logins before the argon2 verify; dummy-hash timing
+//! equalization on missing accounts; audit row on both success and failure —
+//! the success row written in the session's transaction, last before its
+//! commit, so a refused row mints no session; the failure row spawned on the
+//! pool, never holding the 401. The audit `username` metadata field carries the
+//! canonicalized identifier as submitted (the email on an email login),
+//! matching the TS side.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -335,11 +335,11 @@ async fn login_inner(
     }
 
     // The sessions the cap evicted are gone from the table, but not from the
-    // connections they opened — a WebSocket keeps the authority it resolved at
-    // upgrade, and an SSE stream never rechecks. Close them now that the
-    // eviction has committed, through the closer that reaches both transports.
-    // No audit row of their own: fuz_app's event registry has no eviction
-    // event, and the `login` row records the cause.
+    // connections they opened — neither a WebSocket nor an SSE stream checks
+    // its session again. Close them now that the eviction has committed,
+    // through the closer that reaches both transports. No audit row of their
+    // own: fuz_app's event registry has no eviction event, and the `login` row
+    // records the cause.
     for evicted_hash in &session.evicted {
         state
             .connection_closer

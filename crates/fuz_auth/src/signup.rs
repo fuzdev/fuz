@@ -2,12 +2,12 @@
 //!
 //! Mirrors `fuz_app`'s `auth/signup_routes.ts`: FOR UPDATE invite find
 //! inside the signup tx, constant-time floor on 403/409 denials,
-//! `internal_error` audit on every unclassified failure path
-//! (pre-tx, in-tx, and a failed commit), the `signup` success row and the
-//! session cookie written in the signup transaction (a refused row or an
-//! unwritable cookie rolls the account back), `{ok, account, actor}` success
-//! body matching `BootstrapOutput`. Input shape gated by
-//! [`crate::primitive_schemas`] and [`crate::password`]; timing-floor
+//! `internal_error` audit on every unclassified failure path (pre-tx, in-tx,
+//! and a failed commit) except a hash refused at admission, the `signup`
+//! success row and the session cookie written in the signup transaction (a
+//! refused row or an unwritable cookie rolls the account back),
+//! `{ok, account, actor}` success body matching `BootstrapOutput`. Input shape
+//! gated by [`crate::primitive_schemas`] and [`crate::password`]; timing-floor
 //! primitives live in [`crate::timing`].
 //!
 //! ## `app_settings.open_signup` resolution
@@ -195,8 +195,9 @@ impl std::fmt::Debug for SignupOptions {
 /// Returns [`SignupError::Classified`] for classified failures
 /// ([`SignupErrorKind`]). The internal variants ([`SignupError::Pool`],
 /// [`SignupError::Query`], [`SignupError::PasswordHash`],
-/// [`SignupError::Commit`]) escape after the handler emits a fallback failure
-/// audit.
+/// [`SignupError::SessionCookie`], [`SignupError::Commit`]) escape after the
+/// handler emits a fallback failure audit, except a hash refused at admission
+/// ([`PasswordHashError::Busy`]), which writes none.
 pub async fn signup_handler(
     options: &SignupOptions,
     client_ip: Option<String>,
@@ -376,9 +377,9 @@ pub async fn signup_handler(
 
     // Find + claim must run inside the same tx so the row lock makes
     // them atomic — concurrent signups for the same invite block on the
-    // lock and observe the post-commit state. The loser's
-    // `find_for_update` returns no row (winner flipped `claimed_at`)
-    // and falls through to `no_matching_invite` — no race window.
+    // lock and observe the post-commit state. After the winner's commit the
+    // loser gets the next unclaimed invite that matches it, or none and
+    // `no_matching_invite`.
     let invite_id: Option<Uuid> = if open_signup {
         None
     } else {

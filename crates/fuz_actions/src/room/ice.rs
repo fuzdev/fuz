@@ -16,7 +16,7 @@
 //! - `FUZ_ICE_URLS` — comma-separated `stun:`, `turn:`, or `turns:` URLs.
 //!   Unset is no ICE servers (`ice_servers: []`, host candidates only). A
 //!   blank value, a blank entry (`a,,b`, a trailing comma), any other scheme,
-//!   and an entry `RTCPeerConnection` would throw on are refused: whitespace
+//!   and an entry with one of these faults are refused: whitespace
 //!   or a control character inside, a `/`, `@`, or `#` after the scheme, no
 //!   host (`turn:?transport=udp`), any query on a `stun:` URL, and a `turn:`
 //!   or `turns:` query other than exactly `transport=udp` or `transport=tcp`.
@@ -42,8 +42,8 @@
 //! `<expiry>:<user>`, the expiry in Unix seconds, and the credential is
 //! `base64(HMAC-SHA1(secret, username))`, standard alphabet, padded. The relay
 //! recomputes it and refuses a username whose expiry has passed. The room's
-//! `<user>` is the member's id in the room (by default one per seat), opaque,
-//! so the relay's logs name no account.
+//! `<user>` is the member's id in the room, opaque and new at each join, so the
+//! relay's logs name no account.
 //!
 //! ## The answer ([`IceEnv::ice_servers`])
 //!
@@ -76,15 +76,15 @@ pub const TURN_TTL_SECONDS_VAR: &str = "FUZ_TURN_TTL_SECONDS";
 
 /// The shortest secret [`TURN_SECRET_VAR`] admits, in bytes.
 ///
-/// The floor the spine sets for its cookie keys (`SECRET_FUZ_COOKIE_KEYS`), since this
-/// secret is as strong a key — anyone holding it mints relay credentials.
+/// The number the spine's cookie keys (`SECRET_FUZ_COOKIE_KEYS`) are held to,
+/// counted there in UTF-16 code units, since this secret is as strong a key —
+/// anyone holding it mints relay credentials.
 pub const TURN_SECRET_MIN_BYTES: usize = 32;
 
 /// A credential's life when [`TURN_TTL_SECONDS_VAR`] is unset: 12 hours.
 ///
-/// Longer than a call, so a seat's relay outlives the conversation it carries
-/// (the relay re-checks the credential when the client refreshes its
-/// allocation, so an expired one ends the relay mid-call).
+/// Meant to be longer than a call, since a seat keeps the credential its join
+/// answered.
 pub const DEFAULT_TURN_TTL_SECONDS: u64 = 12 * 60 * 60;
 /// The shortest life admitted: 10 minutes, coturn's default allocation
 /// lifetime, so a credential outlives at least the first refresh.
@@ -322,8 +322,8 @@ fn parse_ice_url(entry: &str) -> Result<IceUrl, String> {
     } else {
         return Err(format!("{quoted}: must start with stun:, turn:, or turns:"));
     };
-    // the shape `RTCPeerConnection` validates, refused here so a URL every
-    // browser would throw on fails the boot instead of every call
+    // faults `RTCPeerConnection` throws on, refused here so they fail the boot
+    // instead of every call
     if rest.contains(['/', '@', '#']) {
         return Err(format!("{quoted}: has a '/', '@', or '#'"));
     }

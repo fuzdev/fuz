@@ -44,7 +44,7 @@ use crate::role::RoleRegistry;
 /// ([`OfferGrantorCheck::scope_exists`](crate::OfferGrantorCheck::scope_exists)).
 ///
 /// `db` is the request's own handle — the request transaction — so the read
-/// sees the request's snapshot; read through it with
+/// sees the request's own writes; read through it with
 /// [`fuz_db::action_db_dispatch!`]. **Read-only**, as
 /// [`OfferCreateAuthorize`](crate::OfferCreateAuthorize) is. Under the scope
 /// lock (create, assign, accept) a teardown that committed first is seen and
@@ -241,10 +241,10 @@ impl RoleRegistry {
 
     /// Whether a cell of `cell_kind` is a scope: some registered kind's scopes
     /// are cells of it ([`ScopeExists::cell_kind`]). `cell_delete` tears such
-    /// a cell's scope down in its transaction — every active grant at the cell
-    /// revoked and every pending offer superseded, reason `scope_destroyed`
-    /// ([`crate::query_role_grant_revoke_for_scope`]). Twin of TS
-    /// `cell_kind_is_scope`.
+    /// a cell's scope down in its transaction — every unrevoked grant at the
+    /// cell revoked and every pending offer superseded, reason
+    /// `scope_destroyed` ([`crate::query_role_grant_revoke_for_scope`]). Twin
+    /// of TS `cell_kind_is_scope`.
     #[must_use]
     pub fn cell_kind_is_scope(&self, cell_kind: &str) -> bool {
         self.scope_kinds().has_cell_kind(cell_kind)

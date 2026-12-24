@@ -66,9 +66,7 @@ fn bounded_integer(params: &Value, key: &str, max: u64) -> Result<u64, fuz_http:
 /// (`fuz_realtime::connection_channel`), each waiting notification charged
 /// its frame's UTF-8 length plus
 /// `fuz_realtime::OUTBOUND_FRAME_OVERHEAD_BYTES`; past it the server closes
-/// the socket with `fuz_realtime::WS_CLOSE_OUTBOUND_OVERFLOW` (4005). Only
-/// bytes bound the queue, so a burst overflows by its total size, however
-/// many notifications carry it.
+/// the socket with `fuz_realtime::WS_CLOSE_OUTBOUND_OVERFLOW` (4005).
 ///
 /// ## Wire
 ///

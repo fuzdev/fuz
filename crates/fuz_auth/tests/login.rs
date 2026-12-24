@@ -13,8 +13,8 @@
 //!   identical (`fuz_app` `docs/security.md` §"Account Enumeration Prevention").
 //! - **Record-on-failure / reset-on-success, account-grain only** — both
 //!   counters record on a failed attempt; only the per-account one is cleared
-//!   by a success. The IP aggregate is the distributed-spray backstop, so a
-//!   success must not refund it — see
+//!   by a success. The IP aggregate is the backstop against one address
+//!   guessing across many accounts, so a success must not refund it — see
 //!   `login_ip_budget_survives_interleaved_successes`.
 //! - **Audit rows** — both success and failure write a `login` audit row
 //!   (failure carries `account_id` only when the account resolved).
@@ -762,10 +762,10 @@ async fn login_burst_of_correct_logins_all_succeed_past_the_ip_cap() {
 
 #[tokio::test]
 async fn login_ip_budget_survives_interleaved_successes() {
-    // The distributed-spray backstop, stated adversarially: N failed guesses
-    // against *distinct* usernames from one IP, interleaved with the attacker's
-    // own successful logins, must still 429 within a bounded total-request
-    // budget.
+    // The backstop against one address guessing across many accounts, stated
+    // adversarially: N failed guesses against *distinct* usernames from one IP,
+    // interleaved with the attacker's own successful logins, must still 429
+    // within a bounded total-request budget.
     //
     // This is the shape the reset made unbounded — the attacker needs only one
     // credential of their own (or, under open signup, none at all), and each

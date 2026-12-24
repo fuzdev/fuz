@@ -11,7 +11,7 @@
 //! cell's scope lock exclusive ([`fuz_auth::query_scope_lock_exclusive`])
 //! before its row ([`query_cell_delete`](crate::cell_queries::query_cell_delete)
 //! alone takes none), so a grant, an assign or an accept racing it either
-//! commits first or reads the cell deleted, then revokes every active grant
+//! commits first or reads the cell deleted, then revokes every unrevoked grant
 //! at the cell and supersedes every pending offer there, reason
 //! `scope_destroyed` ([`fuz_auth::query_role_grant_revoke_for_scope`]). Only
 //! the deleted cell is torn down: a delete is not recursive, so a scope cell

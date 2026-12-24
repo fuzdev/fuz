@@ -932,9 +932,8 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         presence,
         Arc::clone(&testing_gate),
     ));
-    // `_testing_gate`, which waits for and releases the joins, watches, and
-    // hold batches the test authorizers park, so the suites land an eviction
-    // while one is in flight.
+    // `_testing_gate`, which waits for and releases the requests parked on a
+    // named gate, so the suites land an eviction while one is in flight.
     specs.push(fuz_testing::create_testing_gate_action_spec(testing_gate));
     // `_testing_mint_session` — forge an expired-by-construction server-side
     // session (backdated `auth_session` row behind a still-valid cookie) on any

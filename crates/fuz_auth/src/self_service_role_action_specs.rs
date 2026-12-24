@@ -18,16 +18,17 @@
 //!
 //! **An admin's revoke sticks.** Enabling a role refuses 403
 //! [`ERROR_ROLE_SELF_SERVICE_REVOKED`] while an admin's revoke of the
-//! account's global grant of it stands — no admin has granted it since
-//! ([`query_account_global_role_revoke_stands`]). An expiry or the account's
-//! own disable never sticks; an admin's `role_grant_assign` or an accepted
-//! admin offer clears it. Each refusal writes a `role_grant_create` failure
-//! row (`self_service: true`, the wire `reason`), routed through the pool so
-//! the refusal never waits on it; the verb's account rate limit bounds them.
+//! account's global grant of it stands — no one outside the account has granted
+//! it since ([`query_account_global_role_revoke_stands`]). An expiry or the
+//! account's own disable never sticks; a later grant from outside the account
+//! (`role_grant_assign`, an accepted offer) clears it. Each refusal writes a
+//! `role_grant_create` failure row (`self_service: true`, the wire `reason`),
+//! routed through the pool so the refusal never waits on it; the verb's account
+//! rate limit bounds them.
 //!
 //! A disable revokes through the spine's `query_revoke_role_grant`, so it
 //! ends the caller's incoming offers of the role and every offer the caller's
-//! actor made that its remaining grants no longer authorize — which is why
+//! actor made that fails the re-check ([`OfferGrantorCheck`]) — which is why
 //! the mount takes the offer policy and the role registry.
 //!
 //! Audit metadata carries `self_service: true` on the `role_grant_create` /
@@ -68,9 +69,10 @@ use fuz_http::{
 /// configured allowlist. Mirrors TS `ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE`.
 pub const ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE: &str = "role_not_self_service_eligible";
 
-/// `data.reason` (403) when the caller asks to self-enable a role an admin
-/// revoked from the account and no admin has granted since (module doc).
-/// Mirrors TS `ERROR_ROLE_SELF_SERVICE_REVOKED`.
+/// `data.reason` (403) when an admin's revoke still bars self-enabling the role.
+///
+/// It stands until someone outside the account grants the role again (module
+/// doc). Mirrors TS `ERROR_ROLE_SELF_SERVICE_REVOKED`.
 pub const ERROR_ROLE_SELF_SERVICE_REVOKED: &str = "role_self_service_revoked";
 
 /// Validate a deployment's self-service eligible-role allowlist at
@@ -102,13 +104,13 @@ pub fn validate_self_service_eligible_roles(roles: &[String]) -> Result<(), Role
 ///
 /// Actor-bound, side-effecting; per-account rate-limited like the TS spec
 /// (`rate_limit: 'account'`) to bound audit-row churn from role flapping —
-/// every call writes a `role_grant_create`/`role_grant_revoke` row even when
-/// idempotent (`changed: false`).
-/// `CredentialGate::SESSION_ONLY` — self-toggling a role moves the caller's own
-/// authority, the same privilege-pivot shape as `role_grant_offer_accept`. The
-/// verb exists to serve a UI affordance, so the
-/// bearer channel buys nothing and a leaked account-wide token self-granting an
-/// eligible role is exactly what the gate refuses.
+/// each change, and each refusal of an admin-revoked role, writes at least one
+/// row. A no-op (`changed: false`) writes none. `CredentialGate::SESSION_ONLY`
+/// — self-toggling a role moves the caller's own authority, the same
+/// privilege-pivot shape as `role_grant_offer_accept`. The verb exists to serve
+/// a UI affordance, so the bearer channel buys nothing and a leaked
+/// account-wide token self-granting an eligible role is exactly what the gate
+/// refuses.
 pub static SELF_SERVICE_ROLE_ACTION_ENTRIES: &[AuthActionEntry] = &[AuthActionEntry {
     method: "self_service_role_set",
     auth: AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
@@ -216,7 +218,7 @@ async fn handle_self_service_role_set(
     // Global (scope_id = NULL) grant lookup against the in-memory snapshot —
     // no DB roundtrip. Mirrors TS `has_scoped_role(auth, role, null)`. The
     // snapshot is active-only (`query_role_grant_find_active_for_actor` filters revoked +
-    // expired), so presence here means "currently held".
+    // expired), so presence here means held when the request was authorized.
     let held = ctx
         .auth
         .role_grants
@@ -232,11 +234,12 @@ async fn handle_self_service_role_set(
         }
 
         // An admin's revoke sticks: what an admin took away, the toggle doesn't
-        // hand back until an admin grants it again. Read under the account row
-        // the lock above holds, which every writer that ends or re-confers the
-        // account's grants takes too, so a revoke that committed first is seen.
-        // The refusal is audited like an offer refusal — a failure row the pool
-        // writes, which the refusal never waits on. Mirrors the TS twin.
+        // hand back until someone outside the account grants it again. Read
+        // under the account row the lock above holds, which an admin's revoke,
+        // an assign, and an accept take too, so a revoke that committed first
+        // is seen. The refusal is audited like an offer refusal — a failure row
+        // the pool writes, which the refusal never waits on. Mirrors the TS
+        // twin.
         if query_account_global_role_revoke_stands(db, &account_id, &role)
             .await
             .map_err(|e| internal_error_with_source("admin revoke check failed", &e))?
@@ -279,8 +282,7 @@ async fn handle_self_service_role_set(
 
         // `role_grant_create` is the canonical actor-bound-subject event —
         // populate both target columns even on self-service (grantor and
-        // grantee are the same identity) so the "always populated for
-        // role_grant_create" rule holds uniformly.
+        // grantee are the same identity).
         ctx.audit_emit(
             db,
             AuditLogInput::for_event(AuditEventType::RoleGrantCreate)
@@ -345,8 +347,8 @@ async fn handle_self_service_role_set(
 
     // Supersede cascade — the revoke ended the caller's pending offers of the
     // role (only a role both offerable and self-service-eligible has any) and
-    // every offer the caller's actor made that its remaining grants no longer
-    // authorize, as the admin revoke ends them (`query_revoke_role_grant`). Each gets its forensic row,
+    // every offer the caller's actor made that fails the re-check, as the admin
+    // revoke ends them (`query_revoke_role_grant`). Each gets its forensic row,
     // and both parties of each are told, as the admin revoke tells them: the
     // caller is one party of every offer, but its answer lists none, so its
     // other connections learn of them here.

@@ -4,14 +4,14 @@
 //! `tokio::task::spawn_blocking` to avoid blocking the async runtime
 //! (CPU-bound, ~50 ms / call).
 //!
-//! Every hash and verify first takes a permit from one process-wide gate
-//! sized to the machine's parallelism (`ARGON2_GATE`). Each call allocates
-//! its Argon2 memory (~19 MiB at the defaults) on a blocking thread, and
-//! tokio's blocking pool grows to 512 threads, so without the bound a burst
-//! of concurrent signups or logins costs a burst of memory no rate limiter
-//! caps (a limiter counts attempts, not concurrent ones). The gate is a
-//! static rather than a hasher field because every consumer builds its own
-//! [`Argon2idHasher`]; one process, one bound.
+//! Every hash, and every verify of a hash on the production parameters, first
+//! takes a permit from one process-wide gate sized to the machine's parallelism
+//! (`ARGON2_GATE`). Each such call allocates its Argon2 memory (~19 MiB at the
+//! defaults) on a blocking thread, and tokio's blocking pool grows to 512
+//! threads, so without the bound a burst of concurrent signups or logins costs
+//! a burst of memory no rate limiter caps (a limiter counts attempts, not
+//! concurrent ones). The gate is a static rather than a hasher field because
+//! every consumer builds its own [`Argon2idHasher`]; one process, one bound.
 //!
 //! The wait for a permit is bounded too: at most
 //! [`ARGON2_QUEUE_PER_PERMIT`] callers per permit wait, each at most

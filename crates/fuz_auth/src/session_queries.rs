@@ -226,9 +226,9 @@ pub struct CappedSession {
     /// The ids (token hashes) of the sessions the cap evicted, as
     /// [`query_session_enforce_limit`] returned them — the keys
     /// [`ConnectionCloseTarget::Session`] closes by. Deleting the
-    /// rows does not end the connections they opened: a WebSocket keeps the
-    /// authority it resolved at upgrade and an SSE stream never rechecks, so
-    /// the caller closes each one once the transaction has committed.
+    /// rows does not end the connections they opened: neither a WebSocket nor
+    /// an SSE stream checks its session again, so the caller closes each one
+    /// once the transaction has committed.
     ///
     /// [`ConnectionCloseTarget::Session`]: crate::ConnectionCloseTarget::Session
     pub evicted: Vec<String>,
@@ -388,10 +388,8 @@ async fn query_create_session(
 /// INSERT + evict pair atomic; it does not serialize concurrent creators.
 /// Under Read Committed two transactions cannot see each other's uncommitted
 /// session row, so each computes its `OFFSET` against a stale count, each
-/// preserves its own row, and both commit above `max_sessions` — and their
-/// two `DELETE`s lock the same old rows in orders the plan picks, so they can
-/// deadlock. A creator for an existing account first takes its account row
-/// `FOR NO KEY UPDATE`
+/// preserves its own row, and both commit above `max_sessions`. A creator for
+/// an existing account first takes its account row `FOR NO KEY UPDATE`
 /// ([`query_account_lock_verified`](crate::account_queries::query_account_lock_verified)),
 /// which makes the creators of one account take turns, each counting the rows
 /// the one before committed. A creator for an account its own transaction
@@ -473,11 +471,11 @@ pub async fn query_session_revoke_for_account(
 ///
 /// The ids are the keys [`ConnectionCloseTarget::Session`] closes
 /// by. A row past `expires_at` already fails [`query_session_get_valid`], but
-/// deleting it does not end the connections it opened: a WebSocket keeps the
-/// authority it resolved at upgrade and an SSE stream never rechecks. The row
-/// was also the only per-session handle on those connections —
-/// `account_session_revoke` closes only for a row it deleted — so the caller
-/// closes each returned session's connections once the delete has committed.
+/// deleting it does not end the connections it opened: neither a WebSocket nor
+/// an SSE stream checks its session again. The row was also the only
+/// per-session handle on those connections — `account_session_revoke` closes
+/// only for a row it deleted — so the caller closes each returned session's
+/// connections once the delete has committed.
 /// [`crate::auth_cleanup::cleanup_expired_sessions`] is that caller; reach for
 /// it rather than this query.
 ///

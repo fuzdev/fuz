@@ -1,6 +1,6 @@
 //! Raw queries against the `cell` table.
 //!
-//! Mirrors `fuz_app`'s `db/cell_queries.ts` for the 5 first-cut verbs.
+//! Mirrors `fuz_app`'s `db/cell_queries.ts`.
 //! `refs` is auto-derived from `data` on create / update (depth-first
 //! walk for string values that are exactly a fact hash — callers never pass
 //! `refs`).
@@ -293,8 +293,8 @@ fn decode_access(row: &tokio_postgres::Row) -> Result<CellAccess, CellError> {
 }
 
 /// Fetch a live cell by id with the caller's [`CellAccess`] on it
-/// ([`cell_access_sql`]), in one statement — the one read a cell gate decides
-/// on.
+/// ([`cell_access_sql`]), in one statement — the read a cell gate takes when it
+/// needs the row.
 ///
 /// `None` for a missing or soft-deleted id; a cell the caller can't view
 /// answers its row at [`CellAccess::None`], and the caller masks it as the
@@ -794,7 +794,7 @@ pub async fn query_cell_list_by_kind<C: GenericClient + ?Sized>(
 /// when admin, owner, `public`, or a `cell_grant` admits the caller (actor-
 /// or role-shaped). `shared_with_caller_only` swaps the visibility predicate
 /// for the caller's grant footprint ([`cell_shared_with_caller_sql`]): cells
-/// another actor owns that a grant admits the caller to.
+/// the caller doesn't own that a grant admits it to.
 #[derive(Debug, Default)]
 pub struct CellListParams<'a> {
     pub ids: Option<&'a [Uuid]>,
@@ -811,8 +811,8 @@ pub struct CellListParams<'a> {
     /// admin and grant arms, so visibility and grant admission can't
     /// be read for two different callers. The default is anonymous.
     pub caller: CellCaller<'a>,
-    /// Restrict the result to cells another actor owns that a grant admits
-    /// the caller to (`shared_with: 'me'`,
+    /// Restrict the result to cells the caller doesn't own that a grant admits
+    /// it to (`shared_with: 'me'`,
     /// [`cell_shared_with_caller_sql`]); the admin bypass is intentionally
     /// not consulted.
     pub shared_with_caller_only: bool,

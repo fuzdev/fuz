@@ -13,8 +13,8 @@
 //!
 //! # The account-row lock contract
 //!
-//! An account's row is the lock every writer of the account orders by: each
-//! takes it before the other rows it writes. What each spine writer takes:
+//! An account's row is the lock the writers below order by: each takes it
+//! before the other rows it writes.
 //!
 //! | writer | lock on the account row | query |
 //! |---|---|---|
@@ -378,9 +378,8 @@ pub async fn query_account_by_email(
 ///
 /// Mirrors `fuz_app`'s `query_account_with_password_hash`, the same single
 /// `OR` query. No lookup order is needed because the two value-spaces are
-/// disjoint on `@` — the `Username` creation regex forbids `@`, so a username
-/// never looks like an email, and an email always contains one. At most one
-/// row can therefore match either identifier.
+/// disjoint on `@`: at most one row matches as long as every email holds an `@`
+/// and no username does, which the creating caller sees to.
 ///
 /// Excludes soft-deleted accounts (`deleted_at IS NULL`): a tombstoned
 /// account must not authenticate.
@@ -427,7 +426,7 @@ pub async fn query_create_account(
 /// exactly one actor per account, naming it after the username. Email
 /// is optional; when supplied it lands on the `account` row and the
 /// case-insensitive partial unique on `LOWER(email)` enforces
-/// uniqueness across unclaimed accounts.
+/// uniqueness across all accounts, tombstoned ones included.
 ///
 /// # Errors
 ///
@@ -501,18 +500,17 @@ pub async fn query_update_account_password(
 /// with itself: the mints of one account take turns. The session cap needs
 /// that. A mint inserts its session and evicts the oldest past the cap in one
 /// transaction, and two mints running together each count without the
-/// other's uncommitted row — both commit above the cap — while their
-/// evictions lock the same old rows in orders the query plan picks, and can
-/// deadlock. Taken in turn, the second mint runs its statements after the
-/// first commits and counts its row. The foreign-key `FOR KEY SHARE` of a row
-/// inserted under the account does not conflict with it, so no write that
-/// merely references the account waits on a login. Besides the writers it
-/// orders against, it conflicts with [`query_account_lock_live`] (the token
-/// mint, the same strength), the `FOR SHARE` of
-/// [`query_account_lock_live_many`] (a write that knows its account ids) and
-/// [`query_account_lock_live_parties`] (a write naming parties by actor or
-/// account: an offer, invite, assign or cell grant create), an offer accept's locks ([`query_account_lock_for_offer_accept`],
-/// the recipient's at this strength, a grantor's shared), and the last-admin
+/// other's uncommitted row, so both commit above the cap. Taken in turn, the
+/// second mint runs its statements after the first commits and counts its row.
+/// The foreign-key `FOR KEY SHARE` of a row inserted under the account does not
+/// conflict with it, so no write that merely references the account waits on a
+/// login. Besides the writers it orders against, it conflicts with
+/// [`query_account_lock_live`] (the token mint, the same strength), the
+/// `FOR SHARE` of [`query_account_lock_live_many`] (a write that knows its
+/// account ids) and [`query_account_lock_live_parties`] (a write naming parties
+/// by actor or account: an offer, invite, assign or cell grant create), an
+/// offer accept's locks ([`query_account_lock_for_offer_accept`], the
+/// recipient's at this strength, a grantor's shared), and the last-admin
 /// guard's `FOR NO KEY UPDATE`. None of those waits on an account
 /// row while holding a session row, and once a mint holds the lock it waits
 /// on nothing but the session rows its eviction deletes, so no cycle runs
@@ -583,11 +581,11 @@ pub async fn query_account_purge_advisory_lock(
 /// Lock the account row of a revoke's revokee, by its actor, tombstoned or
 /// not, `FOR NO KEY UPDATE`.
 ///
-/// Every revoke of a grant takes it, before it locks the offers it supersedes
-/// and before it updates the grant. It keeps those offers from growing: an
-/// offer to or from the account takes the row `FOR SHARE`
-/// ([`query_account_lock_live_parties`]), so none is made while the revoke runs,
-/// and an accept by the account takes it `FOR NO KEY UPDATE`
+/// [`crate::role_grant_offer_queries::query_revoke_role_grant`] takes it,
+/// before it locks the offers it supersedes and before it updates the grant. It
+/// keeps those offers from growing: an offer to or from the account takes the
+/// row `FOR SHARE` ([`query_account_lock_live_parties`]), so none is made while
+/// the revoke runs, and an accept by the account takes it `FOR NO KEY UPDATE`
 /// ([`query_account_lock_for_offer_accept`]), so none claims one. And it is the
 /// lock an accept of an offer from the revokee is ordered by: the accept reads
 /// its grantor's authority under the grantor's account row, and a revoke of
@@ -620,24 +618,23 @@ pub async fn query_account_lock_for_revoke(
 
 /// Lock an account row for its purge, tombstoned or not.
 ///
-/// Every writer of an account takes the account row before its other rows — a
-/// credential mint its lock, a password change or a delete its `UPDATE` — and
-/// a purge takes it first as well, ahead of the credential rows its revokes and
-/// its cascade delete. A purge reaching the row only at its `DELETE` would hold
-/// the account's sessions and tokens while waiting on a writer that holds the
-/// row and goes on to those same rows: a login evicting at the cap, a password
-/// change or a delete revoking. `FOR UPDATE`, the lock the purge's `DELETE`
-/// takes anyway: it conflicts with every other lock on the row, so a writer
-/// holding one is waited out, and a writer arriving later waits for the purge
-/// and then finds no row. No `deleted_at` filter — a purge removes a
-/// tombstoned account too. Run after [`query_account_purge_advisory_lock`] and,
-/// for an admin target, the last-admin guard, which takes the row
-/// `FOR NO KEY UPDATE` among every admin's in id order, so for an admin this
-/// only strengthens a lock the purge already holds. The guards run again
-/// after it: they read whether the target is an admin unlocked, and a
-/// non-admin target's row is the first the purge holds of it, so an accept
-/// making it an admin commits before this lock is granted. Twin of `fuz_app`'s
-/// `query_account_lock_for_purge`.
+/// A credential mint, a password change and a delete each lock the account row
+/// before its other rows, and a purge takes it first as well, ahead of the
+/// credential rows its revokes and its cascade delete. A purge reaching the row
+/// only at its `DELETE` would hold the account's sessions and tokens while
+/// waiting on a writer that holds the row and goes on to those same rows: a
+/// login evicting at the cap, a password change or a delete revoking.
+/// `FOR UPDATE`, the lock the purge's `DELETE` takes anyway: it conflicts with
+/// every other lock on the row, so a writer holding one is waited out, and a
+/// writer arriving later waits for the purge and then finds no row. No
+/// `deleted_at` filter — a purge removes a tombstoned account too. Run after
+/// [`query_account_purge_advisory_lock`] and, for an admin target, the
+/// last-admin guard, which takes the row `FOR NO KEY UPDATE` among every
+/// admin's in id order, so for an admin this only strengthens a lock the purge
+/// already holds. The guards run again after it: they read whether the target
+/// is an admin unlocked, and a non-admin target's row is the first the purge
+/// holds of it, so an accept making it an admin commits before this lock is
+/// granted. Twin of `fuz_app`'s `query_account_lock_for_purge`.
 ///
 /// Returns `true` when the row is locked, `false` when there is no such
 /// account.

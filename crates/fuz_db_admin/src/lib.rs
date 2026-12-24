@@ -102,7 +102,7 @@ const DB_ADMIN_STATEMENT_TIMEOUT_MS: i32 = 5000;
 /// consumer names there — not overridable (mirrors TS `NON_BROWSABLE_TABLES`):
 ///
 /// - `account` — the one surface that would return the argon2 password-hash
-///   corpus in bulk (every other read path excludes the hash by projection).
+///   corpus in bulk (no other route returns a password hash).
 /// - `auth_session` / `api_token` — credential digests plus per-account
 ///   session/token metadata.
 /// - `bootstrap_lock` — the first-admin gate; its row is load-bearing state,
@@ -142,9 +142,9 @@ fn is_browsable(name: &str, browsable: &[&str]) -> bool {
 /// - `role_grant_offer` and `invite` — the paths to authority. A row delete
 ///   only narrows access, but it writes no `role_grant_offer_retract` or
 ///   `invite_delete` row and sends the offer's recipient nothing, and
-///   deleting an accepted offer erases the provenance of the grant it made
-///   (`role_grant.source_offer_id` goes null). Retract or delete through
-///   `role_grant_offer_retract` and `invite_delete`.
+///   deleting an accepted offer leaves its grant's `source_offer_id` naming a
+///   row that is gone. Retract or delete through `role_grant_offer_retract`
+///   and `invite_delete`.
 /// - `cell` and `cell_grant` — content whose delete is a domain verb. A row
 ///   delete hard-deletes the cell (cascading its grants, fields and members)
 ///   where `cell_delete` soft-deletes it under the cell's scope lock, so a
@@ -909,8 +909,8 @@ struct RowDeleteOptions<'a> {
 /// that type's input function (the same wire semantics as the TS backend's
 /// `pg` driver): index-scan deletes and canonical per-type semantics — any
 /// valid uuid spelling matches, citext keeps case-insensitivity, `'007'`
-/// matches bigint row `7`. An id that cannot be a value of the PK type
-/// (`22P02`/`22003`) maps to the same masked 404 as a typed miss.
+/// matches bigint row `7`. An id refused with `22P02`, `22003` or `22021`
+/// maps to the same masked 404 as a typed miss.
 ///
 /// The delete runs inside a [`timed_transaction`], and its
 /// `db_admin_row_delete` success row is written in that transaction, last
@@ -1821,8 +1821,8 @@ mod row_delete_pg_tests {
     }
 
     /// The paths to authority: a row delete would write no retract or
-    /// `invite_delete` row, and deleting an accepted offer would null the
-    /// provenance of the grant it made.
+    /// `invite_delete` row, and deleting an accepted offer would leave its
+    /// grant's `source_offer_id` naming a row that is gone.
     #[tokio::test]
     async fn offer_and_invite_rows_are_refused_and_survive() {
         let pool = DB.open().await;

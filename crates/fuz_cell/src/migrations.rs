@@ -37,9 +37,8 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 /// - `cell.created_by` is the owner the edit and manage predicates read, and
 ///   keeps its foreign key (`ON DELETE SET NULL`). `cell.updated_by` and
 ///   `cell_grant.granted_by` are provenance stamps with none, as `fuz_auth`'s
-///   are: nothing authorizes on them, so they keep the id they were written
-///   with after a purge, and neither a purge's cascade nor a stamp write waits
-///   on the other.
+///   are: they keep the id they were written with after a purge, and neither a
+///   purge's cascade nor a stamp write waits on the other.
 /// - `cell_field.name` and `cell_member.position` (a fractional index) are
 ///   `COLLATE "C"`, where a database's locale (`en_US.UTF-8`) sorts `a` before
 ///   `B`, so each primary key serves its forward list's order.

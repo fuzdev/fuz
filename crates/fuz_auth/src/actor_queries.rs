@@ -526,13 +526,12 @@ pub async fn query_role_grant_summaries_for_actor(
 /// global (`scope_id IS NULL`) role grant for `role`?
 ///
 /// Mirrors `fuz_app`'s `query_account_has_global_role`. Used by the
-/// delete/purge keeper guard — auth resolution and daemon-token
-/// resolution both pivot on the keeper account, so it is never removable
-/// through the API.
+/// delete/purge keeper guard — daemon-token resolution pivots on the keeper
+/// account, so it is never removable through the API.
 ///
 /// Deliberately **unconditional** — no `deleted_at` filter on either the
-/// account or the granting actor. The keeper must be non-removable *even if*
-/// its account or keeper-actor is already tombstoned: deleting it would brick
+/// account or the holding actor. The keeper must be non-removable *even if* its
+/// account or keeper-actor is already tombstoned: deleting it would brick
 /// keeper/daemon auth with no in-band recovery. The fail-safe direction here is
 /// to over-report keeper presence, the opposite of
 /// [`query_keeper_account_id`], which *resolves* the daemon-token identity and
@@ -579,7 +578,7 @@ pub async fn query_account_has_global_role(
 }
 
 /// Like `query_account_has_global_role`, but only counts the grant when the
-/// **account and the granting actor are both active** (`deleted_at IS NULL`).
+/// **account and the holding actor are both active** (`deleted_at IS NULL`).
 ///
 /// Mirrors `fuz_app`'s `query_account_has_active_global_role`. The query every
 /// account-grain **admission gate** uses — `fuz_forge`'s git smart-HTTP auth,
@@ -641,16 +640,15 @@ pub async fn query_account_has_active_global_role(
 ///   account's own actor (a self-disable).
 /// - A revoker purged since leaves a dangling `revoked_by` that matches no
 ///   actor of the account, so the revoke still stands — fail closed.
-/// - A later grant by an admin (`role_grant_assign`, an accepted offer)
-///   clears it, and so does one with no grantor (bootstrap, CLI, seed); a
-///   self grant doesn't. A grant made in the same instant as the revoke
+/// - A later grant from outside the account (`role_grant_assign`, an accepted
+///   offer) clears it, and so does one with no grantor (bootstrap, CLI, seed);
+///   a self grant doesn't. A grant made in the same instant as the revoke
 ///   counts as later.
 ///
 /// Reads the provenance stamps (`revoked_by`, `granted_by`) for an
-/// authorization decision — their one reader that authorizes. Unlocked: the
-/// toggle holds the account row
-/// ([`crate::account_queries::query_account_lock_live`]), which every writer
-/// that ends or re-confers the account's grants takes too. Twin of TS
+/// authorization decision. Unlocked: the toggle holds the account row
+/// ([`crate::account_queries::query_account_lock_live`]), which an admin's
+/// revoke, an assign, and an accept take too. Twin of TS
 /// `query_account_global_role_revoke_stands`.
 ///
 /// # Errors
@@ -739,10 +737,10 @@ pub async fn query_role_grant_list_unrevoked_for_actor_roles(
 /// `FOR NO KEY UPDATE` until the caller's transaction ends. That conflicts with
 /// another guard, so two guards racing to remove the last two admins serialize:
 /// the second waits for the first to commit, re-reads the rows it changed, and
-/// counts one. It conflicts with every write that lowers the count — a revoke's
-/// or a soft delete's `UPDATE` of a counted row, a purge's `DELETE` — and with
-/// the locks a credential mint, an offer, an invite and an offer accept (its
-/// recipient's row and its grantor's,
+/// no longer counts the one removed. It conflicts with every write that lowers
+/// the count — a revoke's or a soft delete's `UPDATE` of a counted row, a
+/// purge's `DELETE` — and with the locks a credential mint, an offer, an invite
+/// and an offer accept (its recipient's row and its grantor's,
 /// [`crate::account_queries::query_account_lock_for_offer_accept`]) take on the
 /// account row. Run it inside the transaction that does the removal — outside
 /// one, the locks end with the statement.
@@ -1026,7 +1024,7 @@ pub async fn query_create_role_grant(
 /// row confers nothing, so it must not resolve the daemon-token identity.
 ///
 /// Used at startup to resolve the daemon token's keeper account. Filters
-/// `deleted_at IS NULL` on both the account and the granting actor: this
+/// `deleted_at IS NULL` on both the account and the holding actor: this
 /// *resolves* the daemon-token identity, so a tombstoned keeper actor must not
 /// grant keeper auth (the same tombstone-exclusion the acting-actor and
 /// public-read resolution paths apply). This is the opposite posture from the

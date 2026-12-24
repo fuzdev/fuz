@@ -82,7 +82,8 @@ use fuz_cell::cell_queries::{CellForCaller, query_cell_access_for_caller, query_
 
 // -- Error reasons (mirror TS `cell_grant_action_specs.ts`) -----------------
 
-/// Grant id did not resolve, or caller may not see it (IDOR mask).
+/// `cell_grant_revoke` revoked nothing. It covers a grant the caller may not
+/// revoke as well as a missing one (IDOR mask).
 pub const ERROR_CELL_GRANT_NOT_FOUND: &str = "cell_grant_not_found";
 /// `cell_grant_create` principal resolves to the cell's owner (implicit
 /// access; a self-grant row would shadow it).
@@ -238,7 +239,7 @@ fn grant_principal_metadata(row: &CellGrantRow) -> Value {
 }
 
 /// The `{cell_id, grant_id, level, principal}` audit envelope shared by
-/// `cell_grant_create` / `cell_grant_revoke` (IDs only).
+/// `cell_grant_create` / `cell_grant_revoke` (no display names).
 fn grant_audit_metadata(row: &CellGrantRow) -> Value {
     json!({
         "cell_id": row.cell_id,

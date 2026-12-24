@@ -296,13 +296,12 @@ pub async fn query_fact_lock_key_share<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Drop a fact row. Cascades `fact_ref` rows via the `source_hash` FK. Returns
-/// the deleted row's `(size, external_url)` for disk unlink + byte tallying, or
-/// `None` when no row matched (idempotent).
+/// Drop a fact row. Cascades `fact_ref` rows (by `source_hash`) and
+/// `fact_holder` rows. Returns the deleted row's `(size, external_url)` for
+/// disk unlink + byte tallying, or `None` when no row matched (idempotent).
 ///
-/// Low-level: it takes no lock and checks nothing, so a fact a cell write is
-/// referencing can go with it. The orphan sweep is
-/// [`query_orphan_facts_delete`].
+/// Low-level: it takes no lock and checks nothing, so it deletes a fact a live
+/// cell still references. The orphan sweep is [`query_orphan_facts_delete`].
 ///
 /// # Errors
 ///
@@ -376,11 +375,12 @@ pub struct OrphanFactSample {
 ///   delete commits — loud, never a reference to a missing fact. A table
 ///   without the FK takes no lock, and a sweep can delete a fact under a
 ///   referencing row it can't yet see. `ON DELETE RESTRICT` (or the default
-///   `NO ACTION`) is the right action: the sweep never deletes a fact a
-///   committed row references, so the action only fires for a sweep that
-///   wasn't told about the table, which then fails rather than cascading the
-///   app's rows away.
-/// - **An index on `column`.** The predicate probes it once per `fact` row.
+///   `NO ACTION`) is the right action. The sweep never deletes a fact a
+///   committed row references, so the action fires only for a delete that
+///   didn't check the table, such as [`query_delete_fact`] or a sweep that
+///   wasn't told about the table. That delete then fails rather than cascading
+///   the app's rows away.
+/// - **An index on `column`**, which the predicate looks up by `fact.hash`.
 /// - **The stored `blake3:<hex>` form**, as `fact.hash` holds it (the FK
 ///   requires the same type and value).
 ///
@@ -400,7 +400,7 @@ pub struct FactReferenceColumn {
 ///
 /// A reference to `fact` itself keeps every fact, and one to `fact_ref`,
 /// `fact_holder`, or `memo` keeps facts the store's own rules let go, so the
-/// sweep would silently delete nothing. Twin of `fuz_app`'s
+/// sweep would silently keep facts it should delete. Twin of `fuz_app`'s
 /// `FACT_STORE_TABLES`.
 pub const FACT_STORE_TABLES: &[&str] = &["fact", "fact_ref", "fact_holder", "memo"];
 
@@ -602,8 +602,9 @@ pub async fn query_orphan_facts_list<C: GenericClient + ?Sized>(
 /// A write that locked a fact first commits its ref before the sweep reads
 /// it, or the sweep skips the fact; a write that reaches a fact the sweep
 /// holds waits, then finds the row and its holders gone, and admission
-/// refuses the ref. Rechecking in the `DELETE` alone wouldn't close it: under
-/// READ COMMITTED an uncommitted write's ref isn't visible to the recheck.
+/// refuses the ref, except a global admin's, which lands with no fact behind
+/// it. Rechecking in the `DELETE` alone wouldn't close it: under READ COMMITTED
+/// an uncommitted write's ref isn't visible to the recheck.
 ///
 /// # Errors
 ///

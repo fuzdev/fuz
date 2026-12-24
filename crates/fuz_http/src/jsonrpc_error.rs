@@ -106,9 +106,9 @@ pub enum JsonrpcErrorCode {
     ServiceUnavailable,
     /// `-32008`.
     Timeout,
-    /// `-32009`. Client-side backpressure — an outbound buffer refused a new
-    /// request because it was full. Distinct from
-    /// [`RateLimited`](Self::RateLimited) (server-side policy).
+    /// `-32009`. Backpressure: a request refused because too much is already
+    /// pending. Distinct from [`RateLimited`](Self::RateLimited) (a policy on
+    /// the caller's rate).
     QueueOverflow,
     /// `-32010`. Caller-initiated cancellation (e.g. `AbortSignal` fired).
     RequestCancelled,

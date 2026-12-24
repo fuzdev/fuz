@@ -9,7 +9,8 @@
 use fuz_actions::server::StartupError;
 use fuz_auth::RateLimiterMode;
 
-/// Enables the login and signup limiters.
+/// Enables the login and bootstrap limiters, and the signup ones unless the
+/// binary turns them off, as `testing_spine_stub` does.
 pub const LOGIN_RATE_LIMIT_ENABLED_ENV: &str = "FUZ_LOGIN_RATE_LIMIT_ENABLED";
 
 /// Enables the action limiters.

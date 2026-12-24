@@ -7,15 +7,6 @@
 //! - this file — `parse_proxy_entry`, `parse_proxy_list`, `is_trusted_ip`
 //! - [`crate::ip_resolve`] — `resolve_client_ip` + middleware + `ClientIp`
 //!
-//! ## Divergences from `fuz_app`'s `http/proxy.ts`
-//!
-//! Two deliberate parity inversions, both tightening the Rust side
-//! relative to the TS source.
-//!
-//! 1. **`normalize_ip` canonicalizes IPv6** (in [`crate::ip_canonical`]).
-//!    Equivalent forms collapse to one bucket key.
-//! 2. **No Referer fallback in origin check** (in [`crate::origin`]).
-//!
 //! ## Strict-IP validation
 //!
 //! Rust's `std::net::IpAddr::from_str` is materially stricter than the

@@ -161,8 +161,10 @@ fn sorted<'a>(table: &'a [(&'a str, ListPagingEntry)]) -> Vec<(&'a str, &'a List
 /// The lines: the table's own (a shape other than `cursor` without a reason, a
 /// `cursor` entry without tags or another shape with them, an own entry
 /// repeating an inherited one), then each tag two lists share, then each
-/// mounted list method with no entry, then each stale own entry (no such method mounted, or not a list
-/// method); within each group, in method order. The TS twin's word for word.
+/// mounted list method with no entry, then each stale own entry (no such method
+/// mounted, or not a list method); each group in method order, but the shared
+/// tags by tag, and the inherited table's lines ahead of the own. The TS twin's
+/// word for word.
 #[must_use]
 pub fn check_list_paging_census(
     methods: &[&str],

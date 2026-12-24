@@ -202,8 +202,8 @@ audit_event_types! {
 
     // --- role snapshot ---
     /// A mutation refused at its pre-commit role snapshot reconfirm (403
-    /// `role_revoked`): a grant it was authorized on was revoked or expired
-    /// before its commit, so its writes and their success rows rolled back.
+    /// `role_revoked`): a grant it was authorized on no longer stood at its
+    /// commit, so its writes and their success rows rolled back.
     /// Also a review verb whose re-read of its authority found it gone, with
     /// no grant named when the caller's account went or the authority was no
     /// grant (a root owner's). Always a failure, on the pool; metadata `{surface, name, revoked_grant_ids}`
@@ -1169,7 +1169,8 @@ mod tests {
     /// revocation's row is written in its transaction instead: a refused
     /// INSERT rolls the revocation back, and a committed one has its row.
     /// A `Role` revocation leans on this outright — no handler closes a
-    /// `ConnectionCloseTarget::Role`, which only the audit listener reaches.
+    /// `ConnectionCloseTarget::Role`, whose close comes only from its audit
+    /// row.
     ///
     /// Pins the set empty. A revocation moved to the pool fails here, and the
     /// question it raises is whether its handler closes directly on every

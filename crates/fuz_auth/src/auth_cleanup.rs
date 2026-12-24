@@ -78,13 +78,14 @@
 //! [`query_role_grant_offer_sweep_expired`] stamps
 //! `role_grant_offer.expire_audited_at` on the expired, not-yet-audited
 //! pending offers, and each claimed row's `role_grant_offer_expire` audit row
-//! is inserted in the **same transaction**. Every expiry is therefore audited
-//! exactly once: a second pass finds nothing, and concurrent passes (two
-//! instances on one database) claim disjoint rows — a row another pass holds
-//! blocks on its row lock, then fails the re-checked stamp. A failed audit
-//! insert rolls the stamps back with it and the next pass retries. A re-offer
-//! clears the stamp (the create upsert), so a refreshed offer's own expiry is
-//! audited too.
+//! is inserted in the **same transaction**. No expiry is therefore audited
+//! twice: a second pass finds nothing, and concurrent passes (two instances on
+//! one database) claim disjoint rows — a row another pass holds blocks on its
+//! row lock, then fails the re-checked stamp. A failed audit insert rolls the
+//! stamps back with it and the next pass retries. A re-offer clears the stamp
+//! (the create upsert), so a refreshed offer's own expiry is audited too. An
+//! expired offer re-offered or ended before a pass claims it leaves no row for
+//! that expiry.
 //!
 //! Listener fan-out (SSE, WS broadcasters) runs after the commit through a
 //! [`CollectingAuditPostCommit`], so no listener sees an event that rolled
@@ -196,9 +197,9 @@ pub const DEFAULT_AUTH_CLEANUP_INTERVAL: Duration = Duration::from_mins(10);
 ///
 /// Each must be within 1 through [`AUDIT_RETENTION_MAX_DAYS`]
 /// ([`audit_retention_is_valid`]): a zero retention would delete every row
-/// of its outcome on each pass, and one past the cap puts the cutoff out of
-/// the database's range, failing every pass. `fuz_actions`' backend refuses an
-/// invalid one at boot, [`spawn_auth_cleanup`] at its start, and
+/// of its outcome on each pass, and one far past the cap can put the cutoff out
+/// of the database's range, failing every pass. `fuz_actions`' backend refuses
+/// an invalid one at boot, [`spawn_auth_cleanup`] at its start, and
 /// [`run_auth_cleanup`] and [`cleanup_expired_audit_log`] before they delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditRetention {
@@ -209,7 +210,7 @@ pub struct AuditRetention {
 }
 
 /// The spine's audit retention: failures 90 days, successes 365. Mirrors
-/// `fuz_app`'s `DEFAULT_AUDIT_RETENTION`.
+/// `fuz_app`'s `default_audit_retention`.
 pub const DEFAULT_AUDIT_RETENTION: AuditRetention = AuditRetention {
     failure_days: 90,
     success_days: 365,

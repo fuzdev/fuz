@@ -28,9 +28,8 @@ pub struct RoomRateLimitOptions {
 
 /// The default budgets.
 ///
-/// Room for a join into a full-mesh room (an offer and its candidates to
-/// every member) several times over. A full burst stays under half of a
-/// reader's default outbound queue (`fuz_actions::DEFAULT_WS_OUTBOUND_QUEUE_BYTES`,
+/// A full burst stays under half of a reader's default outbound queue
+/// (`fuz_actions::DEFAULT_WS_OUTBOUND_QUEUE_BYTES`,
 /// 4 MiB), by construction: a charge is exactly the bytes the payload or
 /// state adds to its frame, and each charged request puts at most four
 /// frames in any other reader's queue (for a join, which moves at most one
@@ -77,17 +76,17 @@ const SWEEP_FLOOR: usize = 64;
 /// A charge the budgets can't cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoomRateLimited {
-    /// Whole seconds, at least one, until the budgets would cover it.
+    /// Whole seconds, at least one, until the budgets would cover it. The
+    /// window's length for a charge above a whole budget, which no wait covers.
     pub retry_after: u64,
 }
 
 /// The room verbs' limiter, one budget pair per connection
 /// ([`RoomRateLimitOptions`]).
 ///
-/// A connection's buckets are forgotten once full again — a full bucket is
-/// what a fresh one is — so the map holds only connections that spent
-/// recently, swept as it grows. Time is tokio's clock, so a test with the
-/// clock paused drives the refill.
+/// A connection whose buckets are full again is no different from a fresh one,
+/// so a sweep forgets it. Sweeps run as the map grows. Time is tokio's clock,
+/// so a test with the clock paused drives the refill.
 #[derive(Debug)]
 pub struct RoomRateLimiter {
     options: RoomRateLimitOptions,

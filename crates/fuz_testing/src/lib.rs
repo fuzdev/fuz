@@ -287,9 +287,9 @@
 //!
 //! [`assert_id_seeding`] (over [`check_id_seeding`]) checks what the id-access
 //! census can't: that a handler runs the check its declaration claims. Per
-//! spec with a masked field, a seeder ([`IdSeeder`]) builds two worlds through
-//! the public verbs, and the runner calls as one world's owner with the other
-//! world's id, then a nil id: the two answers must be equal, and the owner's
+//! spec with a masked field, a seeder ([`IdSeeder`]) builds two worlds, through
+//! the public verbs where it can, and the runner calls as one world's owner with
+//! the other world's id, then a nil id: the two answers must be equal, and the owner's
 //! own call must answer otherwise. It runs on the pool census's backend, every
 //! call held to the census's offenses, so a handler that misuses the pool past
 //! its first lookup fails here too. [`SPINE_ID_SEEDERS`] is inherited; the
@@ -302,11 +302,10 @@ use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
 /// Shared `auth` axis for every `_testing_*` action: keeper-only via the
 /// daemon-token credential, no acting actor.
 ///
-/// This is the entire structural
-/// fence on the backdoor surface (these actions run direct DB writes the
-/// production wire never exposes), so every `_testing_*` action spec references
-/// this one const rather than re-declaring it. Mirrors `fuz_app`'s TS
-/// `TESTING_ACTION_AUTH`.
+/// This is the only authority check on the backdoor surface (these actions run
+/// direct DB writes the production wire never exposes), so every `_testing_*`
+/// action spec references this one const rather than re-declaring it. Mirrors
+/// `fuz_app`'s TS `TESTING_ACTION_AUTH`.
 pub const TESTING_ACTION_AUTH: AuthSpec =
     AuthSpec::account_grain(CredentialGate::Only(&[CredentialType::DaemonToken]));
 

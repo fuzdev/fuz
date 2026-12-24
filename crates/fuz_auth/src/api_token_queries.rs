@@ -96,8 +96,8 @@ const API_TOKEN_RESOLVE_COLUMNS: [&str; 3] = ["id", "account_id", "scope"];
 /// One definition for every query that decides whether a token authenticates —
 /// the resolve walk's [`query_validate_api_token`] and the re-check's
 /// [`query_api_token_live_account`] — so a condition added to one is added to
-/// both, and the re-check can never admit a token resolution would refuse.
-/// A new liveness condition (a `revoked_at`, a `disabled` flag) goes here.
+/// both. A new liveness condition (a `revoked_at`, a `disabled` flag) goes
+/// here.
 const API_TOKEN_IS_LIVE: &str = "(expires_at IS NULL OR expires_at > NOW())";
 
 /// Look up a valid (non-expired) API token by its blake3 hash, with how long

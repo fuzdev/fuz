@@ -3,12 +3,13 @@
 //! The body cap bounds one message's text, not what the server holds while
 //! messages run: a WS socket may hold
 //! `MAX_INBOUND_DISPATCHES_PER_CONNECTION` requests at once, and every socket
-//! and HTTP request shares one heap. So each message admitted to dispatch is
-//! charged [`inbound_charge`] — its text bytes plus
+//! and HTTP request shares one heap. So each HTTP request's JSON and each WS
+//! request is charged [`inbound_charge`] — its text bytes plus
 //! [`JSON_TOKEN_HEAP_BYTES`] per token ([`crate::count_json_tokens`]), an
-//! estimate of the parsed tree — against two budgets, and shed past either:
+//! estimate of the parsed tree — and shed past a budget. HTTP's counts against
+//! the process budget only, a WS request's against both:
 //!
-//! - [`INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN`], a plain counter the WS loop owns,
+//! - [`inbound_bytes_budget_per_connection`], a plain counter the WS loop owns,
 //!   charged when a request is admitted and credited when it finishes, is
 //!   cancelled, or the socket ends;
 //! - [`INBOUND_BYTES_BUDGET_PER_PROCESS`], one [`InboundBytesBudget`] per server,

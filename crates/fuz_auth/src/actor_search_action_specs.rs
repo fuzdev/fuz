@@ -11,12 +11,12 @@
 //!
 //! A global admin reaches everyone; anyone else the scopes on which an active
 //! actor of its account holds an active `role_grant` (any role). `scope_ids`
-//! narrows either to the scopes it names, so an empty list answers nothing. A
-//! scope the caller doesn't hold answers as an unknown one does. The admin check
-//! is account-grain — any **active** actor on the caller's account holding a
-//! global `admin` `role_grant` — since the account-grain posture doesn't load
-//! the caller's `role_grants` for an in-memory check. See §Authorization in
-//! `fuz_app`'s `docs/security.md`.
+//! narrows either to the scopes it names, so an empty list answers nothing. For
+//! a non-admin, a scope the caller doesn't hold answers as an unknown one does.
+//! The admin check is account-grain — any **active** actor on the caller's
+//! account holding a global `admin` `role_grant` — since the account-grain
+//! posture doesn't load the caller's `role_grants` for an in-memory check. See
+//! §Authorization in `fuz_app`'s `docs/security.md`.
 //!
 //! The shape boundary mirrors `account_action_specs.rs`.
 
@@ -89,10 +89,10 @@ async fn handle_actor_search(
 ) -> Result<Value, JsonrpcError> {
     let input = parse_search_input(params)?;
 
-    // Account-grain admin check. The tombstone-aware query is what every
-    // admission gate reads: soft-delete leaves `role_grant` rows intact
-    // (undelete restores them), so the blind sibling would admit an account
-    // whose only admin grant hangs off a tombstoned actor.
+    // Account-grain admin check. Tombstone-aware, since a soft delete leaves
+    // `role_grant` rows intact (undelete restores them): the blind sibling
+    // would admit an account whose only admin grant hangs off a tombstoned
+    // actor.
     let account_id = ctx.auth.account.id;
     let is_admin = query_account_has_active_global_role(db, &account_id, ROLE_ADMIN)
         .await

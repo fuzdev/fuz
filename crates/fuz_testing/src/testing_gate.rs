@@ -76,8 +76,8 @@ impl GateState {
     }
 }
 
-/// The gates of one registry's test authorizer. Twin of `fuz_app`'s TS
-/// `TestingGate`.
+/// Named gates that requests park on, driven by a test's `wait` and `release`.
+/// Twin of `fuz_app`'s TS `TestingGate`.
 ///
 /// A key `gate:<name>:<rest>` parks the authorizer that reads it until a
 /// test releases `<name>`, so a cross case can land an eviction, a leave, a
@@ -270,9 +270,9 @@ fn parse_input(params: &Value) -> Result<(String, GateOp), JsonrpcError> {
 /// test room and presence authorizers park a `gate:<name>:<rest>` room or
 /// set on.
 ///
-/// `wait` answers `{parked}` once a join, watch, or hold batch is parked on
-/// the named gate; `release` releases every one parked on it now and answers
-/// `{released}` ([`TestingGate`]). So the rooms and presence suites land an
+/// `wait` answers `{parked}` once a request is parked on the named gate;
+/// `release` releases every one parked on it now and answers `{released}`
+/// ([`TestingGate`]). So the rooms and presence suites land an
 /// eviction, a leave, a move, a withdrawal, or a close while a request is in
 /// flight on both spines. A binary mounting the room or presence verbs mounts
 /// it once, beside their backdoors, over the one gate both authorizers park

@@ -1055,7 +1055,7 @@ pub struct WsLoopOptions {
     /// Receive silence past which the loop closes the socket with
     /// [`WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT`] (4003) and
     /// [`WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT_REASON`] — the twin of `fuz_app`'s
-    /// server heartbeat (`register_action_ws`'s `heartbeat.timeout`), and the
+    /// server heartbeat (`register_action_ws`'s `receive_timeout`), and the
     /// same rules: the silence is counted from admission (the loop's start)
     /// and from every text or binary frame read since, so a chatty client never
     /// trips it and the first window is grace; control frames (ping, pong) do

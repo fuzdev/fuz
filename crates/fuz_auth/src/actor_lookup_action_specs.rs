@@ -12,10 +12,10 @@
 //!
 //! Wire shape `{actors: [{id, username, display_name?}]}` deliberately omits
 //! `account_id` / `email` / timestamps / role state — see the TS module's
-//! info-leak audit. `display_name` is omitted (not `null`) when `actor.name`
-//! is blank, matching the TS wire shape so clients see `undefined` rather
-//! than a sentinel string. Unknown ids are silently absent (no tombstone
-//! oracle), bounded by the per-account rate limit + [`ACTOR_LOOKUP_IDS_MAX`].
+//! comment. `display_name` is omitted (not `null`) when `actor.name` is blank,
+//! matching the TS wire shape so clients see `undefined` rather than a sentinel
+//! string. Unknown ids are silently absent (no tombstone oracle), bounded by
+//! the per-account rate limit + [`ACTOR_LOOKUP_IDS_MAX`].
 //!
 //! The shape boundary mirrors `account_action_specs.rs`: the entry row and
 //! [`ActorLookupActionSpecs`] carry the auth axis + method + handler, lifted

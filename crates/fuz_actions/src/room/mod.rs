@@ -145,13 +145,14 @@ pub const ROOM_UNWATCH_METHOD: &str = "room_unwatch";
 /// No such room, or one the caller may not join or watch (the IDOR mask),
 /// or one an eviction closed to the request while it was in flight.
 pub const ERROR_ROOM_NOT_FOUND: &str = "room_not_found";
-/// The room seats its maximum.
+/// The room is at its cap, the registry's or the authorizer's lower one for
+/// this join.
 pub const ERROR_ROOM_FULL: &str = "room_full";
 /// The caller's own leave of the room overtook the join.
 pub const ERROR_ROOM_JOIN_SUPERSEDED: &str = "room_join_superseded";
-/// A rejoin names a seat that has moved since — its actor sits elsewhere now.
+/// A rejoin names a seat that a newer join of its actor has replaced.
 pub const ERROR_ROOM_SEAT_MOVED: &str = "room_seat_moved";
-/// The caller's connection holds no seat in the room.
+/// The acting actor holds no seat in the room on this connection.
 pub const ERROR_ROOM_NOT_JOINED: &str = "room_not_joined";
 /// The addressee is not a member of the room, or is the sender's own seat.
 pub const ERROR_ROOM_MEMBER_NOT_FOUND: &str = "room_member_not_found";

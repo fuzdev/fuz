@@ -3,9 +3,9 @@
 //! (a seat, a hold, a watch) of an actor, admitted under a scope, at a key.
 //!
 //! A registry's public target converts into [`EvictTarget`] borrowing its
-//! parts, so the work in flight ([`super::flight::Flight::evict`]), the
-//! watchers ([`super::watchers::Watchers::matching`]), and the registry's own
-//! holdings all match it the same way.
+//! parts, so the watchers ([`super::watchers::Watchers::matching`]) and the
+//! registry's own holdings match it the same way. The work in flight has its
+//! own rules ([`super::flight::Flight::evict`]).
 
 use uuid::Uuid;
 
@@ -48,7 +48,7 @@ impl<K: PartialEq> EvictTarget<'_, K> {
         }
     }
 
-    /// The one key the target names, or `None` when it reaches every key.
+    /// The one key the target names, or `None` when it names none.
     pub const fn key(&self) -> Option<&K> {
         match *self {
             Self::ActorInKey { key, .. } | Self::Key(key) => Some(key),

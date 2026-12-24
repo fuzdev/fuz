@@ -180,7 +180,7 @@ async fn password_inner(
 
     let account_id = resolved.account.id;
     // a key space apart from login's, so failed logins against the username
-    // don't block its owner here
+    // don't spend this budget
     let account_rate_key = password_change_rate_key(account_id);
 
     let mut account_reservation = reserve_optional(
@@ -302,9 +302,10 @@ async fn password_inner(
     if let Some(ref limiter) = state.login_account_rate_limiter {
         limiter.reset(&account_rate_key);
     }
-    // A concurrent change committed after the hash was read — the
-    // `current_password` was right then, but the stored hash no longer matches
-    // — or a delete or a purge did, and the row is a tombstone or gone.
+    // A lost race. Since the hash was read, a concurrent change committed (the
+    // `current_password` was right then, but the stored hash no longer
+    // matches), a delete or a purge did (the row is a tombstone or gone), or
+    // this session ended.
     let PasswordChange::Committed {
         sessions_revoked,
         tokens_revoked,
@@ -347,11 +348,11 @@ async fn password_inner(
         .into_response())
 }
 
-/// The answer for a change lost to a concurrent change, a delete or a purge:
-/// charged to both limiters as a failed attempt, and audited as
-/// `concurrent_change` — the `current_password` may have been right when the
-/// request was authorized, so the row says so rather than "a wrong password".
-/// The winner already revoked the sessions and tokens; no cookie is cleared.
+/// The answer for a lost race: since the request was authorized, the password
+/// changed, the account was removed, or this session ended. Charged to both
+/// limiters as a failed attempt, and audited as `concurrent_change` — the
+/// `current_password` may have been right when the request was authorized, so
+/// the row says so rather than "a wrong password". No cookie is cleared.
 fn lost_race(
     state: &AccountRouteState,
     ip_reservation: RateLimitReservation<'_>,

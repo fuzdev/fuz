@@ -7,9 +7,9 @@
 //! ([`format_db_status`] is the stock report).
 //!
 //! Sibling to [`crate::schema_ready`] (column-presence drift → the deploy
-//! gate's `503`) and [`crate::schema_snapshot`] (full structural parity). This
-//! is the migration-**tracker** view — what `schema_version` records vs. what
-//! the code declares.
+//! gate's `503`) and [`crate::schema_snapshot`] (types, constraints, and
+//! indexes). This is the migration-**tracker** view — what `schema_version`
+//! records vs. what the code declares.
 //!
 //! **Divergence aware.** Unlike a count-only check, [`query_db_status`] verifies
 //! the applied migrations against the code's list by name, then by checksum,
@@ -83,7 +83,7 @@ impl std::fmt::Display for ChecksumMismatch {
 pub enum Divergence {
     /// An applied name doesn't match the code's name at `position`.
     NameMismatch {
-        /// Sequence position of the first mismatch.
+        /// Index of the first mismatch, from 0.
         position: usize,
         /// The name recorded in the tracker at `position`.
         applied: String,
@@ -477,12 +477,11 @@ const UNPARSEABLE_DB_URL: &str = "(not a URL; hidden)";
 const DEFAULT_PG_PORT: u16 = 5432;
 
 /// Render a database URL for printing from the config the pool actually dials
-/// ([`pool_config`]), so the line names the server dialed and no credential can
-/// leak however the input spells it.
+/// ([`pool_config`]), so the line names the server dialed.
 ///
 /// The shape is `postgres://[user@]host:port[/dbname]` — the first host and
-/// port only, never the password, and no query parameter (`sslmode` and the
-/// like are dropped by design). tokio-postgres reads no fragment, so a `#…`
+/// port only, and no query parameter (`sslmode` and the like are dropped by
+/// design). tokio-postgres reads no fragment, so a `#…`
 /// after the database name prints as part of it, encoded (`db%23frag`), and a
 /// `dbname=` query parameter replaces the path's name. The scheme always prints
 /// as `postgres://`, a `postgresql://` input or a `key=value` string included.
@@ -508,7 +507,7 @@ const DEFAULT_PG_PORT: u16 = 5432;
 /// to a list whose first entry the pool dials (a `user=` parameter wins in
 /// both); a `dbname=` query parameter replaces the database name here and is
 /// ignored by node-postgres, and a `#…` fragment, which `new URL` drops, stays
-/// part of the database name here; `new URL` rejects `key=value` strings, host
+/// part of the database name here; the TS twin hides `key=value` strings, host
 /// lists, and an unencoded `/` or `?` in the password; an unencoded `@` in the
 /// userinfo splits at the last `@` there (the TS twin renders the user and host
 /// it dials, where this side prints the placeholder); node-postgres decodes the

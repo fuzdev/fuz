@@ -55,8 +55,8 @@ pub enum FrameError {
 
 /// A consumer's published frame, `method` with `params`, refused when the
 /// method starts with any of `reserved_prefixes` (the spine's own
-/// notifications'), so a client never reads a published frame as one of the
-/// spine's events.
+/// notifications'), so a client never reads it as one of the notifications
+/// they cover.
 pub fn publish_frame(
     reserved_prefixes: &[&str],
     method: &str,

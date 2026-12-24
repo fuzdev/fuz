@@ -13,7 +13,8 @@
 //! An entry an eviction or the connection's own later call refused in flight,
 //! or marked with the scope its verdict names, is left out of the admit
 //! ([`admissible`]), as a denied one is: that is about the entry's own
-//! authority, not the batch's. A closed connection refuses the batch.
+//! authority, not the batch's. A closed connection refuses the batch, though
+//! an entry something else refused before the close is only left out.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;

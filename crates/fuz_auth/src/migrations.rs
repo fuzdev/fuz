@@ -120,8 +120,9 @@ const AUDIT_LOG_METADATA_GIN_INDEX: &str =
 /// `created_at`.
 const DROP_SESSION_LAST_SEEN_AT: &str = include_str!("migrations/drop_session_last_seen_at.sql");
 
-/// `role_grant_offer.expire_audited_at`, the claim stamp that audits each offer
-/// expiry exactly once, and the partial index serving the sweep's claim.
+/// `role_grant_offer.expire_audited_at`, the claim stamp that keeps an offer
+/// expiry from being audited twice, and the partial index serving the sweep's
+/// claim.
 ///
 /// An expired pending offer has no terminal state (expiry is computed from
 /// `expires_at`, never written), so the sweep claims rows by setting the stamp
@@ -148,13 +149,12 @@ const ACCOUNT_USERNAME_LOWERCASE: &str = include_str!("migrations/account_userna
 /// Drops the foreign keys of the provenance stamps — `actor.updated_by` /
 /// `deleted_by`, `role_grant.granted_by` / `revoked_by` / `source_offer_id`.
 ///
-/// Nothing authorizes on a stamp, so it keeps the id it was written with after
-/// its actor or offer is purged, as `audit_log`'s identity columns do. With the
-/// foreign key, a purge's cascade wrote other accounts' rows
-/// (`ON DELETE SET NULL`) in whatever order its plan walked them, while a write
-/// stamping the purged actor waited on its row holding the one the cascade
-/// needed next: a deadlock. The references that carry meaning keep theirs:
-/// every `actor_id` and `account_id`, an offer's parties, an invite's issuer.
+/// A stamp keeps the id it was written with after its actor or offer is purged,
+/// as `audit_log`'s identity columns do. With the foreign key, a purge's
+/// cascade wrote other accounts' rows (`ON DELETE SET NULL`) in whatever order
+/// its plan walked them, while a write stamping the purged actor waited on its
+/// row holding the one the cascade needed next: a deadlock. The auth tables'
+/// other foreign keys stay.
 const DROP_PROVENANCE_STAMP_FOREIGN_KEYS: &str =
     include_str!("migrations/drop_provenance_stamp_foreign_keys.sql");
 
@@ -276,10 +276,8 @@ pub const AUTH_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
 /// each `DELETE FROM` the reset issues is FK-safe in turn.
 ///
 /// Twin of `fuz_app`'s `auth_integration_truncate_tables`
-/// (`testing/db.ts`): the same tables, in an order of its own there (a
-/// `TRUNCATE … CASCADE` list). Both spines' `_testing_reset` delete this list
-/// in this order — `fuz_testing`'s iterates it, `fuz_app`'s spells the same
-/// sequence out.
+/// (`testing/db.ts`): the same tables, in an order of its own there. Each
+/// spine's `_testing_reset` iterates its own list.
 pub const AUTH_INTEGRATION_TRUNCATE_TABLES: &[&str] = &[
     "audit_log",
     "role_grant_offer",

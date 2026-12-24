@@ -158,7 +158,8 @@ pub trait CellCreateAuthorize: Send + Sync {
 
 // -- Error reasons (mirror TS `cell_action_specs.ts`) -----------------------
 
-/// Cell id/path did not resolve, or the caller can't view it (IDOR mask).
+/// Cell id/path did not resolve, or the caller lacks the level the verb needs
+/// (IDOR mask).
 pub const ERROR_CELL_NOT_FOUND: &str = "cell_not_found";
 /// Non-admin caller supplied a `path` write.
 pub const ERROR_CELL_PATH_ADMIN_ONLY: &str = "cell_path_admin_only";
@@ -179,7 +180,7 @@ pub const ERROR_CELL_LIST_SHARED_WITH_REQUIRES_AUTH: &str = "cell_list_shared_wi
 ///
 /// An `ids` batch is never paged: it answers every live cell it names that
 /// the caller may view, up to `CELL_LIST_LIMIT_MAX` ids, with `next_cursor:
-/// null`, so a page field beside it would only cut the batch short.
+/// null`, so a page field beside it is refused.
 pub const ERROR_CELL_LIST_IDS_UNPAGED: &str = "cell_list_ids_unpaged";
 /// Wire-supplied `data` carried a `"kind"` key.
 ///
@@ -247,9 +248,9 @@ pub const CELL_PATH_LENGTH_MAX: usize = 256;
 ///
 /// Applies on `cell_create` and to the `cell_list` filter (mirrors the TS
 /// `CELL_KIND_LENGTH_MAX`). The cell layer imposes no `kind` *grammar*; the
-/// tag is copied into every audit row the cell's mutations write, so it is
-/// bounded where it enters. The same value as `fuz_cell`'s
-/// `CELL_FIELD_NAME_LENGTH_MAX`.
+/// tag is copied into the audit rows of `cell_create`, `cell_update`,
+/// `cell_delete` and `cell_clone`, so it is bounded where it enters. The same
+/// value as `fuz_cell`'s `CELL_FIELD_NAME_LENGTH_MAX`.
 pub const CELL_KIND_LENGTH_MAX: usize = 64;
 
 /// Cap on the forward fields / members bundled into a `cell_get` response
@@ -708,9 +709,9 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     if let Some(kind) = &input.kind {
         fuz_http::require_text_len(kind, CELL_KIND_LENGTH_MAX, "kind")?;
     }
-    // Admin gate before path-length validation (matches TS precedence): a
-    // non-admin supplying any `path` gets `cell_path_admin_only`, not a
-    // length error — so the length rule never leaks to unauthorized callers.
+    // Admin gate before path-length validation: a non-admin supplying any
+    // `path` gets `cell_path_admin_only`, where the TS schema refuses a
+    // malformed one first.
     let path_write = input.path.is_some();
     if path_write && !auth.has_scoped_role(ROLE_ADMIN, None) {
         return Err(fuz_http::forbidden(
@@ -745,8 +746,9 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     // not the root, the root is read **in-tx** for its liveness: a missing or
     // soft-deleted root answers `cell_not_found` like a missing parent (soft
     // delete doesn't cascade, so a live parent can sit under a tombstoned
-    // root), so nothing is written pointing at the tombstone, and an
-    // authorizer never sees a root id it can't read.
+    // root), so an authorizer never sees a root id it can't read. The reads
+    // take no lock, so a delete of either that commits after them isn't
+    // caught.
     let (root_id, parent_kind) = if let Some(parent_id) = input.parent_id {
         let parent = require_viewable_cell(client, auth, parent_id).await?.cell;
         let rid = parent.root_id.unwrap_or(parent.id);
@@ -936,11 +938,10 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
             Some(ERROR_CELL_VISIBILITY_MANAGE_ONLY),
         ));
     }
-    // Input-shape checks run AFTER the authz gates (the can_edit 404 IDOR mask
-    // fires first, so an unauthorized caller can't tell a malformed update from
-    // a missing cell): a `kind` inside `data` is rejected (kind is the immutable
-    // top-level column), then the per-kind data validator against the locked
-    // row's kind.
+    // These run after the 404 mask (`lock_editable_cell`), so a caller who
+    // can't edit the cell gets the answer a missing cell gives: a `kind` inside
+    // `data` is rejected (kind is the immutable top-level column), then the
+    // per-kind data validator against the locked row's kind.
     let data = input.data.as_ref().map(CellData::as_value);
     if let Some(data) = data {
         reject_kind_in_data(data)?;
@@ -1009,9 +1010,9 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
     // A cell of a registered scope kind's cell kind is a scope: its delete is
-    // the scope's teardown, every active grant at it revoked and every pending
-    // offer superseded, in this transaction (the lock above is re-entrant). A
-    // miss below throws, rolling it back.
+    // the scope's teardown, every unrevoked grant at it revoked and every
+    // pending offer superseded, in this transaction (the lock above is
+    // re-entrant). A miss below throws, rolling it back.
     let teardown = match existing.kind.as_deref() {
         Some(kind) if roles.cell_kind_is_scope(kind) => Some(
             query_role_grant_revoke_for_scope(
@@ -1235,8 +1236,9 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
             )
         })?),
     };
-    // An `ids` batch is never paged: a page field beside it would cut the
-    // batch short with nothing saying so. A `null` cursor is the first page.
+    // An `ids` batch is never paged: a `limit` or `cursor` beside it would cut
+    // the batch short with nothing saying so. A `null` cursor is the first
+    // page.
     let ids_batch = input.ids.is_some();
     if ids_batch
         && (input.limit.is_some()
@@ -1252,7 +1254,7 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
     // A caller with no acting actor — unauthenticated, or account-grain (an
     // account with several actors naming none), which `ctx.auth.actor()`
     // answers as `None` — is the anonymous caller. `created_by` from one is a
-    // soft account-id enumeration probe, and `shared_with: 'me'` resolves to
+    // soft actor-id enumeration probe, and `shared_with: 'me'` resolves to
     // the acting actor's grants, so both need an actor.
     if auth.is_none() && input.created_by.is_some() {
         return Err(fuz_http::invalid_params(
@@ -1547,8 +1549,8 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     let mut cloned_member_count: i64 = 0;
     for member in &source_members {
         let member_id = if deep {
-            // Absent => deleted or turned private between the member read and
-            // the bulk load; drop silently.
+            // Absent => deleted, or hidden from the caller, since the member
+            // read; drop silently.
             let Some(cell) = member_cells.get(&member.member_id) else {
                 continue;
             };

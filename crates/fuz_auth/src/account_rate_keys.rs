@@ -8,9 +8,9 @@
 //! - [`login_name_rate_key`] — a login that resolved to no account, keyed by
 //!   the submitted string. Without the prefixes a miss submitting an
 //!   account's id as its username would charge that account's bucket.
-//! - [`password_change_rate_key`] — `POST /password`'s wrong-`current_password`
-//!   budget. Apart from login's, so failed logins against a username (anyone
-//!   can make them) never block its owner's password change.
+//! - [`password_change_rate_key`] — the budget of an account's failed
+//!   `POST /password` changes. Apart from login's, so failed logins to the
+//!   account, which anyone can make, don't spend it.
 //!
 //! The bucket a login fills is still a lockout: anyone who knows a username
 //! can spend its budget and refuse the owner's logins until the window

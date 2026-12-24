@@ -99,9 +99,9 @@ pub struct PutOptions {
     /// The actor that brought these bytes, recorded in `fact_holder` whether
     /// or not the fact already existed. `None` is a system put (seeds,
     /// server-side imports) that records no holder — a cell write can newly
-    /// reference such a fact only as a global admin or as an actor that puts
-    /// the same bytes itself (refs a cell already carries stay admitted
-    /// through update and clone).
+    /// reference such a fact only as a global admin or as an actor that has put
+    /// the same bytes (refs a cell already carries stay admitted through update
+    /// and clone).
     pub holder: Option<Uuid>,
 }
 

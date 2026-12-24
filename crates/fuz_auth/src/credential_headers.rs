@@ -75,7 +75,8 @@ pub fn read_session_cookie_value<'h>(
 /// with `, `. No token holds a comma, so a lone line holding `, ` fails the
 /// shape here too, and both spines discard both spellings.
 ///
-/// `Some` is the token to look up; `None` when the header carries none.
+/// `Some` is the token to look up; `None` for anything else, an absent header
+/// included.
 #[must_use]
 pub fn read_bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = single_line(headers, AUTHORIZATION)?;
@@ -96,7 +97,8 @@ pub fn read_bearer_token(headers: &HeaderMap) -> Option<&str> {
 /// empty second line included — and, as for [`read_bearer_token`], a lone line
 /// holding `, ` fails the shape.
 ///
-/// `Some` is the token to compare; `None` when the header carries none.
+/// `Some` is the token to compare; `None` for anything else, an absent header
+/// included.
 #[must_use]
 pub fn read_daemon_token(headers: &HeaderMap) -> Option<&str> {
     let value = single_line(headers, DAEMON_TOKEN_HEADER)?;

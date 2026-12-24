@@ -8,8 +8,10 @@
 //! the same, in the same order. The TS twin also refuses a name-detected
 //! field without a seeder `nil` at coverage time; a Rust spec carries no
 //! input schema to detect a name by, so here such a field fails when it runs
-//! (`no nil for …`). Each twin has a line the other can't: Rust refuses a
-//! method named twice in a table, which a TS record can't hold.
+//! (`no nil for …`). The TS twin also holds each `view`, `edit` or `manage`
+//! field at its level boundary, with coverage lines of its own. Each twin has a
+//! line the other can't: Rust refuses a method named twice in a table, which a
+//! TS record can't hold.
 //!
 //! A field is **masked** when its effective kind (the declared
 //! [`IdAccess`], an override applied) is `view`, `edit`, `manage`, `member`,
@@ -20,10 +22,10 @@
 //! surface.
 //!
 //! Per method an [`IdSeeder`] seeds two worlds, A and B — accounts from the
-//! seed helpers, rows through the public verbs as their owner (the one
-//! exception, the `actor_search` world's scoped grant, is written direct:
-//! the spine's test registry has no role to assign there) — then the
-//! runner calls as A's owner:
+//! seed helpers, rows through the public verbs as their owner (the
+//! exceptions, written direct, are the `actor_search` world's scoped grant,
+//! since the spine's test registry has no role to assign there, and the held
+//! fact of `put_held_fact`) — then the runner calls as A's owner:
 //!
 //! 1. for each masked field, **foreign** (A's params with that field taken
 //!    from B's, `[b]` for an array path) and **nil** (that field nil, `[nil]`):

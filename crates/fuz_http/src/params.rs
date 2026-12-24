@@ -735,14 +735,14 @@ pub struct JsonValueScan {
     pub nul: bool,
 }
 
-/// Walk `value` once for the two things a request may not store, at any
-/// depth: an own `__proto__` key, and U+0000 in a string or a key.
+/// Walk `value` once for an own `__proto__` key, and for U+0000 in a string or
+/// a key, at any depth.
 ///
 /// The key is harmless to serde, but a JS client that copies the stored JSON
-/// back with plain assignment (`target[key] = value`, any shallow copy or
-/// merge loop) hits the prototype setter, so stored JSON carrying one is a
-/// prototype-pollution sink for whoever reads it. `constructor` and
-/// `prototype` keys are inert on a plain object and are not checked.
+/// back with plain assignment (`target[key] = value`, as a merge loop or
+/// `Object.assign` does) hits the prototype setter, so stored JSON carrying one
+/// is a prototype-pollution sink for whoever reads it. `constructor` and
+/// `prototype` keys are not checked.
 ///
 /// U+0000 is valid JSON (`"\u0000"`) that `serde_json` accepts, but Postgres
 /// refuses it in `text` and `jsonb`, so a value holding one fails its write

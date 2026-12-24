@@ -58,8 +58,8 @@
 //! connect comment, as is one whose re-read fails once the shutdown closed it
 //! — the shutdown tearing the pool down beside it — not 500: the failure is
 //! the shutdown's doing. A re-read that fails on a registration the shutdown
-//! has not closed — live, or closed by a revocation — is still a 500, and
-//! nothing is admitted unchecked either way.
+//! has not closed — live, or closed by a revocation — is still a 500 or 503,
+//! and nothing is admitted unchecked either way.
 //!
 //! `zzz_server`, `testing_spine_stub`, and other spine servers mount this
 //! router; the per-consumer variance is
@@ -232,7 +232,7 @@ pub fn audit_stream_router(state: AuditStreamRouteState) -> Router {
 /// A registration closed before it is admitted — by a revocation or the
 /// server's shutdown, including one born closed — gets a `200` whose body is
 /// the connect comment alone, also when the re-read failed after the shutdown
-/// closed it; any other read failure is a 500.
+/// closed it; any other read failure is a 500 or 503.
 async fn audit_stream(
     State(state): State<AuditStreamRouteState>,
     RawQuery(query): RawQuery,
@@ -422,9 +422,9 @@ fn recheck_refusal(recheck: AdmissionRecheck, required_role: &'static str) -> Op
 /// The answer to a database failure between registration and admission: the
 /// connect comment alone when the shutdown closed the registration meanwhile
 /// — the failure is the shutdown's doing, tearing the pool down beside the
-/// reads, and the client's reconnect meets the gates — otherwise a 500 (503 when
-/// the read timed out), a revocation's close included. Fail closed either way: nothing is admitted
-/// unchecked.
+/// reads, and the client's reconnect meets the gates — otherwise a 500 or 503
+/// (`is_unavailable_in_chain`), a revocation's close included. Fail closed
+/// either way: nothing is admitted unchecked.
 fn read_failure_response(
     pending: &PendingSseStream,
     account_id: Uuid,

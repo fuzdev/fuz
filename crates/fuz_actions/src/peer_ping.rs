@@ -59,7 +59,8 @@ pub const PEER_PING_METHOD: &str = "peer/ping";
 /// The server-initiated ping timed out (the canonical liveness-failure
 /// signal — "dead or doesn't respond").
 pub const REASON_PEER_TIMEOUT: &str = "peer_timeout";
-/// The socket closed (clean close or revocation) before the client replied.
+/// The connection ended before the client replied, or the request couldn't be
+/// sent.
 pub const REASON_PEER_CONNECTION_GONE: &str = "peer_connection_gone";
 /// `peer/ping` was invoked on a context with no return socket (HTTP / WS-less).
 pub const REASON_PEER_NO_TRANSPORT: &str = "peer_no_transport";

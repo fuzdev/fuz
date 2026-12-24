@@ -105,23 +105,27 @@ pub const ROLE_GRANT_REVOKED_REASON_LENGTH_MAX: usize = 500;
 /// `fuz_app/src/lib/http/error_schemas.ts`.
 pub const ERROR_ROLE_GRANT_OFFER_ROLE_NOT_GRANTABLE: &str = "role_grant_offer_role_not_grantable";
 
-/// `data.reason` on the offer-create authorize-callback denial. Mirrors
+/// `data.reason` when the grantor may not confer the role.
+///
+/// Offer-create and assign answer it for the caller, and an accept when its
+/// re-check finds the grantor can no longer confer the offer. Mirrors
 /// `ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED`.
 pub const ERROR_ROLE_GRANT_OFFER_NOT_AUTHORIZED: &str = "role_grant_offer_not_authorized";
 
 /// `data.reason` on `query_role_grant_offer_create`'s self-target reject.
 pub const ERROR_ROLE_GRANT_OFFER_SELF_TARGET: &str = "role_grant_offer_self_target";
 
-/// `data.reason` when `to_actor_id` is supplied but doesn't belong to
+/// `data.reason` when the `to_actor_id` given is no active actor of a live
 /// `to_account_id`.
 pub const ERROR_ROLE_GRANT_OFFER_ACTOR_ACCOUNT_MISMATCH: &str =
     "role_grant_offer_actor_account_mismatch";
 
 /// `data.reason` when the offer id is missing or belongs to a
-/// different recipient (IDOR mask).
+/// different recipient, or on retract a different grantor (IDOR mask).
 pub const ERROR_ROLE_GRANT_OFFER_NOT_FOUND: &str = "role_grant_offer_not_found";
 
-/// `data.reason` when the offer is in a terminal state on accept.
+/// `data.reason` when the offer is in a terminal state on accept, decline or
+/// retract.
 pub const ERROR_ROLE_GRANT_OFFER_TERMINAL: &str = "role_grant_offer_terminal";
 
 /// `data.reason` when the offer is pending but past `expires_at`.
@@ -136,9 +140,9 @@ pub const ERROR_ROLE_GRANT_OFFER_ACTOR_MISMATCH: &str = "role_grant_offer_actor_
 /// Mirrors `ERROR_ROLE_GRANT_NOT_FOUND`.
 pub const ERROR_ROLE_GRANT_NOT_FOUND: &str = "role_grant_not_found";
 
-/// `data.reason` when `role_grant_revoke` rejects a role whose
-/// `grant_paths` doesn't include `'admin'` (keeper / daemon-scoped
-/// roles stay CLI-only). Mirrors `ERROR_ROLE_NOT_WEB_GRANTABLE`.
+/// `data.reason` when `role_grant_revoke` or `role_grant_assign` rejects a role
+/// whose `grant_paths` lacks `'admin'`, such as `keeper`. Mirrors
+/// `ERROR_ROLE_NOT_WEB_GRANTABLE`.
 pub const ERROR_ROLE_NOT_WEB_GRANTABLE: &str = "role_not_web_grantable";
 
 /// `data.reason` when a grant path is asked to bind a builtin role to a scope.
@@ -176,10 +180,8 @@ pub const ERROR_ROLE_GRANT_SCOPE_NOT_FOUND: &str = "role_grant_scope_not_found";
 /// `data.reason` when `role_grant_revoke` targets the **keeper** account's
 /// global `admin` grant.
 ///
-/// A **403**. No web path grants `admin` to the keeper again (bootstrap is
-/// one-shot and keeper is not web-grantable), so revoking it would lock the
-/// keeper out of the admin surface for good. Mirrors TS
-/// `ERROR_CANNOT_REVOKE_KEEPER_ADMIN`.
+/// A **403**: the keeper would then depend on another admin to grant it back.
+/// Mirrors TS `ERROR_CANNOT_REVOKE_KEEPER_ADMIN`.
 pub const ERROR_CANNOT_REVOKE_KEEPER_ADMIN: &str = "cannot_revoke_keeper_admin";
 
 /// `data.reason` when `role_grant_revoke` targets a global `admin` grant whose
@@ -241,9 +243,9 @@ pub struct OfferCreateAuthorizeInput {
 /// the request transaction — and an impl that needs the database (a read of
 /// the caller's standing in the scope, say) reads through it
 /// with [`fuz_db::action_db_dispatch!`]: no second pool checkout, and the read
-/// sees the request's snapshot. **Read-only**: the predicate decides, it never
-/// writes — a write would commit or roll back with the request, and nothing
-/// enforces this but the impl.
+/// sees the request's own writes. **Read-only**: the predicate decides, it
+/// never writes — a write would commit or roll back with the request, and
+/// nothing enforces this but the impl.
 ///
 /// **Runs under the scope lock** when the input is scoped: both verbs take
 /// `scope_id`'s lock shared
@@ -313,9 +315,9 @@ pub trait OfferCreateAuthorize: Send + Sync {
 /// What re-checks a pending offer's grantor.
 ///
 /// The mounting's [`OfferCreateAuthorize`], its [`RoleRegistry`], and the
-/// request's transaction. The accept and every grant revoke take one
-/// ([`crate::role_grant_offer_queries::query_accept_offer`],
-/// [`crate::role_grant_offer_queries::query_revoke_role_grant`]).
+/// request's transaction.
+/// [`crate::role_grant_offer_queries::query_accept_offer`] and
+/// [`crate::role_grant_offer_queries::query_revoke_role_grant`] take one.
 #[derive(Clone, Copy)]
 pub struct OfferGrantorCheck<'a> {
     /// The mounting's offer policy; its [`OfferCreateAuthorize::reauthorize`]
@@ -338,12 +340,11 @@ impl std::fmt::Debug for OfferGrantorCheck<'_> {
 
 impl OfferGrantorCheck<'_> {
     /// Whether `offer`'s grantor may still confer it — the spine's offer
-    /// rules re-run against the grantor's current state, in create's order:
-    /// a role no longer admin-grantable fails, and so does a scoped builtin or
-    /// a scope kind the role no longer applies at;
-    /// a grantor whose actor or account is gone fails; a builtin role passes
-    /// only on a global `admin` (the spine decides builtins itself, as
-    /// create does); any other role is the mounting's
+    /// rules re-run against the grantor's current state: a role no longer
+    /// admin-grantable fails, and so does a scoped builtin or a scope kind the
+    /// role no longer applies at; a grantor whose actor or account is gone
+    /// fails; a builtin role passes only on a global `admin` (the spine decides
+    /// builtins itself, as create does); any other role is the mounting's
     /// [`OfferCreateAuthorize::reauthorize`].
     ///
     /// # Errors
@@ -510,12 +511,11 @@ pub static ROLE_GRANT_OFFER_ACTION_ENTRIES: &[AuthActionEntry] = &[
     // `CredentialGate::SESSION_ONLY` — the offer verb that moves the
     // *caller's own* authority. Accepting a pending admin offer over a leaked
     // API token is a privilege pivot in the same family as the credential-
-    // lifecycle mutations `account_grain(SESSION_ONLY)` closes: the token is
-    // account-wide and non-expiring, and the resulting role_grant outlives
-    // revoking it. Consent inherently belongs to a human at a browser, and no
-    // automation accepts an offer on its own behalf. `_decline` / `_retract`
-    // stay `Any` deliberately — they destroy a pending offer and confer
-    // nothing.
+    // lifecycle mutations `account_grain(SESSION_ONLY)` closes: the resulting
+    // role_grant outlives revoking the token. Consent inherently belongs to a
+    // human at a browser, and no automation accepts an offer on its own behalf.
+    // `_decline` / `_retract` stay `Any` deliberately — they destroy a pending
+    // offer and confer nothing.
     AuthActionEntry {
         method: "role_grant_offer_accept",
         auth: AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
@@ -821,8 +821,8 @@ pub(crate) fn queue_supersede_notifications(
 /// Emit one `role_grant_offer_supersede` audit row per pending offer a
 /// cascade invalidated — the accept path (`reason: "sibling_accepted"`),
 /// the admin `role_grant_revoke` path and the self-service revoke path (the
-/// revokee's incoming siblings and the outgoing offers its remaining grants
-/// no longer authorize, all `"role_grant_revoked"`), and account removal (`"account_deleted"`).
+/// revokee's incoming siblings and the outgoing offers that fail the re-check,
+/// all `"role_grant_revoked"`), and account removal (`"account_deleted"`).
 /// `cause_id` is the accepted offer id, the revoked `role_grant` id, or the
 /// removed account id respectively.
 ///
@@ -953,11 +953,11 @@ pub async fn emit_scope_teardown_supersede_audits(
 /// [`crate::role_grant_offer_queries::query_role_grant_revoke_for_scope`]
 /// over `scope_id`, `teardown` its result. Each revoke row's target is the
 /// revokee (the grant's account and actor) and its metadata
-/// `{role, role_grant_id, scope_id, reason}` with no `cause_id` — the scope,
-/// not a grant, caused it; `revoke_reason` is the reason the teardown stamped
-/// on the grants (`scope_destroyed` for `cell_delete`'s). No connection
-/// closes: the revoked grants are scoped, and a connection gate admits on
-/// global grants alone. Twin of TS `emit_scope_teardown_audits`.
+/// `{role, role_grant_id, scope_kind, scope_id, reason}` with no `cause_id` —
+/// the scope, not a grant, caused it; `revoke_reason` is the reason the
+/// teardown stamped on the grants (`scope_destroyed` for `cell_delete`'s). No
+/// connection closes: the revoked grants are scoped, and a connection gate
+/// admits on global grants alone. Twin of TS `emit_scope_teardown_audits`.
 ///
 /// # Errors
 ///
@@ -1232,9 +1232,9 @@ async fn handle_role_grant_offer_create(
     }
 
     // A scoped offer takes the scope lock before the predicate reads the scope,
-    // so a teardown that committed first is seen (the predicate refuses the
-    // dead scope) and one still to come waits for this offer, then supersedes
-    // it. The query takes it again, free. Mirrors the TS twin.
+    // so a teardown that committed first is seen and one still to come waits
+    // for this offer, then supersedes it. The query takes it again, free.
+    // Mirrors the TS twin.
     if let Some(scope_id) = parsed.scope_id {
         query_scope_lock_shared(db, scope_id)
             .await
@@ -1425,8 +1425,7 @@ async fn handle_role_grant_offer_accept(
 
     // A replay (or a race loser) wrote nothing — the accept that minted the
     // grant already audited it and notified the grantor — so it audits and
-    // notifies nothing; repeating them would let any replay write rows and
-    // send notifications without bound.
+    // notifies nothing; every replay would otherwise write and notify again.
     if result.created {
         emit_accept_audits(ctx, db, &result, caller_account_id, caller_actor_id).await?;
     }
@@ -1868,10 +1867,9 @@ pub async fn role_grant_revoke_lock(
     let target_account_id = active.account_id;
     let target_actor_id = actor_id;
 
-    // Admin-grantability gate — keeper/daemon-scoped roles stay CLI-only
-    // (their `grant_paths` does not include `Admin`). Registry-driven: the
-    // default registry admits only `admin`, a consumer registry admits its
-    // app roles.
+    // Admin-grantability gate — refuses a role whose `grant_paths` lacks
+    // `Admin`, such as `keeper`. Registry-driven: the default registry admits
+    // only `admin`, a consumer registry admits its app roles.
     let emit_revoke_failure = || {
         ctx.audit_emit(
             db,
@@ -1902,12 +1900,12 @@ pub async fn role_grant_revoke_lock(
     }
 
     // The global `admin` grant is guarded like the account that holds it:
-    // the keeper account's is never revoked (no web path re-grants it, so the
-    // keeper would be locked out of the admin surface for good), and the
-    // grant goes only when an active admin account remains without it — the
-    // count leaves this grant out, so a second admin actor on the same
-    // account still counts. The count locks what it counted, so a concurrent
-    // revoke or account removal can't pass the same guard.
+    // the keeper account's is never revoked (the keeper would then depend on
+    // another admin to grant it back), and the grant goes only when an active
+    // admin account remains without it — the count leaves this grant out, so a
+    // second admin actor on the same account still counts. The count locks what
+    // it counted, so a concurrent revoke or account removal can't pass the same
+    // guard.
     //
     // Whether the revokee is an active admin is read under its account row:
     // read unlocked, a tombstoned revokee would skip the guard, and an
@@ -1990,10 +1988,10 @@ pub async fn role_grant_revoke_lock(
 /// The second phase of `role_grant_revoke`, after [`role_grant_revoke_lock`]
 /// in the same transaction: the revoke and its record.
 ///
-/// Revokes the grant (ending the revokee's incoming sibling offers and the
-/// offers its remaining grants no longer authorize), audits and notifies it,
-/// and revokes each `revoked_with` dependent the same way, each reported as
-/// caused by this one.
+/// Revokes the grant (ending the revokee's incoming sibling offers and each
+/// offer its actor made that fails the re-check), audits and notifies it, and
+/// revokes each `revoked_with` dependent the same way, each reported as caused
+/// by this one.
 ///
 /// # Errors
 ///
@@ -2018,10 +2016,9 @@ pub async fn role_grant_revoke_apply(
     let target_account_id = active.account_id;
 
     // The revoke ends the revokee's incoming siblings and every offer its actor
-    // made that its remaining grants no longer authorize, taking the revokee's
-    // account row and then those offers before the grant
-    // (`query_revoke_role_grant` has the order). After the guard, which holds
-    // an admin revokee's row already.
+    // made that fails the re-check, taking the revokee's account row and then
+    // those offers before the grant (`query_revoke_role_grant` has the order).
+    // After the guard, which holds an admin revokee's row already.
     let result = query_revoke_role_grant(
         db,
         check,
@@ -2328,9 +2325,9 @@ async fn emit_assign_failure_audit(
 
 /// Handle `role_grant_assign` — the immediate admin-only conferral path, the
 /// consent-free sibling of `role_grant_offer_create` (gated at the dispatcher
-/// on a **global** `admin`, and re-checked here). Re-checks admin-grantability
-/// so keeper / CLI-only roles can't be web-assigned, refuses a scoped builtin
-/// role, runs the consumer's [`OfferCreateAuthorize`] (refusal →
+/// on a **global** `admin`, and re-checked here). Refuses a role whose
+/// `grant_paths` lacks `Admin`, such as `keeper`, and a scoped builtin role,
+/// runs the consumer's [`OfferCreateAuthorize`] (refusal →
 /// `role_grant_offer_not_authorized`), locks both parties' account rows and
 /// refuses either one removed, resolves the target actor, writes the
 /// (idempotent) grant, and emits a
@@ -2362,8 +2359,8 @@ async fn handle_role_grant_assign(
     }
 
     // Admin-grantability gate — the same registry check the offer/revoke gates
-    // use; keeper / daemon-scoped roles stay CLI-only. Denial is forensic-audited.
-    // A builtin role asked for with a scope is refused the same way (audited),
+    // use, refusing a role such as `keeper`. Denial is forensic-audited. A
+    // builtin role asked for with a scope is refused the same way (audited),
     // with its own reason: builtin roles are global-only.
     let builtin_scoped = is_scoped_builtin(&parsed.role, parsed.scope_id);
     if builtin_scoped || !roles.is_admin_grantable(&parsed.role) {
@@ -2440,7 +2437,7 @@ async fn handle_role_grant_assign(
             .await
             .map_err(|e| internal_error_with_source("role grant assign account lock failed", &e))?;
     // The recipient: a live account with an active actor (the named one, when
-    // an actor is named). A missing or removed recipient 404-masks.
+    // an actor is named).
     let actors = parties.account_live_actor_ids(&parsed.to_account_id);
     let recipient_refused = parsed
         .to_actor_id

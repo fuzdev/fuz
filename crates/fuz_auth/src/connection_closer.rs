@@ -152,10 +152,9 @@ pub enum ConnectionCloseTarget {
     ///
     /// **Over-closes an any-of gate**: a connection whose endpoint listed
     /// several roles closes on the loss of any of them, whether or not the
-    /// account still holds another; its client reconnects into the gate when
-    /// it still qualifies. No handler queues it: the role-revoke audit row's
-    /// close is its only one, queued by the emitter and run by the listener
-    /// (module doc).
+    /// account still holds another; a client whose account does can connect
+    /// again. No handler queues it: the role-revoke audit row's close is its
+    /// only one, queued by the emitter and run by the listener (module doc).
     Role {
         /// The account that lost the role.
         account_id: uuid::Uuid,

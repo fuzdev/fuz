@@ -509,7 +509,7 @@ async fn bootstrap_write(
         // Verify-write race loser — pre-check passed, UPDATE failed. Roll back
         // and flag bootstrap_available false so the early check catches the
         // next caller. No audit row and no limiter charge: this is reachable
-        // only by a concurrent legitimate attempt during the open window, and
+        // only with the right token while this process's window is open, and
         // folding it into the same silent refusal as the steady-state case is
         // what keeps the post-bootstrap probe channel write-free (see the note
         // in `bootstrap_handler`).
@@ -563,7 +563,8 @@ async fn bootstrap_write(
     // UPDATE); after the inserts, so a failed insert spends nothing; last, so
     // the window between a burn and a failed commit is one round trip. A
     // failed burn rolls everything back and leaves the window open: the
-    // operator fixes the directory and retries the same token.
+    // operator fixes the directory and retries, with a new token if the file is
+    // already gone (the unlink can succeed and its fsync fail).
     match token_store.burn_token().await {
         Ok(BurnOutcome::Burned) => {}
         Ok(BurnOutcome::AlreadyGone) => {

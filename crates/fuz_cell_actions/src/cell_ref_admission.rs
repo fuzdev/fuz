@@ -29,9 +29,9 @@ use crate::cell_action_specs::ERROR_CELL_REF_NOT_HELD;
 /// anyone who can write a cell could name any hash they had seen (in a URL, a
 /// header, an audit row) and serve its bytes through their own cell — to the
 /// world, if the cell is public — and read a fact's existence off the serve
-/// answer. So a write may introduce only refs to facts its acting actor
-/// **holds**: a `fact_holder` row, recorded on every put that names the actor,
-/// identical bytes put by a second actor included.
+/// answer. So a write by anyone but a global admin may introduce only refs to
+/// facts its acting actor **holds**: a `fact_holder` row, recorded on every put
+/// that names the actor, identical bytes put by a second actor included.
 ///
 /// `new_refs = extract_refs(data) \ base`, where `base` is what the write
 /// already carries — `None` on `cell_create`, the cell's current refs on
@@ -45,8 +45,9 @@ use crate::cell_action_specs::ERROR_CELL_REF_NOT_HELD;
 /// takes the lock.
 ///
 /// A database without the fact chain (a consumer that mounts the cell verbs
-/// but no fact store) has no holders, so every new ref is refused there too —
-/// checked first, since naming a missing table would abort the transaction.
+/// but no fact store) has no holders, so every new ref from anyone but a global
+/// admin is refused there too — checked first, since naming a missing table
+/// would abort the transaction.
 ///
 /// # The lock the orphan sweep meets
 ///

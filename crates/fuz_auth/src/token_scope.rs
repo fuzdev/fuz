@@ -245,7 +245,7 @@ pub fn scope_from_parts(
 }
 
 impl TokenScopeDocument {
-    /// A deliberately-minted full-authority scope.
+    /// A full-authority scope, not marked `grandfathered`.
     #[must_use]
     pub const fn full() -> Self {
         Self {

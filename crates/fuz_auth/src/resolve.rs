@@ -583,14 +583,14 @@ async fn resolve_daemon_token_from_headers(
 /// is gone.
 ///
 /// For a connection that outlives its request — a WebSocket, an SSE stream —
-/// and is authorized once, at open. Such a connection is closed on revocation
-/// by identity, but only once it is *registered*; between the credential read
-/// and the registration a revocation closes nothing. So the opener registers
-/// first (un-admitted — `fuz_realtime`'s `ConnectionRegistry::register_pending`
-/// / `SseRegistry::subscribe_pending`), then calls this, then admits. Because
-/// every revocation closes connections only after its write has committed
-/// ([`crate::connection_closer`]), a close that missed the registration belongs
-/// to a revocation this read sees.
+/// whose credential is checked as it opens and not again. Such a connection is
+/// closed on revocation by identity, but only once it is *registered*; between
+/// the credential read and the registration a revocation closes nothing. So the
+/// opener registers first (un-admitted — `fuz_realtime`'s
+/// `ConnectionRegistry::register_pending` / `SseRegistry::subscribe_pending`),
+/// then calls this, then admits. Because every revocation closes connections
+/// only after its write has committed ([`crate::connection_closer`]), a close
+/// that missed the registration belongs to a revocation this read sees.
 ///
 /// That argument needs each statement here to see everything committed before
 /// it started, so `client` must be an **autocommit** client or a
@@ -598,18 +598,16 @@ async fn resolve_daemon_token_from_headers(
 /// transaction opened before the registration, whose snapshot would predate
 /// it.
 ///
-/// What is re-read, per credential — each through the same predicate the
-/// resolve walk used, so the two cannot disagree about what "valid" means
-/// (the session and account legs call the walk's own queries; the token leg
-/// shares its `WHERE` fragment):
+/// What is re-read, per credential. The session and account legs call the
+/// resolve walk's own queries; the token leg shares its `WHERE` fragment, and
+/// doesn't read the stored scope again:
 ///
 /// - **Session** — the `auth_session` row still exists, is unexpired, and
 ///   belongs to the resolved account.
 /// - **API token** — the `api_token` row still exists, is unexpired, and
 ///   belongs to the resolved account (by id; the raw token is not kept).
-/// - **Daemon token** — nothing of its own. The token has no row, and no
-///   revocation event, so there is no close an opening connection could have
-///   missed. Its keeper account is still re-read.
+/// - **Daemon token** — nothing of its own: the token has no row. Its keeper
+///   account is still re-read.
 /// - **Every credential** — the account row still exists and is not
 ///   soft-deleted.
 ///

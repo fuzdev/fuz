@@ -328,8 +328,8 @@ pub enum RoleSnapshotError {
     /// A grant of the snapshot no longer stands: 403 `role_revoked`.
     #[error("a grant the request was authorized on was revoked or expired")]
     Revoked {
-        /// The snapshot's grants found revoked or expired, in id order —
-        /// what the `role_snapshot_refused` row names
+        /// The snapshot's grants found no longer standing, in id order — what
+        /// the `role_snapshot_refused` row names
         /// ([`role_snapshot_refused_input`]).
         revoked_grant_ids: Vec<Uuid>,
     },

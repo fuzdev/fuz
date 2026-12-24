@@ -167,8 +167,9 @@ pub async fn query_cell_grant_delete<C: GenericClient + ?Sized>(
 /// List the grants on a cell, oldest first (`created_at`, then `id`).
 ///
 /// What `cell_grant_list` pages; a re-grant updates its row in place and keeps its
-/// place. No gate reads it: a cell gate decides on
-/// [`crate::cell_queries::query_cell_for_caller`].
+/// place. No gate reads it: a cell gate decides on the caller's level, which
+/// [`crate::cell_queries::query_cell_for_caller`] answers with the row and
+/// [`crate::cell_queries::query_cell_access_for_caller`] without it.
 ///
 /// Up to `limit` (`None` = every grant), after `after`'s position. Each row
 /// comes with its own position, what the next cursor carries.

@@ -3,7 +3,7 @@
 //!
 //! Identity-tracked: `(namespace, name, sequence, applied_at, checksum)`,
 //! matching `fuz_app`'s `db/migrate.ts`. The runner verifies at boot that the
-//! applied list is a strict name-prefix of the code's migration array,
+//! applied list is a name-prefix of the code's migration array,
 //! and that each recorded checksum is the code's — see [`crate::migration::run_migrations`] for the
 //! algorithm.
 

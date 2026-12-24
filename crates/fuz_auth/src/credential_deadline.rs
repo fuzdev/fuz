@@ -2,11 +2,12 @@
 //! authenticating, which a long-lived connection opened on it must not
 //! outlive.
 //!
-//! A WebSocket or an SSE stream is authorized once, at open, and closed on
-//! revocation by identity. Expiry has no revocation event: nothing is written
-//! when a session or token passes its `expires_at`. So the resolve walk
-//! computes the deadline once ([`ResolvedAuth::credential_deadline`]) and the
-//! transport closes the connection when it arrives.
+//! A WebSocket's or an SSE stream's credential is checked as it opens and not
+//! again, and the connection is closed on revocation by identity. Expiry has no
+//! revocation event: nothing is written when a session or token passes its
+//! `expires_at`. So the resolve walk computes the deadline once
+//! ([`ResolvedAuth::credential_deadline`]) and the transport closes the
+//! connection when it arrives.
 //!
 //! The deadline is the earliest of what the credential carries:
 //!

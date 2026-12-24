@@ -20,7 +20,7 @@
 //!
 //! Who is present — a person present while any of their tabs is — is not a
 //! room's job but the presence registry's ([`crate::PresenceRegistry`]),
-//! which also carries a consumer's own notifications to those it holds.
+//! which also carries a consumer's own notifications to a set's watchers.
 //!
 //! The action specs over it — the verbs, the authorizer hook, the
 //! per-connection limiter — are `fuz_actions`' `room` module; this crate
@@ -39,10 +39,10 @@
 //! per-actor indexes sit under one `parking_lot::Mutex`, since an actor's one
 //! seat and eviction span rooms. Every notification is queued **under** it,
 //! through [`ConnectionRegistry`]'s non-blocking sends, so each room's
-//! events carry a `seq` that orders them: one counter per room, bumped by
-//! every event in the room. The lock order is this registry, then the
-//! connection registry, which never calls back. A room with no seats and no
-//! watches is deleted; a new one starts its `seq` again at zero.
+//! member events (joined, left, state, message) carry a `seq` that orders
+//! them: one counter per room, bumped by each of them. The lock order is this
+//! registry, then the connection registry, which never calls back. A room with
+//! no seats and no watches is deleted; a new one starts its `seq` again at zero.
 //!
 //! `seq` orders a room's events, and lets a client drop the events at or
 //! below the snapshot a join or watch answered; it is not contiguous per
@@ -63,11 +63,12 @@
 //! before the authorizer reads anything, refused when the socket has already
 //! closed, and returns a [`PendingSeat`] whose drop removes it — so a join
 //! cut off mid-authorizer (its socket closed, its request future dropped)
-//! leaves nothing behind. While in flight it is reachable: an eviction that
-//! names its actor or room refuses it, one that names a scope marks it, so
-//! the admit refuses when the verdict's scope is that one, and the
-//! connection's own [`RoomRegistry::leave`] of the room refuses it as
-//! superseded. That closes the race of an eviction against an authorizer:
+//! leaves nothing behind. While in flight it is reachable: an eviction by its
+//! actor, its room, or its actor in its room refuses it, one by a scope, or by
+//! its actor in a scope, marks it, so the admit refuses when the verdict's
+//! scope is that one, and the connection's own [`RoomRegistry::leave`] of the
+//! room refuses it as superseded. That closes the race of an eviction against
+//! an authorizer:
 //! a consumer evicts after its write commits, and its authorizer reads under
 //! READ COMMITTED, so the eviction either precedes the reserve — then its
 //! commit precedes the authorizer's read, which denies — or follows it and
@@ -107,10 +108,10 @@
 //! A seat whose socket died never hears that it moved. Its client, on
 //! reconnecting, rejoins naming the seat it held (`rejoin_of`), and must not
 //! take back the seat its actor holds now. So the registry keeps a short
-//! per-actor **tombstone** of seats that ended without a leave: each
-//! seat moved away, and each released by its disconnect, or taken back by a
-//! rejoin naming it before its socket's close was seen, which counts as
-//! moved once the actor is seated again by any other join. A rejoin naming
+//! per-actor **tombstone** of seats that a join displaced or a disconnect
+//! released: each seat moved away, and each released by its disconnect, or
+//! taken back by a rejoin naming it before its socket's close was seen, which
+//! counts as moved once the actor is seated again by any other join. A rejoin naming
 //! a moved seat is refused ([`RoomError::SeatMoved`]) instead of seated; one
 //! naming a seat released (by its disconnect or a rejoin) and not moved since is seated,
 //! as is any other. A rejoin keeps the tombstone it names as it was: a
@@ -136,10 +137,9 @@
 //! [`RoomRegistry::evict`] is the consumer's call when its own authority
 //! changes, made after the change commits: by actor, by actor within a
 //! scope, by actor within a room, by room, or by scope ([`RoomEvictTarget`]),
-//! covering seats, watches, and joins in flight alike, so an evicted actor
-//! keeps neither a seat nor a watch. Its socket still hears the room while
-//! another actor of the same account is seated there or holds the watch, on
-//! that actor's own authority.
+//! covering seats, watches, and joins in flight alike. An evicted actor's
+//! socket still hears the room while another actor of the same account is
+//! seated there or holds the watch, on that actor's own authority.
 //!
 //! ## Who hears why
 //!
@@ -150,12 +150,11 @@
 //! the seat (`room_seat_lost`, [`RoomSeatLostReason`]) or the watch
 //! (`room_watch_ended`, [`RoomWatchEndedReason`]), so a room never learns of
 //! a member's moderation or a room it moved to.
-//! A member's own leave, unwatch, and disconnect tell its connection
-//! nothing: it asked, or it is gone. In each room a step reaches, every
-//! seat and watch it ends there is removed before anyone is told; then,
-//! seat by seat, the room hears its departure and the seat's own
-//! connection its `room_seat_lost`, and after every seat each removed watch
-//! hears its `room_watch_ended`.
+//! A member's own leave, unwatch, and disconnect tell its connection no
+//! reason. An eviction removes every seat and watch it ends in a room before
+//! it tells anyone there; then, seat by seat, the room hears its departure and
+//! the seat's own connection its `room_seat_lost`, and after every seat each
+//! removed watch hears its `room_watch_ended`.
 //!
 //! ## Bounds
 //!
@@ -198,8 +197,8 @@ pub use types::{
     RoomRegistryOptions, RoomSeatLostReason, RoomTopology, RoomWatchEndedReason,
 };
 
-/// How long the registry remembers a seat that ended without a leave, for
-/// the rejoin guard (module doc).
+/// How long the registry remembers a seat that a join displaced or a
+/// disconnect released, for the rejoin guard (module doc).
 pub const ROOM_REJOIN_TOMBSTONE_TTL: Duration = Duration::from_mins(15);
 
 /// The most tombstones the registry keeps per actor; past it the earliest
@@ -623,8 +622,9 @@ impl RoomRegistry {
     ///
     /// # Errors
     ///
-    /// [`RoomError::Revoked`] when an eviction refused the watch in flight or
-    /// marked it with `scope` (or it is another registry's);
+    /// [`RoomError::Revoked`] when an eviction or a clear refused the watch in
+    /// flight, or an eviction marked it with `scope` (or it is another
+    /// registry's);
     /// [`RoomError::ConnectionClosed`] when its socket closed;
     /// [`RoomError::WatchLimit`] when the connection's watches reached the
     /// bound meanwhile.
@@ -971,7 +971,7 @@ struct State {
     flight: Flight<RoomId, PendingKind>,
     /// Each actor's one seat.
     seat_of_actor: HashMap<Uuid, (RoomId, MemberId)>,
-    /// Seats ended without a leave.
+    /// Seats that a join displaced or a disconnect released.
     tombstones: Tombstones,
 }
 
@@ -1253,8 +1253,8 @@ impl State {
 
 // -- tombstones ---------------------------------------------------------------
 
-/// Seats that ended without a leave, per actor, for the rejoin guard
-/// (module doc, "One seat per actor, and the rejoin guard").
+/// Seats that a join displaced or a disconnect released, per actor, for the
+/// rejoin guard (module doc, "One seat per actor, and the rejoin guard").
 #[derive(Debug, Default)]
 struct Tombstones {
     by_actor: HashMap<Uuid, VecDeque<Tombstone>>,
@@ -1291,7 +1291,8 @@ impl Tombstones {
         })
     }
 
-    /// Remember a seat of `actor_id` that ended without a leave.
+    /// Remember a seat of `actor_id` that a join displaced or a disconnect
+    /// released.
     fn push(&mut self, actor_id: Uuid, member_id: MemberId, now: Instant, kind: TombstoneKind) {
         let tombstones = self.by_actor.entry(actor_id).or_default();
         tombstones.retain(|tombstone| !tombstone.expired(now));

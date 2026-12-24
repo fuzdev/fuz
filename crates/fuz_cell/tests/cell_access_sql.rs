@@ -6,8 +6,8 @@
 //! sides alike. The stated cases (`cell_for_caller.rs`, and the role-scope
 //! cases below) hold the rule itself.
 //!
-//! The relation lists and `cell_list` filter in SQL, before their limit; the
-//! verb gates decide on the one read (`query_cell_for_caller`). This seeds a
+//! The relation lists and `cell_list` filter in SQL, before their limit; a verb
+//! gate that needs the row takes the one read (`query_cell_for_caller`). This seeds a
 //! matrix — visibility × grant (none, actor-shaped, role-shaped, each at
 //! `viewer` and `editor`) × owner (an actor, system) — links each cell into all
 //! four relation lists, and checks, for every caller kind (anonymous, owner,

@@ -320,8 +320,8 @@ mod tests {
         assert!(token_b.is_cancelled(), "child B cancelled by parent");
     }
 
-    /// `complete` drops the entry so a late cancel for that id can't fire a
-    /// fresh request that reused the id, and the map can't grow unbounded.
+    /// `complete` drops the entry, so a late cancel for that id finds nothing
+    /// and the map can't grow unbounded.
     #[test]
     fn complete_removes_the_tracked_entry() {
         let socket = CancellationToken::new();

@@ -143,17 +143,17 @@
 //!
 //! ## Untrusted-content hardening
 //!
-//! Fact bytes are served with a producer-supplied `content_type` emitted
-//! verbatim, inline. To stop a fact stored as (or sniffable to) `text/html`
+//! Fact bytes are served inline, with a producer-supplied `content_type`. To
+//! stop a fact stored as (or sniffable to) `text/html`
 //! from executing as stored XSS for any reader of a referencing cell, **every**
 //! served-fact response carries `X-Content-Type-Options: nosniff` +
 //! `Content-Security-Policy: default-src 'none'; sandbox` (the
 //! [`FACT_SECURITY_HEADERS`](crate::fact_security_headers::FACT_SECURITY_HEADERS)
 //! set, byte-identical with the TS twin `serve_fact_route.ts`). The embedded
 //! and disk-stream branches set them in `body_response`. On the
-//! `X-Accel-Redirect` branch nginx serves the bytes, and the headers the client
-//! sees come from the internal facts location, not this response — that
-//! location must carry the lines
+//! `X-Accel-Redirect` branch nginx serves the bytes, and the hardening headers
+//! the client sees come from the internal facts location, not this response —
+//! that location must carry the lines
 //! [`fact_security_header_directives`](crate::fact_security_headers::fact_security_header_directives)
 //! renders, which [`XAccelConfig`](crate::nginx::XAccelConfig) enforces.
 //! `Content-Disposition: attachment` is deliberately **not** added — it would
@@ -516,8 +516,9 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
 
     if let Some(x_accel) = state.x_accel.as_ref() {
         // Production: hand off to nginx via the validated `internal;` facts location.
-        // nginx answers with that location's own `add_header` set, not these
-        // headers, which is why the validator requires the fact pair there.
+        // nginx answers with that location's own `add_header` set, not this
+        // response's hardening headers, which is why the validator requires the
+        // fact pair there.
         let redirect = format!(
             "{}{}/{}",
             x_accel.redirect_prefix(),
@@ -551,11 +552,12 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
 /// headers (`X-Content-Type-Options: nosniff` +
 /// `Content-Security-Policy: default-src 'none'; sandbox`) are always set, so a
 /// fact stored as `text/html` (or sniffable to it) can't execute as stored XSS.
-/// The single funnel for every served-fact branch, byte-identical with the TS
-/// twin (`serve_fact_route.ts`). On the embedded and disk-stream branches these
-/// are the headers the client gets; on the `X-Accel-Redirect` branch nginx
-/// replaces them with the internal facts location's own `add_header` set, which
-/// must carry the same pair (the X-Accel validator enforces it).
+/// The single funnel for every served-fact branch, twin of the TS
+/// `serve_fact_route.ts`. On the embedded and disk-stream branches these
+/// hardening headers are the ones the client gets; on the `X-Accel-Redirect`
+/// branch nginx replaces them with the internal facts location's own
+/// `add_header` set, which must carry the same pair (the X-Accel validator
+/// enforces it).
 fn body_response(
     body: Body,
     content_type: &str,

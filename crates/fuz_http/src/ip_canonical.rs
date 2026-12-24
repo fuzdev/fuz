@@ -110,11 +110,11 @@ pub fn validate_ip_strict(ip: &str) -> Option<IpFamily> {
 ///
 /// An IPv6 address keys its `/64`: the low 64 bits masked off, rendered in
 /// RFC 5952 canonical form with a `/64` suffix (`2001:db8:1:2::/64`; the
-/// all-zero prefix is `::/64`). A zone suffix (`%eth0`) is dropped first. An
-/// IPv4 address — an IPv4-mapped IPv6 one included — keys its canonical
-/// form, with no suffix. Anything that doesn't parse
-/// ([`crate::UNRESOLVED_CLIENT_IP`] among them) is returned unchanged. Twin of
-/// `fuz_app`'s `rate_limit_ip_key`.
+/// all-zero prefix is `::/64`). A zone (a `%` and what follows) is dropped
+/// first, from any address. An IPv4 address — an IPv4-mapped IPv6 one
+/// included — keys its canonical form, with no suffix. Anything that doesn't
+/// parse ([`crate::UNRESOLVED_CLIENT_IP`] among them) is returned unchanged.
+/// Twin of `fuz_app`'s `rate_limit_ip_key`.
 ///
 /// For limiter keys only: audit rows and every other record of the client
 /// keep the full address.

@@ -1,7 +1,7 @@
-//! The flow pieces a verb over one of `fuz_realtime`'s registries shares,
-//! whatever the registry holds: the caller's actor and socket, the answer to
-//! a request cancelled between its reserve and its admit, and a batch's
-//! admitted answers put back at their places in the batch.
+//! Pieces of the room and presence verbs that don't depend on what the registry
+//! holds: the caller's actor and socket, the answer to a request cancelled
+//! between its reserve and its admit, and a batch's admitted answers put back
+//! at their places in the batch.
 //!
 //! What a registry's verbs say about their own refusals (`room_not_found`,
 //! the words of an authorizer's bug) stays with them.

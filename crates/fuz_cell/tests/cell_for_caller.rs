@@ -1,5 +1,5 @@
-//! `query_cell_for_caller`, the one read every cell gate decides on, held to
-//! the statement of who reaches a cell by expectations written out from it:
+//! `query_cell_for_caller`, the read a cell gate takes when it needs the row,
+//! held to the statement of who reaches a cell by expectations written out from it:
 //! the level by visibility and caller, a system cell, and a scoped `admin`
 //! row.
 //!

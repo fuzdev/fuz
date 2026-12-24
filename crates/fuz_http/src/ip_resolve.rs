@@ -92,8 +92,7 @@ pub const UNRESOLVED_CLIENT_IP: &str = "unknown";
 /// buckets; skipping it and walking on would hand the key to the entry the
 /// client wrote whenever a trusted hop appends a non-bare-IP token (`ip:port`,
 /// `[v6]:port`, `unknown`, `unix:`). Tradeoff: behind such a proxy every
-/// client collapses to the proxy's connection IP in rate limiting. Standard
-/// proxies (nginx's `$remote_addr`, cloud LBs) append bare IPs.
+/// client collapses to the proxy's connection IP in rate limiting.
 #[must_use]
 pub fn resolve_client_ip(forwarded_for: &str, proxies: &[ParsedProxy]) -> Option<String> {
     let entries: Vec<String> = forwarded_for

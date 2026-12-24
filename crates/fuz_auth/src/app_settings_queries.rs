@@ -34,7 +34,7 @@ fn decode_app_settings_with_username_row(row: &tokio_postgres::Row) -> AppSettin
     }
 }
 
-/// App settings with the resolved username of the last updater.
+/// App settings with the name of the last updater's actor.
 ///
 /// Wire-equivalent to `AppSettingsWithUsernameJson` in `fuz_app`. The
 /// `updated_at` field serializes as an ISO-8601 UTC string (or `null`
@@ -65,7 +65,7 @@ pub async fn query_app_settings_load(
     })
 }
 
-/// Load the app settings row joined with the updater's username.
+/// Load the app settings row joined with the name of the updater's actor.
 ///
 /// Mirrors `query_app_settings_load_with_username` in `fuz_app`.
 /// `updated_at` is projected as an ISO-8601 UTC string via `to_char` so

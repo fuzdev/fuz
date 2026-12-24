@@ -4,11 +4,12 @@
 //! one on every put that names a holder ([`crate::PutOptions::holder`]),
 //! deduplicated puts included: identical bytes put again by a second actor
 //! make that actor a holder too. A write that introduces a reference to a
-//! fact reads it back through [`query_fact_holder_unheld`] — a write may
-//! introduce a reference only to a fact the acting actor holds — after
-//! taking the fact's lock ([`crate::query_fact_lock_key_share`]): cell ref
-//! admission (`fuz_cell_actions`) for cell refs, and an app's own typed
-//! references the same way.
+//! fact reads it back through [`query_fact_holder_unheld`] — a write by anyone
+//! but a global admin may introduce a reference only to a fact the acting
+//! actor holds — after taking the fact's lock
+//! ([`crate::query_fact_lock_key_share`]): cell ref admission
+//! (`fuz_cell_actions`) for cell refs, and an app's own typed references the
+//! same way.
 //!
 //! Same discipline as [`crate::fact_queries`]: a `GenericClient` first (the
 //! caller owns the transaction), no audit side effects, idempotent writes.

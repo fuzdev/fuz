@@ -3,8 +3,8 @@
 //! The upper half of the cell layer: the self-contained
 //! [`build_cell_spec_set`] of [`fuz_actions::ActionSpec`]s and their
 //! handlers. `fuz_cell` owns the storage/authz/DDL half (queries, schema,
-//! the cell rule in SQL and the one read its gates decide on, migrations); this crate composes those into the
-//! RPC verbs consumers mount.
+//! the cell rule in SQL and the read a gate takes when it needs the row,
+//! migrations); this crate composes those into the RPC verbs consumers mount.
 //!
 //! The split mirrors the fact layer's `fuz_fact` (storage) / `fuz_fact_serving`
 //! (serving) cut: a consumer that wants cell *storage* without the RPC verbs

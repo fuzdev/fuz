@@ -77,7 +77,8 @@ pub enum SecureFileError {
 ///
 /// # Security
 ///
-/// - `O_NOFOLLOW` atomically rejects symlinks during open (no TOCTOU window)
+/// - `O_NOFOLLOW` refuses a symlink at `path` during open (no TOCTOU window;
+///   parents resolve as usual)
 /// - `O_NONBLOCK` keeps the open from waiting on a FIFO that has no writer (it
 ///   has no effect on a regular file), and the regular-file check on the fd
 ///   refuses the FIFO, a device node, or a directory before the mode check
@@ -96,7 +97,7 @@ pub enum SecureFileError {
 /// - File is a symlink
 /// - File is not a regular file (FIFO, device, socket, directory)
 /// - File is owned by another user (not the effective uid or root)
-/// - Permissions allow group/world access (not 0600 or 0400)
+/// - Permissions allow any group or world access
 /// - File exceeds 4KB size limit
 /// - I/O error occurs
 pub fn load_secure_file(path: &Path) -> Result<Vec<u8>, SecureFileError> {
@@ -204,8 +205,7 @@ pub enum BurnOutcome {
 /// Remove a one-shot secret's directory entry, durably.
 ///
 /// The burn a consumed credential file (the bootstrap token) gets before the
-/// transaction it authorized commits, so the secret can never be presented
-/// again.
+/// transaction it authorized commits.
 ///
 /// - `unlink(2)` of the entry at `path`: a symlink there is removed itself,
 ///   never followed (following would delete a file the operator never named),
@@ -302,7 +302,7 @@ pub fn open_nofollow_regular(
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|e| {
-            // ELOOP means it was a symlink
+            // ELOOP: usually `O_NOFOLLOW` refusing a symlink at the path
             if e.raw_os_error() == Some(libc::ELOOP) {
                 SecureFileError::Symlink(path.to_path_buf())
             } else if e.kind() == std::io::ErrorKind::NotFound {

@@ -225,12 +225,9 @@ pub const SSE_CONNECTED_COMMENT: &str = ": connected\n\n";
 /// the stream's client to read it (module doc, "Outbound bound").
 ///
 /// Equal to [`fuz_http::DEFAULT_BODY_LIMIT_BYTES`], the default cap on one
-/// request body. An audit row is bounded by the request that produced it,
-/// so on a server that keeps that default the budget holds a burst of
-/// ordinary rows or one at the largest. A server that raises its body limit
-/// can produce a row larger than the whole budget, which is delivered only
-/// into an empty queue: the value is fixed and does not follow the server's
-/// body limit.
+/// request body. An audit row usually comes from one request. A row larger than
+/// the whole budget is delivered only into an empty queue: the value is fixed
+/// and does not follow the server's body limit.
 ///
 /// Each waiting frame is charged its bytes as written to the stream, `data: `
 /// prefix and blank-line terminator included, plus

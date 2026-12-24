@@ -98,7 +98,8 @@ pub enum BootstrapErrorKind {
     /// The token matched and the account was written, but the token file
     /// couldn't be burned, so the bootstrap rolled back and nothing was
     /// created. Maps to HTTP 500; the window stays open, so the operator fixes
-    /// the directory's permissions and retries the same token.
+    /// the directory's permissions and retries, with a new token if the file is
+    /// already gone.
     TokenFileUndeletable,
     /// The per-IP bucket is exhausted. Maps to HTTP 429; the wrapper attaches
     /// `retry_after`.

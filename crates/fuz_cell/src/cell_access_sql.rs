@@ -51,9 +51,9 @@ pub enum CellCaller<'a> {
         /// The actor's active role grants — the role-shaped grant arm.
         role_grants: CellCallerRoleGrants<'a>,
     },
-    /// A server-side read that filters nothing, spelled out rather than
-    /// posing as an admin, for a caller that acts for the server itself (a
-    /// seed). A request's read binds its own caller instead.
+    /// A server-side read, which the view rule admits to every cell, spelled
+    /// out rather than posing as an admin, for a caller that acts for the
+    /// server itself (a seed). A request's read binds its own caller instead.
     Unrestricted,
 }
 
@@ -236,7 +236,7 @@ pub fn can_view_cell_sql(c: &str, params: CellCallerSqlParams<'_>) -> String {
 
 /// A caller's level on a cell — what [`cell_access_sql`] answers.
 ///
-/// Each level includes the ones before it: [`Self::Manage`] (the cell's
+/// Each level includes the ones after it: [`Self::Manage`] (the cell's
 /// deletion, visibility and grants), [`Self::Edit`] (its content, fields and
 /// members), [`Self::View`], or [`Self::None`]. Twin of TS `CellAccess`. The
 /// cell's audit timeline is no level's: only a global `admin` reads it
@@ -325,13 +325,11 @@ pub fn cell_access_sql(c: &str, params: CellCallerSqlParams<'_>) -> String {
 
 /// The `shared_with: 'me'` rule over the cell alias `c`.
 ///
-/// A cell another actor owns that a `cell_grant` admits the caller at
-/// placeholder `actor_id` to, by a grant of any level, as in
-/// [`can_view_cell_sql`]. The caller's grant footprint, so no admin bypass and
-/// no public arm.
+/// A cell the caller at placeholder `actor_id` doesn't own that a `cell_grant`
+/// admits it to, by a grant of any level, as in [`can_view_cell_sql`]. The
+/// caller's grant footprint, so no admin bypass and no public arm.
 ///
-/// One `EXISTS`, which the planner pulls up to a semi-join. Every plan still scans `cell`: the
-/// role arm of [`cell_grant_admits_caller_sql`] reads every role-shaped grant.
+/// One `EXISTS`, which the planner pulls up to a semi-join.
 ///
 /// The caller is never the owner. `IS DISTINCT FROM`, not `<>`, so a system
 /// cell (NULL `created_by`) a grant admits the caller to still lists. Needs

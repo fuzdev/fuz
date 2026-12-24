@@ -320,7 +320,8 @@ pub struct RoomEvicted {
     /// Joins and watches in flight it reached: refused outright by an actor,
     /// actor-in-room, or room target (a join or watch in flight already
     /// names its actor and room); marked by a scope or actor-in-scope target
-    /// (refused at admission only if their verdict names the scope).
+    /// (refused at admission if their verdict names the scope, or outright
+    /// past the bound on marks).
     pub pending: usize,
 }
 
@@ -330,24 +331,26 @@ pub enum RoomError {
     /// The connection is gone or closing, so nothing is seated on it.
     #[error("the connection is closed")]
     ConnectionClosed,
-    /// The join or watch can't be admitted: an eviction or a clear reached it
-    /// in flight, or its ticket was already spent or cancelled.
+    /// The join or watch can't be admitted: an eviction or a clear refused it
+    /// in flight, an eviction named its verdict's scope meanwhile, or its
+    /// ticket is another registry's.
     #[error("the join or watch was revoked before it was admitted")]
     Revoked,
-    /// The connection left the room while its join was in flight.
+    /// The actor left the room on the connection while its join was in flight.
     #[error("the join was superseded by a leave")]
     JoinSuperseded,
     /// The seat a rejoin names moved elsewhere since — its actor was seated
     /// again after it — so the rejoin would take that newer seat back.
     #[error("the seat named by the rejoin has moved")]
     SeatMoved,
-    /// The room seats its maximum already.
+    /// The room is at its cap, the registry's or the authorizer's lower one
+    /// for this join.
     #[error("the room is full")]
     Full,
-    /// The connection holds no seat in the room.
+    /// The actor holds no seat in the room on the connection.
     #[error("not joined to the room")]
     NotJoined,
-    /// The addressee is not a member of the room.
+    /// The addressee is not a member of the room, or is the sender's own seat.
     #[error("no such member in the room")]
     MemberNotFound,
     /// The payload is over [`RoomRegistryOptions::max_payload_bytes`].

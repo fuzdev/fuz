@@ -2,9 +2,10 @@
 //!
 //! [`query_opt_prepared`] runs a fixed statement through deadpool's
 //! per-connection statement cache (`GenericClient::prepare_cached`), so each
-//! pooled connection parses and plans it once and every later call skips the
-//! prepare round trip an unnamed statement pays. For a statement whose parse
-//! and plan cost more than its execution, as the cell gate's one read does.
+//! pooled connection parses it once, PostgreSQL can reuse its plan, and every
+//! later call skips the prepare round trip an unnamed statement pays. For a
+//! statement whose parse and plan cost more than its execution, as the cell
+//! gate's one read does.
 //! Twin of TS `prepared_sql` (`db/db.ts`).
 //!
 //! The cache is per connection and never evicts, so only a fixed text belongs

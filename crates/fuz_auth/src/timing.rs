@@ -27,10 +27,8 @@
 //!
 //! ## Rate-limit posture
 //!
-//! 429 responses do **not** apply the floor — they short-circuit before
-//! any work and the timing isn't an enumeration signal. Each handler
-//! checks rate limits, computes the deadline, then proceeds; only the
-//! classified-failure paths (403 / 409) wait on the deadline.
+//! 429 responses do **not** wait on the deadline. Only the denial paths do:
+//! login's 401, signup's 403 / 409.
 
 use std::sync::Once;
 
@@ -70,12 +68,11 @@ impl FailFloor {
 /// Announce, once per process per floor, that a denial-timing floor is off.
 ///
 /// Called by the router builders ([`crate::account_router::account_router`],
-/// [`crate::signup_routes::signup_router`]) at assembly, when the configured
-/// floor is `0`. A zero floor turns off the username-enumeration defense
-/// described above, so — like the rate limiters'
-/// [`crate::RateLimiterMode::DisabledForTesting`] banner — it is loud and on
-/// stderr as well as the log: a deployment that copied a test binary's `0`
-/// must show it in its first lines of output rather than leave it to be
+/// [`crate::signup_routes::signup_router`]) at assembly. A zero floor turns off
+/// the username-enumeration defense described above, so — like the rate
+/// limiters' [`crate::RateLimiterMode::DisabledForTesting`] banner — it is loud
+/// and on stderr as well as the log: a deployment that copied a test binary's
+/// `0` must show it in its first lines of output rather than leave it to be
 /// inferred from an absence. A non-zero floor prints nothing.
 pub(crate) fn warn_if_fail_floor_disabled(floor: FailFloor, floor_ms: u64) {
     static LOGIN_WARNED: Once = Once::new();

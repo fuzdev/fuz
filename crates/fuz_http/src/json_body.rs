@@ -1,13 +1,13 @@
 //! JSON request bodies, decoded with the TS twin's two refusals.
 //!
 //! `fuz_app`'s route pipeline (`create_input_validation` in
-//! `http/route_spec.ts`) reads a body with `read_json_body` — the body
-//! decoded as UTF-8 text (`c.req.text()`), then `parse_json_text` — and answers `400
-//! invalid_json_body` when that throws or yields anything but an object
-//! (`null`, an array, a scalar). Only an object that fails the input schema is
-//! `400 invalid_request_body`. A handler deserializing straight to its input
-//! type can't tell the two apart, so the spine's JSON handlers take the raw
-//! body and go through [`parse_json_body`].
+//! `http/route_spec.ts`) reads a body with `read_json_body` — the body's
+//! bytes (`c.req.arrayBuffer()`) decoded as UTF-8 text, then
+//! `parse_json_text` — and answers `400 invalid_json_body` when that throws or
+//! yields anything but an object (`null`, an array, a scalar). Only an object
+//! that fails the input schema is `400 invalid_request_body`. A handler
+//! deserializing straight to its input type can't tell the two apart, so the
+//! spine's JSON handlers take the raw body and go through [`parse_json_body`].
 //!
 //! The text decode, [`decode_json_text`], follows the Fetch body's: one
 //! leading UTF-8 BOM is dropped and invalid UTF-8 becomes U+FFFD rather than

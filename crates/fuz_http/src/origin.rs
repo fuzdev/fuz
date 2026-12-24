@@ -727,9 +727,9 @@ fn ipv6_origin_form(address: Ipv6Addr) -> String {
 }
 
 /// False when `host` (no brackets, wildcard labels allowed) is one a browser
-/// reads as an IPv4 address and then writes differently. A browser takes any
-/// host whose last label is a number — decimal or `0x` hex, one trailing dot
-/// aside — for an IPv4 address and sends it as four decimal numbers.
+/// reads as an IPv4 address and then writes differently or refuses. A browser
+/// takes any host whose last label is a number — decimal or `0x` hex, one
+/// trailing dot aside — for an IPv4 address.
 fn is_canonical_ipv4_or_name(host: &str) -> bool {
     let name = host.strip_suffix('.').unwrap_or(host);
     let last = name.rsplit('.').next().unwrap_or(name);

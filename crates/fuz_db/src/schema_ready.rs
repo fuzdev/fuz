@@ -18,9 +18,9 @@
 //! single committed `expected_schema.json` is therefore the cross-impl contract
 //! (TS and Rust read the same fixture). Finer-grained parity would
 //! false-positive across engines, and a false positive here means a
-//! rolled-back deploy — an outage you caused. Full structural parity stays the
-//! dev-time cross-backend [`query_schema_snapshot`](crate::query_schema_snapshot)
-//! suite's job.
+//! rolled-back deploy — an outage you caused. Type, constraint, and index
+//! parity stays the dev-time cross-backend
+//! [`query_schema_snapshot`](crate::query_schema_snapshot) suite's job.
 //!
 //! A server whose namespaces follow what it mounts commits its map in parts,
 //! the always-run chain's map and one fragment per optional namespace, and
@@ -47,8 +47,7 @@ pub type ExpectedSchema = BTreeMap<String, Vec<String>>;
 ///
 /// Unlike [`query_schema_snapshot`](crate::query_schema_snapshot) (which drops
 /// the `schema_version` migration tracker as framework bookkeeping), this
-/// **keeps** `schema_version`, so a never-migrated DB correctly fails readiness
-/// instead of passing on an empty expectation.
+/// **keeps** `schema_version`.
 ///
 /// `schema` is the namespace to read (typically `"public"`).
 ///

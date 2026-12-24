@@ -66,12 +66,11 @@ pub struct RoleSpec {
     /// Scope kinds at which this role's grants may be granted, besides the
     /// global scope. Each must be registered in the registry's
     /// [`ScopeKindRegistry`] ([`RoleRegistry::with_scope_kinds`] refuses
-    /// otherwise). Enforced by the grant verbs (`role_grant_offer_create`,
-    /// `role_grant_assign`, and an offer's re-check at accept): a scoped grant
-    /// or offer of a kind the role doesn't list is refused
-    /// `role_grant_scope_kind_not_applicable`
-    /// ([`RoleRegistry::scope_kind_applies`]). Empty = global only. Set with
-    /// [`RoleSpec::applicable_scope_kinds`]. Mirrors TS
+    /// otherwise). `role_grant_offer_create` and `role_grant_assign` refuse a
+    /// kind the role doesn't list as `role_grant_scope_kind_not_applicable`
+    /// ([`RoleRegistry::scope_kind_applies`]), and an accept refuses a pending
+    /// offer of one as `role_grant_offer_not_authorized`. Empty = global only.
+    /// Set with [`RoleSpec::applicable_scope_kinds`]. Mirrors TS
     /// `RoleSpec.applicable_scope_kinds`.
     pub applicable_scope_kinds: Vec<String>,
     /// The role this one is revoked with: when an admin's `role_grant_revoke`
@@ -83,8 +82,7 @@ pub struct RoleSpec {
     ///
     /// Fires on the admin verb only: a self-service disable of the anchor, a
     /// scoped anchor grant's revoke, and a consumer's direct
-    /// `query_revoke_role_grant` cascade nothing, and a grant of this role
-    /// made without the anchor is never touched by it. The anchor must be a
+    /// `query_revoke_role_grant` cascade nothing. The anchor must be a
     /// registered role other than this one and must not itself declare one
     /// (no chains) — [`RoleRegistry::new`] refuses otherwise. Set with
     /// [`RoleSpec::revoked_with`]. Mirrors TS `RoleSpec.revoked_with`.
@@ -383,7 +381,7 @@ impl RoleRegistry {
 /// Builtin roles are **global-only**: no grant path binds one to a scope
 /// (`role_grant_assign`, `role_grant_offer_create`, and
 /// `role_grant_offer_accept` refuse it), and every gate that reads one checks
-/// the global grant, so a scoped builtin row confers nothing.
+/// the global grant, so a scoped builtin row passes none of them.
 #[must_use]
 pub fn is_builtin_role(name: &str) -> bool {
     name == ROLE_KEEPER || name == ROLE_ADMIN

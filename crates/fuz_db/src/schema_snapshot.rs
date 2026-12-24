@@ -27,10 +27,10 @@ use crate::error::DbError;
 /// Per-column structural metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnSnapshot {
-    /// SQL-standard type name (`information_schema.columns.data_type`).
+    /// The type's name in `information_schema.columns.data_type`.
     pub data_type: String,
-    /// Postgres-native type name (`udt_name`) — distinguishes `int4`
-    /// (SERIAL) from `int8` (BIGSERIAL) where `data_type` collapses both.
+    /// The Postgres type name (`udt_name`), which names an array's element type
+    /// and an enum.
     pub udt_name: String,
     /// `true` when the column accepts NULL.
     pub is_nullable: bool,
@@ -177,11 +177,11 @@ where
     // dependence); `pg_get_constraintdef` the canonical text rendering.
     let constraint_rows = client
         .query(
-            // Skip NOT NULL constraints (`contype = 'n'`): PG17+ catalogs
-            // them as named `pg_constraint` rows while PGlite / older PG
-            // don't, and nullability is already captured per-column by
-            // `is_nullable` — including them would report a pure
-            // engine-cataloging artifact as cross-backend drift.
+            // Skip NOT NULL constraints (`contype = 'n'`): an engine may or
+            // may not catalog them as named `pg_constraint` rows, and
+            // nullability is already captured per-column by `is_nullable` —
+            // including them would report a pure engine-cataloging artifact as
+            // cross-backend drift.
             "SELECT cls.relname::text AS table_name, c.conname::text AS conname, \
                     c.contype::text AS contype, pg_get_constraintdef(c.oid) AS definition \
              FROM pg_constraint c \

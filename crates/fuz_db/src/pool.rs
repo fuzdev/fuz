@@ -39,9 +39,10 @@
 //! so `pool.get()` fails with a `deadpool_postgres::PoolError` instead of
 //! queuing forever when the pool is exhausted or the server is unreachable.
 //! A request surface answers that failure with a 503 (`fuz_http::db_unavailable`,
-//! `db_unavailable_response`), and any failed query but a timed-out one on a
-//! checked-out client keeps its 500. A caller that must wait longer than the pool's default — the audit
-//! emitter's pool writes — checks out with `Pool::timeout_get` and its own
+//! `db_unavailable_response`), and any failed query but a timed-out one or a
+//! deadlock's victim on a checked-out client keeps its 500. A caller that must
+//! wait longer than the pool's default — the audit emitter's pool writes —
+//! checks out with `Pool::timeout_get` and its own
 //! `deadpool_postgres::Timeouts`. Twin of the TS `fuz_app` `create_pg_pool`
 //! (`connectionTimeoutMillis`).
 //!

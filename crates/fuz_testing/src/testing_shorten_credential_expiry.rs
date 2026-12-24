@@ -47,8 +47,8 @@ fn parse_shorten_params(params: &Value) -> Result<(uuid::Uuid, i32), JsonrpcErro
     Ok((account_id, seconds as i32))
 }
 
-/// The new expiry: `seconds` from now, unless the row is due sooner. `LEAST`
-/// over the `COALESCE` gives an eternal token (`NULL`) the near expiry too.
+/// The new expiry: `seconds` from now, unless the row is due sooner. An eternal
+/// token (`NULL`) gets the near expiry too.
 const SHORTEN_EXPIRES_AT_SQL: &str = "LEAST(COALESCE(expires_at, 'infinity'::timestamptz), NOW() + ($2::int4 * INTERVAL '1 second'))";
 
 /// Build the `_testing_shorten_credential_expiry` action spec.

@@ -30,15 +30,14 @@
 //! when the revoked grant was global: a role gate admits on global grants
 //! only, so a scoped revoke took away nothing it admitted on.
 //! `perform_action` re-authorizes every *request* against its own action, but
-//! the role gate is the only check on what a connection *receives*:
-//! broadcasts, notifications, and the audit stream's rows reach every
-//! admitted connection of the endpoint with no per-recipient filter, so one
-//! left open past the revocation would keep receiving what the gate exists to
-//! withhold. No handler closes for a role, so the guard is its only closer —
-//! this listener, and the close the emitter queues for the row on the same
-//! closer ([`register_revocation_guard`]) — through the closer it is handed,
-//! which for a consumer with both transports is the `RealtimeCloser` fan-out
-//! reaching the audit streams too.
+//! nothing rechecks the role for what a connection *receives* (broadcasts,
+//! notifications, the audit stream's rows), so one left open past the
+//! revocation would keep receiving what the gate exists to withhold. No handler
+//! closes for a role, so the guard is its only closer — this listener, and the
+//! close the emitter queues for the row on the same closer
+//! ([`register_revocation_guard`]) — through the closer it is handed, which for
+//! a consumer with both transports is the `RealtimeCloser` fan-out reaching the
+//! audit streams too.
 //!
 //! ## Failure-outcome rows never close sockets
 //!

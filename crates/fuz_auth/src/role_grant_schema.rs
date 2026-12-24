@@ -42,10 +42,10 @@ pub fn role_grant_active_sql(alias: &str) -> String {
 /// neither soft-deleted.
 ///
 /// A soft delete keeps the grants of the actor or account it tombstones (an
-/// undelete restores them), so a grant counts toward a role only through
-/// this predicate: a member, an owner, a keeper, or an admin is a live grant.
-/// The caller joins `grant`'s actor as `actor` and that actor's account as
-/// `account`, in whichever direction its read runs, and adds this to the
+/// undelete restores them), so a read that lists or admits holders of a role
+/// needs this predicate: a member, an owner, a keeper, or an admin is a live
+/// grant. The caller joins `grant`'s actor as `actor` and that actor's account
+/// as `account`, in whichever direction its read runs, and adds this to the
 /// `WHERE`.
 ///
 /// # Examples

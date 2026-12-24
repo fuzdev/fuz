@@ -177,19 +177,13 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
 /// descriptor** (the manifest action is itself a live method, so it must appear
 /// in the dump it serves), and the handler serves that cached value.
 ///
-/// **Protocol actions excluded.** `heartbeat` is HTTP-unreachable on both
-/// impls (WS-only on the TS spine; `ws_only` on the Rust registry), but
-/// `peer/ping` is organized differently — the TS spine mounts it on the HTTP
-/// endpoint the manifest enumerates as well as the WS one, the Rust stub
-/// compiles one shared registry — so including the protocol family would be a
-/// spurious cross-impl diff. The builder drops every
-/// [`PROTOCOL_ACTION_SPECS`] method by name, matching the TS scope (whose
-/// mount list never contains them). `cancel` needs no filter on either side:
-/// it is a notification the WS read loop owns and is mounted on no dispatch
-/// map at all.
+/// **Protocol actions excluded.** The builder drops every
+/// [`PROTOCOL_ACTION_SPECS`] method by name, matching the TS scope, which
+/// filters them by name too. `cancel` needs no filter on either side: it is a
+/// notification the WS read loop owns and is mounted on no dispatch map at all.
 ///
 /// **WS-only domain methods are listed, with `transport: "ws"`.** A domain
-/// spec marked [`ActionSpec::ws_only`] (the room verbs) is part of the
+/// spec marked [`ActionSpec::ws_only`] (the room and presence verbs) is part of the
 /// surface both twins must mount alike, so it stays in the manifest; the
 /// entry says where it is served. A method served on both transports carries
 /// no `transport` key — read it as `"both"` — so a mount with no WS-only

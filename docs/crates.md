@@ -949,7 +949,7 @@ callback `fuz_actions` supplies.
   eviction matching each hold by its own scope; `withdraw` (an actor's holds
   in one set, its watches kept); the set told only who left, why told only
   to each connection whose hold or watch the server ended
-  (`presence_hold_lost` once per connection and actor, naming the actor;
+  (`presence_hold_lost` once for each hold, naming the actor;
   `presence_watch_ended`); a disconnect releasing
   everything; publish and `publish_to_actors` reaching watches alone, under
   the lock evict takes, and async: each waits out the set's publish fence
@@ -1076,10 +1076,10 @@ caller's `CellAccess` level, the `shared_with` rule), byte-held to fuz_app's ren
 scope-matched grant ‖ public; edit = global admin ‖ owner ‖ such an `editor`
 grant on an owned cell; manage = global admin ‖ owner (a scoped `admin` row bypasses
 nothing). `query_cell_for_caller` reads a cell with the caller's level in one
-statement, and every cell gate decides on it (a missing id and a hidden one
-answer the same 404); under a row lock the level is a second statement after
-the lock (`query_cell_access_for_caller`, the level alone), never a column of
-the locking `SELECT`. Relation lists keep only edges whose far end the caller
+statement, and a gate that needs the row decides on it; the edit gate and the
+gate on a link's far end read the level alone (`query_cell_access_for_caller`).
+A missing id and a hidden one answer the same 404. Under a row lock the level is
+a second statement after the lock, never a column of the locking `SELECT`. Relation lists keep only edges whose far end the caller
 can see, before `LIMIT`; the `cell_get` bundle reads the same way, so
 `*_truncated` means more edges the caller may view. Slot verbs act by slot:
 `cell_member_move` reaches only the slots forward `cell_member_list` shows (a

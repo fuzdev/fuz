@@ -63,11 +63,10 @@ pub enum EvictReason {
 /// The most scope evictions one join, hold, or watch in flight records;
 /// past it it is refused outright, whatever its verdict's scope.
 ///
-/// A client sees what any eviction of its request in flight answers: a
-/// room's join or watch is refused as if the room were missing
-/// (`room_not_found` from the verbs), a presence set is left out of the
-/// answer. It trips only when more distinct scopes than this are
-/// evicted during one authorizer read. Both twins hold the same bound.
+/// A room's join or watch is then refused as if the room were missing
+/// (`room_not_found` from the verbs), and a presence set is left out of the
+/// answer. It trips only when more distinct scopes than this are evicted
+/// during one authorizer read. Both twins hold the same bound.
 pub const MAX_POISONED_SCOPES: usize = 16;
 
 #[cfg(test)]

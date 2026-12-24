@@ -29,8 +29,6 @@
 //!    migration's row is inserted with `sequence = max(sequence) + 1` and its
 //!    checksum. Any failure rolls back the chain.
 //!
-//! A run with nothing pending writes nothing.
-//!
 //! **Forward-only**: no down-migrations. Whether a shipped entry may change
 //! is its namespace's rule ([`MigrationNamespace::editable`]).
 //!
@@ -43,10 +41,10 @@
 //! `schema_version` DDL runs before the lock and tolerates a concurrent
 //! boot creating the table (`23505`, `42P07`, `42710`).
 //!
-//! **Atomicity**: any failure rolls back every migration that ran in
-//! that invocation. Namespaces are independent: a later namespace's
-//! failure does not roll back an earlier namespace that already
-//! committed.
+//! **Atomicity**: a namespace's pending migrations commit together, so a
+//! failure before that commit rolls back all of them. Namespaces are
+//! independent: a later namespace's failure does not roll back an earlier
+//! namespace that already committed.
 
 use std::time::Duration;
 
@@ -419,7 +417,7 @@ async fn run_one_migration(
 ///   [`run_migrations`].
 /// - Refuses if any tracker rows already exist *for this namespace*
 ///   (lets multi-call baseline scripts resume after partial failure).
-/// - Verifies `names` is a strict prefix of `namespace.migrations[].name`.
+/// - Verifies `names` is a prefix of `namespace.migrations[].name`.
 /// - Writes sequences `0..names.len()-1` in one transaction.
 ///
 /// # Errors
@@ -456,7 +454,7 @@ pub async fn baseline(
         }
     }
 
-    // Validate names is a strict prefix of code_names.
+    // Validate names is a prefix of code_names.
     for (i, name) in names.iter().enumerate() {
         if code_names.get(i) != Some(name) {
             return Err(MigrationError::BaselineNameOutOfOrder {

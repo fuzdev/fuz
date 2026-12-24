@@ -70,13 +70,13 @@ pub struct Invite {
     pub created_by: Option<uuid::Uuid>,
 }
 
-/// Invite row enriched with LEFT-JOINed creator/claimer usernames —
-/// mirrors `fuz_app`'s `InviteWithUsernamesJson`.
+/// Invite row with the creating actor's name and the claimer's username, both
+/// LEFT-JOINed — mirrors `fuz_app`'s `InviteWithUsernamesJson`.
 ///
-/// Both join targets are
-/// nullable: `created_by_username` is null when the creating actor was
-/// soft-deleted (`ON DELETE SET NULL` on the FK); `claimed_by_username`
-/// is null for unclaimed invites.
+/// Both join targets are nullable: `created_by_username` is null when the
+/// creating actor was purged (`ON DELETE SET NULL` on the FK);
+/// `claimed_by_username` is null for unclaimed invites, and when the claimer
+/// was purged.
 #[derive(Debug, Clone, Serialize)]
 pub struct InviteWithUsernames {
     #[serde(flatten)]
@@ -230,15 +230,15 @@ pub async fn query_create_invite(
     }
 }
 
-/// A page of invites with creator/claimer usernames joined in.
+/// A page of invites with the creator's name and the claimer's username joined
+/// in.
 ///
 /// Newest first (`fuz_db::list_page`), `limit` at most, after `after` when
 /// given.
 ///
-/// Claimed invites are kept as the record of who signed up through which, so
-/// the table only grows; a keyset page doesn't skip or repeat a row when
-/// invites are added between fetches.
-/// Mirrors `fuz_app`'s `query_invite_list_all_with_usernames`.
+/// Claimed invites are kept as the record of who signed up through which. A
+/// keyset page doesn't skip or repeat a row when invites are added between
+/// fetches. Mirrors `fuz_app`'s `query_invite_list_all_with_usernames`.
 ///
 /// # Errors
 ///
@@ -355,10 +355,9 @@ pub async fn query_invite_delete_unclaimed_by_creators(
 ///   to match.
 ///
 /// Must run inside the signup transaction so `FOR UPDATE` makes find +
-/// claim atomic. A concurrent signup matching the same invite blocks on
-/// the lock until this transaction commits / rolls back; after commit
-/// the loser's `find_for_update` returns no row (winner flipped
-/// `claimed_at`) and falls through to `no_match` — no race window.
+/// claim atomic. A concurrent signup whose oldest match is the same invite
+/// blocks on the lock until this transaction ends; after a commit it gets the
+/// next unclaimed invite that matches it, or none.
 ///
 /// # Errors
 ///

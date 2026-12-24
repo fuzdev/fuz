@@ -64,8 +64,8 @@ pub enum SessionCookieError {
 /// Whether `name` is an RFC 6265 `cookie-name`.
 ///
 /// An HTTP `token`: one or more characters of visible ASCII less the
-/// separators (`=`, `;`, `,`, space, quotes, brackets and the rest). Twin of
-/// `fuz_app`'s `is_cookie_name`.
+/// separators (`=`, `;`, `,`, space, the double quote, brackets and the rest).
+/// Twin of `fuz_app`'s `is_cookie_name`.
 #[must_use]
 pub fn is_cookie_name(name: &str) -> bool {
     !name.is_empty()

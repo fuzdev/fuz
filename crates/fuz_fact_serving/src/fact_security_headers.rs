@@ -1,7 +1,7 @@
 //! The untrusted-content hardening headers every served fact carries.
 //!
-//! Fact bytes are served with a producer-supplied `content_type` emitted
-//! verbatim, inline. To stop a fact stored as (or sniffable to) `text/html`
+//! Fact bytes are served inline, with a producer-supplied `content_type`. To
+//! stop a fact stored as (or sniffable to) `text/html`
 //! from executing as stored XSS for any reader of a referencing cell, every
 //! fact response carries [`FACT_SECURITY_HEADERS`]: `X-Content-Type-Options:
 //! nosniff` + `Content-Security-Policy: default-src 'none'; sandbox`.

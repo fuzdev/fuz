@@ -56,7 +56,7 @@ pub const ROLE_GRANT_OFFER_SCOPE_KIND_GLOBAL_TOKEN: &str = "GLOBAL";
 pub const ROLE_GRANT_OFFER_SCOPE_SENTINEL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// Default TTL for a newly-created offer — 30 days. Matches TS
-/// `ROLE_GRANT_OFFER_DEFAULT_TTL_MS` and GitHub's org-invite expiry.
+/// `ROLE_GRANT_OFFER_DEFAULT_TTL_MS`.
 pub const ROLE_GRANT_OFFER_DEFAULT_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// `SystemTime::now() + ROLE_GRANT_OFFER_DEFAULT_TTL_MS`. Single
@@ -93,8 +93,8 @@ pub struct RoleGrantOffer {
     pub resulting_role_grant_id: Option<Uuid>,
     /// When the expiry sweep audited this offer's `role_grant_offer_expire` —
     /// the claim stamp [`query_role_grant_offer_sweep_expired`] sets in the
-    /// same transaction as the audit row, so each expiry is audited once. Not
-    /// a lifecycle state (an expired offer is still pending by the terminal
+    /// same transaction as the audit row, so no expiry is audited twice. Not a
+    /// lifecycle state (an expired offer is still pending by the terminal
     /// columns), cleared by a re-offer, and **server-only**: skipped on
     /// serialize, so it never reaches the wire (TS `to_role_grant_offer_json`
     /// drops it, and the strict `RoleGrantOfferJson` would reject it).
@@ -166,8 +166,8 @@ pub struct AcceptOfferInput {
 /// Result of [`query_accept_offer`].
 #[derive(Debug, Clone)]
 pub struct AcceptOfferResult {
-    /// The `role_grant` row produced (new on first call; pre-existing on
-    /// idempotent race).
+    /// The `role_grant` the accept conferred (new, unless the actor already
+    /// held an active grant of the role and scope).
     pub role_grant_id: Uuid,
     /// The accepted offer (always populated; `accepted_at` set and
     /// `resulting_role_grant_id == role_grant_id`).
@@ -177,9 +177,9 @@ pub struct AcceptOfferResult {
     /// send the grantor its `role_grant_offer_accepted` notification without a
     /// second read. Twin of TS `AcceptOfferResult.from_account_id`.
     pub from_account_id: Uuid,
-    /// `true` when this call wrote the `role_grant`; `false` on a replay
-    /// (or a race loser) returning the pre-existing, still-held
-    /// `role_grant`. The handler audits and notifies only on `true`.
+    /// `true` when this call accepted the offer; `false` on a replay (or a race
+    /// loser), returning its unrevoked `role_grant`. The handler audits and
+    /// notifies only on `true`.
     pub created: bool,
     /// Sibling pending offers superseded by this accept. Empty on the
     /// race-loser path (the race winner already supersedes).
@@ -268,11 +268,11 @@ pub enum RoleGrantOfferError {
     #[error("offer {} is refused: its grantor can no longer confer it", .0.id)]
     GrantorNotAuthorized(Box<RoleGrantOffer>),
     /// A scoped offer's scope no longer exists
-    /// ([`OfferGrantorCheck::scope_exists`] answered `false`) — torn down
-    /// since the offer was made, or never made by a writer that skipped the
-    /// create verb. Checked after the grantor, as create checks the scope after
-    /// `authorize`. Carries the locked (still pending, untouched) offer so the
-    /// caller can audit the refusal. Twin of TS
+    /// ([`OfferGrantorCheck::scope_exists`] answered `false`) — deleted without
+    /// a teardown since the offer was made, or never made by a writer that
+    /// skipped the create verb. Checked after the grantor, as create checks the
+    /// scope after `authorize`. Carries the locked (still pending, untouched)
+    /// offer so the caller can audit the refusal. Twin of TS
     /// `RoleGrantOfferScopeNotFoundError`.
     #[error("offer {} is refused: its scope no longer exists", .0.id)]
     ScopeNotFound(Box<RoleGrantOffer>),
@@ -408,19 +408,18 @@ fn offer_pending_predicate(alias: &str, separator: &str) -> String {
 /// The predicate a multi-row write of `role_grant_offer` takes its rows
 /// through: `id` in an id-ordered locking subselect over `condition`.
 ///
-/// Every transaction that writes several offer rows locks them in id order —
-/// in one statement like this, or, when it writes them across statements or
-/// after another table's row, all of them first in one id-ordered lock, and
-/// then writes only rows that lock took: it either holds the account rows that
-/// keep a new offer out (an offer create takes both parties' rows — a removal
-/// holds its account's, a revoke its revokee's, an accept its recipient's), or
-/// names the locked ids (a scope teardown) — so two such transactions never
-/// hold rows the other waits on, whatever plan the database picks. A row
-/// changed by a transaction it waited on is re-checked against `condition`
-/// and drops out when it no longer matches.
-/// `alias` qualifies the written table's `id` (`""` for none); `condition` is
-/// over unqualified `role_grant_offer` columns. Twin of TS
-/// `offer_rows_locked_in_id_order`.
+/// Every transaction that writes several pending offer rows locks them in id
+/// order — in one statement like this, or, when it writes them across
+/// statements or after another table's row, all of them first in one id-ordered
+/// lock, and then writes only pending rows that lock took: it either holds the
+/// account rows that keep a new offer out (an offer create takes both parties'
+/// rows — a removal holds its account's, a revoke its revokee's, an accept its
+/// recipient's), or names the locked ids (a scope teardown) — so two such
+/// transactions never hold rows the other waits on, whatever plan the database
+/// picks. A row changed by a transaction it waited on is re-checked against
+/// `condition` and drops out when it no longer matches. `alias` qualifies the
+/// written table's `id` (`""` for none); `condition` is over unqualified
+/// `role_grant_offer` columns. Twin of TS `offer_rows_locked_in_id_order`.
 fn offer_rows_locked_in_id_order(alias: &str, condition: &str) -> String {
     let dot = if alias.is_empty() { "" } else { "." };
     format!(
@@ -818,10 +817,9 @@ pub async fn query_actor_authority_context(
 ///    IDOR-guarded by `to_account_id`. Subsequent concurrent callers block on
 ///    the lock until this transaction commits.
 /// 2. If already accepted — return the pre-existing `role_grant` row
-///    idempotently while that grant is still held (`created: false`): a
-///    grant revoked since, or gone, makes the offer terminal, and so does
-///    the multi-actor guard (the accepted `role_grant` belongs to a
-///    different actor on the same account).
+///    idempotently until that grant is revoked (`created: false`), which makes
+///    the offer terminal; so does the multi-actor guard (the accepted
+///    `role_grant` belongs to a different actor on the same account).
 /// 3. If declined / retracted / superseded — [`RoleGrantOfferError::AlreadyTerminal`]. If
 ///    pending but past `expires_at` — [`RoleGrantOfferError::Expired`].
 /// 4. Actor-targeted gate: when `offer.to_actor_id IS NOT NULL` and
@@ -833,7 +831,9 @@ pub async fn query_actor_authority_context(
 ///    [`OfferGrantorCheck::admits`], under the grantor's account lock from
 ///    step 0): an offer whose grantor can no longer confer it surfaces
 ///    [`RoleGrantOfferError::GrantorNotAuthorized`] and stays pending — the
-///    refusal rolls the request back, so nothing is written.
+///    refusal rolls the request back, so nothing is written. A scoped offer
+///    whose scope no longer exists then surfaces
+///    [`RoleGrantOfferError::ScopeNotFound`], likewise pending.
 /// 5. Verify `actor_id` belongs to `to_account_id`
 ///    (defense-in-depth — handler passes a session-bound actor, but
 ///    the query enforces for direct callers).
@@ -859,8 +859,8 @@ pub async fn query_actor_authority_context(
 ///
 /// [`RoleGrantOfferError::NotFound`] when the offer id is missing or
 /// the recipient account doesn't match.
-/// [`RoleGrantOfferError::RecipientNotActive`] when the recipient's account
-/// was deleted or purged since the caller's credential was read.
+/// [`RoleGrantOfferError::RecipientNotActive`] when the recipient's account is
+/// soft-deleted, or was purged after the accept first read the offer.
 /// [`RoleGrantOfferError::AlreadyTerminal`] / [`RoleGrantOfferError::Expired`] /
 /// [`RoleGrantOfferError::ActorMismatch`] on the corresponding pre-checks.
 /// [`RoleGrantOfferError::BuiltinRefused`] when a builtin-role offer must not
@@ -868,6 +868,8 @@ pub async fn query_actor_authority_context(
 /// [`RoleGrantOfferError::GrantorNotAuthorized`] when the grantor can no
 /// longer confer the offer; [`RoleGrantOfferError::GrantorCheck`] when the
 /// re-check fails hard.
+/// [`RoleGrantOfferError::ScopeNotFound`] when the offer's scope no longer
+/// exists.
 /// [`RoleGrantOfferError::Query`] on driver errors or invariant
 /// violations (e.g. accepting actor not on recipient account, which
 /// is unreachable under the FK invariant).
@@ -987,9 +989,9 @@ pub async fn query_accept_offer(
         };
 
         // The idempotent answer stands only while the grant it names does.
-        // A grant revoked since the accept (or gone) makes a replay
-        // terminal: answering OK with the revoked grant's id would tell
-        // the caller "you hold this role" when they don't.
+        // A grant revoked since the accept makes a replay terminal: answering
+        // OK with the revoked grant's id would tell the caller "you hold this
+        // role" when they don't.
         //
         // Multi-actor guard: two actors on the same recipient account
         // may both race an account-grain offer — the loser must not
@@ -1196,8 +1198,7 @@ pub async fn query_accept_offer(
     // Supersede the sibling pending offers for the same
     // `(to_account, role, scope_id)`, the rows the claim locked. CTE joins
     // `actor` to surface each sibling's grantor `account_id` for the caller's
-    // notification fan-out. Forecloses the "accept this other sibling later
-    // to get the role back after a revoke" path.
+    // notification fan-out.
     let superseded_offers: Vec<SupersededOffer> = if sibling_ids.is_empty() {
         Vec::new()
     } else {
@@ -1311,11 +1312,10 @@ async fn classify_missed_transition(
     {
         return RoleGrantOfferError::ActorMismatch(offer_id);
     }
-    // Row exists, owner matches, no terminal column set — caller's
-    // UPDATE predicate was satisfied. Race conditions reach here
-    // only when a concurrent caller raced ahead and was rolled back
-    // mid-flight; surface as NotFound rather than the false-positive
-    // AlreadyTerminal.
+    // Row exists, owner matches, no terminal column set — the row now satisfies
+    // the caller's UPDATE predicate. Reached when a re-offer renewed an expired
+    // offer, or retargeted one, between the UPDATE and this read; surface as
+    // NotFound rather than the false-positive AlreadyTerminal.
     RoleGrantOfferError::NotFound(offer_id)
 }
 
@@ -1326,8 +1326,8 @@ pub struct DeclineOfferInput<'a> {
     /// Account of the declining recipient — the IDOR guard.
     pub to_account_id: Uuid,
     /// The declining actor. An actor-targeted offer (`to_actor_id` set) is
-    /// declined only by that actor, as only that actor may accept it; an
-    /// account-grain offer by any actor on `to_account_id`.
+    /// declined only by that actor, as only that actor may accept it.
+    /// `actor_id` is not checked against `to_account_id`.
     pub actor_id: Uuid,
     pub reason: Option<&'a str>,
 }
@@ -1428,8 +1428,8 @@ pub async fn query_role_grant_offer_retract(
 /// List pending, non-expired offers for an account, soonest expiry
 /// first.
 ///
-/// Expired offers are filtered server-side so the inbox never
-/// surfaces a row that can no longer be accepted. Mirrors TS
+/// Expired offers are left out. An offer whose grantor can no longer confer it
+/// is still listed, and refused at the accept. Mirrors TS
 /// `query_role_grant_offer_list`.
 ///
 /// # Errors
@@ -1484,12 +1484,12 @@ pub async fn query_role_grant_offer_history_for_account(
 /// soonest-expiry first. Mirrors TS `query_role_grant_offer_sweep_expired`.
 ///
 /// The stamp is the sweep's idempotency: a claimed row never matches again,
-/// so each expiry is audited exactly once. **It must share a transaction
-/// with the caller's `role_grant_offer_expire` audit inserts** — committed
-/// together, or rolled back together so the next sweep retries. Concurrent
-/// sweeps claim disjoint rows without an advisory lock: a row another sweep
-/// has stamped but not committed blocks on its row lock, then fails the
-/// re-checked `expire_audited_at IS NULL`.
+/// so no expiry is audited twice. **It must share a transaction with the
+/// caller's `role_grant_offer_expire` audit inserts** — committed together, or
+/// rolled back together so the next sweep retries. Concurrent sweeps claim
+/// disjoint rows without an advisory lock: a row another sweep has stamped but
+/// not committed blocks on its row lock, then fails the re-checked
+/// `expire_audited_at IS NULL`.
 /// [`crate::auth_cleanup::cleanup_expired_role_grant_offers`] is the caller.
 ///
 /// # Errors
@@ -1522,8 +1522,8 @@ pub async fn query_role_grant_offer_sweep_expired(
     Ok(rows.iter().map(decode_offer_row).collect())
 }
 
-/// Find an active role grant for `(role_grant_id, actor_id)`, joining
-/// `actor` for the grant's `account_id`.
+/// Find an unrevoked role grant (expired or not) for
+/// `(role_grant_id, actor_id)`, joining `actor` for the grant's `account_id`.
 ///
 /// Drives the `role_grant_revoke`
 /// IDOR check + audit envelope `target_account_id`. Mirrors TS
@@ -1580,9 +1580,9 @@ pub struct RevokeRoleGrantResult {
     pub scope_id: Option<Uuid>,
     /// The pending offers the revoke ended: the revokee account's incoming
     /// offers of the revoked grant's `(role, scope)`, then each offer the
-    /// revokee's actor made that its remaining grants no longer authorize, or
-    /// whose scope is gone ([`OfferGrantorCheck`]). The caller emits a `role_grant_offer_supersede`
-    /// audit event per entry with `reason: 'role_grant_revoked'` +
+    /// revokee's actor made that fails the re-check ([`OfferGrantorCheck`]).
+    /// The caller emits a `role_grant_offer_supersede` audit event per entry
+    /// with `reason: 'role_grant_revoked'` +
     /// `cause_id: <revoked role_grant id>` and queues its notifications.
     pub superseded_offers: Vec<SupersededOffer>,
 }
@@ -1597,9 +1597,8 @@ pub struct RevokeRoleGrantResult {
 /// Two sets of offers end with the grant, in the same transaction: the
 /// revokee account's pending offers of the grant's `(role, scope)` — an offer
 /// accepted after the revoke would hand the role straight back — and each
-/// pending offer the revokee's actor made that the grants it keeps no longer
-/// authorize, or whose scope is gone: after the grant's update, `check`
-/// ([`OfferGrantorCheck::admits_with`], then
+/// pending offer the revokee's actor made that fails the re-check: after the
+/// grant's update, `check` ([`OfferGrantorCheck::admits_with`], then
 /// [`OfferGrantorCheck::scope_exists`]) re-runs the offer rules and the
 /// mounting's
 /// [`OfferCreateAuthorize::reauthorize`](crate::OfferCreateAuthorize::reauthorize)
@@ -1614,13 +1613,12 @@ pub struct RevokeRoleGrantResult {
 /// ([`crate::account_queries::query_account_lock_for_revoke`]), which keeps
 /// any new offer to or from the account out and any accept by it waiting,
 /// then both sets of offers in one id-ordered statement
-/// ([`query_role_grant_offer_lock_for_revoke`]), then the grant's update — an
-/// accept claims its offers before it inserts its grant, and that insert waits
-/// on an uncommitted update of the same grant, so the grant first and the
-/// offers second would close a cycle. The re-check takes no lock (its reads
-/// are unlocked, and it runs without the scope lock — the trait method's doc
-/// has why that converges), and the two supersedes then write only rows the
-/// transaction holds. Mirrors TS `query_revoke_role_grant`.
+/// ([`query_role_grant_offer_lock_for_revoke`]), then the grant's update — a
+/// scope teardown ([`query_role_grant_revoke_for_scope`]) locks its offers
+/// before its grants, so the other order can deadlock with one. The re-check
+/// takes no lock (its reads are unlocked, and it runs without the scope lock —
+/// the trait method's doc has why that converges), and the two supersedes then
+/// write only rows the transaction holds. Mirrors TS `query_revoke_role_grant`.
 ///
 /// Returns `None` when the grant is missing, already revoked, or
 /// belongs to a different actor — the caller raises `NotFound` either
@@ -1778,7 +1776,7 @@ pub async fn query_revoke_role_grant(
 /// Removing an account (`account_delete` / `account_purge`, every actor of the
 /// account) ends the grantor's outgoing pending offers in the same
 /// transaction: a removed grantor confers nothing. (A grant revoke ends only
-/// the offers its revokee's remaining grants no longer authorize —
+/// the offers its revokee made that fail the re-check —
 /// [`query_revoke_role_grant`].) Each row carries
 /// the grantor's `account_id`, as every supersede cascade's does. The caller
 /// emits a `role_grant_offer_supersede` audit per entry and queues its
@@ -1906,14 +1904,11 @@ pub async fn query_role_grant_offer_lock_for_account_removal(
 ///
 /// Taken after the revokee's account row
 /// ([`crate::account_queries::query_account_lock_for_revoke`]), which keeps any
-/// new offer to or from the account out, and before the grant's update: an
-/// accept claims its offers before it inserts its grant (whose unique slot
-/// waits on a revoke's uncommitted update of the same grant), so a revoke
-/// updating the grant first and then reaching the offers the accept holds
-/// would close a cycle. Then the
-/// revoke's two supersedes write rows it already holds, in the order every
-/// multi-row offer write takes its rows. Twin of TS
-/// `query_role_grant_offer_lock_for_revoke`.
+/// new offer to or from the account out, and before the grant's update: a scope
+/// teardown ([`query_role_grant_revoke_for_scope`]) locks its offers before its
+/// grants, so the other order can deadlock with one. Then the revoke's two
+/// supersedes write rows it already holds, in the order every multi-row offer
+/// write takes its rows. Twin of TS `query_role_grant_offer_lock_for_revoke`.
 ///
 /// # Errors
 ///
@@ -1943,8 +1938,8 @@ pub async fn query_role_grant_offer_lock_for_revoke(
 ///
 /// The anchor revoke ([`query_role_grant_offer_lock_for_revoke`]'s set) and
 /// each dependent revoke after it would otherwise lock their offers batch by
-/// batch, against the rule that a transaction writing several offer rows
-/// locks them all first: the revokee's outgoing offers, and the revokee
+/// batch, against the rule that a transaction writing several pending offer
+/// rows locks them all first: the revokee's outgoing offers, and the revokee
 /// account's incoming offers of the anchor (global) or of any of
 /// `dependent_roles` (any scope). Taken after the revokee's account row
 /// ([`crate::account_queries::query_account_lock_for_revoke`]) and before the
@@ -1994,8 +1989,8 @@ pub struct RevokedGrantAtScope {
 /// plus every pending offer superseded by the scope-wide cascade.
 #[derive(Debug, Clone)]
 pub struct RevokeForScopeResult {
-    /// One entry per `role_grant` revoked at the scope, in id order. Empty when
-    /// none were active.
+    /// One entry per `role_grant` revoked at the scope, in id order, expired
+    /// ones included. Empty when all were already revoked.
     pub revoked: Vec<RevokedGrantAtScope>,
     /// Every pending offer at the scope, superseded in the same cascade. Each
     /// carries its grantor's `from_account_id`, as every supersede cascade's
@@ -2005,8 +2000,8 @@ pub struct RevokeForScopeResult {
     pub superseded_offers: Vec<SupersededOffer>,
 }
 
-/// Revoke every active `role_grant` bound to a scope and supersede every pending
-/// offer at that scope, in one cascade.
+/// Revoke every unrevoked `role_grant` bound to a scope and supersede every
+/// pending offer at that scope, in one cascade.
 ///
 /// Use from a consumer's parent-scope delete handler (e.g. classroom deletion):
 /// `role_grant.scope_id` / `role_grant_offer.scope_id` are polymorphic with no
@@ -2063,11 +2058,11 @@ pub async fn query_role_grant_revoke_for_scope(
         .iter()
         .map(|row| row.get(0))
         .collect();
-    // Revoke every active grant at the scope. CTE returns `actor_id` from the
-    // grant row; the join resolves `account_id` for the audit/fan-out envelope.
-    // The grants are locked in id order (the subselect) whatever plan the
-    // UPDATE takes, and returned in id order, so the teardown's audit rows come
-    // in one order on both twins.
+    // Revoke every unrevoked grant at the scope. CTE returns `actor_id` from
+    // the grant row; the join resolves `account_id` for the audit/fan-out
+    // envelope. The grants are locked in id order (the subselect) whatever plan
+    // the UPDATE takes, and returned in id order, so the teardown's audit rows
+    // come in one order on both twins.
     let revoke_sql = format!(
         "WITH updated AS (
             UPDATE role_grant

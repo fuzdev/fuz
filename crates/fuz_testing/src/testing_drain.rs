@@ -31,10 +31,7 @@ use serde_json::{Value, json};
 ///
 /// Gated on the daemon-token credential — effectively keeper-only without
 /// forcing the `actor: 'required'` biconditional, matching `_testing_reset`.
-/// Mirrors `fuz_app`'s TS `_testing_drain_effects`, with one divergence: the
-/// TS action awaits `AuditEmitter.drain_inflight` only, while this one also
-/// waits on post-commit effects in flight (the TS token touch and post-commit
-/// thunks ride the request's effect flush instead).
+/// Mirrors `fuz_app`'s TS `_testing_drain_effects`.
 #[must_use]
 pub fn create_testing_drain_effects_action_spec(
     background_writes: Arc<BackgroundWrites>,

@@ -12,7 +12,7 @@
 //!
 //! `fuz_cell` is the **storage/authz/DDL** half of the cell layer: the
 //! `CELL_MIGRATIONS` namespace, the `cell_*` query modules, the cell rule in
-//! SQL ([`cell_access_sql`]) and the one read a gate decides on
+//! SQL ([`cell_access_sql`]) and the read a gate takes when it needs the row
 //! ([`cell_queries::query_cell_for_caller`]), and the row/input schema
 //! types. It depends
 //! on `fuz_db` / `fuz_auth` / `fuz_http` (the wire-UUID serde adapters) /
@@ -41,8 +41,8 @@
 //! public ‖ grant-admit [scope-matched]; edit: admin ‖ owner ‖ an `editor`
 //! grant on an owned cell; manage: admin ‖ owner), the rule's SQL forms
 //! ([`cell_access_sql`]: the view predicate the relation lists, `cell_list`,
-//! and `cell_clone` apply before their limit, and the level), the one read
-//! every cell gate decides on ([`cell_queries::query_cell_for_caller`]). The
+//! and `cell_clone` apply before their limit, and the level), the read a cell
+//! gate takes when it needs the row ([`cell_queries::query_cell_for_caller`]). The
 //! relation lists, the `cell_get` bundle included, keep only edges whose far
 //! end the caller may view, before their limit. The RPC verbs
 //! that build on these live in `fuz_cell_actions`.

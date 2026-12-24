@@ -94,8 +94,8 @@
 //!
 //! Also refused: an `=` location on the prefix or below it (it can't serve the
 //! nested paths the redirect emits); a regex location (`~` / `~*`) whose
-//! pattern spells out the prefix (after unescaping `\/`, ASCII case-folded for
-//! `~*`) — dead under the rules above, refused for the clearer message; a
+//! pattern contains the prefix (after unescaping `\/`, ASCII case-folded for
+//! `~*`), even one for another path, such as `~ ^/_factsheet/`; a
 //! config with no location at the prefix; and blocks nested more than 64 deep
 //! (a parse error, so the walks can't exhaust the stack). `include` at server
 //! level is allowed, but its file is not read — keep facts-related locations
@@ -128,7 +128,7 @@ use crate::fact_security_headers::{FACT_SECURITY_HEADERS, fact_security_header_d
 pub struct NginxFactsValidation {
     /// `true` when every rule passes.
     pub ok: bool,
-    /// Fatal issues, each naming the offending location.
+    /// What is wrong, empty when `ok`.
     pub errors: Vec<String>,
 }
 
@@ -136,8 +136,9 @@ pub struct NginxFactsValidation {
 /// `internal;` locations carrying the fact hardening headers.
 ///
 /// `facts_location` is the path the X-Accel redirect prefix points at (e.g.
-/// `/_facts/`). See the module docs for the rules; every violation is
-/// collected, so one call reports them all.
+/// `/_facts/`). See the module docs for the rules. A malformed prefix, or a
+/// config that doesn't parse, is reported alone; otherwise one call reports
+/// every violation.
 #[must_use]
 pub fn validate_facts_internal_location(
     config: &str,
@@ -425,8 +426,8 @@ impl Location<'_> {
     }
 }
 
-/// The modifiers nginx accepts glued to the path (`=/x`), longest first so
-/// `^~` / `~*` aren't read as `~`.
+/// The modifiers nginx accepts glued to the path (`=/x`), `~*` ahead of `~` so
+/// it isn't read as one.
 const GLUED_MODIFIERS: [(&str, LocationModifier); 4] = [
     ("^~", LocationModifier::PrefixNoRegex),
     ("~*", LocationModifier::RegexCaseless),

@@ -1,9 +1,9 @@
-//! Keyset list paging — one page shape for every growing list.
+//! Keyset list paging — one page shape for every list that pages by cursor.
 //!
 //! A paged list verb takes `{limit?, cursor?}` and answers `{items,
-//! next_cursor}`, newest first: `ORDER BY created_at DESC, id DESC`, each page
-//! after the last row of the one before. Unlike an offset, a row inserted or
-//! deleted between two fetches doesn't shift the next page.
+//! next_cursor}`, each page after the last row of the one before, in the list's
+//! own order. Unlike an offset, a row inserted or deleted between two fetches
+//! doesn't shift the next page.
 //!
 //! The cursor is server-minted and opaque by contract:
 //! `v1.<tag>.<micros>.<id>`. The tag names the list and the order the page is
@@ -15,15 +15,14 @@
 //! UUID for most tables, a 64-hex digest for `auth_session`. Each list
 //! declares its tags and id kind in a [`ListPageCursorGrammar`] and reads only
 //! its own, so no list's cursor is well-formed on another: tags are unique
-//! across lists (the list-paging census holds it). Wire timestamps are second
-//! precision and ids are random, so a client can't build a position from what
-//! it sees. A cursor is a position only: authorization stays in each query's
-//! `WHERE`, so a forged one reads nothing the caller couldn't page to. A
-//! malformed cursor is refused at params validation; a list ordered more than
-//! one way refuses a cursor of another of its orders in its handler.
+//! across lists (the list-paging census holds it). A cursor is a position only:
+//! authorization stays in each query's `WHERE`, so a forged one reads nothing
+//! the caller couldn't page to. A malformed cursor is refused at params
+//! validation; a list ordered more than one way refuses a cursor of another of
+//! its orders in its handler.
 //!
-//! A list keyed by a natural key carries it in place of the position
-//! ([`ListPageNaturalKind`]): a relation list's forward cursor is
+//! A list keyed by a natural key carries it in place of the micros and id, or
+//! after them ([`ListPageNaturalKind`]): a relation list's forward cursor is
 //! `v1.<tag>.<key>` (a member's `position`, a field's `name`), and its reverse
 //! cursor, over edges that have no id of their own, is
 //! `v1.<tag>.<micros>.<id>.<key>`: the edge row's `created_at`, the far end's
@@ -33,10 +32,9 @@
 //!
 //! The SQL spells the row-value comparison `(created_at, id) < ($1, $2)` out as
 //! `created_at < $1 OR (created_at = $1 AND id < $2)`, which pglet runs (it has
-//! no row-value comparison) and a `(created_at, id)` index still serves; the
-//! microseconds are minted and decoded with integer arithmetic, exact on every
-//! engine. The position's id binds as text and is cast to the kind's type in
-//! the SQL, so one position type serves every kind. The `list_page_key_*`
+//! no row-value comparison) and a `(created_at, id)` index still serves. The
+//! position's id binds as text and is cast to the kind's type in the SQL, so
+//! one position type serves every kind. The `list_page_key_*`
 //! builders take the sort key as an expression and the direction, for a list
 //! ordered by another timestamp (`COALESCE(updated_at, created_at)`) or oldest
 //! first.
@@ -53,10 +51,9 @@ pub const LIST_PAGE_CURSOR_VERSION: &str = "v1";
 
 /// The largest micros a cursor carries: 9999-12-31T23:59:59.999999Z.
 ///
-/// The last instant an ISO 8601 year of four digits names. A larger one is refused at
-/// parse, before it reaches a timestamp the engine may not hold, and a row
-/// past it can't mint a cursor ([`ListPagePosition::encode`]). The twin's
-/// `LIST_PAGE_MICROS_MAX`.
+/// The last instant an ISO 8601 year of four digits names. A larger one is
+/// refused at parse, and a row past it can't mint a cursor
+/// ([`ListPagePosition::encode`]). The twin's `LIST_PAGE_MICROS_MAX`.
 pub const LIST_PAGE_MICROS_MAX: i64 = 253_402_300_799_999_999;
 
 /// The most digits a cursor's micros take, [`LIST_PAGE_MICROS_MAX`]'s.
@@ -233,7 +230,7 @@ impl ListPageCursorGrammar {
     }
 
     /// The longest cursor of this list: `v1.`, its longest tag, then `.` and
-    /// each segment at its longest — 18 digits and the id for an id kind (96
+    /// each segment at its longest — 18 digits and the id for an id kind (97
     /// for a session's digest under `session_cd`), the key for a natural kind.
     /// The twin's `list_page_cursor_length_max`.
     #[must_use]
@@ -368,8 +365,8 @@ pub enum ListPageQueryError {
     OutOfRange(#[from] ListPageOutOfRange),
 }
 
-/// A page order's direction: [`Self::Desc`], newest first (the default every
-/// list pages in), or [`Self::Asc`]. The twin's `ListPageDirection`.
+/// A page order's direction: [`Self::Desc`], newest first, or [`Self::Asc`].
+/// The twin's `ListPageDirection`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListPageDirection {
     Asc,
@@ -634,8 +631,8 @@ pub fn to_list_page_natural<T>(
 /// own collation (`en_US.UTF-8`) sorts `a` before `B`, which misorders a
 /// position and would order the two spines' engines differently.
 /// `cell_member.position` carries `COLLATE "C"` on its column, so a read of it
-/// alone needs none of this and keeps its index; a name and an edge list's
-/// composite order still do. The twin's `list_page_natural_collate_sql`.
+/// alone needs none of this and keeps its index. The twin's
+/// `list_page_natural_collate_sql`.
 #[must_use]
 pub fn list_page_natural_collate_sql(key: &str) -> String {
     format!("{key} COLLATE \"C\"")
@@ -660,9 +657,9 @@ pub struct ListPageNaturalParams {
 
 /// The predicate admitting the rows after a natural cursor's position.
 ///
-/// For a list keyed by its key alone, `key > $key` bytewise; for an edge
-/// list, the rows after `(created_at, far id, key)` in
-/// [`list_page_natural_order_sql`]'s order. The twin's
+/// For a list keyed by its key alone, the keys after `$key` in `direction`'s
+/// order, bytewise; for an edge list, the rows after `(created_at, far id,
+/// key)` in [`list_page_natural_order_sql`]'s order. The twin's
 /// `list_page_natural_after_sql`.
 ///
 /// # Panics

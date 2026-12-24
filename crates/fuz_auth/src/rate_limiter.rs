@@ -830,14 +830,14 @@ impl RateLimiter {
     /// attacked — clearing it requires that account's credential and can only
     /// widen the budget against an account the caller already holds.
     ///
-    /// Never call this on an **IP-aggregate** key. That bucket is the
-    /// distributed-spray backstop, and success on one account must not zero the
-    /// budget shared by every other account reachable from the same IP;
-    /// otherwise an attacker interleaves their own logins with guesses against
-    /// arbitrary victims and sprays indefinitely from one address. The only
-    /// success that records on an IP bucket is an open signup (charged like a
-    /// failure); no success clears one, so with no reset each is a
-    /// monotone-within-window counter that only time clears.
+    /// Never call this on an **IP-aggregate** key. That bucket is the backstop
+    /// against one address guessing across many accounts, and success on one
+    /// account must not zero the budget shared by every other account reachable
+    /// from the same IP; otherwise an attacker interleaves their own logins
+    /// with guesses against arbitrary victims and sprays indefinitely from one
+    /// address. The only success that records on an IP bucket is an open signup
+    /// (charged like a failure); no success clears one, so with no reset each
+    /// is a monotone-within-window counter that only time clears.
     ///
     /// Attempts still in flight on `key` (reserved by concurrent requests) are
     /// kept: a reset forgives what was recorded, not what is still running.

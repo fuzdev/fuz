@@ -348,16 +348,13 @@ pub fn check_action_auth_pre_authorization(
 /// ## Gate order: credential → scope → role
 ///
 /// **Credential first** because it is the coarser fact ("this channel may never
-/// call me" outranks "this token may not"), because it preserves every existing
-/// wire assertion — a session-only spec called over bearer keeps returning
-/// `credential_type_required` — and because it leaks less: telling a bearer
-/// caller *"your token lacks `rpc:X`"* on an endpoint no bearer may ever reach
-/// confirms the endpoint to a channel that should not learn it.
+/// call me" outranks "this token may not"), and because it preserves every
+/// existing wire assertion — a session-only spec called over bearer keeps
+/// returning `credential_type_required`.
 ///
-/// **Scope before role** because scope is a fact about the credential, decided
-/// without a DB read, while the role gate reads the resolved actor's grants.
-/// Coarse → fine, and an under-scoped token learns nothing about the
-/// deployment's role structure.
+/// **Scope before role** because scope is a fact about the credential. Coarse →
+/// fine, and an under-scoped token learns nothing about the deployment's role
+/// structure.
 ///
 /// `scope` is `None` only for the anonymous caller, who holds no credential to
 /// narrow — every resolved credential carries one (see

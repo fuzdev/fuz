@@ -65,10 +65,9 @@ const BOOTSTRAP_TOKEN_READ_OPTIONS: fuz_sys::secure_file::SecureReadOptions =
 /// Read a bootstrap token file with the secure-file checks applied.
 ///
 /// Shared by [`FileBootstrapTokenStore::read_token`] and
-/// [`crate::is_bootstrap_available`] so "bootstrap is available" and "the
-/// token file can actually be read" can't drift apart — an availability
-/// check laxer than the read it gates is the misconfiguration that reports
-/// green at boot and fails at request time.
+/// [`crate::is_bootstrap_available`]: an availability check laxer than the read
+/// it gates is the misconfiguration that reports green at boot and fails at
+/// request time.
 ///
 /// Runs the blocking read on [`tokio::task::spawn_blocking`]; the secure-file
 /// helpers are sync (`std::fs`) because they need descriptor-level `fstat` and

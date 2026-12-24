@@ -21,11 +21,11 @@
 //!   (`fuz_db::list_page`) of up to `limit`
 //!   ([`CELL_RELATION_LIST_LIMIT_DEFAULT`] when omitted) members whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
-//!   limit — with each far end's cell once on `with_cells`. Forward
-//!   (`list_id`) gates on view of the list, then pages the members whose
-//!   member cell is viewable (strict target-visibility). Reverse (`member_id`)
-//!   gates on view of the member cell, then pages the members whose list is
-//!   viewable.
+//!   limit — with each still viewable far end's cell once on `with_cells`.
+//!   Forward (`list_id`) gates on view of the list, then pages the members
+//!   whose member cell is viewable (strict target-visibility). Reverse
+//!   (`member_id`) gates on view of the member cell, then pages the members
+//!   whose list is viewable.
 //!
 //! All paths 404-mask on cell-miss / tier-denial — every cell gate here is
 //! one of `cell_action_specs`' shared helpers (`lock_editable_cell`, the

@@ -245,7 +245,7 @@ pub struct WsRouteState {
     /// The coarse upgrade-time authority gate, twin of `fuz_app`'s
     /// `register_action_ws({required_roles})` → `require_role(roles)`.
     /// Per-action `auth` still applies to every message; this exists because a
-    /// connected socket receives **every** broadcast with no per-recipient ACL,
+    /// connected socket receives every unfiltered broadcast,
     /// so "who may hold a socket" is a separate question from "who may call
     /// this method" — a consumer whose broadcasts are privileged (`fuz_forge`'s
     /// `fuz_forge_repo_updated`) must refuse the socket itself, not just the
@@ -570,8 +570,8 @@ async fn ws_handler(
     // work rather than being conservative for its own sake: server-initiated
     // pushes (broadcasts, role-grant-offer notifications, `ActionPeer`
     // requests) reach whatever the account's connection reaches, and there is
-    // no per-recipient filter to narrow them by. So a scoped token that could
-    // upgrade would observe far more than it was granted.
+    // no filter by role or token scope to narrow them. So a scoped token that
+    // could upgrade would observe far more than it was granted.
     if !resolved.scope().admits_non_rpc_surface() {
         return fuz_auth::token_scope_surface_denied_response(
             fuz_auth::TokenSurface::WsUpgrade.capability(),

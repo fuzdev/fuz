@@ -117,7 +117,7 @@ pub const WS_CLOSE_CONNECTION_LIMIT_REASON: &str = "connection limit";
 /// tracks. The reason text is [`WS_CLOSE_OUTBOUND_OVERFLOW_REASON`].
 ///
 /// A client that reads nothing at all may never see the frame: a socket
-/// whose write makes no progress is dropped without one — a frame's write at
+/// whose write misses its deadline is dropped without one — a frame's write at
 /// [`WS_WRITE_STALL_TIMEOUT`](crate::WS_WRITE_STALL_TIMEOUT), or sooner once
 /// the connection is closed — which a browser reports as 1006.
 pub const WS_CLOSE_OUTBOUND_OVERFLOW: u16 = 4005;
@@ -137,9 +137,9 @@ pub const WS_CLOSE_OUTBOUND_OVERFLOW_REASON: &str = "outbound queue overflow";
 /// Nothing more is written to the socket.
 ///
 /// Distinct from [`WS_CLOSE_SESSION_REVOKED`] on purpose: the credential is
-/// still good, so a client must not enter its `revoked` state — but a
-/// reconnect would be refused at the role gate, so the client stays closed
-/// until the user acts. The reason text is
+/// still good, so a client must not enter its `revoked` state — but the role
+/// gate may refuse a reconnect, so the client stays closed until the user acts.
+/// The reason text is
 /// [`WS_CLOSE_PERMISSION_REVOKED_REASON`]. Twin of `fuz_app`'s
 /// `WS_CLOSE_PERMISSION_REVOKED`.
 pub const WS_CLOSE_PERMISSION_REVOKED: u16 = 4006;

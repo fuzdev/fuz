@@ -3,8 +3,8 @@
 //! A cell whose kind a registered scope kind's resolver names
 //! ([`fuz_cell::CellScopeExists`], read through
 //! [`fuz_auth::RoleRegistry::cell_kind_is_scope`]) is a scope, and its delete
-//! is the scope's teardown, in the delete's transaction: every active grant at
-//! the cell revoked and every pending offer there superseded, reason
+//! is the scope's teardown, in the delete's transaction: every unrevoked grant
+//! at the cell revoked and every pending offer there superseded, reason
 //! `scope_destroyed` ([`fuz_auth::query_role_grant_revoke_for_scope`]), with a
 //! `role_grant_revoke` row per grant and a `role_grant_offer_supersede` row per
 //! offer ahead of the `cell_delete` row
@@ -208,7 +208,7 @@ async fn audit_rows_after(pool: &Pool, seq: i64) -> Vec<Value> {
         .collect()
 }
 
-/// Deleting a scope cell revokes every active grant at it and supersedes every
+/// Deleting a scope cell revokes every unrevoked grant at it and supersedes every
 /// pending offer there, reason `scope_destroyed`, by the deleter, and writes
 /// the teardown's rows ahead of the `cell_delete` row. A global grant, a grant
 /// and an offer at another scope, and a grant at a scope cell beneath the

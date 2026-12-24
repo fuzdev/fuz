@@ -47,12 +47,12 @@
 //! [`PresenceRegistryOptions::max_watches_per_connection`] and
 //! [`PresenceRegistryOptions::max_holds_per_connection`] — holds for a batch
 //! as a whole, refusing it whole ([`PresenceError::WatchLimit`],
-//! [`PresenceError::HoldLimit`]); an entry an eviction or the connection's
-//! own release reached in flight is answered absent and the rest admitted. A
+//! [`PresenceError::HoldLimit`]); an entry refused in flight, or marked with
+//! the scope its verdict names, is answered absent and the rest admitted. A
 //! closed socket refuses the batch.
 //!
-//! A hold of a set the connection already holds as that actor answers held
-//! and changes nothing, its scope kept. The cap,
+//! Any other hold of a set the connection already holds as that actor answers
+//! held and changes nothing, its scope kept. The cap,
 //! [`PresenceRegistryOptions::max_present_per_set`], counts actors present:
 //! a further hold of an actor already present is never refused as full, and
 //! a verdict's `max_present` lowers the cap only for a new actor (a `0`
@@ -85,15 +85,16 @@
 //!
 //! The set hears only `presence_joined` and `presence_left`, never a reason.
 //! Why goes only to the connection that lost something: `presence_hold_lost`
-//! (`{set_id, actor_id, reason}`, [`PresenceHoldLostReason`]) once per
-//! connection and actor whose hold the server ended, by an eviction or a
-//! withdrawal, whether or not the actor stays present through another hold —
+//! (`{set_id, actor_id, reason}`, [`PresenceHoldLostReason`]) once for each
+//! hold the server ended, by an eviction or a withdrawal, whether or not the
+//! actor stays present through another hold —
 //! otherwise a tab whose hold ended while another tab keeps its person
 //! present would never learn it; the `actor_id` says which of a connection's
 //! actors lost it, since a connection holds a set once per actor —
 //! and `presence_watch_ended` ([`PresenceWatchEndedReason`]) to each watch an
-//! eviction ended. A connection's own release, unwatch, and disconnect tell
-//! it nothing. In each set a step reaches, every hold and watch it ends
+//! eviction ended. A connection's own release, unwatch, and disconnect send
+//! it neither. It hears the `presence_left` of its own release only as a
+//! watcher of the set. In each set a step reaches, every hold and watch it ends
 //! there is removed before anyone is told; then the set hears each
 //! departure, then each connection that lost a hold hears why, then each
 //! removed watch its end.
@@ -335,11 +336,11 @@ impl PresenceRegistry {
 
     /// Phase two of a batch of holds, each with its verdict: all admitted or
     /// none against the bound, under one lock (module doc, "Two phases").
-    /// Answers each hold in the order given, `None` for one an eviction or
-    /// the connection's own release reached in flight (or another
-    /// registry's), or one refused as full; the rest are admitted. A hold the
-    /// connection already has as that actor answers held, unchanged. Every
-    /// hold leaves flight, whatever the answer.
+    /// Answers each hold in the order given, `None` for one refused in flight
+    /// or marked with its verdict's scope (or another registry's), or one
+    /// refused as full; the rest are admitted. Any other hold the connection
+    /// already has as that actor answers held, unchanged. Every hold leaves
+    /// flight, whatever the answer.
     ///
     /// # Errors
     ///
@@ -402,8 +403,9 @@ impl PresenceRegistry {
     /// End `actor_id`'s hold of the set on the connection, and refuse that
     /// actor's holds of the set still in flight on it. The set hears
     /// `presence_left` only when that was the actor's last hold; the
-    /// connection hears nothing. Another actor's hold on the same connection
-    /// is untouched. Idempotent; `true` when it ended or refused anything.
+    /// connection hears it only as a watcher of the set. Another actor's hold
+    /// on the same connection is untouched. Idempotent; `true` when it ended or
+    /// refused anything.
     pub fn release(
         &self,
         connection_id: ConnectionId,
@@ -502,10 +504,10 @@ impl PresenceRegistry {
     /// Phase two of a batch of watches, each with its verdict's scope: all
     /// admitted or none, under one lock. From now on each admitted watch's
     /// connection hears its set's events and publishes. Answers each watch's
-    /// snapshot in the order given, `None` for one an eviction reached in
-    /// flight (or another registry's); watching a set already watched
-    /// answers its snapshot again and takes the new actor and scope. Every
-    /// watch leaves flight, whatever the answer.
+    /// snapshot in the order given, `None` for one refused in flight or
+    /// marked with its verdict's scope (or another registry's); watching a
+    /// set already watched answers its snapshot again and takes the new actor
+    /// and scope. Every watch leaves flight, whatever the answer.
     ///
     /// # Errors
     ///
@@ -601,8 +603,8 @@ impl PresenceRegistry {
     }
 
     /// Remove the holds and watches `target` names, and refuse its holds and
-    /// watches in flight (module doc, "Departures"). Each connection and
-    /// actor that lost a hold hears `presence_hold_lost`, and each removed watch
+    /// watches in flight (module doc, "Departures"). The connection of each
+    /// removed hold hears `presence_hold_lost`, and each removed watch
     /// `presence_watch_ended`, with `reason`; the set hears `presence_left`
     /// for each actor left with no hold, with no reason.
     ///

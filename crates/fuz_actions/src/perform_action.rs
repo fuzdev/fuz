@@ -43,16 +43,15 @@
 //!    other field is validated handler-side today.
 //!    It sits **after** the authority gates and the rate limit,
 //!    matching `fuz_app`'s step 5: a 400 describing the input's shape to a
-//!    caller the gates refuse would confirm the method exists and hint at
-//!    its schema, so the coarse authority facts are answered before the fine
-//!    input ones. The pool checkout step 3 paid on an actor-axis call is the
-//!    cost the twin's ordering accepts.
+//!    caller the gates refuse would hint at the method's schema, so the coarse
+//!    authority facts are answered before the fine input ones. The pool checkout step 3
+//!    paid on an actor-axis call is the cost the twin's ordering accepts.
 //! 7. **Handler** — runs inside a DB transaction iff `spec.side_effects` is
 //!    `true`, and with no client at all for a [`crate::ActionSpec::no_db`]
 //!    spec. Audit rows emitted via [`ActionContext::audit_emit`] join the tx.
 //! 8. **Role snapshot reconfirm** — in the transaction, after a handler's
 //!    `Ok` and before the commit, every grant of the resolved actor's
-//!    `role_grants` is locked `FOR SHARE` and must still be active, else 403
+//!    `role_grants` is locked `FOR SHARE` and must still stand, else 403
 //!    `role_revoked` and the transaction rolls back
 //!    ([`fuz_auth::confirm_role_grants_active`]). Twin of the TS step 7.
 //! 9. **Post-commit drain** — `post_commit_effects` (audit listener fan-out,

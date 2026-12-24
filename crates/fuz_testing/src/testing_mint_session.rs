@@ -25,13 +25,12 @@ const TESTING_MINT_SESSION_KEYS: &[&str] = &["account_id", "expires_in_seconds"]
 ///
 /// `expires_in_seconds` is **constrained negative** — mirroring the TS spec's
 /// `pipe(number, safe_integer, max_value(-1))`, whose `safe_integer` also
-/// bounds it to the safe integers (no smaller than `-SAFE_INTEGER_MAX`) — so the action can only
-/// mint an already-expired (backdated) row, never a usable session for an
-/// arbitrary account, and never an offset past what Postgres can add to
-/// `NOW()`. Returns the parsed pair, or the generic `invalid params` the twin's
-/// schema answers ([`invalid_input_params`]) for a missing/ill-typed field or an
-/// expiry outside that range. Pure (no DB), so the constraint is unit-testable
-/// without a Postgres handle.
+/// bounds it to the safe integers (no smaller than `-SAFE_INTEGER_MAX`) — so
+/// the action can only mint an already-expired (backdated) row, never a usable
+/// session for an arbitrary account. Returns the parsed pair, or the generic
+/// `invalid params` the twin's schema answers ([`invalid_input_params`]) for a
+/// missing/ill-typed field or an expiry outside that range. Pure (no DB), so
+/// the constraint is unit-testable without a Postgres handle.
 fn parse_mint_session_params(params: &Value) -> Result<(uuid::Uuid, f64), JsonrpcError> {
     fuz_http::reject_unknown_keys(params, TESTING_MINT_SESSION_KEYS)?;
     let account_id_str = params
@@ -226,8 +225,8 @@ mod tests {
 
     /// The twin's `pipe(number, safe_integer, max_value(-1))`: an integer,
     /// below zero, and no smaller than `-SAFE_INTEGER_MAX` (`safe_integer`
-    /// refuses past the safe range) — so no offset reaches Postgres that it can't add to `NOW()`.
-    /// Every refusal is the twin's generic reason-less `invalid params`.
+    /// refuses past the safe range). Every refusal is the twin's generic
+    /// reason-less `invalid params`.
     #[test]
     fn the_expiry_is_a_negative_safe_integer() {
         let parse = |expiry: Value| {

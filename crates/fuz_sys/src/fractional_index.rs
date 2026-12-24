@@ -15,11 +15,11 @@
 //! optional random base62 suffix on every emitted key — a best-effort collision
 //! avoider for concurrent inserts racing on the same `(prev, next)` view,
 //! backstopped by the server's `cell_member_position_taken` error. That layer is
-//! opt-in there (`{jitter: false}` turns it off) and absent here: the callers on
-//! this side are servers and seeders that want reproducible keys, and omitting
-//! it keeps this crate free of a base62 sampler with no consumer. Bare keys from
-//! the two languages are byte-identical for the same bounds, which is what makes
-//! cross-language conformance testable.
+//! on by default there (`{jitter: false}` turns it off) and absent here: the
+//! callers on this side are servers and seeders that want reproducible keys, and
+//! omitting it keeps this crate free of a base62 sampler with no consumer. Bare
+//! keys from the two languages are byte-identical for the same bounds, which is
+//! what makes cross-language conformance testable.
 //!
 //! **Alphabet**: base62 (`0`-`9`, `A`-`Z`, `a`-`z`), monotonic in lex order.
 //! `'0'` is the least digit; `'z'` the greatest.
@@ -49,9 +49,9 @@ const MID_DIGIT: u8 = FRACTIONAL_INDEX_ALPHABET[ALPHABET_LEN / 2];
 
 /// Soft length cap on positions, mirrored at the wire.
 ///
-/// DOS protection; the algorithm has no inherent length limit, but realistic UX
-/// bounds keep emitted keys well under this even after thousands of consecutive
-/// inserts.
+/// DOS protection; the algorithm has no inherent length limit. A long-lived list
+/// can reach it, after about 6,000 inserts at one end, or about 400 that narrow
+/// one gap from both sides.
 pub const FRACTIONAL_INDEX_LENGTH_MAX: usize = 200;
 
 /// Failures from the fractional-index generator.
@@ -211,7 +211,7 @@ fn smaller_than(b: &str) -> Result<String, FractionalIndexError> {
     step_below(b, 0)?.ok_or_else(|| FractionalIndexError::UnboundedPrepend(b.to_owned()))
 }
 
-/// Smallest non-trailing-`'0'` key strictly greater than `a`.
+/// A non-trailing-`'0'` key strictly greater than `a`.
 ///
 /// Walks `a` left-to-right for the first non-`'z'` to increment, truncating the
 /// tail; if `a` is all `'z'`s, extends with the mid digit.

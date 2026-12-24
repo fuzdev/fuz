@@ -352,10 +352,9 @@ async fn resolve_daemon_token(pool: &Pool, state: &SharedDaemonTokenState) -> Re
     resolved
 }
 
-/// A daemon token has no row and no revocation event: the re-check does not
-/// read the token state, so a state whose token changed under a live
-/// connection does not refuse it. (Its keeper account is still re-read — the
-/// soft-delete case above.)
+/// A daemon token has no row, and the re-check does not read the token state,
+/// so a state whose token changed under a live connection does not refuse it.
+/// (Its keeper account is still re-read — the soft-delete case above.)
 #[tokio::test]
 async fn a_daemon_token_revalidates_across_a_token_change() {
     let pool = common::fresh_db().await;

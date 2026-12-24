@@ -102,7 +102,7 @@ pub enum PeerError {
     /// No reply within the deadline.
     #[error("server-initiated request timed out")]
     Timeout,
-    /// The socket closed (clean close or revocation) before the reply.
+    /// The connection ended before the reply, or the request couldn't be sent.
     #[error("connection closed before the peer replied")]
     ConnectionGone,
     /// Called on an HTTP / WS-less ([`NoopActionPeer`]) context.
@@ -119,9 +119,9 @@ pub enum PeerError {
 /// Resolution is strictly per-connection: a reply arriving on socket B can
 /// never resolve a request issued on socket A (it lands in a different inner
 /// map). The nesting also makes the in-flight count (`register`'s bound check)
-/// and the close-time drain O(1) — the inner map's `len()` is the
-/// per-connection count, and `drain_connection` removes the whole inner map in
-/// one hop instead of scanning the flat key set. The inner map is keyed by the
+/// O(1) — the inner map's `len()` is the per-connection count — and lets
+/// `drain_connection` remove the whole inner map instead of scanning every
+/// connection's entries. The inner map is keyed by the
 /// **raw** [`PeerRequestId`] counter rather than the wire `Value` —
 /// `serde_json::Value` is not `Hash` (it carries floats), and the raw counter
 /// is the same namespaced identity minus the `"s"` prefix the demux validates.
@@ -229,9 +229,7 @@ impl PendingPeerRequests {
     ///
     /// Dropping each sender wakes its awaiting receiver with a recv error,
     /// which [`ConnectionPeer::request`] maps to [`PeerError::ConnectionGone`].
-    /// Returns the number drained. Called by the WS read loop on exit. O(1) —
-    /// removing the connection's inner map drops every one-shot sender in it
-    /// (waking each receiver with a recv error) in one hop.
+    /// Returns the number drained. Called by the WS read loop on exit.
     pub fn drain_connection(&self, conn: ConnectionId) -> usize {
         self.inner
             .lock()
