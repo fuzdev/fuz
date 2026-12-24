@@ -1098,7 +1098,7 @@ is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
 more than `visibility`, a field write on the cell, a member write under it),
 each under the cell's row lock. A `CellCreateAuthorize` allows or denies a
 create (and every cell a clone writes) from the kind, the parent's kind and
-the governing root; it never reads a policy. A `CellGrantCreateAuthorize` narrows a
+the governing root. A `CellGrantCreateAuthorize` narrows a
 manager's `cell_grant_create` after the spine's own gates; a
 `CellGrantRevokeAuthorize` widens `cell_grant_revoke` to a scope's steward,
 asked only for a non-manager, non-grantee caller revoking a role-shaped grant
@@ -1119,8 +1119,8 @@ which an app's own typed references to facts run too.
 
 `fuz_fact` is the content-addressed byte store: **un-authz'd, with no HTTP,
 cell, or auth** (`fuz_fact` ⊥ `{axum, fuz_http, fuz_cell, fuz_auth,
-fuz_actions}` **(audited)**), so bytes reach a client only through
-`fuz_fact_serving`. Embedded `bytea` or disk CAS, verify-on-read, a
+fuz_actions}` **(audited)**), so it serves nothing itself.
+Embedded `bytea` or disk CAS, verify-on-read, a
 `fact_holder` row on every put. Its migrations run after `fuz_auth`'s
 (`fact_holder` references `actor`). Every long-running disk-CAS consumer spawns
 `spawn_orphan_temp_sweeper` beside its server and joins it on shutdown.
@@ -1143,10 +1143,11 @@ and the fact store's own tables refused).
 - Fact refs are the ones a put declares; the store never scans content for
   addresses.
 
-`fuz_fact_serving` is its **sole authz'd reader**: the cell-gated route
-(authz on the `(cell, hash)` edge through the one cell read: view) and the
-admin-only
-bare route, byte-for-byte with the TS twin. `XAccelConfig` makes un-validated
+`fuz_fact_serving` is the cell-gated reader: the cell route (authz on the
+`(cell, hash)` edge through the one cell read: view) and the admin-only bare
+route, byte-for-byte with the TS twin. An app can also serve facts through a
+route of its own, under its own rule, such as those its own tables reference.
+`XAccelConfig` makes un-validated
 X-Accel unconstructible: it parses the nginx config and refuses any facts
 location that isn't a server-level `location ^~ … { internal; }` carrying the
 fact security headers, and any `ssi` or headers-more that could undo them (the

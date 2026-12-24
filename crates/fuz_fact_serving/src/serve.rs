@@ -7,7 +7,7 @@
 //!   request names the referencing cell; authz is scoped to that one edge:
 //!   `the caller views the cell AND cell.refs includes hash`, the cell read
 //!   in one query (`fuz_cell`'s `query_cell_for_caller`). This is the
-//!   path non-admin callers use, and the only path for confidential content.
+//!   path non-admin callers use.
 //! - `GET /api/facts/{hash}` — the **bare-hash read**, admin-only.
 //!
 //! Embedded facts stream from the `fact.bytes` column; external facts
@@ -43,8 +43,8 @@
 //! wrote elsewhere. Writers that bypass the verbs (seeds, raw inserts) are
 //! trusted and not admitted.
 //!
-//! The bare-hash route is **admin-only**: an admin's reach already spans every
-//! cell, so serving by bare hash grants no escalation.
+//! The bare-hash route is **admin-only**: it serves any stored fact, including
+//! one no cell references.
 //!
 //! ## The public-route auth model (the subtle part)
 //!
@@ -249,8 +249,7 @@ pub fn bare_fact_router(state: FactServingRouteState) -> Router {
 /// Both fact-serving routes (the default mount).
 ///
 /// The cell-scoped per-reference read + the admin-only bare-hash read. Bundling
-/// adds zero non-admin surface — the bare-hash route is admin-gated, and an
-/// admin can already read every fact via the cell-scoped route.
+/// adds zero non-admin surface — the bare-hash route is admin-gated.
 pub fn fact_routers(state: FactServingRouteState) -> Router {
     cell_fact_router(state.clone()).merge(bare_fact_router(state))
 }

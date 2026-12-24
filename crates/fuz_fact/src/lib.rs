@@ -13,8 +13,7 @@
 //! (a fact store is not an access-control system). Its only workspace-member
 //! normal deps are `fuz_db` / `fuz_crypto` / `fuz_sys` — it **must not** depend on
 //! `{axum, fuz_http, fuz_cell, fuz_auth, fuz_actions}`, so it *cannot* build
-//! an HTTP response: bytes reach a client only through `fuz_fact_serving`, the
-//! sole authz'd reader-facade. That barrier is a gated fact — the per-crate
+//! an HTTP response. That barrier is a gated fact — the per-crate
 //! layering rule in `fuz_audit`, enforced by `cargo xtask check-release`. (The
 //! orphan queries reference the `cell` *table* in SQL strings, never the
 //! `fuz_cell` *crate*, and `fact_holder` FKs into the auth schema's `actor`

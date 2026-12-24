@@ -6,9 +6,12 @@ pub struct RoleGrantRow {
     pub id: uuid::Uuid,
     pub actor_id: uuid::Uuid,
     pub role: String,
-    /// Scope this grant applies to, or `None` for a global (any-scope)
-    /// grant. Consumed by resource-side ACL checks (e.g. `fuz_cell`'s
-    /// role-shaped `cell_grant` admit, which matches `(role, scope_id?)`).
+    /// Scope this grant applies to, or `None` for a global grant, which a
+    /// check at a scope doesn't match
+    /// ([`has_scoped_role`](crate::RequestActorContext::has_scoped_role)): a
+    /// rule that admits a global `admin` everywhere asks for that grant too.
+    /// Consumed by resource-side ACL checks (e.g. `fuz_cell`'s role-shaped
+    /// `cell_grant` admit, which matches `(role, scope_id?)`).
     /// `scope_kind` is deliberately not carried: cell grants discriminate
     /// on `scope_id` alone (UUID collisions across kinds are infeasible).
     pub scope_id: Option<uuid::Uuid>,

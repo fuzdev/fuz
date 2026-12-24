@@ -1,10 +1,10 @@
 //! `fuz_cell` — the cell content primitive for the fuz spine.
 //!
 //! A single `cell` table whose JSONB `data` is interpreted by view
-//! shape, with `visibility` (a top-level access-control enum) and the
-//! normalized `cell_grant` / `cell_field` / `cell_member` sibling tables.
-//! `path` is the sole namespace axis — globally unique on active rows,
-//! no tenant/hub scoping. Soft delete via `deleted_at`. Mirrors
+//! shape, with `visibility` (`private` or `public`, a checked text column)
+//! and the normalized `cell_grant` / `cell_field` / `cell_member` sibling
+//! tables. `path` is the sole namespace axis — globally unique on active
+//! rows. Soft delete via `deleted_at`. Mirrors
 //! `fuz_app`'s TS cell layer; the wire contract is
 //! `fuz_app/auth/cell_action_specs.ts`.
 //!

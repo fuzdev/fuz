@@ -121,8 +121,8 @@ pub struct CellGrantCreateAuthorizeInput {
 /// level change alike. `Ok(false)` refuses with **403**
 /// [`ERROR_CELL_GRANT_NOT_AUTHORIZED`] and writes neither the grant nor an
 /// audit row; `Err` is a hard error. A consumer narrows sharing with it (say,
-/// role-shaped grants only to roles of the cell's own space); it can't widen
-/// it, as every caller it sees already manages the cell.
+/// role-shaped grants only at a scope the caller holds a role at); it can't
+/// widen it, as every caller it sees already manages the cell.
 ///
 /// It runs holding the cell's row `FOR SHARE`, so a content write on the cell
 /// waits for it, and any lock it takes comes after that row.

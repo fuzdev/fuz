@@ -186,7 +186,7 @@ pub struct DbAdminRouteState {
     /// the pool the browser reads and mutates.
     pub gate: AuthGate,
     /// Global role required to access the browser (consumer-specific — e.g.
-    /// `admin`). Any actor on the resolved account holding it admits.
+    /// `admin`). The request's acting actor has to hold it.
     pub required_role: &'static str,
     /// Credential channels that may reach the browser — the credential axis
     /// the spine's `AuthSpec`s declare, expressed on this REST surface too.

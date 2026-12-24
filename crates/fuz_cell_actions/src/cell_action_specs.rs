@@ -7,7 +7,7 @@
 //! [`fuz_actions::auth_adapter::build_auth_spec_set`].
 //!
 //! Unlike the auth families (which live below `fuz_actions` and need the
-//! `auth_adapter` lift), `fuz_cell` depends on `fuz_actions` directly and
+//! `auth_adapter` lift), `fuz_cell_actions` depends on `fuz_actions` directly and
 //! builds its own specs — no adapter indirection.
 //!
 //! [`build_cell_spec_set`] also concatenates the `cell_grant_*`,
@@ -143,7 +143,7 @@ pub enum CellCreateVerdict {
 /// A rule needing more than the input (a content pre-screen, say) reads
 /// through `db`, the request's own handle: every verb that asks has side
 /// effects, so it is the request transaction, and the read sees the request's
-/// snapshot with no second pool checkout. Run generic query functions over it
+/// own writes with no second pool checkout. Run generic query functions over it
 /// with [`fuz_db::action_db_dispatch!`]. **Read-only**: the authorizer
 /// decides, it never writes — a write would commit or roll back with the
 /// create, and nothing enforces this but the impl.
@@ -1168,8 +1168,8 @@ async fn handle_list<C: deadpool_postgres::GenericClient + ?Sized>(
         fuz_http::require_text_len(kind, CELL_KIND_LENGTH_MAX, "kind")?;
     }
     // The prefix filter is a `CellPath` on the twin, so it carries the same
-    // grammar as a path write or a path lookup — an empty or over-long prefix
-    // is refused rather than run as a `LIKE` that can never match.
+    // grammar as a path write or a path lookup: an empty or over-long prefix
+    // is refused.
     if let Some(prefix) = &input.path_prefix {
         validate_cell_path(prefix)?;
     }
@@ -1377,7 +1377,7 @@ fn merge_clone_data(source_data: &Value, patch: Option<&Value>) -> Value {
 /// Clone one cell row: merged `data`, the source's `kind` (copied verbatim —
 /// a clone can't re-kind) + `visibility`, `path` nulled (admin-only paths can't
 /// auto-clone), `created_by` the caller, and zero grants. Only the root takes a
-/// `patch`; children clone verbatim.
+/// `patch`; member cells clone verbatim.
 ///
 /// Each cloned row is a creation — a fresh, unparented cell of the source's
 /// kind — so the mounted [`CellCreateAuthorize`] gates it exactly as it
@@ -1401,7 +1401,7 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     let data = merge_clone_data(&source.data, patch);
     // Per-kind data-shape validation on the POST-merge data (matches TS,
     // which validates the merged clone payload). Covers the patched root and
-    // verbatim-cloned children alike.
+    // verbatim-cloned member cells alike.
     if let Some(validate) = validator {
         validate(source.kind.as_deref(), &data)?;
     }

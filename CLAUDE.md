@@ -358,8 +358,8 @@ shipped).
   `server`, the toolkit a spine server's `run_app` composes, `room`, the
   room verbs and their ICE servers, and `presence`, the presence verbs.
 - `fuz_cell` / `fuz_cell_actions` — cell storage and authz / the cell RPC verbs.
-- `fuz_fact` / `fuz_fact_serving` — the content-addressed byte store / its sole
-  authz'd reader.
+- `fuz_fact` / `fuz_fact_serving` — the content-addressed byte store / its
+  cell-gated and admin-only routes.
 - `fuz_db_admin` — the allowlist-gated table browser.
 - `fuz_testing` — test-only spine fixtures, the test-database harness, and
   the shared request-reads, rate, pool, and id-access censuses beside the

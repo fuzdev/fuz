@@ -64,10 +64,10 @@
 //! cell named is view-gated, and a page holds the edges whose other end the
 //! caller may view, filtered in SQL before the limit.
 //!
-//! `cell_clone` deep-walks viewable direct children (depth 1), reparents
-//! at the source positions, copies outgoing fields shallowly (viewable
-//! targets only), nulls `path`, and stamps the caller as owner with zero
-//! grants. It refuses `400 cell_clone_too_large` past
+//! `cell_clone` copies the source as an unparented cell, with its viewable
+//! members at their positions (deep, each member cell is cloned too, depth 1)
+//! and its outgoing fields to viewable targets, nulls `path`, and stamps the
+//! caller as owner with zero grants. It refuses `400 cell_clone_too_large` past
 //! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or members, or
 //! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`.
 //!

@@ -1,4 +1,4 @@
-//! A scope kind whose scopes are cells — a forum's spaces, a cord's cords.
+//! A scope kind whose scopes are cells.
 //!
 //! [`CellScopeExists`] is the [`ScopeExists`] such a kind registers
 //! ([`fuz_auth::ScopeKindSpec`]): a scope exists while its cell is live (not

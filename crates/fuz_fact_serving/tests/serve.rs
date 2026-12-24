@@ -1,6 +1,6 @@
 //! Integration tests for `fuz_fact_serving::serve` against a live database.
 //!
-//! `serve.rs` is the sole authz'd reader-facade over `fuz_fact` — the axum twin
+//! `serve.rs` is the cell-gated reader-facade over `fuz_fact` — the axum twin
 //! of `fuz_app`'s `serve_fact_route.ts`. These pin the security-consequential
 //! behaviors the survey flagged as Rust-side-untested (relying only on the
 //! cross-backend suite): the **404-mask** (missing fact / cell / edge / unviewable

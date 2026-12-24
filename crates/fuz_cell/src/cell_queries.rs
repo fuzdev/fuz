@@ -759,9 +759,9 @@ pub async fn query_cell_delete<C: GenericClient + ?Sized>(
 /// same `kind = $1 AND deleted_at IS NULL` filter, same `created_at DESC`
 /// order, same nullable `LIMIT $2 OFFSET $3`, and the same projection as
 /// [`query_cell_list`]. `limit: None` is `LIMIT NULL`, i.e. unbounded: a
-/// consumer whose cell kind *is* its resource namespace (the forge's file
-/// store) lists the whole namespace, where [`query_cell_list`]'s paged
-/// `limit` would silently truncate it.
+/// consumer whose cell kind *is* its resource namespace lists the whole
+/// namespace, where [`query_cell_list`]'s paged `limit` would silently
+/// truncate it.
 ///
 /// Deliberately unfiltered by caller: a caller reaching for a whole kind has
 /// already made the authority decision at its own gate. Use

@@ -429,8 +429,8 @@ pub struct PerBinaryForbid<'a> {
 /// package engine staying off the network stack (`fuz_package`):
 ///
 /// - `fuz_fact` is a pure content-addressed byte store and must never reach the
-///   HTTP / cell / authz / action layers, so fact bytes can only ever reach a
-///   client through the authz'd `fuz_fact_serving` facade.
+///   HTTP / cell / authz / action layers, so it serves nothing itself: a route
+///   over it brings its own rule (`fuz_fact_serving`'s, or an app's).
 /// - `fuz_cell` is the cell **storage/authz** half and must not reach
 ///   `fuz_actions` (the verb/dispatch layer that `fuz_cell_actions` owns). This
 ///   is the structural half of the `fuz_cell` / `fuz_cell_actions` split, and

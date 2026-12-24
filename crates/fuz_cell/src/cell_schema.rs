@@ -134,7 +134,7 @@ pub struct CellRow {
     pub path: Option<String>,
     pub refs: Option<Vec<String>>,
     /// Immediate container in the directory tree — nullable FK to `cell.id`.
-    /// `None` = a root (parentless; e.g. a top-level space). Set at create and
+    /// `None` = a root (no parent). Set at create and
     /// carried on no update input. On the wire even when null.
     pub parent_id: Option<Uuid>,
     /// Governing root of the directory subtree, denormalized for flat-subtree
