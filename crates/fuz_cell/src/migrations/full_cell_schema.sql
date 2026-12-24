@@ -73,12 +73,12 @@ CREATE TABLE IF NOT EXISTS cell_field (
 CREATE INDEX IF NOT EXISTS idx_cell_field_target ON cell_field(target_id);
 
 -- `COLLATE "C"`: `position` is a fractional index, which orders bytewise.
-CREATE TABLE IF NOT EXISTS cell_member (
+CREATE TABLE IF NOT EXISTS cell_item (
   list_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
   position TEXT COLLATE "C" NOT NULL,
-  member_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+  item_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (list_id, position)
 );
 
-CREATE INDEX IF NOT EXISTS idx_cell_member_member ON cell_member(member_id);
+CREATE INDEX IF NOT EXISTS idx_cell_item_item ON cell_item(item_id);

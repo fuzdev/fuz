@@ -1,16 +1,16 @@
-//! Cell-member wire + row types.
+//! Cell-item wire + row types.
 //!
-//! A `cell_member` row is list membership `(list_id, position) →
-//! member_id`: a list cell holds its members in `position` order, and the
-//! `(list_id, position)` key is the slot. `position` is opaque text (a fractional-indexing key); lex
-//! ordering is the contract. The `(list_id, position)` PK enforces one
-//! cell per slot but allows the same `member_id` at multiple positions
-//! (JSON-array-shaped — ordered multiset). Mirrors the TS
-//! `cell_member_action_specs.ts` wire shapes.
+//! A `cell_item` row is one slot of a list, `(list_id, position) →
+//! item_id`: a list cell holds its items in `position` order, and the
+//! `(list_id, position)` key is the slot. `position` is opaque text (a
+//! fractional-indexing key); lex ordering is the contract. The
+//! `(list_id, position)` PK enforces one cell per slot but allows the same
+//! `item_id` at multiple positions (JSON-array-shaped — ordered multiset).
+//! Mirrors the TS `cell_item_action_specs.ts` wire shapes.
 //!
 //! Wire inputs are duck-typed (`serde_json::Value` → local `Deserialize`),
-//! matching the rest of the crate. `CellMemberRow` serializes directly to the
-//! `CellMemberJson` wire shape (same 4 keys as the TS reference).
+//! matching the rest of the crate. `CellItemRow` serializes directly to the
+//! `CellItemJson` wire shape (same 4 keys as the TS reference).
 
 use fuz_db::list_page::{ListPageCursorGrammar, ListPageIdKind, ListPageNaturalKind};
 use fuz_sys::fractional_index::FRACTIONAL_INDEX_LENGTH_MAX;
@@ -32,38 +32,38 @@ pub fn is_valid_position(position: &str) -> bool {
         && position.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// Decoded `cell_member` row. Serializes to the `CellMemberJson` wire shape.
+/// Decoded `cell_item` row. Serializes to the `CellItemJson` wire shape.
 ///
 /// `created_at` projects SQL-side as a UTC ISO-8601 string (the workspace
 /// `tokio-postgres` has no time-type feature).
 #[derive(Debug, Clone, Serialize)]
-pub struct CellMemberRow {
+pub struct CellItemRow {
     pub list_id: Uuid,
     pub position: String,
-    pub member_id: Uuid,
+    pub item_id: Uuid,
     pub created_at: String,
 }
 
-/// `cell_member_insert` input. Client computes `position` via
+/// `cell_item_insert` input. Client computes `position` via
 /// `fractional_index_between` before calling. A `(list_id, position)`
-/// collision surfaces as `cell_member_position_taken`.
+/// collision surfaces as `cell_item_position_taken`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CellMemberInsertInput {
+pub struct CellItemInsertInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub list_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
-    pub member_id: Uuid,
+    pub item_id: Uuid,
     pub position: String,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }
 
-/// `cell_member_move` input. Move within the same list (cross-list moves
+/// `cell_item_move` input. Move within the same list (cross-list moves
 /// are a future extension).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CellMemberMoveInput {
+pub struct CellItemMoveInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub list_id: Uuid,
     pub position: String,
@@ -72,11 +72,11 @@ pub struct CellMemberMoveInput {
     pub acting: Option<Uuid>,
 }
 
-/// `cell_member_remove` input. Idempotent on the slot key; the member cell is
+/// `cell_item_remove` input. Idempotent on the slot key; the item cell is
 /// untouched.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CellMemberRemoveInput {
+pub struct CellItemRemoveInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub list_id: Uuid,
     pub position: String,
@@ -84,37 +84,38 @@ pub struct CellMemberRemoveInput {
     pub acting: Option<Uuid>,
 }
 
-/// The forward `cell_member_list` cursor grammar (`fuz_db::list_page`): a
-/// list's members in `position` order, bytewise, `v1.member_pa.<position>`. The
-/// twin's `CELL_MEMBER_LIST_FORWARD_CURSOR_GRAMMAR`.
-pub const CELL_MEMBER_LIST_FORWARD_CURSOR_GRAMMAR: ListPageCursorGrammar =
-    ListPageCursorGrammar::natural(&["member_pa"], ListPageNaturalKind::Position);
+/// The forward `cell_item_list` cursor grammar (`fuz_db::list_page`): a
+/// list's items in `position` order, bytewise, `v1.item_pa.<position>`. The
+/// twin's `CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR`.
+pub const CELL_ITEM_LIST_FORWARD_CURSOR_GRAMMAR: ListPageCursorGrammar =
+    ListPageCursorGrammar::natural(&["item_pa"], ListPageNaturalKind::Position);
 
-/// The reverse `cell_member_list` cursor grammar.
+/// The reverse `cell_item_list` cursor grammar.
 ///
-/// The members naming a cell, oldest first — the member's `created_at`, then
-/// its list's id, then its position — `v1.member_ca.<micros>.<list_id>.<position>`, since a member has
-/// no id of its own. The twin's `CELL_MEMBER_LIST_REVERSE_CURSOR_GRAMMAR`.
-pub const CELL_MEMBER_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
+/// The rows naming a cell, oldest first — the row's `created_at`, then its
+/// list's id, then its position — `v1.item_ca.<micros>.<list_id>.<position>`,
+/// since a `cell_item` row has no id of its own. The twin's
+/// `CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR`.
+pub const CELL_ITEM_LIST_REVERSE_CURSOR_GRAMMAR: ListPageCursorGrammar =
     ListPageCursorGrammar::edge(
-        &["member_ca"],
+        &["item_ca"],
         ListPageIdKind::Uuid,
         ListPageNaturalKind::Position,
     );
 
-/// `cell_member_list` input.
+/// `cell_item_list` input.
 ///
-/// Exactly one of `list_id` (a list's members) or `member_id` (the lists
+/// Exactly one of `list_id` (a list's items) or `item_id` (the lists
 /// holding a cell). `limit` caps either direction (the verb
 /// defaults it); `cursor` resumes either direction's keyset page, and
 /// `with_cells` answers the page's far-end cells beside it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct CellMemberListInput {
+pub struct CellItemListInput {
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub list_id: Option<Uuid>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
-    pub member_id: Option<Uuid>,
+    pub item_id: Option<Uuid>,
     #[serde(deserialize_with = "fuz_http::deserialize_optional_wire_int")]
     pub limit: Option<i64>,
     pub with_cells: Option<bool>,

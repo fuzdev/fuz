@@ -11,8 +11,8 @@
 //! builds its own specs — no adapter indirection.
 //!
 //! [`build_cell_spec_set`] also concatenates the `cell_grant_*`,
-//! `cell_field_*`, and `cell_member_*` spec sets, and `cell_get` bundles the
-//! forward fields + members (visibility-filtered, truncation-flagged).
+//! `cell_field_*`, and `cell_item_*` spec sets, and `cell_get` bundles the
+//! forward fields + items (visibility-filtered, truncation-flagged).
 //!
 //! Cell write handlers emit their audit events in-tx (routing via
 //! [`fuz_auth::AUDIT_EVENT_SPECS`]) atomically with the mutation. The wire
@@ -47,7 +47,7 @@ use crate::cell_ref_admission::require_new_refs_held;
 use fuz_cell::cell_access_sql::{CellAccess, CellCaller};
 use fuz_cell::cell_field_queries::{query_cell_field_list_for_source, query_cell_field_set};
 use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
-use fuz_cell::cell_member_queries::{query_cell_member_insert, query_cell_member_list_for_list};
+use fuz_cell::cell_item_queries::{query_cell_item_insert, query_cell_item_list_for_list};
 use fuz_cell::cell_queries::{
     CELL_LIST_LIMIT_DEFAULT, CELL_LIST_LIMIT_MAX, CellForCaller, CellListParams,
     query_cell_access_for_caller, query_cell_bump_revision, query_cell_create,
@@ -72,7 +72,7 @@ use fuz_cell::error::CellError;
 ///   cell's `kind` (write-once, so the update can't change it) and the new
 ///   `data`;
 /// - `cell_clone`: the source's `kind` (a clone inherits it) and the
-///   **post-merge** data, for the root and every cloned member cell.
+///   **post-merge** data, for the root and every cloned item cell.
 ///
 /// It answers yes or no, never rewrites: the handler stores the caller's data
 /// as sent. A shape failure maps to a `JsonrpcError` (the consumer returns
@@ -217,9 +217,9 @@ pub const ERROR_CELL_REF_NOT_HELD: &str = "cell_ref_not_held";
 
 /// `cell_clone` would copy more than one call may.
 ///
-/// A **400**. Past [`CELL_RELATIONS_BUNDLE_LIMIT`] fields or members, or
+/// A **400**. Past [`CELL_RELATIONS_BUNDLE_LIMIT`] fields or items, or
 /// [`CELL_CLONE_DATA_BYTES_MAX`] of `data`, the patched root's included. Only what the
-/// caller may view is counted, so the answer says nothing of hidden members.
+/// caller may view is counted, so the answer says nothing of hidden items.
 pub const ERROR_CELL_CLONE_TOO_LARGE: &str = "cell_clone_too_large";
 
 /// `cell_create` keys whose TS twin is `optional(nullable(…))`, so an
@@ -253,20 +253,20 @@ pub const CELL_PATH_LENGTH_MAX: usize = 256;
 /// value as `fuz_cell`'s `CELL_FIELD_NAME_LENGTH_MAX`.
 pub const CELL_KIND_LENGTH_MAX: usize = 64;
 
-/// Cap on the forward fields / members bundled into a `cell_get` response
+/// Cap on the forward fields / items bundled into a `cell_get` response
 /// (mirrors the TS `CELL_RELATIONS_BUNDLE_LIMIT`), counting the edges the
 /// caller may view.
 ///
 /// Beyond it the relation is `*_truncated: true` and the client paginates
-/// via the explicit `cell_field_list` / `cell_member_list` verbs. A hidden edge
+/// via the explicit `cell_field_list` / `cell_item_list` verbs. A hidden edge
 /// neither takes a slot nor counts.
 ///
-/// Also the most fields, and the most members, one `cell_clone` copies; past it
+/// Also the most fields, and the most items, one `cell_clone` copies; past it
 /// the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
 pub const CELL_RELATIONS_BUNDLE_LIMIT: i64 = 500;
 
 /// Bound on the `data` one `cell_clone` writes: the new root's, its patch
-/// merged, and in a deep clone each member cell, in bytes of jsonb text
+/// merged, and in a deep clone each item cell, in bytes of jsonb text
 /// (mirrors the TS `CELL_CLONE_DATA_BYTES_MAX`).
 ///
 /// About a request body ([`fuz_http::DEFAULT_BODY_LIMIT_BYTES`]), so a clone,
@@ -276,11 +276,11 @@ pub const CELL_RELATIONS_BUNDLE_LIMIT: i64 = 500;
 /// it the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
 pub const CELL_CLONE_DATA_BYTES_MAX: i64 = 1024 * 1024;
 
-/// Cap on a `cell_field_list` / `cell_member_list` page, forward and reverse
+/// Cap on a `cell_field_list` / `cell_item_list` page, forward and reverse
 /// alike (mirrors the TS `CELL_RELATION_LIST_LIMIT_MAX`).
 pub const CELL_RELATION_LIST_LIMIT_MAX: i64 = 500;
 
-/// The page size a `cell_field_list` / `cell_member_list` call omitting `limit` gets.
+/// The page size a `cell_field_list` / `cell_item_list` call omitting `limit` gets.
 ///
 /// Forward and reverse alike (mirrors the TS
 /// `CELL_RELATION_LIST_LIMIT_DEFAULT`). Both lists are public reads, so an
@@ -388,7 +388,7 @@ pub(crate) async fn require_viewable_cell<C: deadpool_postgres::GenericClient + 
 /// loaded row and the level.
 ///
 /// The public-read call sites of this tier — the four bidirectional
-/// endpoints of `cell_field_list` / `cell_member_list`, whose specs are
+/// endpoints of `cell_field_list` / `cell_item_list`, whose specs are
 /// `optional_identity`. Not every `optional_identity` read routes here:
 /// `cell_get` reads the level itself, for its `can_edit` / `can_grant` flags,
 /// and `cell_list` has no per-id gate at all
@@ -428,7 +428,7 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
 }
 
 /// Gate the caller on edit of the cell a write targets, then lock it and gate
-/// again: what every content write (`cell_update`, a field or member write) runs
+/// again: what every content write (`cell_update`, a field or item write) runs
 /// before it decides anything else. Returns the locked row and the level read
 /// under the lock, which every later decision of the write reads.
 ///
@@ -474,7 +474,7 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
 }
 
 /// Gate the caller on view of the far end a write links to
-/// (`cell_field_set`'s `target`, `cell_member_insert`'s member cell), after the
+/// (`cell_field_set`'s `target`, `cell_item_insert`'s item cell), after the
 /// write locked its own cell ([`lock_editable_cell`]). Without it a link would
 /// be an existence oracle: a caller could point a field at any id and read the
 /// answer off whether the write succeeded. A miss and a denial answer the same
@@ -551,7 +551,7 @@ pub(crate) async fn lock_cell_for_grant_change<C: deadpool_postgres::GenericClie
 }
 
 /// Move a cell's `revision` on by one after a direct content write made
-/// through a sibling table (a field on the cell, a member of it). A cell
+/// through a sibling table (a field on the cell, an item of it). A cell
 /// deleted since its lock can't be — the lock holds — so a miss is the 404
 /// mask.
 pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -598,7 +598,7 @@ pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Value {
 
 /// Emit a cell-domain audit event for the caller, routing per
 /// [`fuz_auth::AUDIT_EVENT_SPECS`] (in-tx on success — atomic with the
-/// mutation). Shared by the grant / field / member handlers too; `metadata`
+/// mutation). Shared by the grant / field / item handlers too; `metadata`
 /// is the per-event envelope (IDs). `db` must be the handler's tx client so the audit row commits
 /// with the state row.
 pub(crate) async fn emit_cell_audit<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -867,7 +867,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| map_cell_error(e, false))?;
-    let raw_members = query_cell_member_list_for_list(
+    let raw_items = query_cell_item_list_for_list(
         client,
         &caller,
         row.id,
@@ -878,23 +878,23 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(|e| map_cell_error(e, false))?;
     let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap_or(usize::MAX);
     let fields_truncated = raw_fields.len() > cap;
-    let members_truncated = raw_members.len() > cap;
+    let items_truncated = raw_items.len() > cap;
     let fields: Vec<Value> = raw_fields[..raw_fields.len().min(cap)]
         .iter()
         .map(serde_json::to_value)
         .collect::<Result<_, _>>()
         .map_err(|e| fuz_http::internal_error_with_source("cell field serialize failed", &e))?;
-    let members: Vec<Value> = raw_members[..raw_members.len().min(cap)]
+    let items: Vec<Value> = raw_items[..raw_items.len().min(cap)]
         .iter()
         .map(serde_json::to_value)
         .collect::<Result<_, _>>()
-        .map_err(|e| fuz_http::internal_error_with_source("cell member serialize failed", &e))?;
+        .map_err(|e| fuz_http::internal_error_with_source("cell item serialize failed", &e))?;
     Ok(json!({
         "cell": cell_to_value(&row, access),
         "fields": fields,
         "fields_truncated": fields_truncated,
-        "members": members,
-        "members_truncated": members_truncated,
+        "items": items,
+        "items_truncated": items_truncated,
         "can_edit": can_edit,
         "can_grant": can_grant,
     }))
@@ -1105,7 +1105,7 @@ pub(crate) async fn far_end_cells<C: deadpool_postgres::GenericClient + ?Sized>(
     Ok(Value::Array(cells))
 }
 
-/// Read a relation list's cursor (`cell_member_list`, `cell_field_list`): a
+/// Read a relation list's cursor (`cell_item_list`, `cell_field_list`): a
 /// string of either direction's grammar, under its field's declared reason
 /// (`cursor_invalid`) as the twin's schema holds it, `None` when absent or
 /// `null` — then held to the request's direction, `forward`'s grammar, after
@@ -1377,7 +1377,7 @@ fn merge_clone_data(source_data: &Value, patch: Option<&Value>) -> Value {
 /// Clone one cell row: merged `data`, the source's `kind` (copied verbatim —
 /// a clone can't re-kind) + `visibility`, `path` nulled (admin-only paths can't
 /// auto-clone), `created_by` the caller, and zero grants. Only the root takes a
-/// `patch`; member cells clone verbatim.
+/// `patch`; item cells clone verbatim.
 ///
 /// Each cloned row is a creation — a fresh, unparented cell of the source's
 /// kind — so the mounted [`CellCreateAuthorize`] gates it exactly as it
@@ -1401,7 +1401,7 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     let data = merge_clone_data(&source.data, patch);
     // Per-kind data-shape validation on the POST-merge data (matches TS,
     // which validates the merged clone payload). Covers the patched root and
-    // verbatim-cloned member cells alike.
+    // verbatim-cloned item cells alike.
     if let Some(validate) = validator {
         validate(source.kind.as_deref(), &data)?;
     }
@@ -1484,7 +1484,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| map_cell_error(e, false))?;
-    let source_members = query_cell_member_list_for_list(
+    let source_items = query_cell_item_list_for_list(
         client,
         &caller,
         source.id,
@@ -1494,7 +1494,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     .await
     .map_err(|e| map_cell_error(e, false))?;
     let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap_or(usize::MAX);
-    if source_fields.len() > cap || source_members.len() > cap {
+    if source_fields.len() > cap || source_items.len() > cap {
         return Err(cell_clone_too_large());
     }
     let root_bytes = query_cell_data_bytes(client, &merge_clone_data(&source.data, patch))
@@ -1503,12 +1503,12 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     if root_bytes > CELL_CLONE_DATA_BYTES_MAX {
         return Err(cell_clone_too_large());
     }
-    // Deep mode: bulk-load the member cells once (not a per-member get in the
-    // loop). Every member weighs, not every distinct cell, since a cell held
+    // Deep mode: bulk-load the item cells once (not a per-item get in the
+    // loop). Every item weighs, not every distinct cell, since a cell held
     // at two positions is copied twice. Shallow mode copies edges and needs no
     // row loads.
-    let member_cells: std::collections::HashMap<Uuid, CellRow> = if deep {
-        let ids: Vec<Uuid> = source_members.iter().map(|m| m.member_id).collect();
+    let item_cells: std::collections::HashMap<Uuid, CellRow> = if deep {
+        let ids: Vec<Uuid> = source_items.iter().map(|i| i.item_id).collect();
         query_cell_load_many_within(
             client,
             &caller,
@@ -1539,44 +1539,44 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
             .map_err(|e| map_cell_error(e, false))?;
     }
 
-    // Members: deep clones each member cell and re-attaches it at the source
+    // Items: deep clones each item cell and re-attaches it at the source
     // position (the clone's slot is fresh, no collision); shallow copies the
-    // edge sharing both `member_id` and `position`.
-    // `member_count` mirrors the TS metadata: deep-cloned member cells (0 in
-    // shallow mode, where edges are merely copied). No skipped-member count is
-    // tracked — surfacing it would leak the source's hidden-member count to
+    // edge sharing both `item_id` and `position`.
+    // `item_count` mirrors the TS metadata: deep-cloned item cells (0 in
+    // shallow mode, where edges are merely copied). No skipped-item count is
+    // tracked — surfacing it would leak the source's hidden-item count to
     // the cloner.
-    let mut cloned_member_count: i64 = 0;
-    for member in &source_members {
-        let member_id = if deep {
-            // Absent => deleted, or hidden from the caller, since the member
+    let mut cloned_item_count: i64 = 0;
+    for item in &source_items {
+        let item_id = if deep {
+            // Absent => deleted, or hidden from the caller, since the item
             // read; drop silently.
-            let Some(cell) = member_cells.get(&member.member_id) else {
+            let Some(cell) = item_cells.get(&item.item_id) else {
                 continue;
             };
             let cloned =
                 clone_one_cell_row(client, &ctx.db, cell, auth, None, validator, authorizer)
                     .await?;
-            cloned_member_count += 1;
+            cloned_item_count += 1;
             cloned.id
         } else {
-            member.member_id
+            item.item_id
         };
-        query_cell_member_insert(client, cloned_root.id, &member.position, member_id)
+        query_cell_item_insert(client, cloned_root.id, &item.position, item_id)
             .await
             .map_err(|e| map_cell_error(e, false))?;
     }
 
     // Clone audit envelope (richer than the standard cell-mutation one):
-    // `{source_id, new_id, deep, member_count, kind?}` — no skipped-member
-    // count (it would leak the source's hidden-member count to the cloner).
+    // `{source_id, new_id, deep, item_count, kind?}` — no skipped-item
+    // count (it would leak the source's hidden-item count to the cloner).
     let mut meta = serde_json::Map::new();
     meta.insert("source_id".to_owned(), json!(source.id));
     meta.insert("new_id".to_owned(), json!(cloned_root.id));
     meta.insert("deep".to_owned(), json!(deep));
     meta.insert(
-        "member_count".to_owned(),
-        json!(if deep { cloned_member_count } else { 0 }),
+        "item_count".to_owned(),
+        json!(if deep { cloned_item_count } else { 0 }),
     );
     if let Some(kind) = &source.kind {
         meta.insert("kind".to_owned(), json!(kind));
@@ -1649,7 +1649,7 @@ impl CellSpecSetOptions {
 /// Build the canonical [`ActionSpec`] set for the cell layer.
 ///
 /// Returns the cell layer's spec set — the core verbs plus the ACL / field /
-/// member / audit verbs — each with its pinned rate-limit class, ready to
+/// item / audit verbs — each with its pinned rate-limit class, ready to
 /// concatenate into a consumer's [`fuz_actions::ActionRegistry`]. Reads
 /// (`cell_get` / `cell_list`) are `Public` (optional auth — per-row
 /// view check runs in the handler); writes are `Authenticated`. The
@@ -1802,14 +1802,14 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
         .with_rate_limit(RateLimitClass::Account)
         .with_id_access(&[("source_id", IdAccess::View)]),
     ];
-    // Grant / field / member / audit verbs concatenate their own spec sets.
+    // Grant / field / item / audit verbs concatenate their own spec sets.
     specs.extend(crate::cell_grant_action_specs::build_cell_grant_spec_set(
         Arc::clone(&roles),
         grant_create_authorizer,
         grant_revoke_authorizer,
     ));
     specs.extend(crate::cell_field_action_specs::build_cell_field_spec_set());
-    specs.extend(crate::cell_member_action_specs::build_cell_member_spec_set());
+    specs.extend(crate::cell_item_action_specs::build_cell_item_spec_set());
     specs.extend(crate::cell_audit_action_specs::build_cell_audit_spec_set());
     specs
 }
@@ -1892,8 +1892,8 @@ mod tests {
         }
         for (bad, method) in [
             (Some(0), "cell_field_list"),
-            (Some(501), "cell_member_list"),
-            (Some(-1), "cell_member_list"),
+            (Some(501), "cell_item_list"),
+            (Some(-1), "cell_item_list"),
         ] {
             let error = validate_list_limit(bad, 500, method).unwrap_err();
             assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
@@ -1907,7 +1907,7 @@ mod tests {
     /// declares, in registration order.
     ///
     /// The sources are `auth/cell_action_specs.ts` and its siblings
-    /// (`cell_grant_` / `cell_field_` / `cell_member_` / `cell_audit_`). A
+    /// (`cell_grant_` / `cell_field_` / `cell_item_` / `cell_audit_`). A
     /// `None` row is a spec the twin declares no `rate_limit` on and is as
     /// load-bearing as a `Some` one — the dispatcher consults a bucket only
     /// when a class is declared, so an extra class throttles a method the twin
@@ -1925,10 +1925,10 @@ mod tests {
         ("cell_field_set", Some(RateLimitClass::Mutation)),
         ("cell_field_remove", Some(RateLimitClass::Mutation)),
         ("cell_field_list", Some(RateLimitClass::Ip)),
-        ("cell_member_insert", Some(RateLimitClass::Mutation)),
-        ("cell_member_move", Some(RateLimitClass::Mutation)),
-        ("cell_member_remove", Some(RateLimitClass::Mutation)),
-        ("cell_member_list", Some(RateLimitClass::Ip)),
+        ("cell_item_insert", Some(RateLimitClass::Mutation)),
+        ("cell_item_move", Some(RateLimitClass::Mutation)),
+        ("cell_item_remove", Some(RateLimitClass::Mutation)),
+        ("cell_item_list", Some(RateLimitClass::Ip)),
         ("cell_audit_list", Some(RateLimitClass::Account)),
     ];
 

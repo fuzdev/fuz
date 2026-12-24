@@ -14,7 +14,7 @@ use crate::rate_limit_census::has_reason;
 pub enum ListPagingShape {
     /// The keyset page shape (`fuz_db::list_page`): `{limit?, cursor?}` to
     /// `{items, next_cursor}` under a tagged cursor, over a row's sort key and
-    /// id or a natural key (a member `position`, a field `name`). The one shape
+    /// id or a natural key (an item `position`, a field `name`). The one shape
     /// a growing list converts to.
     Cursor,
     /// `limit` / `offset`, to convert: a row inserted or deleted between
@@ -122,7 +122,7 @@ pub const SPINE_LIST_PAGING: &[(&str, ListPagingEntry)] = &[
     ),
     ("cell_field_list", cursor(&["field_na", "field_ca"])),
     ("cell_grant_list", cursor(&["grant_ca"])),
-    ("cell_member_list", cursor(&["member_pa", "member_ca"])),
+    ("cell_item_list", cursor(&["item_pa", "item_ca"])),
     (
         "cell_list",
         cursor(&["cell_cd", "cell_ca", "cell_ud", "cell_ua"]),

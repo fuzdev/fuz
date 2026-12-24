@@ -2,7 +2,7 @@
 //!
 //! A single `cell` table whose JSONB `data` is interpreted by view
 //! shape, with `visibility` (`private` or `public`, a checked text column)
-//! and the normalized `cell_grant` / `cell_field` / `cell_member` sibling
+//! and the normalized `cell_grant` / `cell_field` / `cell_item` sibling
 //! tables. `path` is the sole namespace axis — globally unique on active
 //! rows. Soft delete via `deleted_at`. Mirrors
 //! `fuz_app`'s TS cell layer; the wire contract is
@@ -22,7 +22,7 @@
 //! on it alone.
 //!
 //! The RPC verb surface — `build_cell_spec_set` and the
-//! cell/grant/field/member/audit `ActionSpec` handlers — lives in the sibling
+//! cell/grant/field/item/audit `ActionSpec` handlers — lives in the sibling
 //! `fuz_cell_actions` crate. The cut mirrors the fact layer's `fuz_fact`
 //! (storage) / `fuz_fact_serving` (serving) split.
 //!
@@ -36,7 +36,7 @@
 //! ## Current scope
 //!
 //! Storage + authz for the cell primitive: a single `cell` table (+ the
-//! `cell_grant` / `cell_field` / `cell_member` siblings), CRUD + relation +
+//! `cell_grant` / `cell_field` / `cell_item` siblings), CRUD + relation +
 //! audit queries, the caller's [`CellAccess`] level (view: admin ‖ owner ‖
 //! public ‖ grant-admit [scope-matched]; edit: admin ‖ owner ‖ an `editor`
 //! grant on an owned cell; manage: admin ‖ owner), the rule's SQL forms
@@ -54,8 +54,8 @@ pub mod cell_field_queries;
 pub mod cell_field_schema;
 pub mod cell_grant_queries;
 pub mod cell_grant_schema;
-pub mod cell_member_queries;
-pub mod cell_member_schema;
+pub mod cell_item_queries;
+pub mod cell_item_schema;
 pub mod cell_queries;
 pub mod cell_schema;
 pub mod cell_scope;
@@ -68,7 +68,7 @@ pub use cell_audit_schema::{
 };
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
-pub use cell_member_schema::CellMemberRow;
+pub use cell_item_schema::CellItemRow;
 pub use cell_schema::{CellData, CellDataError, CellRow, CellVisibility};
 pub use cell_scope::CellScopeExists;
 pub use error::CellError;

@@ -3,9 +3,9 @@
 //!
 //! Rust twin of `@fuzdev/fuz_util/fractional_index.js`, function-for-function:
 //! `fractional_index_between` / `fractional_indices_between` are the same names
-//! computing the same keys. A `cell_member.position` gives parent → child
-//! membership a stable, lex-sortable order — lex order over keys equals numeric
-//! order over the keys read as base62 fractions.
+//! computing the same keys. A `cell_item.position` gives a list's items a
+//! stable, lex-sortable order — lex order over keys equals numeric order over
+//! the keys read as base62 fractions.
 //!
 //! `fuz_cell` consumes [`FRACTIONAL_INDEX_LENGTH_MAX`] from here for its wire
 //! validation, so the cap is declared once per language rather than once per
@@ -14,7 +14,7 @@
 //! **Deterministic core; jitter is a client-side policy.** The TS side layers an
 //! optional random base62 suffix on every emitted key — a best-effort collision
 //! avoider for concurrent inserts racing on the same `(prev, next)` view,
-//! backstopped by the server's `cell_member_position_taken` error. That layer is
+//! backstopped by the server's `cell_item_position_taken` error. That layer is
 //! on by default there (`{jitter: false}` turns it off) and absent here: the
 //! callers on this side are servers and seeders that want reproducible keys, and
 //! omitting it keeps this crate free of a base62 sampler with no consumer. Bare

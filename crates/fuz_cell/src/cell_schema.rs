@@ -144,7 +144,7 @@ pub struct CellRow {
     pub root_id: Option<Uuid>,
     /// The content version: `0` at birth (a create or a clone), bumped once
     /// by every applied content write — a `cell_update` touching more than
-    /// `visibility`, a field write on the cell, a member write under it.
+    /// `visibility`, a field write on the cell, an item write under it.
     pub revision: i32,
     pub created_at: String,
     pub updated_at: Option<String>,
@@ -306,8 +306,8 @@ pub struct CellDeleteInput {
 /// paths can't auto-clone). `with_data_patch` shallow-merges over the
 /// source `data` (patch-last); a patch object carrying a `"kind"` key is
 /// rejected (kind is the top-level `cell.kind` column, copied verbatim from
-/// the source — never `data`). `deep` recurses into `members[]` at depth 1
-/// (direct members).
+/// the source — never `data`). `deep` recurses into `items[]` at depth 1
+/// (direct items).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellCloneInput {
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn list_pages_read_integral_floats() {
         use crate::cell_field_schema::CellFieldListInput;
-        use crate::cell_member_schema::CellMemberListInput;
+        use crate::cell_item_schema::CellItemListInput;
         fn list(text: &str) -> Result<CellListInput, serde_json::Error> {
             serde_json::from_str(text)
         }
@@ -409,10 +409,10 @@ mod tests {
         }
         let field: CellFieldListInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
         assert_eq!(field.limit, Some(5));
-        let member: CellMemberListInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
-        assert_eq!(member.limit, Some(5));
+        let item: CellItemListInput = serde_json::from_str(r#"{"limit":5.0}"#).unwrap();
+        assert_eq!(item.limit, Some(5));
         assert!(serde_json::from_str::<CellFieldListInput>(r#"{"limit":5.5}"#).is_err());
-        assert!(serde_json::from_str::<CellMemberListInput>(r#"{"limit":5.5}"#).is_err());
+        assert!(serde_json::from_str::<CellItemListInput>(r#"{"limit":5.5}"#).is_err());
     }
 
     /// The spellings `Uuid::parse_str` accepts and the TS `Uuid` refuses.

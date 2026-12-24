@@ -41,8 +41,8 @@ use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_list_for_cell, query_cell_grants_for_caller_in_cells,
 };
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
-use fuz_cell::cell_member_queries::{
-    query_cell_member_insert, query_cell_member_list_for_list, query_cell_member_list_for_member,
+use fuz_cell::cell_item_queries::{
+    query_cell_item_insert, query_cell_item_list_for_item, query_cell_item_list_for_list,
 };
 use fuz_cell::cell_queries::{
     CellListParams, query_cell_create, query_cell_delete, query_cell_for_caller, query_cell_list,
@@ -220,10 +220,10 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
         query_cell_field_set(&client, *cell, "link", target)
             .await
             .unwrap();
-        query_cell_member_insert(&client, parent, &position, *cell)
+        query_cell_item_insert(&client, parent, &position, *cell)
             .await
             .unwrap();
-        query_cell_member_insert(&client, *cell, "a0", child)
+        query_cell_item_insert(&client, *cell, "a0", child)
             .await
             .unwrap();
     }
@@ -275,15 +275,15 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .collect();
         assert_eq!(reverse_fields, expected, "{label}: reverse fields");
         let forward_items: BTreeSet<Uuid> =
-            query_cell_member_list_for_list(&client, &caller, parent, None, None)
+            query_cell_item_list_for_list(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
-                .map(|i| i.member_id)
+                .map(|i| i.item_id)
                 .collect();
-        assert_eq!(forward_items, expected, "{label}: forward members");
+        assert_eq!(forward_items, expected, "{label}: forward items");
         let reverse_items: BTreeSet<Uuid> =
-            query_cell_member_list_for_member(&client, &caller, child, None, None)
+            query_cell_item_list_for_item(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -292,7 +292,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
                 .iter()
                 .map(|i| i.list_id)
                 .collect();
-        assert_eq!(reverse_items, expected, "{label}: reverse members");
+        assert_eq!(reverse_items, expected, "{label}: reverse items");
 
         // `cell_list` embeds the same predicate.
         let listed: BTreeSet<Uuid> = query_cell_list(
@@ -341,7 +341,7 @@ async fn the_view_filter_runs_before_the_limit() {
         query_cell_field_set(&client, hidden, "link", target)
             .await
             .unwrap();
-        query_cell_member_insert(&client, hidden, "a0", child)
+        query_cell_item_insert(&client, hidden, "a0", child)
             .await
             .unwrap();
     }
@@ -349,7 +349,7 @@ async fn the_view_filter_runs_before_the_limit() {
     query_cell_field_set(&client, visible, "link", target)
         .await
         .unwrap();
-    query_cell_member_insert(&client, visible, "a0", child)
+    query_cell_item_insert(&client, visible, "a0", child)
         .await
         .unwrap();
 
@@ -364,7 +364,7 @@ async fn the_view_filter_runs_before_the_limit() {
         fields.iter().map(|f| f.source_id).collect::<Vec<_>>(),
         [visible]
     );
-    let items = query_cell_member_list_for_member(&client, &anonymous, child, Some(1), None)
+    let items = query_cell_item_list_for_item(&client, &anonymous, child, Some(1), None)
         .await
         .unwrap()
         .into_iter()
@@ -495,10 +495,10 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
         query_cell_field_set(&client, *cell, "link", target)
             .await
             .unwrap();
-        query_cell_member_insert(&client, parent, &format!("p{i:03}"), *cell)
+        query_cell_item_insert(&client, parent, &format!("p{i:03}"), *cell)
             .await
             .unwrap();
-        query_cell_member_insert(&client, *cell, "a0", child)
+        query_cell_item_insert(&client, *cell, "a0", child)
             .await
             .unwrap();
     }
@@ -541,15 +541,15 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .collect();
         assert_eq!(got, expected, "{label}: reverse fields");
         let got: BTreeSet<Uuid> =
-            query_cell_member_list_for_list(&client, &caller, parent, None, None)
+            query_cell_item_list_for_list(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
-                .map(|i| i.member_id)
+                .map(|i| i.item_id)
                 .collect();
-        assert_eq!(got, expected, "{label}: forward members");
+        assert_eq!(got, expected, "{label}: forward items");
         let got: BTreeSet<Uuid> =
-            query_cell_member_list_for_member(&client, &caller, child, None, None)
+            query_cell_item_list_for_item(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -558,7 +558,7 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
                 .iter()
                 .map(|i| i.list_id)
                 .collect();
-        assert_eq!(got, expected, "{label}: reverse members");
+        assert_eq!(got, expected, "{label}: reverse items");
     }
 }
 
@@ -676,10 +676,10 @@ async fn no_listing_form_returns_a_deleted_cell() {
         query_cell_field_set(&client, *cell, "link", target)
             .await
             .unwrap();
-        query_cell_member_insert(&client, parent, &format!("p{i:03}"), *cell)
+        query_cell_item_insert(&client, parent, &format!("p{i:03}"), *cell)
             .await
             .unwrap();
-        query_cell_member_insert(&client, *cell, "a0", child)
+        query_cell_item_insert(&client, *cell, "a0", child)
             .await
             .unwrap();
     }
@@ -753,17 +753,17 @@ async fn no_listing_form_returns_a_deleted_cell() {
                 .collect(),
         ));
         forms.push((
-            "forward members",
-            query_cell_member_list_for_list(&client, &caller, parent, None, None)
+            "forward items",
+            query_cell_item_list_for_list(&client, &caller, parent, None, None)
                 .await
                 .unwrap()
                 .iter()
-                .map(|i| i.member_id)
+                .map(|i| i.item_id)
                 .collect(),
         ));
         forms.push((
-            "reverse members",
-            query_cell_member_list_for_member(&client, &caller, child, None, None)
+            "reverse items",
+            query_cell_item_list_for_item(&client, &caller, child, None, None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -961,7 +961,7 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
         )
         .await
         .expect("grant");
-        query_cell_member_insert(&client, hub, &format!("p{i:03}"), cell)
+        query_cell_item_insert(&client, hub, &format!("p{i:03}"), cell)
             .await
             .unwrap();
         let caller_ctx = scoped_caller_ctx(caller_actor, &[(&c.held.role, scope_id(c.held.scope))]);
@@ -1017,12 +1017,12 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
                 c.view,
             ),
             (
-                "member_list_for_list",
-                query_cell_member_list_for_list(&client, &caller, hub, None, None)
+                "item_list_for_list",
+                query_cell_item_list_for_list(&client, &caller, hub, None, None)
                     .await
                     .unwrap()
                     .iter()
-                    .any(|r| r.member_id == cell),
+                    .any(|r| r.item_id == cell),
                 c.view,
             ),
             (

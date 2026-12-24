@@ -12,7 +12,7 @@
 		"audit_log_retention_index": "4f2d8225d300954d7cff9f16e148a4ddb173846158f8e426bdbc1fadb4dfd1fd"
 	},
 	"fuz_cell": {
-		"full_cell_schema": "fdfc6d6bac1c6f4663df495cf920397ba0de005d6e6b2244b0137a098c222e83"
+		"full_cell_schema": "af1349b66780f28c486d51d99eda4d49148f35e56c9a2eaef2ad456e6ae34ddc"
 	},
 	"fuz_facts": {
 		"full_fact_schema": "915f3fca7a7f0fda858320d2f328a378bae76c0727cf8bb2030e9473fc84924b",

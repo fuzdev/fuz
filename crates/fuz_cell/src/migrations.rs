@@ -1,7 +1,7 @@
 //! Cell subsystem migration namespace.
 //!
 //! Ships [`CELL_MIGRATIONS`] (`"fuz_cell"`) — the `cell` content primitive +
-//! `cell_grant` / `cell_field` / `cell_member` siblings — which consumers
+//! `cell_grant` / `cell_field` / `cell_item` siblings — which consumers
 //! splice into [`fuz_db::run_migrations`] after [`fuz_auth::AUTH_MIGRATIONS`]
 //! (`cell` FKs into `actor`, so `AUTH_MIGRATIONS` must precede it in the
 //! runner's namespace slice).
@@ -27,7 +27,7 @@ use fuz_db::{Migration, MigrationNamespace};
 pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 
 /// The `cell` content primitive and its `cell_grant` / `cell_field` /
-/// `cell_member` sibling tables.
+/// `cell_item` sibling tables.
 ///
 /// - `cell.path` is the sole namespace axis, globally unique on active rows, so
 ///   a soft-deleted cell's path is free again.
@@ -39,7 +39,7 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 ///   `cell_grant.granted_by` are provenance stamps with none, as `fuz_auth`'s
 ///   are: they keep the id they were written with after a purge, and neither a
 ///   purge's cascade nor a stamp write waits on the other.
-/// - `cell_field.name` and `cell_member.position` (a fractional index) are
+/// - `cell_field.name` and `cell_item.position` (a fractional index) are
 ///   `COLLATE "C"`, where a database's locale (`en_US.UTF-8`) sorts `a` before
 ///   `B`, so each primary key serves its forward list's order.
 const FULL_CELL_SCHEMA: &str = include_str!("migrations/full_cell_schema.sql");
@@ -75,10 +75,7 @@ pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
         ("cell", &crate::cell_queries::CELL_COLUMNS),
         ("cell_grant", &crate::cell_grant_queries::CELL_GRANT_COLUMNS),
         ("cell_field", &crate::cell_field_queries::CELL_FIELD_COLUMNS),
-        (
-            "cell_member",
-            &crate::cell_member_queries::CELL_MEMBER_COLUMNS,
-        ),
+        ("cell_item", &crate::cell_item_queries::CELL_ITEM_COLUMNS),
     ],
     exempt: &[],
 };
@@ -88,7 +85,7 @@ pub const CELL_COLUMN_PROJECTIONS: fuz_db::ColumnProjections = fuz_db::ColumnPro
 /// What a `testing_*` server's `_testing_reset` splices ahead of its own
 /// tables (`fuz_testing::truncate_reset_state`), so a table the chain adds is
 /// emptied between tests everywhere. Twin of `fuz_app`'s `CELL_DROP_TABLES` (`db/cell_migrations.ts`).
-pub const CELL_DROP_TABLES: &[&str] = &["cell_field", "cell_member", "cell_grant", "cell"];
+pub const CELL_DROP_TABLES: &[&str] = &["cell_field", "cell_item", "cell_grant", "cell"];
 
 #[cfg(test)]
 mod tests {

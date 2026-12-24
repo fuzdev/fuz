@@ -3,7 +3,7 @@
 //! Matches `audit_log` rows whose `metadata` jsonb names the cell on any of
 //! the keys cell-domain event envelopes use — `cell_id` (cell mutations +
 //! grants), `source_id` / `new_id` (clone), `source_id` / `target_id`
-//! (field events), `list_id` / `member_id` (member events). Each
+//! (field events), `list_id` / `item_id` (item events). Each
 //! `metadata @> jsonb_build_object(...)` clause hits `idx_audit_log_metadata`
 //! (the `jsonb_path_ops` GIN on `audit_log.metadata`, shipped by `fuz_auth`'s
 //! `audit_log_metadata_gin_index` migration); Postgres bitmap-ORs the index
@@ -27,7 +27,7 @@ const CELL_AUDIT_METADATA_KEYS: &[&str] = &[
     "source_id",
     "new_id",
     "list_id",
-    "member_id",
+    "item_id",
     "target_id",
 ];
 

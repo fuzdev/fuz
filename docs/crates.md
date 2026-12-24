@@ -1082,20 +1082,20 @@ A missing id and a hidden one answer the same 404. Under a row lock the level is
 a second statement after the lock, never a column of the locking `SELECT`. Relation lists keep only edges whose far end the caller
 can see, before `LIMIT`; the `cell_get` bundle reads the same way, so
 `*_truncated` means more edges the caller may view. Slot verbs act by slot:
-`cell_member_move` reaches only the slots forward `cell_member_list` shows (a
-hidden or soft-deleted member cell's slot answers as an empty one), while
-member and field removes and `cell_member_position_taken` reveal occupancy,
-never the member cell.
+`cell_item_move` reaches only the slots forward `cell_item_list` shows (a
+hidden or soft-deleted item cell's slot answers as an empty one), while
+item and field removes and `cell_item_position_taken` reveal occupancy,
+never the item cell.
 `fuz_cell` ⊥ `fuz_actions` **(audited)**, so a serving-only consumer gates on
 the one read without the verbs.
 
 `fuz_cell_actions` is the RPC verb set (`build_cell_spec_set`, its seams on
-`CellSpecSetOptions`): the core, ACL, field, member, and audit verbs. Its error
+`CellSpecSetOptions`): the core, ACL, field, item, and audit verbs. Its error
 mapping mirrors TS, every write emits its audit event in-tx, and
 `CellCreateAuthorize` covers every cell `cell_clone` writes too. A clone
 is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
 `revision` moves once per applied content write (a `cell_update` touching
-more than `visibility`, a field write on the cell, a member write under it),
+more than `visibility`, a field write on the cell, an item write under it),
 each under the cell's row lock. A `CellCreateAuthorize` allows or denies a
 create (and every cell a clone writes) from the kind, the parent's kind and
 the governing root. A `CellGrantCreateAuthorize` narrows a

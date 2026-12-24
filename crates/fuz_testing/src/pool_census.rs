@@ -521,18 +521,15 @@ fn spine_inputs() -> Vec<(&'static str, Value)> {
         ),
         ("cell_field_list", json!({"source_id": id})),
         (
-            "cell_member_insert",
-            json!({"list_id": id, "member_id": id, "position": "a0"}),
+            "cell_item_insert",
+            json!({"list_id": id, "item_id": id, "position": "a0"}),
         ),
         (
-            "cell_member_move",
+            "cell_item_move",
             json!({"list_id": id, "position": "a0", "new_position": "a1"}),
         ),
-        (
-            "cell_member_remove",
-            json!({"list_id": id, "position": "a0"}),
-        ),
-        ("cell_member_list", json!({"list_id": id})),
+        ("cell_item_remove", json!({"list_id": id, "position": "a0"})),
+        ("cell_item_list", json!({"list_id": id})),
         ("cell_audit_list", json!({"cell_id": id})),
         // rooms
         ("room_join", json!({"room_id": "pool_census"})),

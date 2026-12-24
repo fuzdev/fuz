@@ -559,7 +559,7 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
 ///
 /// `FOR NO KEY UPDATE`, the strength of the write's own `UPDATE`: two content
 /// writes to one cell take turns on it, while the `FOR KEY SHARE` a
-/// `cell_field` / `cell_member` insert takes on the cells it references is left
+/// `cell_field` / `cell_item` insert takes on the cells it references is left
 /// unblocked. The first lock a content write takes on the cell row;
 /// `cell_delete` takes it after its scope lock and before a scope's teardown.
 /// Twin of `fuz_app`'s `query_cell_lock_for_write`.
@@ -698,7 +698,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
 /// Move a live cell's `revision` on by one.
 ///
 /// A content write made through a sibling table (a `cell_field` row whose
-/// source is the cell, a `cell_member` row whose parent is). Stamps neither
+/// source is the cell, a `cell_item` row whose parent is). Stamps neither
 /// `updated_at` nor `updated_by`: the cell's own columns didn't change.
 /// Returns the new revision, `None` when no live cell has the id.
 ///

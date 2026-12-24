@@ -948,7 +948,7 @@ fn offer_grantor_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSee
 }
 
 /// A fresh account owning a private root cell with a private child, the
-/// child a member of the root and its `link` field, and a viewer grant on the
+/// child an item of the root and its `link` field, and a viewer grant on the
 /// root to another fresh account's actor. Where the backend migrated the fact
 /// tables, the child's data attaches a fact the owner holds, at
 /// `rows.fact_ref`, which `cell_list` filters by.
@@ -980,8 +980,8 @@ fn cell_world<'c>(ctx: &'c IdSeedingContext<'c>) -> BoxFuture<'c, IdSeededWorld>
         let child_id = text(&child, "/cell/id");
         ctx.call(
             &owner,
-            "cell_member_insert",
-            json!({"list_id": root_id, "member_id": child_id, "position": "a0"}),
+            "cell_item_insert",
+            json!({"list_id": root_id, "item_id": child_id, "position": "a0"}),
         )
         .await;
         ctx.call(
@@ -1185,26 +1185,26 @@ pub const SPINE_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         ]),
     ),
     (
-        "cell_member_insert",
+        "cell_item_insert",
         cell_seeder!(|w| vec![
-            json!({"list_id": w.row("root_id"), "member_id": w.row("child_id"), "position": "a1"})
+            json!({"list_id": w.row("root_id"), "item_id": w.row("child_id"), "position": "a1"})
         ]),
     ),
     (
-        "cell_member_move",
+        "cell_item_move",
         cell_seeder!(|w| vec![
             json!({"list_id": w.row("root_id"), "position": "a0", "new_position": "a2"})
         ]),
     ),
     (
-        "cell_member_remove",
+        "cell_item_remove",
         cell_seeder!(|w| vec![json!({"list_id": w.row("root_id"), "position": "a0"})]),
     ),
     (
-        "cell_member_list",
+        "cell_item_list",
         cell_seeder!(|w| vec![
             json!({"list_id": w.row("root_id")}),
-            json!({"member_id": w.row("child_id")})
+            json!({"item_id": w.row("child_id")})
         ]),
     ),
     (
