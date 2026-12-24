@@ -100,7 +100,8 @@ struct Clean {}
 /// `fuz_npm`, nor the planned `fuzp` reach `fuz_npm`; plus the built-in
 /// per-crate layering rules. Walks `cargo metadata` and reports any dep
 /// chain reaching a forbidden crate, and holds any crate that re-declares its
-/// lint tables to the workspace's.
+/// lint tables to the workspace's. Refuses a `test_*` feature on a normal or
+/// build edge, and holds test files and CI's `PostgreSQL` leg to the tree.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "check-release")]
 struct CheckRelease {}
