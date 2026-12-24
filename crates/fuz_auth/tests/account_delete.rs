@@ -19,10 +19,11 @@ use fuz_auth::actor_queries::{
     resolve_acting_actor,
 };
 use fuz_auth::admin_action_specs::{
-    ERROR_CANNOT_DELETE_KEEPER, ERROR_CANNOT_DELETE_LAST_ADMIN, ERROR_PURGE_NOT_CONFIRMED,
+    ERROR_ACCOUNT_NOT_FOUND, ERROR_CANNOT_DELETE_KEEPER, ERROR_CANNOT_DELETE_LAST_ADMIN,
+    ERROR_PURGE_NOT_CONFIRMED,
 };
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
-use fuz_auth::{CredentialGate, CredentialType, credential_type_required};
+use fuz_auth::{CredentialGate, CredentialType, account_delete_lock, credential_type_required};
 use fuz_http::JsonrpcErrorCode;
 use fuz_testing::{
     backend_pid, handler_context, seed_account_actor, seed_actor, seed_extra_actor,
@@ -332,6 +333,56 @@ async fn account_delete_missing_account_404() {
     .await
     .expect_err("must 404 on missing account");
     assert_eq!(err.code, JsonrpcErrorCode::NotFound);
+}
+
+/// `account_delete_lock` refuses a tombstoned admin itself. Passed, it would
+/// hold no row, so an undelete committing before `account_delete_apply` would
+/// leave a live admin for it to tombstone that no guard counted.
+#[tokio::test]
+async fn account_delete_lock_refuses_a_tombstoned_admin() {
+    let pool = fresh_db().await;
+    let auth = with_admin(seed_admin(&pool).await);
+    let audit = build_audit(pool.clone());
+    let ctx = handler_context(&auth, &audit);
+    let (target, target_actor) = seed_account_actor(&pool, "tombstoned_admin").await;
+    seed_role_grant_direct(&pool, target_actor, ROLE_ADMIN, None).await;
+
+    let mut client = pool.get().await.expect("pool.get");
+    fuz_auth::account_queries::query_account_soft_delete(&client, &target, None)
+        .await
+        .expect("soft delete")
+        .expect("the tombstone");
+
+    let tx = client.transaction().await.expect("begin");
+    let locked = account_delete_lock(&ctx, &tx, target).await;
+    tx.rollback().await.expect("rollback");
+    let err = locked.expect_err("the lock found no live account");
+    assert_eq!(err.code, JsonrpcErrorCode::NotFound);
+    assert_eq!(common::reason(&err), ERROR_ACCOUNT_NOT_FOUND);
+
+    audit.drain_inflight().await;
+    let rows: Vec<[Option<String>; 4]> = client
+        .query(
+            "SELECT actor_id::text, account_id::text, metadata->>'reason',
+                    metadata->>'attempted_account_id'
+             FROM audit_log WHERE event_type = 'account_delete' AND outcome = 'failure'",
+            &[],
+        )
+        .await
+        .expect("audit rows")
+        .iter()
+        .map(|row| [row.get(0), row.get(1), row.get(2), row.get(3)])
+        .collect();
+    assert_eq!(
+        rows,
+        vec![[
+            Some(auth.actor.id.to_string()),
+            Some(auth.account.id.to_string()),
+            Some(ERROR_ACCOUNT_NOT_FOUND.to_owned()),
+            Some(target.to_string()),
+        ]],
+        "one failure row"
+    );
 }
 
 #[tokio::test]

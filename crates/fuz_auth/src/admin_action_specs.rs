@@ -1179,7 +1179,8 @@ async fn handle_account_delete(
 /// The keeper and last-admin guards (the last-admin one locks every admin's
 /// account, actor, and grant rows in id order), the target's account row
 /// `FOR NO KEY UPDATE` ([`query_account_lock_live`]), then the guards again
-/// under it. Refuses as the handler does, each refusal audited.
+/// under it. Refuses as the handler does: a guard's refusal, or
+/// `account_not_found` when the account is gone or tombstoned, each audited.
 ///
 /// [`account_delete_apply`] is the second phase, in the same transaction. The
 /// handler runs the two back to back; they're public so a consumer's race
@@ -1198,14 +1199,23 @@ pub async fn account_delete_lock(
     // The target's row, then the guards again under it — as a purge does
     // (`account_purge_lock` has why): the guard's read of whether the target
     // is an admin took no lock, and an accept making it one can commit before
-    // the tombstone takes the row. A row already gone or tombstoned skips the
-    // second pass.
+    // the tombstone takes the row. A lock that found no live row holds nothing:
+    // an undelete could commit next, and the tombstone would take an account no
+    // guard counted, so refuse here.
     let live = query_account_lock_live(db, &target_account_id)
         .await
         .map_err(|e| internal_error_with_source("account lock failed", &e))?;
-    if live {
-        guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountDelete).await?;
+    if !live {
+        return Err(deny_account_not_found(
+            ctx,
+            db,
+            &target_account_id,
+            AuditEventType::AccountDelete,
+            Some(ctx.auth.actor.id),
+        )
+        .await);
     }
+    guard_account_removable(ctx, db, &target_account_id, AuditEventType::AccountDelete).await?;
     Ok(())
 }
 
@@ -1237,7 +1247,8 @@ pub async fn account_delete_apply(
         .await
         .map_err(|e| internal_error_with_source("account soft-delete failed", &e))?
     else {
-        // Missing or already soft-deleted.
+        // Missing or already soft-deleted, which `account_delete_lock` refuses
+        // first.
         return Err(deny_account_not_found(
             ctx,
             db,
