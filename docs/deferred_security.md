@@ -204,8 +204,9 @@ only the timeouts and limits its own config sets face the client.
 
 ### PostgreSQL
 
-Queries are parameterized; the runtime-interpolated identifiers in
-`fuz_db_admin` and `fuz_db::status` pass `is_valid_sql_identifier`. Deferred:
+Queries are parameterized. Of the identifiers interpolated at runtime,
+`fuz_db_admin`'s pass `is_valid_sql_identifier`, and the table names
+`fuz_db::status` counts go in quoted, an inner quote doubled. Deferred:
 
 - **TLS to the database** — `create_pool` connects `NoTls`, assuming a
   co-located Postgres.

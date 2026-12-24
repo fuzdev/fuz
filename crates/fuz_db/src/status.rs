@@ -24,7 +24,6 @@ use deadpool_postgres::{ClientWrapper, Pool};
 use crate::error::DbError;
 use crate::migration_schema::{MigrationNamespace, migration_checksum};
 use crate::pool::{create_pool, pool_config};
-use crate::sql_identifier::assert_valid_sql_identifier;
 
 /// Row count for a single public-schema table.
 #[derive(Debug, Clone)]
@@ -204,11 +203,12 @@ pub async fn query_db_status(
 
     let mut tables = Vec::with_capacity(table_names.len());
     for name in table_names {
-        // `name` comes from `information_schema`, but quote-validate before
-        // interpolating into the COUNT — defense in depth, never trust a name
-        // straight into DDL/DML text.
-        assert_valid_sql_identifier(&name)?;
-        let sql = format!("SELECT count(*)::bigint AS c FROM \"{name}\"");
+        // A table's name is data, and can hold any character: it goes in quoted,
+        // an inner quote doubled, so it can't end the identifier early.
+        let sql = format!(
+            "SELECT count(*)::bigint AS c FROM \"{}\"",
+            name.replace('"', "\"\"")
+        );
         let row_count: i64 = client.query_one(&sql, &[]).await?.get("c");
         tables.push(TableStatus { name, row_count });
     }
@@ -409,21 +409,26 @@ const fn declared_count(ns: &MigrationStatus) -> usize {
 /// The body only — the `database status` / `url:` header belongs to the CLI
 /// wrapper ([`run_db_status_cli`]), which holds the URL a [`DbStatus`] never
 /// sees. Byte-identical with the TS twin's `format_db_status` for a connected
-/// status; both test suites pin the same fixture report.
+/// status whose namespaces are ASCII; both test suites pin the same fixture
+/// report.
 #[must_use]
 pub fn format_db_status(status: &DbStatus) -> String {
     let mut lines = vec![format!("  tables: {}", status.table_count)];
 
+    // A table's name can hold any character, so it is measured and padded in
+    // UTF-16 units, as the TS twin's `length` and `padEnd` count.
+    let utf16_width = |name: &str| name.encode_utf16().count();
     let table_width = status
         .tables
         .iter()
-        .map(|t| t.name.len())
+        .map(|t| utf16_width(&t.name))
         .max()
         .unwrap_or(0);
     for table in &status.tables {
+        let padding = table_width - utf16_width(&table.name);
         lines.push(format!(
-            "    {:<table_width$}  {} rows",
-            table.name, table.row_count
+            "    {}{:padding$}  {} rows",
+            table.name, "", table.row_count
         ));
     }
 
@@ -835,6 +840,25 @@ mod tests {
             migrations: vec![],
         };
         assert_eq!(format_db_status(&status), "  tables: 0\n\n  migrations:\n");
+    }
+
+    /// The TS twin measures and pads a name in UTF-16 units: `é` is one, `😀`
+    /// two.
+    #[test]
+    fn format_aligns_non_ascii_table_names_as_the_ts_twin_does() {
+        let table = |name: &str, row_count| TableStatus {
+            name: name.to_owned(),
+            row_count,
+        };
+        let status = DbStatus {
+            table_count: 2,
+            tables: vec![table("café", 1), table("😀", 2)],
+            migrations: vec![],
+        };
+        assert_eq!(
+            format_db_status(&status),
+            "  tables: 2\n    café  1 rows\n    😀    2 rows\n\n  migrations:\n"
+        );
     }
 
     #[test]

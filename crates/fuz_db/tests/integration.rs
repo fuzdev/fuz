@@ -1104,6 +1104,31 @@ async fn run_migrations_records_the_last_sequence() {
     );
 }
 
+/// A table name outside the plain-identifier rule is counted, not refused: the
+/// name reaches the `COUNT` quoted, an inner quote doubled.
+#[tokio::test]
+async fn query_db_status_counts_tables_whatever_their_name() {
+    let pool = DB.open().await;
+    execute_sql(&pool, r#"CREATE TABLE "my-table" (id INTEGER)"#, &[]).await;
+    execute_sql(&pool, r#"INSERT INTO "my-table" (id) VALUES (1)"#, &[]).await;
+    execute_sql(&pool, r#"CREATE TABLE "odd""name" (id INTEGER)"#, &[]).await;
+    execute_sql(
+        &pool,
+        r#"INSERT INTO "odd""name" (id) VALUES (1), (2)"#,
+        &[],
+    )
+    .await;
+
+    let status = query_db_status(&pool, &[]).await.unwrap();
+
+    let counts: Vec<(&str, i64)> = status
+        .tables
+        .iter()
+        .map(|t| (t.name.as_str(), t.row_count))
+        .collect();
+    assert_eq!(counts, [("my-table", 1), ("odd\"name", 2)]);
+}
+
 #[tokio::test]
 async fn query_db_status_reads_each_namespace_from_the_tracker() {
     const CLEAN: &[Migration] = &[Migration {
