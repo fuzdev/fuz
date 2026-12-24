@@ -33,8 +33,9 @@ pub const HEADER_BYTES: u32 = 7;
 /// The wire-level streaming primitive: a frame is `FINAL` when it is the
 /// last (or only) frame for its `request_id`. Single request/response
 /// pairs always set `FINAL`; a streaming sender clears it on every frame
-/// but the last. Open-ended subscriptions never send a `FINAL` frame —
-/// they end when the connection closes.
+/// but the last. An open-ended subscription's stream has no `FINAL` frame —
+/// it ends when the client unsubscribes or the connection closes; a refused
+/// watch subscribe gets one `FINAL` frame in place of the stream.
 ///
 /// Reserved bits stay zero; new flags append without a wire break beyond
 /// the meaning of the new bit.

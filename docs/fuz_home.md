@@ -90,12 +90,12 @@ fish: `fish_add_path ~/.fuz/bin`.
 
 `cargo xtask install` edits no rc file; on a first install it prints the line to
 add (fish's when `fish` is installed). `fuz self bootstrap` manages one marked
-block in the shell rc file (`# >>> fuz initialize >>>` … `# <<< fuz initialize
-<<<`) putting `$FUZ_HOME/bin` on `PATH`; bootstrapping under another `FUZ_HOME`
-repoints that block while it still holds the single line fuz wrote. An edited
-block, or an rc that is a dangling link, not a regular file, or read-only, is
-left as found with a note giving the line. `--no-modify-path` leaves the rc
-alone.
+block (`# >>> fuz initialize >>>` … `# <<< fuz initialize <<<`) in the rc file of
+the shell `SHELL` names (bash, zsh, or fish; any other gets no rc edit), putting
+`$FUZ_HOME/bin` on `PATH`; bootstrapping under another `FUZ_HOME` repoints that
+block while it still holds the single line fuz wrote. An edited block, or an rc
+that is a dangling link, not a regular file, or read-only, is left as found with
+a note giving the line. `--no-modify-path` leaves the rc alone.
 
 ## Directory Modes
 

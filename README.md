@@ -48,8 +48,7 @@ fuzi install                               # node_modules from package-lock.json
 
 No public storage is hosted for `--storage`
 ([docs/storage_backends.md](docs/storage_backends.md)).
-Every command takes `--help`; the full command reference is in [CLAUDE.md](CLAUDE.md)
-and the architecture in [docs/](docs/).
+Every command takes `--help`, and the architecture is in [docs/](docs/).
 
 ## Contributing
 

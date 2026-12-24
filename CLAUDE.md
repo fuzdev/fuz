@@ -6,62 +6,8 @@ A Rust workspace: the `fuz` CLI (installs signed first-party tools), the
 optional `fuzd` daemon (demand-driven workloads), the `fuzi` npm installer,
 and the shared spine crates that server apps build on.
 
-## Scope
-
-**fuz is a tool that installs other tools** — minimal, Rust-only, no HTTP
-server, no embedded JS runtime. It installs only what is inside its **seal**:
-signed, blake3-pinned, audited @fuzdev artifacts. Things that look like part of
-fuz from outside are *separate binaries fuz installs*:
-
-- `fuzd` — the daemon. Built in this repo but installed separately: the fuz
-  self artifact is fuz-only, and fuzd lands under `~/.fuz/tools/fuzd/` via
-  `cargo xtask install` (dev) or `fuz tool install fuzd`. An **optional dep**:
-  `fuz self` / `tool` / `artifact` work standalone; `fuz workload observe`, the
-  one fuzd-backed surface, fails with a `fuzd start` hint when the daemon isn't
-  reachable.
-- `fuzi` — pragmatic npm package manager (pnpm's mold). `fuzi install`
-  reads npm's `package-lock.json` v2 and v3 (through their shared
-  `packages` map; a lock without one refuses) and resolves nothing yet. The
-  resolver, fuzi's own `fuzi.lock`, placement and the `package-lock.json`
-  projection are built as libraries in `fuz_package` and `fuz_npm`, not
-  yet behind a verb. The lockfile surface is closed at those two (no
-  pnpm/bun/deno). fuzi sits on the seal's edge: it is a first-party tool
-  (signed, installed with `fuz tool install fuzi` once published; `cargo
-  xtask install` installs a dev build), but the npm trees it installs are
-  trust-anchored only by npm's integrity metadata.
-- Planned, not built: `fuzp` (a pure-registry package manager, installs only
-  inside the seal), `fuzb` (a Vite replacement), and the `fuz_registry` crate.
-- `zap`, `zzz`, `tsv` — installable via `fuz tool install` once published (the
-  `FIRST_PARTY_TOOLS` allowlist, which also reserves names for unbuilt tools).
-
-fuzd's organizing primitive is the **workload** — a long-running thing tied to
-client demand, over a generic registry (refcount / idle-grace / sharing) with
-streaming responses. Built kinds: the **observer** (poll-driven process /
-network / services sampler) and the **watcher** (event-driven
-`notify`/inotify filesystem watch, one watcher serving many clients). The
-sidecar kind is dormant (§ Sidecar workload); other kinds wait on a consumer.
-
-**No surprising hidden behavior.** fuz never installs, modifies, or runs
-anything the user didn't explicitly request: a config change doesn't trigger
-an install, a workload registration doesn't auto-install its dependencies (it
-errors with an actionable hint), `fuz self bootstrap` doesn't chain a fuzd
-install. fuz doesn't **proxy** another binary's CLI under `fuz <noun>` (no
-`fuz daemon start`), and doesn't **delegate** — it never shells out to another
-tool on the user's behalf. Its subprocesses are the dev-path `fuz artifact
-build`'s toolchain (`cargo`, `rustc -vV`, `git`), the `ssh` / `scp` transport
-of an `ssh://` store, and a `fish --version` probe in `self bootstrap`. Out of
-scope → name the right tool in the error and stop.
-
-**fuz vs Zap trust boundary is strict.** fuz installs only inside its seal; Zap
-bridges to arbitrary code with the supply-chain surface that entails. The
-boundary holds because fuz declines to grow general-installer capability.
-
-**CLI grammar: noun-first uniform.** Every `fuz` verb hangs off a typed noun —
-`self`, `tool`, `artifact`, `workload` — with no bare-verb top-level forms.
-Signing is publisher-only (`cargo xtask key …`, `cargo xtask publish`); end
-users only verify, automatically, during install/upgrade. Daemon lifecycle is
-fuzd's own CLI. No command aliases: predictable mistakes (`fuz install <name>`,
-`fuz bootstrap`, `fuz daemon …`) print "did you mean …?" and exit 2.
+Conventions and standing rules: the
+[fuz-stack skill](https://docs.fuz.dev/skills/fuz-stack).
 
 ## Status
 
@@ -82,34 +28,124 @@ distribution (fetch/verify/upgrade on `fuz`; producing on `fuzf` — the
   release log (the check is built and inactive unless `FUZ_RELEASE_LOG_URL` is
   set).
 
+## Checks
+
+```bash
+# local equivalents of the CI gates (exact list: docs/testing.md § CI)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                # DB tests on pglet, in-process (a `pglet` checkout beside this one)
+(umask 000; cargo test --workspace)   # CI's umask leg: the ~/.fuz mode assertions
+# the PostgreSQL leg (db-tests): the recipe in docs/testing.md § Postgres suites
+cargo xtask check-release        # release audit: forbidden crates, layering, test_* features on release edges, re-declared lint tables, test files no target runs
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --document-private-items
+```
+
+What that leaves out:
+
+- **The PostgreSQL leg.** Plain `cargo test` reports the Postgres-only tests
+  ignored. A change to a row lock, a locking read or a `RETURNING` order runs
+  the leg (./docs/testing.md § Postgres suites).
+- **fuz_app's cross-backend suite.** A change to a spine crate that
+  `testing_spine_stub` links runs it too: the Rust tests can all be green with
+  a cell handler broken (./docs/testing.md § Cross-backend suite).
+- **The `#[ignore]` suites no CI job runs either**: `fuz_eval`'s `real_gro` and
+  `uid_drop`, and the `ssh://` suites (./docs/testing.md § CI).
+- **The script suites**, for a change to `fuzi`, `fuz_package`, `fuz_npm`, or
+  `fuz_archive`, or to `scripts/install.sh`. CI runs the fuzi gate's glibc leg,
+  the semver table's regeneration, and the install.sh suites, not the musl leg
+  or the resolve gate (./docs/testing.md § CI):
+
+```bash
+scripts/fuzi-gate.sh [--glibc-only | --musl-only]   # acceptance gate (scripts/fuzi-gate/README.md)
+scripts/fuzi-bench.sh [--compare <other-fuzi>]      # perf claims about fuzi come from here, not reasoning; TMPDIR picks the filesystem it measures
+node scripts/fuzi-resolve-gate/run.mjs fill|replay --gate <dir> <project-dir>…   # resolver vs npm over a frozen snapshot (scripts/fuzi-resolve-gate/README.md)
+node scripts/semver-diff/gen.mjs   # after changing it or its inputs: regenerates fuz_npm's node-semver table (scripts/semver-diff/README.md)
+# install.sh end-to-end + mutation gate (scripts/install-test/README.md)
+scripts/install-test.sh && scripts/install-test-mutants.sh
+```
+
 ## Docs
 
-Start with ./docs/fuz_home.md (layout) and ./docs/daemon_lifecycle.md (the
-daemon); read the rest as needed.
+- **Working in a crate**: read its section of ./docs/crates.md and its rustdoc
+  first (§ Crates)
+- **An error, a hint, or untrusted text in output**: ./docs/crates.md § Error
+  rendering
+- **Tests or CI**, a crate's first DB test included: ./docs/testing.md
+- **Anything under `~/.fuz/`**, its modes, `PATH`, or `FUZ_HOME`:
+  ./docs/fuz_home.md
+- **fuzd's lifecycle**: ./docs/daemon_lifecycle.md
+- **`fuz artifact`, content hashes, or store entries**: ./docs/artifacts.md
+- **Fetching, verifying, or installing a release**, the manifest, the tarball,
+  or storage keys: ./docs/release_format.md
+- **`--storage` or a backend**: ./docs/storage_backends.md
+- **Signing or the release keys**: ./docs/signing.md
+- **What a design protects against**: ./docs/security-model.md
+- **The release log**: ./docs/release_log_check.md for the check `fuz` makes,
+  ./docs/release_log.md for the writers
+- **Publishing or pruning a release**: ./docs/release_workflow.md
+- **`fuzi`**: ./docs/fuzi.md
+- **Platform-specific code**: ./docs/platform_support.md, which has the rules
+  and the inventory
+- **Something that looks missing**: ./docs/deferred.md and
+  ./docs/deferred_security.md, evaluated and deferred, with revisit triggers
 
-- ./docs/crates.md — per-crate reference: purpose, boundaries, cross-crate
-  rules, consumers, error rendering
-- ./docs/testing.md — CI jobs, the Postgres suites recipe, the cross-backend
-  suite, failures that come from the machine
-- ./docs/fuz_home.md — the `~/.fuz/` layout, run vs state, PATH setup
-- ./docs/daemon_lifecycle.md — daemon state machine, health check, graceful
-  shutdown
-- ./docs/artifacts.md — the two-hash model, build flow, verification,
-  store-entry policy
-- ./docs/signing.md — Ed25519 keys, signature format, key files
-- ./docs/security-model.md — trust model, bootstrap, rollback, key compromise
-- ./docs/release_log_check.md — the consumer-side release log check
-- ./docs/storage_backends.md — the `Storage` trait and its backends
-- ./docs/release_format.md — manifest, tarball, storage keys, verification flow
-- ./docs/release_workflow.md — cutting a release
-- ./docs/release_log.md — release log writers: publish `--log-repo`, backfill,
-  revoke, recovery
-- ./docs/fuzi.md — the npm installer: verbs, inputs, cache, exit codes
-- ./docs/sidecars.md — the dormant sidecar workload
-- ./docs/platform_support.md — target platforms, platform-code rules, and the
-  platform-specific code inventory
-- ./docs/deferred.md / ./docs/deferred_security.md — evaluated and deferred,
-  with revisit triggers
+## Scope
+
+**fuz is a tool that installs other tools** — minimal, Rust-only, no HTTP
+server, no embedded JS runtime. It installs only what is inside its **seal**:
+signed, blake3-pinned, audited @fuzdev artifacts. Things that look like part of
+fuz from outside are *separate binaries fuz installs*:
+
+- `fuzd` — the daemon. Built in this repo but installed separately: the fuz
+  self artifact is fuz-only, and fuzd lands under `~/.fuz/tools/fuzd/` via
+  `cargo xtask install` (dev) or `fuz tool install fuzd`. An **optional dep**:
+  `fuz self` / `tool` / `artifact` work standalone; `fuz workload observe`, the
+  one fuzd-backed surface, fails with a `fuzd start` hint when the daemon isn't
+  reachable.
+- `fuzi` — pragmatic npm package manager (pnpm's mold). `fuzi install`
+  reads npm's `package-lock.json` v2 and v3 (through their shared
+  `packages` map; a lock without one refuses) and resolves nothing yet. The
+  resolver, fuzi's own `fuzi.lock`, placement and the `package-lock.json`
+  projection are built as libraries in `fuz_package` and `fuz_npm`, not
+  yet behind a verb. The lockfile surface is closed at `package-lock.json`
+  and `fuzi.lock` (no pnpm/bun/deno). fuzi sits on the seal's edge: it is a
+  first-party tool (signed, installed with `fuz tool install fuzi` once
+  published; `cargo xtask install` installs a dev build), but the npm trees
+  it installs are trust-anchored only by npm's integrity metadata.
+- Planned, not built: `fuzp` (a pure-registry package manager, installs only
+  inside the seal), `fuzb` (a Vite replacement), and the `fuz_registry` crate.
+- `zap`, `zzz`, `tsv` — installable via `fuz tool install` once published (the
+  `FIRST_PARTY_TOOLS` allowlist, which also reserves names for unbuilt tools).
+
+fuzd's organizing primitive is the **workload** — a long-running thing tied to
+client demand, over a generic registry (refcount / idle-grace / sharing) with
+streaming responses. Built kinds: the **observer** (poll-driven process /
+network / services sampler) and the **watcher** (event-driven
+`notify`/inotify filesystem watch, one watcher serving many clients). The
+sidecar kind is dormant (§ Sidecar workload); other kinds wait on a consumer.
+
+**No surprising hidden behavior.** fuz never installs, modifies, or runs
+anything the user didn't explicitly request: a config change doesn't trigger
+an install, a workload registration doesn't auto-install its dependencies (it
+errors with an actionable hint), `fuz self bootstrap` doesn't chain a fuzd
+install. fuz doesn't **proxy** another binary's CLI under `fuz <noun>` (no
+`fuz daemon start`), and doesn't **delegate** — it never shells out to another
+tool on the user's behalf. Its subprocesses are the dev-path `fuz artifact
+build`'s toolchain (`cargo`, `rustc`, `git`), the `ssh` / `scp` transport
+of an `ssh://` store, and a `fish --version` probe in `self bootstrap`. Out of
+scope → name the right tool in the error and stop.
+
+**fuz vs Zap trust boundary is strict.** fuz installs only inside its seal; Zap
+bridges to arbitrary code with the supply-chain surface that entails. The
+boundary holds because fuz declines to grow general-installer capability.
+
+**CLI grammar: noun-first uniform.** Every `fuz` verb hangs off a typed noun —
+`self`, `tool`, `artifact`, `workload` — with no bare-verb top-level forms.
+Signing is publisher-only (`cargo xtask key …`, `cargo xtask publish`); end
+users only verify, automatically, during install/upgrade. Daemon lifecycle is
+fuzd's own CLI. No command aliases: predictable mistakes (`fuz install <name>`,
+`fuz bootstrap`, `fuz daemon …`) print "did you mean …?" and exit 2.
 
 ## Values and policy
 
@@ -119,9 +155,6 @@ daemon); read the rest as needed.
   is secure; power users get control with clear visibility. Fast startup,
   minimal overhead, efficient IPC; measure rather than guess.
 - **Honest** — say "planned" when things aren't built.
-- **No backwards compatibility** (pre-1.0) — no compat re-exports, shims, or
-  deprecation wrappers; break and update every consumer. (A crate's flat root
-  API over private modules, one path per item, is no shim: `fuz_testing`.)
 - **Extract early when reuse is known** — lift a primitive a sibling module
   will need on first use (common in the spine's parallel handlers: timing
   floors, audit-emit helpers, error mapping).
@@ -138,23 +171,12 @@ daemon); read the rest as needed.
   often encodes a deliberate choice the nearest Rust precedent doesn't.
 - **Commons, not a product** — 0BSD, free forever.
 
-## Dependency injection
-
-The [fuz-stack skill](https://docs.fuz.dev/skills/fuz-stack)'s Rust DI
-escalation ladder applies: import-and-call for pure helpers; a concrete
-`*Options` struct with `Arc<T>` fields by default (no `*Deps` suffix in Rust;
-route-group state is `*RouteState`); capability traits (pure nouns:
-`PasswordHasher`, `Storage`, `ConnectionCloser`) only when polymorphism is real;
-`Arc<T>` on hot paths, `Arc<dyn Trait>` on cold ones; RPITIT for generic use and
-a manual `BoxFuture` (not `#[async_trait]`) for `dyn`, pairing an RPITIT trait
-with an object-safe `*Dyn` companion when both are needed. Every deps-surface
-trait states `**Object-safe**` or `**Not object-safe**` in its doc. tokio,
-tracing, `std::fs`, `std::env`, and `std::time` stay concrete; the clock seam is
-tokio's `start_paused`.
+## Test injection
 
 **Test injection** is concrete impls in the `fuz_testing` crate, never
-`cfg(test)` shadows. The one sanctioned exception — a seam in the production
-path itself — is a **dev-dependency-only `test_*` feature**:
+`cfg(test)` shadows. The one sanctioned exception, for a seam in the
+production path itself or for fixtures another crate's tests share, is a
+**dev-dependency-only `test_*` feature**:
 `fuz_crypto/test_trust_anchor` (a runtime trusted-key registry),
 `fuz_home/test_home_override` (a `FUZ_HOME` redirect, since
 `unsafe_code = "forbid"` rules out `set_var`),
@@ -169,114 +191,39 @@ resolver tests — fixtures, not a seam). `cargo xtask check-release`
 refuses any `test_*` feature enabled on a normal or build edge. Don't "fix"
 these into separate crates.
 
-## Quick start
+## Commands
 
 ```bash
 cargo xtask install   # build fuz + fuzd + fuzi, install, restart the daemon — after any change
+cargo xtask clean     # not a build clean: stops the daemon and deletes ~/.fuz/, config/signing.key included
 fuz self status       # version, current artifact, daemon presence
 ```
 
 `fuz artifact build` rebuilds and switches the fuz CLI only — it neither
-rebuilds fuzd nor restarts it. Put `~/.fuz/bin` on `PATH` (./docs/fuz_home.md
-§ PATH).
-
-## Commands
+rebuilds fuzd nor restarts it. Every shipped binary, `cargo xtask`, and their
+verbs take `--help`, which has the surface and flags. Never run `fuzi clean`
+during an install in the same project: it would sweep that install's live
+staging tree.
 
 Every shipped binary (and `xtask`) parses through
 `fuz_sys::cli::parse_env_args`: an unparseable command line exits `2` (`fuzi`:
 `64`, `EX_USAGE`) with argh's message on stderr, never `1`; `--help` prints to
 stdout and exits `0`. `testing_spine_stub` hand-parses its `--port` to the same
-contract. `--json` is on `fuz self status`, `fuzd status`, `fuz artifact list` /
-`log`, the `--check` flows, and `fuzi`'s verbs.
+contract.
 
-```bash
-# Checks — local equivalents of the CI gates (exact list: docs/testing.md § CI)
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                # DB tests on pglet, in-process (a `pglet` checkout beside this one)
-(umask 000; cargo test --workspace)   # CI's umask leg: the ~/.fuz mode assertions
-# the PostgreSQL leg (db-tests): the recipe in docs/testing.md § Postgres suites
-cargo xtask check-release        # release audit: forbidden crates, layering, test_* features on release edges, re-declared lint tables, test files no target runs
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --document-private-items
-
-# Development
-cargo xtask install [--no-restart | --build-only]
-cargo xtask clean                # remove ~/.fuz/, stop the daemon
-
-# fuz self — the fuz binary itself
-fuz self bootstrap [--no-modify-path] [--quiet]   # copy fuz to ~/.fuz/bin, update shell PATH (install.sh runs this)
-fuz self version | status [--json]
-fuz self upgrade --storage <uri> [--check [--json]] [--force] [--allow-downgrade]
-
-# fuz tool — first-party binaries (FIRST_PARTY_TOOLS) into ~/.fuz/tools/<name>/v1-<hash>/
-fuz tool install <name> --storage <uri> [--version X] [--allow-downgrade] [--force]
-fuz tool upgrade <name> --storage <uri> [--check [--json]] [--allow-downgrade] [--force]
-fuz tool verify <name>           # re-hash against meta.json
-fuz tool list
-
-# fuz artifact — the local content-addressed store (flags: docs/artifacts.md § CLI Commands)
-fuz artifact build | use <hash|-> | list | verify [hash] | log [-n N]
-fuz artifact prune [--keep N] [--wetrun]    # dry-run by default, like xtask prune
-
-# fuz workload — observe fuzd's observer workloads (needs fuzd running)
-fuz workload observe process|network|services [--follow]
-
-# fuzd — daemon lifecycle (bare `fuzd` runs in the foreground)
-fuzd start [--quiet] | stop [--force] [--quiet] | restart [--force] [--quiet]
-fuzd status [--json | --quiet | -v]   # exit 0 = answers, 1 = stopped or not answering, 2 = bad fuz home
-fuzd logs [--no-follow] [-n N]
-
-# fuzi — lockfile-driven npm installer (flags are per-verb: fuzi <verb> --help)
-fuzi install [--force] | verify | clean    # install is a no-op when node_modules matches the lockfile (--force re-installs); clean sweeps crash-leaked staging dirs, never node_modules or the CAS; never run it during an install
-scripts/fuzi-gate.sh [--glibc-only | --musl-only]   # acceptance gate (scripts/fuzi-gate/README.md)
-scripts/fuzi-bench.sh [--compare <other-fuzi>]      # perf claims about fuzi come from here, not reasoning; TMPDIR picks the filesystem it measures
-node scripts/fuzi-resolve-gate/run.mjs fill|replay --gate <dir> <project-dir>…   # resolver vs npm over a frozen snapshot (scripts/fuzi-resolve-gate/README.md)
-
-# install.sh end-to-end + mutation gate (scripts/install-test/README.md)
-scripts/install-test.sh && scripts/install-test-mutants.sh
-
-# Publisher-only (producing is never on fuz; steady-state per-tool publish is `fuzf tool publish`)
-cargo xtask key generate | info | export | list-trusted        # docs/signing.md § CLI Commands
-cargo xtask publish self --storage <uri> [--log-repo <path>] [--target <triple>]   # docs/release_workflow.md
-cargo xtask publish tool <name> <bin> --version <v> --storage <uri> [--log-repo <path>] [--target <triple>]
-cargo xtask release-log backfill|revoke … --log-repo <path> [--wetrun]   # dry-run by default; docs/release_log.md
-cargo xtask prune --storage <uri> [--tool <name>] [--keep N] [--wetrun]  # dry-run by default
-```
-
-**Storage URIs** (`--storage`): a local path, `forge://<host>`,
-`ssh://user@host[:port]/path`, or read-only `https://host[:port][/base]`;
-ambient auth, no credentials file (./docs/storage_backends.md). Only a publish
-creates a store — everything else refuses a local path that isn't an existing
-directory.
-
-**Exit codes** (`fuz`; the classification: ./docs/release_format.md § Version
-Safety):
-
-- `0` ok · `1` failure
-- `2` the caller must change something local: an unparseable command line, a
-  bad flag combination, an unusable release log configuration, or a fuz home
-  that can't be used as configured (an unusable `HOME` with `FUZ_HOME` unset, a
-  relative `FUZ_HOME`, a world-writable `~/.fuz` where a command writes under
-  it, a `FUZ_HOME` too long for fuzd's socket where a command looks for it)
-- `10` `--check` found an update (or not installed / unreadable)
-- `65` bytes not to trust — a bad signature, a download hash mismatch, a
-  verified tarball that won't parse, a release the log refuses, a tampered
-  local install; don't retry
-- `73` no disk space · `75` artifact lock held, or the release log check
-  couldn't confirm
-
-A `~` or `HOME` problem reached through `--storage`, the forge token's home, or
-`fuz artifact build`'s default repo keeps that command's own code.
-`fuzd` exits `75` when another fuzd holds the socket, and `2` for the same
-unusable home (./docs/daemon_lifecycle.md). `fuzi` uses the sysexits classes
-and `128 + signum` on signals (./docs/fuzi.md § Exit codes).
+`fuz`'s exit codes are the classes in ./docs/release_format.md § Version Safety:
+`2` for a command line, a release log configuration, or a fuz home the caller
+must change, `65` for bytes not to trust (don't retry), `75` for a held lock or
+an unconfirmed release log check. `fuzd` exits `75` when another fuzd holds the
+socket, and `2` for a fuz home that can't be used as configured
+(./docs/daemon_lifecycle.md). `fuzi` uses the sysexits classes and
+`128 + signum` on signals (./docs/fuzi.md § Exit codes).
 
 ## Crates
 
 ./docs/crates.md is the per-crate reference (boundaries, the rules a change must
 keep, consumers); module invariants, gate orders, and error cases are each
-crate's rustdoc. Read both before working in a crate, and put new detail there,
-not here.
+crate's rustdoc. Put new detail there, not here.
 
 **Cross-crate invariants** (★ = enforced by `cargo xtask check-release` via
 `fuz_audit`):
@@ -301,7 +248,10 @@ not here.
 - `testing_`-prefixed binaries never ship (packaging filter +
   `check_no_test_binaries`).
 - The spine crates are **twins of fuz_app** — wire literals, close codes, DDL,
-  and error bodies match it (§ Values and policy).
+  and error bodies match it (§ Values and policy). The migration `.sql` files,
+  the shared JSON tables, `db_invariants.sql`, and `cell_access_fragments.sql`
+  are byte-identical copies of fuz_app's: make the change there first, then
+  copy it here (./docs/testing.md § Cross-backend suite).
 - `fuz_pty` is the one crate allowed `unsafe`: `unsafe_code = "deny"`, lifted
   per item with `#[expect(unsafe_code, reason = "…")]`, and a `// SAFETY:`
   comment on every `unsafe` block (`clippy::undocumented_unsafe_blocks`).
@@ -326,7 +276,8 @@ shipped).
 - `fuz_crypto` — verify-only Ed25519, canonical JSON, `ContentHash`.
 - `fuz_sign` — the producer side: keys, signing, publish, prune, release log
   writers.
-- `fuz_storage` — the `Storage` backends.
+- `fuz_storage` — the `Storage` backends. Only a publish may create a local store
+  (`parse_storage`); everything else parses with `parse_existing_storage`.
 - `fuz_archive` — hardened streaming `.tar.gz` extraction.
 - `fuz_release` — fetch / verify / install and the release log reader.
 - `fuz_audit` — the `check-release` audit: the dep graph, re-declared lint
@@ -354,16 +305,16 @@ shipped).
 - `fuz_auth` — credentials, sessions, roles, rate limits, audit.
 - `fuz_realtime` — WS + SSE transport, and rooms and presence sets over the
   WS registry.
-- `fuz_actions` — `ActionSpec` / `perform_action`, the top of the spine,
-  `server`, the toolkit a spine server's `run_app` composes, `room`, the
-  room verbs and their ICE servers, and `presence`, the presence verbs.
+- `fuz_actions` — `ActionSpec` / `perform_action`, the top of the spine;
+  `server` (the toolkit a spine server's `run_app` composes), `room` (the
+  room verbs and their ICE servers), and `presence` (the presence verbs).
 - `fuz_cell` / `fuz_cell_actions` — cell storage and authz / the cell RPC verbs.
 - `fuz_fact` / `fuz_fact_serving` — the content-addressed byte store / its
   cell-gated and admin-only routes.
 - `fuz_db_admin` — the allowlist-gated table browser.
 - `fuz_testing` — test-only spine fixtures, the test-database harness, and
-  the shared request-reads, rate, pool, and id-access censuses beside the
-  id seeding runner.
+  the shared request-reads, rate, pool, id-access, and list-paging censuses
+  beside the id seeding runner.
 
 **Package engine and npm bridge** — `fuz_package` (the engine: plan types,
 cache, staging, materialize, the resolver core, placement, and the generic
@@ -387,13 +338,10 @@ a cross-uid peer or one whose credential can't be read is dropped at accept
 fuzd speaks no HTTP; HTTP/JSON-RPC lives in *consumer* binaries on the spine
 crates, keeping fuz's own binaries free of web-framework deps.
 
-Postcard-framed action pairs over the UDS. The `ActionId` constants and id
-ranges are in `fuz_wire` (`actions.rs`); the frame layout and stream flags are
-the header of `crates/fuz_wire/src/codec.rs`; the version history is
+The `ActionId` constants and id ranges are in `fuz_wire` (`actions.rs`); the
+frame layout and stream flags are the header of
+`crates/fuz_wire/src/codec.rs`; the version history is
 `fuz_wire::PROTOCOL_VERSION`'s doc — **bump it with any wire-shape change**.
-Hello is the liveness probe (`fuz_client::check_health`). Observer and watcher
-subscriptions stream frames on their `request_id` until the connection closes (a
-watch refusal is a `FINAL` frame); other streams end on a header `FINAL` flag.
 The `WORKLOAD_*` pairs are wire-only (the `fuz workload list/status/stop` verbs
 are planned), and the `SIDECAR_*` pairs are dormant (dispatched, never sent,
 answered from the empty pool).
@@ -403,31 +351,20 @@ answered from the empty pool).
 For `fuz`, `fuzd`, and `scripts/install.sh`. The spine servers' shared
 variables (`FUZ_ALLOWED_ORIGINS`, `FUZ_ALLOW_ORIGIN_WILDCARDS`,
 `FUZ_TRUSTED_PROXIES`, the cookie keys, …) are read by consumer servers and
-`testing_spine_stub`; `fuz_http::server_env` has the list and rules, the
-room ICE servers' (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`,
-`FUZ_TURN_TTL_SECONDS`) are `fuz_actions::room`'s, and the stub's own test
-knobs are its rustdoc's.
+`testing_spine_stub`; `fuz_http::server_env` has the list and rules,
+`fuz_actions::room` has the room ICE server variables (`FUZ_ICE_URLS`,
+`SECRET_FUZ_TURN_SECRET`, `FUZ_TURN_TTL_SECONDS`), and the stub's rustdoc has
+its own test knobs.
 
-- `FUZ_HOME` (default `~/.fuz`) — the root; empty reads as unset, relative is
-  refused, and the default needs an absolute `HOME` (rules:
-  ./docs/fuz_home.md § Environment). It relocates fuzd's socket,
-  `daemon.json`, and logs — fuzd's only other knob is `RUST_LOG`.
-- `SHELL` — picks the rc file `fuz self bootstrap` manages (bash, zsh, fish;
-  any other shell gets no rc edit).
-- `FUZ_DEV_REPO` — source repo for `fuz artifact build` when the checkout isn't
-  at the default path.
-- `FUZ_FORGE_TOKEN` — bearer token for `forge://`; falls back to `api_token` in
-  `FUZ_FORGE_HOME` (default `~/.fuz_forge`, shared with `fuzf`).
-  `FUZ_FORGE_BASE_URL` (blank = unset) serves a host-less `forge://` and is
-  `fuzf`'s server URL. Rules: ./docs/storage_backends.md.
-- `FUZ_RELEASE_LOG_URL` — the release log witnesses (comma-separated origins).
-  **Unset or empty, no check runs**; no public release log exists.
-  `FUZ_RELEASE_LOG=off` is the per-user opt-out (empty reads as unset; any other
-  value is exit 2). Both are honored by `scripts/install.sh` too.
-  ./docs/release_log_check.md.
-- `FUZ_INSTALL_BASE_URL` — `install.sh` only: the release host (default
-  `https://releases.fuz.dev`, not yet live).
-- `RUST_LOG` — the `tracing` filter; `fuzd` defaults to `info`.
+- `FUZ_HOME` (default `~/.fuz`) and the `HOME` rules: ./docs/fuz_home.md
+  § Environment. fuzd's only other knob is `RUST_LOG`.
+- `FUZ_DEV_REPO` — the checkout `fuz artifact build` builds: `~/dev/fuz` when
+  unset, never inferred from the working directory.
+- `FUZ_FORGE_TOKEN`, `FUZ_FORGE_HOME`, `FUZ_FORGE_BASE_URL` — shared with
+  `fuzf`: ./docs/storage_backends.md § Per-backend notes.
+- `FUZ_RELEASE_LOG_URL`, `FUZ_RELEASE_LOG` — read by `scripts/install.sh` too:
+  ./docs/release_log_check.md § Configuration.
+- `FUZ_INSTALL_BASE_URL` — `install.sh` only: its header.
 
 ## Used by
 
@@ -456,10 +393,6 @@ A breaking change sweeps every consumer.
 
 ## Build configuration
 
-Edition 2024; `rust-toolchain.toml` pins the toolchain for local builds and CI.
-Lints: `unsafe_code = "forbid"`; clippy `all` + `pedantic` + `nursery` + `cargo`
-at warn, plus `clone_on_ref_ptr` / `dbg_macro` / `expect_used` / `panic` /
-`todo` / `unwrap_used` (test carve-outs in `clippy.toml`) and extra rustc lints.
 `clippy.toml` disallows `std::env::home_dir` — every `$HOME` read goes through
 `fuz_sys::home_dir` — and the lenient request readers (axum's `Path`,
 `RawPathParams`, `Query` and `Form`, `form_urlencoded::parse`,
@@ -471,17 +404,13 @@ in-source suppression; `fuz_testing/tests/request_reads_census.rs` runs it here
 and holds the positive controls. `fuz_package`, `fuz_npm`, `fuzi` and
 `fuz_archive` carry their own `clippy.toml` (the exec-free disallows), which
 replaces the root one rather than merging; `fuzi/tests/exec_free.rs` checks they
-carry its settings and stay byte-identical. `fuz_pty` re-declares the workspace
-lint tables (Cargo replaces a crate's `[lints]` whole), differing only in
-`unsafe_code = "deny"` and an added
-`clippy::undocumented_unsafe_blocks = "warn"`; `check-release` holds the copy to
-the workspace's. Release profile: `lto`, `codegen-units = 1`, `panic = "abort"`
-(`catch_unwind` is dead), `strip` — abort fits this workspace's binaries (CLIs,
-the local daemon, test stubs); the consumer workspaces that build spine servers
-set `panic = "unwind"` so `compose_stack`'s catch-panic layer can answer a
-request panic `500`. Dependencies: smallest crate that does the job, shared
-through the workspace; tokio + postcard for fuzd's IPC, reqwest as the outbound
-HTTP client, blake3, ed25519, thiserror.
+carry its settings and stay byte-identical.
+
+Release profile: `lto`, `codegen-units = 1`, `panic = "abort"` (`catch_unwind` is
+dead), `strip` — abort fits this workspace's binaries (CLIs, the local daemon,
+test stubs); the consumer workspaces that build spine servers set
+`panic = "unwind"` so `compose_stack`'s catch-panic layer can answer a request
+panic `500`.
 
 Moving one crate in `Cargo.lock` (version moves are the maintainer's call):
 `cargo update -p <crate> --precise <version> --dry-run` and read every
@@ -493,10 +422,10 @@ versions.
 
 ## Error handling
 
-Typed `thiserror` errors throughout; binaries render them with hints and exit
-codes (hand-written `Display` only in `fuz_pty` and `fuz_crypto::witness`).
-Untrusted text is escaped in the `Display` of the type that holds it; `fuz`,
-`fuzd`, `fuzf`, `xtask`, and the spine servers print the whole source chain;
+Typed `thiserror` errors, a few with a hand-written `Display` (`PtyError`);
+binaries render them with hints and exit codes. Untrusted text is escaped in the
+`Display` of the type that holds it; `fuz`, `fuzd`, `fuzf`, `xtask`, and the
+spine servers print the whole source chain;
 `is_security_violation` / `is_unconfirmed` / `is_unusable_home` stay complete at
 every wrapper level. The rules: ./docs/crates.md § Error rendering.
 

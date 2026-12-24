@@ -81,7 +81,7 @@ installing commands refuse a world-writable fuz home before any request.
   `forge://` and `ssh://` are refused; a relative path resolves against the
   working directory; a leading `~` needs a usable `HOME`. An entry that isn't
   an origin is reported by position and never echoed (a URL can carry a
-  credential).
+  credential). Unset or empty (every entry blank), no check runs.
 - `FUZ_RELEASE_LOG=off` — the per-user opt-out: skips the check with a notice
   on stderr (`--quiet` too), and the cached head isn't read. `off` is the only
   value (empty reads as unset); `OFF`, `0`, `false` are configuration errors.

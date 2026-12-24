@@ -1355,6 +1355,13 @@ modules are private and its API is the crate root, one path per item
   spine runs it over its own specs
   (`fuz_cell_actions/tests/id_access_census.rs`). `_testing_action_manifest`
   reports the declarations as each entry's `id_access` column.
+- The list-paging census (`assert_list_paging_census`,
+  `check_list_paging_census`, `ListPagingEntry`): every `*_list` method a
+  backend mounts, the `_testing_*` ones aside, has an entry naming how it
+  pages — a `cursor` entry its cursor tags, any other shape a reason — in the
+  spine's `SPINE_LIST_PAGING`, inherited, or the consumer's own; no two lists
+  share a tag, and no own entry is stale. The spine runs it over its own specs
+  (`fuz_cell_actions/tests/list_paging_census.rs`).
 - A dev-dependency of the spine crates other than `fuz_db` and `fuz_http` and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).
