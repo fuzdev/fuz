@@ -1079,7 +1079,7 @@ pub fn actor_summary_to_value(
     username: &str,
     display_name: &str,
 ) -> serde_json::Value {
-    match display_name.trim() {
+    match fuz_http::trim_js_whitespace(display_name) {
         "" => serde_json::json!({"id": id, "username": username}),
         dn => serde_json::json!({"id": id, "username": username, "display_name": dn}),
     }
@@ -1128,6 +1128,21 @@ mod tests {
         assert!(strays.is_empty(), "not in ACTOR_COLUMNS: {strays:?}");
         let strays = columns_not_in(&ROLE_GRANT_ROW_COLUMNS, &ROLE_GRANT_COLUMNS);
         assert!(strays.is_empty(), "not in ROLE_GRANT_COLUMNS: {strays:?}");
+    }
+
+    #[test]
+    fn actor_summary_trims_the_js_whitespace_set() {
+        let id = uuid::Uuid::nil();
+        // U+FEFF is JS whitespace though not Unicode `White_Space`
+        assert_eq!(
+            actor_summary_to_value(id, "alice", "\u{FEFF}"),
+            serde_json::json!({"id": id, "username": "alice"})
+        );
+        // U+0085 is Unicode `White_Space` but not JS whitespace
+        assert_eq!(
+            actor_summary_to_value(id, "alice", "\u{85}"),
+            serde_json::json!({"id": id, "username": "alice", "display_name": "\u{85}"})
+        );
     }
 
     #[test]
