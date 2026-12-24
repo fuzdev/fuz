@@ -17,6 +17,9 @@
 //! teardown's rows and the cells it spares are
 //! `tests/cell_delete_scope_teardown.rs`.
 //!
+//! A caller refused by the manage gate never reaches the lock, so a stranger's
+//! delete of a private cell answers its 404 without waiting on a grant there.
+//!
 //! After the scope lock it takes the cell's row, so a delete across an
 //! uncommitted write of the cell waits on that too, and its audit row holds
 //! the cell as the write left it.
@@ -39,11 +42,11 @@ use fuz_auth::{
 };
 use fuz_cell::cell_queries::{query_cell_create, query_cell_update};
 use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
-use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
+use fuz_cell_actions::{CellSpecSetOptions, ERROR_CELL_NOT_FOUND, build_cell_spec_set};
 use fuz_db::Pool;
 use fuz_testing::{
     TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, perform_as, query_scalar, race,
-    seed_account_actor, seed_actor,
+    rpc_refusal, seed_account_actor, seed_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -161,6 +164,38 @@ async fn a_non_scope_delete_waits_on_an_uncommitted_grant_at_the_cell_and_revoke
         1,
         "the delete revokes nothing"
     );
+}
+
+/// A stranger's delete of a private cell, across an uncommitted grant at it,
+/// is refused by the manage gate and never waits on the grant's scope lock.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_strangers_delete_never_waits_on_an_uncommitted_grant_at_the_cell() {
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool, true);
+    let (_, owner_actor) = seed_account_actor(&pool, "scope_lock_owner").await;
+    let grantee_actor = seed_actor(&pool, "scope_lock_grantee").await;
+    let (stranger, _) = seed_account_actor(&pool, "scope_lock_stranger").await;
+    let space = seed_space(&pool, None, owner_actor).await;
+    let (granted, refused, waited) = race!(
+        &pool,
+        first: |tx| query_create_role_grant(&tx, &grantee_actor, ROLE, Some(SCOPE_KIND), Some(&space), None, None),
+        second: perform_as(&options, "cell_delete", json!({ "cell_id": space }), stranger, CredentialType::Session).await
+    );
+    granted.expect("the grant");
+    assert!(
+        !waited,
+        "the gate refuses the stranger ahead of the scope lock"
+    );
+    let (status, reason) = rpc_refusal(&refused);
+    assert_eq!((status.as_u16(), reason), (404, Some(ERROR_CELL_NOT_FOUND)));
+    let live: bool = query_scalar(
+        &pool,
+        "SELECT deleted_at IS NULL FROM cell WHERE id = $1",
+        &[&space],
+    )
+    .await;
+    assert!(live, "the cell stays");
 }
 
 /// A delete across an uncommitted change of the cell's path waits on the
