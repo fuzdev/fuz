@@ -17,6 +17,10 @@
 //! teardown's rows and the cells it spares are
 //! `tests/cell_delete_scope_teardown.rs`.
 //!
+//! After the scope lock it takes the cell's row, so a delete across an
+//! uncommitted write of the cell waits on that too, and its audit row holds
+//! the cell as the write left it.
+//!
 //! Twin of `fuz_app`'s `src/test/auth/cell_actions.scope_lock.races.db.test.ts`.
 
 #![expect(
@@ -33,7 +37,7 @@ use fuz_auth::{
     AUTH_MIGRATIONS, CredentialType, GrantPath, RoleRegistry, RoleSpec, ScopeKindRegistry,
     ScopeKindSpec,
 };
-use fuz_cell::cell_queries::query_cell_create;
+use fuz_cell::cell_queries::{query_cell_create, query_cell_update};
 use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
 use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
 use fuz_db::Pool;
@@ -41,7 +45,7 @@ use fuz_testing::{
     TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, perform_as, query_scalar, race,
     seed_account_actor, seed_actor,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -92,6 +96,23 @@ async fn active_grants(pool: &Pool, scope_id: Uuid) -> i64 {
     .await
 }
 
+/// A private `space` cell owned by `owner_actor`.
+async fn seed_space(pool: &Pool, path: Option<&str>, owner_actor: Uuid) -> Uuid {
+    query_cell_create(
+        &pool.get().await.unwrap(),
+        &json!({}),
+        Some(SCOPE_KIND),
+        Some(CellVisibility::Private),
+        path,
+        None,
+        None,
+        Some(owner_actor),
+    )
+    .await
+    .expect("the space")
+    .id
+}
+
 /// Race a delete of a `space` cell against an uncommitted scoped grant at it;
 /// returns the grants left active at it.
 async fn race_delete_across_grant(scope_registered: bool) -> i64 {
@@ -99,19 +120,7 @@ async fn race_delete_across_grant(scope_registered: bool) -> i64 {
     let options = options(&pool, scope_registered);
     let (owner, owner_actor) = seed_account_actor(&pool, "scope_lock_owner").await;
     let grantee_actor = seed_actor(&pool, "scope_lock_grantee").await;
-    let space = query_cell_create(
-        &pool.get().await.unwrap(),
-        &json!({}),
-        Some(SCOPE_KIND),
-        Some(CellVisibility::Private),
-        None,
-        None,
-        None,
-        Some(owner_actor),
-    )
-    .await
-    .expect("the space")
-    .id;
+    let space = seed_space(&pool, None, owner_actor).await;
     let (granted, deleted, waited) = race!(
         &pool,
         first: |tx| query_create_role_grant(&tx, &grantee_actor, ROLE, Some(SCOPE_KIND), Some(&space), None, None),
@@ -151,5 +160,34 @@ async fn a_non_scope_delete_waits_on_an_uncommitted_grant_at_the_cell_and_revoke
         race_delete_across_grant(false).await,
         1,
         "the delete revokes nothing"
+    );
+}
+
+/// A delete across an uncommitted change of the cell's path waits on the
+/// change, then audits the new path.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_delete_waits_on_an_uncommitted_path_change_then_audits_the_new_path() {
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool, true);
+    let (owner, owner_actor) = seed_account_actor(&pool, "path_change_owner").await;
+    let space = seed_space(&pool, Some("/before"), owner_actor).await;
+    let (moved, deleted, waited) = race!(
+        &pool,
+        first: |tx| query_cell_update(&tx, space, None, None, Some(Some("/after")), None),
+        second: perform_as(&options, "cell_delete", json!({ "cell_id": space }), owner, CredentialType::Session).await
+    );
+    moved.expect("the path change").expect("the cell");
+    assert!(waited, "the delete waits on the path change");
+    assert_rpc_ok(deleted);
+    let audited: String = query_scalar(
+        &pool,
+        "SELECT metadata::text FROM audit_log WHERE event_type = 'cell_delete'",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&audited).unwrap(),
+        json!({ "cell_id": space, "kind": SCOPE_KIND, "path": "/after" })
     );
 }

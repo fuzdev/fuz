@@ -991,9 +991,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     input: CellDeleteInput,
     roles: &RoleRegistry,
 ) -> Result<Value, JsonrpcError> {
-    let existing = require_manageable_cell(client, auth, input.cell_id)
-        .await?
-        .cell;
+    require_manageable_cell(client, auth, input.cell_id).await?;
     // The cell may be a scope (`CellScopeExists`): take its scope lock
     // exclusive before the row, so a grant, an assign or an accept at it either
     // commits first or waits and reads it deleted. After the gate, so a
@@ -1004,8 +1002,10 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     // Then the cell's row, before the teardown's grant rows: a content write
     // holds the row and then share-locks its role grants before its commit,
     // so a teardown that took those grants first would wait on the row and
-    // deadlock with it. A miss raced another deleter.
-    query_cell_lock_for_write(client, input.cell_id)
+    // deadlock with it. The audit row is written from this read: a content
+    // write can commit between the gate's read and the lock. A miss raced
+    // another deleter.
+    let locked = query_cell_lock_for_write(client, input.cell_id)
         .await
         .map_err(|e| map_cell_error(e, false))?
         .ok_or_else(cell_not_found)?;
@@ -1013,7 +1013,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     // the scope's teardown, every unrevoked grant at it revoked and every
     // pending offer superseded, in this transaction (the lock above is
     // re-entrant). A miss below throws, rolling it back.
-    let teardown = match existing.kind.as_deref() {
+    let teardown = match locked.kind.as_deref() {
         Some(kind) if roles.cell_kind_is_scope(kind) => Some(
             query_role_grant_revoke_for_scope(
                 client,
@@ -1052,7 +1052,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
         client,
         auth,
         AuditEventType::CellDelete,
-        cell_mutation_metadata(&existing),
+        cell_mutation_metadata(&locked),
     )
     .await?;
     Ok(json!({ "ok": true, "deleted": true }))
