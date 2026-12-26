@@ -17,7 +17,7 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 /// The `audit_log` table's columns.
 ///
 /// Twin of `fuz_app`'s `AUDIT_LOG_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column.
 pub const AUDIT_LOG_COLUMNS: [&str; 11] = [
     "id",
@@ -100,8 +100,8 @@ pub struct AuditLogFindFilters {
 ///
 /// `username` is the originating
 /// actor's account username; `target_username` is the target's. Both
-/// nullable: LEFT JOIN through `actor.account_id` (Stage-4-stamped
-/// events) OR direct `account_id` (account-grain events) — null when
+/// nullable: LEFT JOIN through `actor.account_id` (events that name an
+/// actor) OR direct `account_id` (account-grain events) — null when
 /// the row's principal has neither, or when the account it names was
 /// purged (the identity columns carry no FK, so the row keeps the id and
 /// the join finds no account).
@@ -197,8 +197,8 @@ fn decode_with_usernames_row(row: &tokio_postgres::Row) -> AuditLogEventWithUser
 /// Find audit-log rows with LEFT-JOINed usernames, newest first.
 /// Mirrors `fuz_app`'s `query_audit_log_find_with_usernames`.
 ///
-/// 6-way LEFT JOIN through `actor` (for Stage-4-stamped events with
-/// `actor_id` set) falling back to the direct `account` JOIN for
+/// 6-way LEFT JOIN through `actor` (for events with `actor_id` set)
+/// falling back to the direct `account` JOIN for
 /// events whose principal has no actor binding. Under the v1 1:1
 /// account:actor binding both branches resolve to the same username;
 /// the chain is forensic future-proofing for N:1 multi-actor.
@@ -283,8 +283,7 @@ pub async fn query_audit_log_find_with_usernames(
 /// Hardcoded `WHERE al.event_type IN ('role_grant_create',
 /// 'role_grant_revoke')` — deliberately narrower than the offer-side
 /// audit family (`role_grant_offer_*`) which lives on a separate
-/// surface. See `fuz_app/src/lib/auth/audit_log_queries.ts` lines
-/// 259–282 for the TS-side scoping rationale.
+/// surface.
 ///
 /// # Errors
 ///

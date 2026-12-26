@@ -54,7 +54,7 @@
 //! unread until its struct field lands; the registry guard compares column
 //! sets, not order.
 //!
-//! The PG-gated `tests/columns.rs` is the registry guard: every live
+//! `tests/columns.rs` is the registry guard: every live
 //! table in the auth chain is either a const (which must name exactly the
 //! live columns — a column added to the DDL but not the const fails there
 //! instead of silently vanishing from every read) or a reasoned exemption

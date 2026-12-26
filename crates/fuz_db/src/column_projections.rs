@@ -4,7 +4,7 @@
 //! (Postgres `column "…" does not exist`); this covers the other
 //! direction — a column *added* to the DDL but not to its const would
 //! otherwise silently vanish from every read — and forces every live table
-//! into a const-or-exemption decision. Each spine crate's PG-gated
+//! into a const-or-exemption decision. Each spine crate's
 //! `tests/columns.rs` feeds it the live map from
 //! [`query_ready_columns`](crate::query_ready_columns), its consts, and its
 //! reasoned exemptions. Twin of `fuz_app`'s

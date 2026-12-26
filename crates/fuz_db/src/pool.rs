@@ -3,10 +3,11 @@
 //! Builds a pool from a `postgres://` URL via [`create_pool`]. Consumers
 //! check out clients with [`Pool::get`] (re-exported from
 //! `deadpool_postgres`) and pass them to query functions that take
-//! `&(impl tokio_postgres::GenericClient + ?Sized)` — the same shape
-//! works against a pooled `Object`, a `&Transaction`, or anything else
-//! that implements `GenericClient`. This mirrors `fuz_app`'s `QueryDeps`
-//! convention without introducing a trait abstraction layer.
+//! `&(impl deadpool_postgres::GenericClient + ?Sized)` — the same shape
+//! works against a pooled client and its transaction, the two types that
+//! implement the trait (`tokio_postgres` has a trait of the same name, which
+//! neither does). This mirrors `fuz_app`'s `QueryDeps` convention without
+//! introducing a trait abstraction layer.
 //!
 //! A transaction is opened on a checked-out client and committed with
 //! [`commit_checked`], which refuses a transaction an earlier statement error

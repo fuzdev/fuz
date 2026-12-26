@@ -5,11 +5,13 @@
 //! gating per-method scraping pressure. Borne by the crate's one
 //! canonical entry type, [`crate::auth_action_entry::AuthActionEntry`],
 //! which every action-spec surface here declares its rows with.
-//! Most entries are `None` (no gate); TS posture is selective — only
-//! the handful of methods that represent an enumeration / scraping /
-//! offer-spam surface carry `Some(Account)` (e.g.
-//! `account_token_create`, `role_grant_offer_create`, every admin
-//! method).
+//!
+//! A method with side effects, or one callable without an account, declares
+//! a class; the rate census (`fuz_testing`'s `assert_rate_limit_census`)
+//! holds the spine's specs to it. Of this crate's reads that need an account,
+//! the ones that would let a caller enumerate accounts or walk a whole table
+//! declare one (the admin finds, `actor_lookup`, `actor_search`), and the
+//! others are `None` (`account_token_find`).
 //!
 //! The `fuz_actions` auth adapter copies an entry's class onto the
 //! `ActionSpec::rate_limit` it builds, and `fuz_actions::perform_action`

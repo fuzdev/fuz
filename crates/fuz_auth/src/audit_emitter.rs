@@ -68,15 +68,12 @@ impl AuditOutcome {
 }
 
 /// Input for [`AuditEmitter::emit`]. Mirrors `fuz_app`'s
-/// `AuditLogInput`. `outcome` defaults to [`AuditOutcome::Success`] at
-/// the SQL layer when omitted.
+/// `AuditLogInput`. Both constructors start at [`AuditOutcome::Success`].
 ///
-/// `event_type` is the closed [`AuditEventType`] enum — the
-/// `audit_log.event_type` TEXT column stores the wire-format string
-/// via [`AuditEventType::as_str`], matching TS `fuz_app`'s string
-/// literals. The Rust-side type-safe carrier prevents typos at every
-/// emit site and pairs with [`crate::AUDIT_EVENT_SPECS`] for routing
-/// lookup.
+/// `event_type` is an [`AuditEventKind`]: a spine [`AuditEventType`]
+/// ([`Self::for_event`]), or a consumer's own event by name
+/// ([`Self::for_custom_event`]). The `audit_log.event_type` TEXT column
+/// stores its wire string ([`AuditEventKind::as_str`]).
 ///
 /// Build via the chainable setters rather than struct literals — most
 /// emit sites only set a subset of fields and the literal form's run of

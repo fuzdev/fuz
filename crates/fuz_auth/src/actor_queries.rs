@@ -18,7 +18,7 @@ use crate::role_grant_schema::RoleGrantRow;
 /// The `actor` table's columns.
 ///
 /// Twin of `fuz_app`'s `ACTOR_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column.
 pub const ACTOR_COLUMNS: [&str; 8] = [
     "id",
@@ -34,7 +34,7 @@ pub const ACTOR_COLUMNS: [&str; 8] = [
 /// The `role_grant` table's columns.
 ///
 /// Twin of `fuz_app`'s `ROLE_GRANT_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column. `role_grant_offer_queries` projects its narrow revoke shapes
 /// from this table too; Rust module cycles don't bite, so the const stays
 /// in this module rather than a DDL home (the TS placement exception).

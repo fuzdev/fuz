@@ -141,9 +141,9 @@ pub(crate) const fn body_limit_layer(max_bytes: usize) -> BodyLimitLayer {
 /// Rewrite a `413 Payload Too Large` from below into the canonical JSON
 /// shape; pass every other response through untouched.
 ///
-/// The only source of a 413 beneath this layer is the wrapped
-/// `RequestBodyLimitLayer` (over-cap rejection), so status alone is a
-/// reliable discriminator — no need to sniff tower-http's plain-text body.
+/// Status alone decides, so every `413` from below is replaced whole, headers
+/// included: the wrapped `RequestBodyLimitLayer`'s, a buffering extractor's,
+/// and one a handler builds itself.
 /// Pass-through responses are re-wrapped from `ResponseBody<Body>` into
 /// axum's `Body` via `IntoResponse` (a zero-copy body-type unification).
 fn rewrite_payload_too_large(response: HttpResponse<ResponseBody<Body>>) -> Response {

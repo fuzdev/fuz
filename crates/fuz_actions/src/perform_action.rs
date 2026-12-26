@@ -21,8 +21,9 @@
 //!    `read_acting` supplies the selector, reading a malformed one as
 //!    omitted — the twin of `fuz_app`'s `parse_acting`.
 //! 4. **403** — [`fuz_auth::check_action_auth_post_authorization`]: the
-//!    credential-type gate then the **role** gate, the latter over the
-//!    *resolved* actor's `role_grants` (the security-critical ordering).
+//!    credential-type gate, the token-scope gate, then the **role** gate, the
+//!    last over the *resolved* actor's `role_grants` (the security-critical
+//!    ordering).
 //! 5. **429** — the per-method rate-limit gate for every spec that declares a
 //!    class on `ActionSpec::rate_limit`, the auth-family specs included. It
 //!    sits **ahead** of validation so a flood of malformed input burns the
@@ -177,8 +178,9 @@ pub struct ActionDispatch {
     /// WS-less consumers.
     pub notification_sender: Arc<dyn NotificationSender>,
     /// The action limiters [`perform_action`] charges for a spec that
-    /// declares [`crate::ActionSpec::rate_limit`] — the server's one pair,
-    /// shared by both transports and the auth spec set.
+    /// declares [`crate::ActionSpec::rate_limit`] — the server's one set
+    /// (account, IP and mutation, beside any per-method budgets), shared by
+    /// both transports and the auth spec set.
     pub rate_limits: ActionRateLimits,
     /// The server's in-flight budget on inbound JSON
     /// ([`fuz_http::InboundBytesBudget`]): the RPC handlers charge a request

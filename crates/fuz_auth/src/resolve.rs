@@ -63,8 +63,9 @@ use fuz_http::is_browser_context;
 ///
 /// Every surface answers it with its
 /// [`IntoResponse`](axum::response::IntoResponse), the TS twin's answer, split
-/// by how it failed ([`CredentialFaultKind`]). A failed **checkout** or a
-/// timed-out query is the database unavailable: 503 `{"error": "service_unavailable"}`
+/// by how it failed ([`CredentialFaultKind`]). A failed **checkout**, a
+/// timed-out query, or a deadlock's victim is the database unavailable: 503
+/// `{"error": "service_unavailable"}`
 /// ([`fuz_http::db_unavailable_response`]) — there the checkout throws a
 /// `DbCheckoutError` out of the auth middleware into the server's `onError`.
 /// Any other failed **query** keeps Hono's default error handler's answer: status 500,
@@ -84,7 +85,8 @@ pub struct CredentialReadFault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialFaultKind {
     /// The pool checkout failed (timed out, server unreachable, pool closed),
-    /// or a query on the checked-out client timed out: 503.
+    /// or a query on the checked-out client timed out or was a deadlock's
+    /// victim: 503.
     Unavailable,
     /// A query on the checked-out client failed otherwise: the text 500.
     Read,
@@ -148,7 +150,8 @@ impl axum::response::IntoResponse for CredentialReadFault {
 /// The variants answer as the TS twin does. There the credential walk runs
 /// in the auth middleware, so its fault answers as [`CredentialReadFault`]
 /// does; the actor and role-grant reads that follow run inside the route
-/// handler, so a failed checkout or a timed-out read there is the route pipeline's flat 503
+/// handler, so a failed checkout, a timed-out read, or a deadlock's victim
+/// there is the route pipeline's flat 503
 /// `{"error": "service_unavailable"}` ([`fuz_http::db_unavailable_response`])
 /// and any other failed read its flat 500 `{"error": "internal_error"}`
 /// ([`fuz_http::internal_error_response`]). None reads as an anonymous
@@ -158,8 +161,8 @@ pub enum PublicContextFault {
     /// The credential walk's read failed.
     #[error(transparent)]
     Credential(#[from] CredentialReadFault),
-    /// The credential resolved, and the pool checkout after it failed or a
-    /// read timed out.
+    /// The credential resolved, and the pool checkout after it failed, or a
+    /// read timed out or was a deadlock's victim.
     #[error("the public caller's checkout failed")]
     CallerUnavailable,
     /// The credential resolved, and the actor or role-grant read after it

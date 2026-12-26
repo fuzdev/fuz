@@ -18,7 +18,7 @@ use crate::error::FactError;
 
 /// The `fact` table's columns.
 ///
-/// Twin of `fuz_app`'s `FACT_COLUMNS` (same names, same order). The PG-gated
+/// Twin of `fuz_app`'s `FACT_COLUMNS` (same names, same order). The
 /// `columns` integration test asserts this names every live column. The row
 /// reads below derive their projections from it (`omit_columns`), so a
 /// column added to the DDL reaches them through the const; `fact_ref` and

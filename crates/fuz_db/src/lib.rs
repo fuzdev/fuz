@@ -2,8 +2,8 @@
 //!
 //! Mirrors `fuz_app`'s TypeScript `db/` subsystem
 //! (pool wrapper, advisory-lock identity-tracked migrations, `query_*`
-//! helpers over a borrowed client). `PostgreSQL` only — there is no Rust
-//! analog of `PGlite`, so tests run against a real database.
+//! helpers over a borrowed client). It connects to a server and has no
+//! embedded engine.
 //!
 //! ## Consumer pattern
 //!
@@ -16,10 +16,10 @@
 //! and runs those generic query functions over it with
 //! [`action_db_dispatch!`].
 //!
-//! ## Bring-up
+//! ## Testing
 //!
-//! The integration tests need a local `PostgreSQL`; the recipe is the crate's
-//! `README.md` § Testing.
+//! The integration tests run on an in-process pglet server, or on `PostgreSQL`
+//! when `FUZ_TEST_POSTGRES_URL` is set: the crate's `README.md` § Testing.
 
 pub mod action_db;
 pub mod column_projections;
@@ -79,10 +79,9 @@ pub use status::{
 };
 
 /// Re-export of `tokio_postgres` so consumers don't need to declare the
-/// dependency themselves when working with row decoders or `GenericClient`
-/// bounds.
+/// dependency themselves when working with row decoders or its error type.
 pub use tokio_postgres;
 
-/// Re-export of `deadpool_postgres` for consumers that need to construct
-/// custom pool configurations.
+/// Re-export of `deadpool_postgres`, for its `GenericClient`, which query
+/// functions bound on, and for custom pool configurations.
 pub use deadpool_postgres;

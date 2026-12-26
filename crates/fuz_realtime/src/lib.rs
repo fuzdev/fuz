@@ -60,7 +60,7 @@
 //! - [`room_registry`] — rooms over the WS registry ([`RoomRegistry`]), a
 //!   call's members: seats keyed by a consumer's room id, members by their id
 //!   in the room (a random [`MemberId`]), relayed payloads, member state,
-//!   occupancy watches (one at a time or a batch admitted all or none), a
+//!   occupancy watches (each of one room on one connection), a
 //!   two-phase join an eviction can reach mid-authorizer, one seat per actor
 //!   across the registry with its rejoin guard, and one disconnect waiter per
 //!   connection on its socket token. Every event fans out under the registry's

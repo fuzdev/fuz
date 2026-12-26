@@ -13,7 +13,7 @@ use fuz_http::BackgroundWrites;
 /// The `api_token` table's columns.
 ///
 /// Twin of `fuz_app`'s `API_TOKEN_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column, so a column added to the DDL but not here fails loud — which
 /// is also what keeps the client listing below honest: a new column joins
 /// `api_token_client_columns` by default and has to be omitted

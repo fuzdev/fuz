@@ -105,11 +105,11 @@ pub const DEFAULT_LOGIN_SUCCESS_RATE_LIMIT: RateLimiterOptions = RateLimiterOpti
 /// Default per-account action-dispatcher rate limit (1200 attempts / 15 min).
 ///
 /// Matches `fuz_app`'s `default_action_account_rate_limit`. Keyed by account
-/// id on the authenticated action surface (admin + role-grant-offer), shared
-/// by the HTTP RPC and WebSocket dispatchers (one budget per action, not per
-/// transport). Permissive — sustained ~80/min is well above any human admin
-/// workflow, slow enough that an oracle probe still surfaces in audit. Tighten
-/// downstream for stricter deployments.
+/// id: one budget for all the actions of the `Account` and `Both` classes,
+/// over the HTTP RPC and WebSocket dispatchers together. Permissive —
+/// sustained ~80/min is well above any human admin workflow, slow enough that
+/// an oracle probe still surfaces in audit. Tighten downstream for stricter
+/// deployments.
 pub const DEFAULT_ACTION_ACCOUNT_RATE_LIMIT: RateLimiterOptions = RateLimiterOptions {
     max_attempts: 1200,
     window_ms: 15 * 60_000,

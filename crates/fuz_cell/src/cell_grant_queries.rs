@@ -23,7 +23,7 @@ use crate::error::CellError;
 ///
 /// `grant_columns` projects them in this order and `decode_grant_row`
 /// reads them positionally. Twin of `fuz_app`'s `CELL_GRANT_COLUMNS`; the
-/// PG-gated `columns` integration test asserts it names every live column.
+/// `columns` integration test asserts it names every live column.
 pub const CELL_GRANT_COLUMNS: [&str; 8] = [
     "id",
     "cell_id",

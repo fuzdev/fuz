@@ -24,7 +24,7 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 /// The `auth_session` table's columns.
 ///
 /// Twin of `fuz_app`'s `AUTH_SESSION_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column.
 pub const AUTH_SESSION_COLUMNS: [&str; 4] = ["id", "account_id", "created_at", "expires_at"];
 

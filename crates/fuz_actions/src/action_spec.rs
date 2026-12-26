@@ -3,8 +3,7 @@
 //! Composes [`fuz_auth::AuthSpec`] (auth + credential + role gates) with
 //! the declared [`InputShape`], the dispatcher-side `side_effects` flag, and
 //! an erased handler closure.
-//! Mirrors `fuz_app`'s `ActionSpec` shape post-dispatcher unification
-//! (v0.56+).
+//! Mirrors `fuz_app`'s `ActionSpec` shape.
 //!
 //! ## Why a single struct, not three trait-objects per kind
 //!
@@ -30,14 +29,12 @@
 //! types are known; the spec carries just auth + the coarse [`InputShape`]
 //! (void or object, which the dispatcher enforces) + `side_effects` + handler.
 //!
-//! ## Postcard caveat
+//! ## Absent and null output fields
 //!
-//! Action specs themselves are static-data routing entries (not wire
-//! payloads), so they're postcard-irrelevant. Handler input/output
-//! types DO flow over wire. Because of the postcard +
-//! `skip_serializing_if` constraint: **do NOT add `#[serde(skip_serializing_if)]`
-//! to action input/output types** — JSON null round-trips fine; postcard
-//! can't reconstruct an omitted discriminant.
+//! Handler outputs travel as JSON, so an `Option` field follows the TS twin's
+//! schema: one it declares `nullable` is a plain `Option`, sent as `null`, and
+//! one it declares `optional` is left out when `None`
+//! (`#[serde(skip_serializing_if = "Option::is_none")]`).
 
 use std::sync::Arc;
 

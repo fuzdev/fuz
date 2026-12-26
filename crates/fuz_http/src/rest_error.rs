@@ -205,8 +205,9 @@ pub fn route_not_found_response() -> Response {
 /// Build the canonical `500` internal-error response.
 ///
 /// Flat `{"error": "internal_error"}` REST body — the fail-closed fallback a
-/// hand-mounted route returns when an unexpected internal failure (pool
-/// checkout, query, serialization) aborts it. Deliberately carries no
+/// hand-mounted route returns when an unexpected internal failure (a query, a
+/// serialization) aborts it; the database being unavailable is
+/// [`db_unavailable_response`] instead. Deliberately carries no
 /// `message`: the detail belongs in the server-side `tracing::error!`
 /// breadcrumb, never on the wire. (The TS twin attaches a DEV-only `message`
 /// on this shape, the same redaction gate as `invalid_query_params`'s
@@ -220,16 +221,19 @@ pub fn internal_error_response() -> Response {
         .into_response()
 }
 
-/// The REST reason a failed pool checkout answers with.
+/// The REST reason of a `503`: the database unavailable
+/// ([`db_unavailable_response`]), or the inbound budget exhausted
+/// ([`inbound_budget_exhausted_response`]).
 pub const SERVICE_UNAVAILABLE_REASON: &str = "service_unavailable";
 
-/// Build the canonical `503` response to a failed pool checkout.
+/// Build the canonical `503` response to the database being unavailable.
 ///
 /// Flat `{"error": "service_unavailable"}` — what every hand-mounted route,
 /// the credential walk, the SSE open, and fact serving answer when
 /// `pool.get()` fails (wait or connect timed out, server unreachable, pool
-/// closed), or a statement times out. Any other failed query on a client
-/// already checked out keeps [`internal_error_response`]. The TS twin answers the same body from its
+/// closed), and for the rest of what [`crate::is_unavailable_in_chain`]
+/// matches. Any other failed query on a client already checked out keeps
+/// [`internal_error_response`]. The TS twin answers the same body from its
 /// `app.onError` and its route catch, by the JSON-RPC
 /// `service_unavailable` code. No `Retry-After`: an exhausted pool has no
 /// known reset time.
@@ -257,10 +261,10 @@ pub fn inbound_budget_exhausted_response() -> Response {
 /// fields and level: `error` is [`fuz_sys::cli::format_error_chain`], since a
 /// `tokio_postgres::Error`'s own text is only its kind, and `sqlstate` is the
 /// chain's SQLSTATE when it has one ([`fuz_db::sqlstate_in_chain`]).
-/// A statement that timed out answers [`db_unavailable_response`] instead, as
-/// there. `context` names the failed step, as a log field, never on the wire; the
-/// event's target is this module, so `context` carries the location. Shaped
-/// for `map_err`:
+/// A failure [`crate::is_unavailable_in_chain`] matches answers
+/// [`db_unavailable_response`] instead, as there. `context` names the failed
+/// step, as a log field, never on the wire; the event's target is this module,
+/// so `context` carries the location. Shaped for `map_err`:
 ///
 /// ```ignore
 /// let rows = client.query(sql, &[]).await
@@ -285,7 +289,8 @@ pub fn internal_error_response_with_source(
 }
 
 /// A REST route's answer to a failed in-transaction audit emit, which the emit
-/// already logged: the 503 when the write timed out, else the 500.
+/// already logged: the 503 when the database was unavailable to the write
+/// ([`crate::is_unavailable_in_chain`]), else the 500.
 #[must_use]
 pub fn audit_emit_failed_response(error: &crate::JsonrpcError) -> Response {
     if crate::is_unavailable_in_chain(error) {

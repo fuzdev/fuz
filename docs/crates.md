@@ -435,6 +435,16 @@ per-connection statement cache (`prepare_cached`); it takes `&'static str`,
 so a text built per call, which the never-evicting cache would grow on,
 doesn't compile. Twin of fuz_app's `prepared_sql`.
 
+`find_page` is keyset paging, for the `*_find` verbs that page by cursor: the
+server-minted cursor and its grammar, the SQL that reads the rows after it, and
+the `{rows, next_cursor}` page. Twin of fuz_app's `db/find_page.ts`. How each
+spine find pages is `fuz_testing`'s `SPINE_FIND_PAGING`.
+
+`ColumnProjections` names the `*_COLUMNS` const each table's rows are read
+through, or exempts the table. Each migration chain exports its set, and a
+guard test (`fuz_testing::assert_column_projections`) holds the sets for the
+chains it runs, plus any tables of its own, to the live schema.
+
 `ActionDb` is a request's handle — a pooled client, or the request
 transaction for a side-effecting action. `GenericClient` is sealed and not
 dyn-safe, so the handle is this concrete enum, and `action_db_dispatch!` runs
@@ -568,9 +578,10 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   `internal_error_response_with_source` / `db_unavailable_response_with_source`,
   log at `error` the error's `format_error_chain` (plus a `sqlstate` field,
   `fuz_db::sqlstate_in_chain`, when a driver error carries one) and answer the
-  opaque body, or the 503's when the statement timed out
-  (`is_unavailable_in_chain`). A `tokio_postgres::Error` or `fuz_db::DbError` prints only its
-  kind, so a direct log of one uses `error = ?e`.
+  opaque body, or the 503's for a failed checkout, a timed-out statement, or a
+  deadlock's victim (`is_unavailable_in_chain`). A `tokio_postgres::Error` or
+  `fuz_db::DbError` prints only its kind, so a direct log of one uses
+  `error = ?e`.
 - **`BaseServerEnv`** — the env every spine server reads the same way, twin of
   fuz_app's `BaseServerEnv`; the vars and their rules are
   `fuz_http::server_env`'s rustdoc. A server reads the process env through
@@ -1120,10 +1131,11 @@ which an app's own typed references to facts run too.
 `fuz_fact` is the content-addressed byte store: **un-authz'd, with no HTTP,
 cell, or auth** (`fuz_fact` ⊥ `{axum, fuz_http, fuz_cell, fuz_auth,
 fuz_actions}` **(audited)**), so it serves nothing itself.
-Embedded `bytea` or disk CAS, verify-on-read, a
-`fact_holder` row on every put. Its migrations run after `fuz_auth`'s
-(`fact_holder` references `actor`). Every long-running disk-CAS consumer spawns
-`spawn_orphan_temp_sweeper` beside its server and joins it on shutdown.
+Embedded `bytea` or disk CAS, verify-on-read, a `fact_holder` row on every put
+that names a holder (a system put names none). Its migrations run after
+`fuz_auth`'s (`fact_holder` references `actor`). Every long-running disk-CAS
+consumer spawns `spawn_orphan_temp_sweeper` beside its server and joins it on
+shutdown.
 The orphan queries count a fact as referenced by a live cell's `refs` or by a
 row of any `FactReferenceColumn` the caller passes (an app's typed reference:
 a foreign key to `fact(hash)`, indexed; identifiers refused unless valid,
@@ -1362,7 +1374,7 @@ modules are private and its API is the crate root, one path per item
   spine's `SPINE_FIND_PAGING`, inherited, or the consumer's own; no two finds
   share a tag, and no own entry is stale. The spine runs it over its own specs
   (`fuz_cell_actions/tests/find_paging_census.rs`).
-- A dev-dependency of the spine crates other than `fuz_db` and `fuz_http` and
+- A dev-dependency of the other spine crates, those it depends on included, and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).
 
@@ -1768,7 +1780,7 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
 | --- | --- | --- |
 | 1001 | `WS_CLOSE_GOING_AWAY` | server shutdown, or a registration it closed or preceded |
 | 1009 | `WS_CLOSE_MESSAGE_TOO_BIG` | inbound message over the cap |
-| 1011 | `WS_CLOSE_INTERNAL_ERROR` | the admission re-check itself failed (fail closed) |
+| 1011 | `WS_CLOSE_INTERNAL_ERROR` | the admission re-check itself failed (fail closed), or a live connection was removed from the registry without a close (`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`) |
 | 4001 | `WS_CLOSE_SESSION_REVOKED` | credential revoked, or expired (`WS_CLOSE_CREDENTIAL_EXPIRED_REASON`) |
 | 4003 | `WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT` | client silent past the receive timeout |
 | 4004 | `WS_CLOSE_CONNECTION_LIMIT` | superseded by the per-account cap (its credential is still good) |

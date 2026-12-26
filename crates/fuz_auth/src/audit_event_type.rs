@@ -32,8 +32,9 @@
 //! 1. Add `Variant => "wire_string"` to the `audit_event_types!`
 //!    declaration — that one line yields the variant, its
 //!    [`AuditEventType::as_str`] wire string (the `audit_log.event_type`
-//!    TEXT value; keep TS wire-compat by matching the exact literal in
-//!    `fuz_app/src/lib/auth/audit_emitter.ts`), its
+//!    TEXT value; it must match the TS literal exactly, in `fuz_app`'s
+//!    `AUDIT_EVENT_TYPES` (`auth/audit_log_schema.ts`) or, for a cell
+//!    event, `cell_audit_events` (`auth/cell_audit_events.ts`)), its
 //!    [`AuditEventType::from_wire`] parse arm, and its
 //!    [`AuditEventType::ALL`] entry.
 //! 2. Add a row to [`AUDIT_EVENT_SPECS`] declaring the routing per
@@ -80,8 +81,9 @@ macro_rules! audit_event_types {
             /// the TS wire-literal pins to the full variant set.
             pub const ALL: &'static [Self] = &[ $(Self::$variant),+ ];
 
-            /// Wire-format string. Must match `fuz_app/src/lib/auth/audit_emitter.ts`'s
-            /// `event_type` literals — TS is the parity contract.
+            /// Wire-format string. Must match the literal in `fuz_app`'s
+            /// `AUDIT_EVENT_TYPES` or, for a cell event, `cell_audit_events` —
+            /// TS is the parity contract.
             #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $wire,)+ }
@@ -950,7 +952,7 @@ mod tests {
     #[test]
     fn wire_strings_match_ts_audit_emitter_literals() {
         // Pins every variant's wire string against the TS literal in
-        // `fuz_app/src/lib/auth/audit_emitter.ts`. The
+        // `fuz_app`'s `AUDIT_EVENT_TYPES` and `cell_audit_events`. The
         // `audit_log.event_type` TEXT column is the cross-impl wire
         // contract — any rename here without a TS-side rename
         // (the twins rename together) breaks

@@ -1,7 +1,7 @@
 //! Fractional indexing — generate ordered keys that admit insertion between
 //! any two existing positions without rebalancing.
 //!
-//! Rust twin of `@fuzdev/fuz_util/fractional_index.js`, function-for-function:
+//! Rust twin of `@fuzdev/fuz_util/fractional_index.ts`, function-for-function:
 //! `fractional_index_between` / `fractional_indices_between` are the same names
 //! computing the same keys. A `cell_item.position` gives a list's items a
 //! stable, lex-sortable order — lex order over keys equals numeric order over

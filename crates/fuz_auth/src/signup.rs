@@ -186,9 +186,12 @@ impl std::fmt::Debug for SignupOptions {
 /// Run the signup pipeline.
 ///
 /// Transport-agnostic: the REST wrapper in `signup_routes` handles
-/// origin checking, JSON parsing, cookie signing, and status-code
-/// mapping. Failure variants carry a typed [`SignupErrorKind`] the
-/// wrapper maps to wire-format error strings + HTTP statuses.
+/// origin checking, JSON parsing, and status-code mapping. The session
+/// cookie is signed here, inside the signup's transaction, so one that
+/// can't be written rolls the signup back; the wrapper only sends the line
+/// ([`SignupSuccess::set_cookie`]). Failure variants carry a typed
+/// [`SignupErrorKind`] the wrapper maps to wire-format error strings + HTTP
+/// statuses.
 ///
 /// # Errors
 ///

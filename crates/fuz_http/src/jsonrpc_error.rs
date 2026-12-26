@@ -445,9 +445,8 @@ pub fn internal_error(detail: &str) -> JsonrpcError {
 /// `sqlstate` field ([`fuz_db::sqlstate_in_chain`]). A caller with no error
 /// value logs on its own and uses [`internal_error`].
 ///
-/// A statement Postgres ended for taking too long is the database unavailable,
-/// not a fault: it is logged the same and answers [`db_unavailable`]
-/// ([`is_unavailable_in_chain`]).
+/// The database being unavailable ([`is_unavailable_in_chain`]) is logged the
+/// same and answers [`db_unavailable`].
 ///
 /// Takes `&dyn Error` not generics to keep monomorphization off the
 /// many call sites — the dynamic dispatch is one indirect call vs.
@@ -593,11 +592,12 @@ pub fn service_unavailable(message: &str) -> JsonrpcError {
     }
 }
 
-/// The message a failed pool checkout or a timed-out statement answers with, on
-/// both twins.
+/// The message the database being unavailable ([`is_unavailable_in_chain`])
+/// answers with, on both twins.
 pub const DB_UNAVAILABLE_MESSAGE: &str = "database unavailable";
 
-/// The JSON-RPC answer to a failed pool checkout, and to a timed-out statement.
+/// The JSON-RPC answer to the database being unavailable
+/// ([`is_unavailable_in_chain`]).
 ///
 /// `service_unavailable` (-32007, HTTP 503) with [`DB_UNAVAILABLE_MESSAGE`]
 /// and no `data`. Any other failed

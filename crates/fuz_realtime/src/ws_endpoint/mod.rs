@@ -503,8 +503,7 @@ const _: () =
     assert!(WS_WRITE_STALL_TIMEOUT.as_millis() < fuz_http::WRITE_PROGRESS_TIMEOUT.as_millis());
 
 /// How long the loop waits to write the close frame a server-side close owes
-/// the client (4001, 4004, 4005, 1001, 1009) before dropping the socket
-/// without it.
+/// the client, whatever its code, before dropping the socket without it.
 ///
 /// A close frame is a few bytes following frames that were each flushed, so a
 /// client that is reading takes it at once; one that is not must not hold a

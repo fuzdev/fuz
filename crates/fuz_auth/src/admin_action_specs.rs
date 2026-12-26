@@ -1,9 +1,11 @@
-//! Admin action specs — cross-account session/token revocation.
+//! Admin action specs — accounts and their removal, sessions and tokens,
+//! invites, app settings, the login lockout, and the audit log.
 //!
-//! Mirrors `fuz_app`'s `auth/admin_action_specs.ts`. Admin handlers operate on a *target* account
-//! (`input.account_id`); audit rows carry `target_account_id` so the
-//! listener chain routes account-wide revocation to the target's
-//! sockets rather than the admin's own.
+//! Mirrors `fuz_app`'s `auth/admin_action_specs.ts`. A handler that acts on
+//! another account takes it as `input.account_id`, and the audit rows for what
+//! it did to that account carry `target_account_id`, so the listener chain
+//! routes account-wide revocation to the target's sockets rather than the
+//! admin's own.
 
 use std::sync::Arc;
 
@@ -303,9 +305,7 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
     // App settings: read (no rate_limit, matches TS `app_settings_get_action_spec`)
-    // + update (account-rate-limited mutation). Both are always in the registry;
-    // dispatch returns `method_not_found` only if a consumer omits the handler
-    // wiring — the Rust admin surface always wires both.
+    // + update (account-rate-limited mutation).
     AuthActionEntry {
         method: "app_settings_get",
         auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),

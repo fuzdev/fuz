@@ -14,12 +14,7 @@ use crate::error::DbError;
 /// Test whether `name` matches the valid-identifier rule
 /// (`[a-zA-Z_][a-zA-Z0-9_]*`, the JS `/^[a-zA-Z_][a-zA-Z0-9_]*$/`).
 ///
-/// The rule is spelled by this function and nowhere else. The TS twin
-/// exports its regex as `VALID_SQL_IDENTIFIER` and tests against it; the
-/// Rust port checked by hand and exported the pattern *as an inert string*
-/// beside it, so the shared name promised an enforcement it never carried —
-/// editing it changed nothing. Dropped rather than kept in sync with a
-/// validator that doesn't read it.
+/// The TS twin's rule is the regex it exports, `VALID_SQL_IDENTIFIER`.
 #[must_use]
 pub fn is_valid_sql_identifier(name: &str) -> bool {
     let mut chars = name.chars();

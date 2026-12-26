@@ -446,12 +446,14 @@ pub use testing_server::{
 mod auth_gate_tests {
     //! Pins that **every** `_testing_*` backdoor spec carries the
     //! daemon-token gate (`TESTING_ACTION_AUTH`) — the Rust twin of
-    //! `fuz_app`'s `src/test/testing/testing_actions_auth.test.ts`. Each
-    //! constructor passes the shared const today; a future edit handing one
-    //! a different `AuthSpec` (e.g. dropping the daemon-token credential
-    //! gate or admitting an actor) fails loud here. Covers
-    //! `_testing_drain_effects` too — the one spec the cross-backend
-    //! negative-credential suite never fires, so this is its only gate pin.
+    //! `fuz_app`'s
+    //! `src/test/testing/cross_backend/testing_reset_actions.auth.test.ts`.
+    //! Each constructor passes the shared const today; a future edit handing
+    //! one a different `AuthSpec` (e.g. dropping the daemon-token credential
+    //! gate or admitting an actor) fails loud here. The cross-backend suite
+    //! (`describe_testing_backdoor_cross_tests`) fires the backdoors a backend
+    //! declares with the refused credentials; this reads every spec's `auth`
+    //! with no server.
 
     use std::sync::Arc;
 

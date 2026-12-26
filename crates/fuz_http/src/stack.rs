@@ -132,6 +132,10 @@ pub enum BodyCap {
     /// A body with no declared length (chunked) over the cap is refused too,
     /// but which refusal it gets when a header check also applies is
     /// implementation-defined (see [`crate::body_limit`]).
+    ///
+    /// A handler here can't answer a `413` of its own: the cap's layer replaces
+    /// any `413` from below with [`crate::payload_too_large_response`]. One that
+    /// needs its own body takes [`BodyCap::HandlerOwned`].
     Bytes(usize),
     /// The group's handlers bound their bodies themselves — a streamed upload
     /// that answers its own, more informative `413`, or a body piped to a

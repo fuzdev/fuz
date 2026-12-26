@@ -26,7 +26,7 @@ pub const INVITE_FIND_CURSOR_GRAMMAR: FindPageCursorGrammar =
 /// The `invite` table's columns.
 ///
 /// Twin of `fuz_app`'s `INVITE_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column.
 pub const INVITE_COLUMNS: [&str; 7] = [
     "id",

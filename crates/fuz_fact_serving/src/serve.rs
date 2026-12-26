@@ -33,15 +33,15 @@
 //! **possession-gated ref admission** on the cell verbs (`fuz_cell_actions`): a
 //! non-admin `cell_create` / `cell_update` / `cell_clone` may introduce a ref
 //! only to a fact its acting actor holds — one it put the bytes of, recorded
-//! in `fact_holder` on every put, a deduplicated put included — and is refused
-//! `403 cell_ref_not_held` otherwise, the same answer whether or not a fact is
-//! stored. Refs a cell already carries stay admitted through updates and
-//! clones, so a viewer who clones a cell carries its refs: what a viewer can
-//! read through a cell, it can republish — no more than downloading the bytes
-//! and uploading them again. A serve is a snapshot of the edge at read time;
-//! revoking someone's access to a cell does not withdraw refs they already
-//! wrote elsewhere. Writers that bypass the verbs (seeds, raw inserts) are
-//! trusted and not admitted.
+//! in `fact_holder` on every put that names the actor, a deduplicated one
+//! included — and is refused `403 cell_ref_not_held` otherwise, the same answer
+//! whether or not a fact is stored. Refs a cell already carries stay admitted
+//! through updates and clones, so a viewer who clones a cell carries its refs:
+//! what a viewer can read through a cell, it can republish — no more than
+//! downloading the bytes and uploading them again. A serve is a snapshot of the
+//! edge at read time; revoking someone's access to a cell does not withdraw
+//! refs they already wrote elsewhere. Writers that bypass the verbs (seeds, raw
+//! inserts) are trusted and not admitted.
 //!
 //! The bare-hash route is **admin-only**: it serves any stored fact, including
 //! one no cell references.
@@ -99,20 +99,23 @@
 //! or fact read; the bare route's actor and role reads; opening an external
 //! fact's file for a reason other than its absence — answers the spine's flat
 //! 500 `{"error": "internal_error"}` ([`fuz_http::internal_error_response`])
-//! on both routes, the detail logged and not sent; its own failed pool
-//! checkout answers the flat 503 `{"error": "service_unavailable"}`
+//! on both routes, the detail logged and not sent; the database being
+//! unavailable to it ([`fuz_http::is_unavailable_in_chain`]), its own failed
+//! pool checkout included, answers the flat 503
+//! `{"error": "service_unavailable"}`
 //! ([`fuz_http::db_unavailable_response`]). Neither is folded into the `404`
 //! mask: each reports a server fault and names no fact or edge. Each of these
 //! is decided before the response starts; a disk read that fails once the
 //! bytes are streaming has no status left to change.
 //!
 //! A failed credential read answers [`fuz_auth::CredentialReadFault`]'s
-//! response on both routes — 503 for a failed checkout or a timed-out query,
-//! the plain-text 500 for any other failed query — the TS twin's answer when a read throws out of its
+//! response on both routes — 503 for a failed checkout, a timed-out query, or
+//! a deadlock's victim, the plain-text 500 for any other failed query — the TS
+//! twin's answer when a read throws out of its
 //! auth middleware: the request goes on neither as anonymous nor as a
 //! lower-priority credential. Past the credential read, a failure of
-//! [`fuz_auth::AuthGate::public_request_context`]'s own pool checkout, or a
-//! timed-out read, answers the flat 503
+//! [`fuz_auth::AuthGate::public_request_context`]'s own pool checkout, a
+//! timed-out read, or a deadlock's victim answers the flat 503
 //! ([`fuz_auth::PublicContextFault::CallerUnavailable`]) and any other failure of
 //! its actor or role-grant read the flat 500
 //! ([`fuz_auth::PublicContextFault::CallerRead`]) on the cell-scoped route,

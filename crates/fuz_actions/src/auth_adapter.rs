@@ -172,10 +172,8 @@ pub fn build_admin_specs(
 /// can't carry the `authorize` `Arc` — while reusing the same context
 /// bridge.
 ///
-/// Matching TS, `role_grant_offer_create` (offer-spam +
-/// account-existence-oracle surface), `role_grant_offer_accept` (replay
-/// churn), `role_grant_revoke` and `role_grant_assign` carry
-/// `rate_limit: Account`; the others carry none.
+/// Each spec carries the rate-limit class its row in
+/// [`ROLE_GRANT_OFFER_ACTION_ENTRIES`] declares.
 #[must_use]
 #[expect(
     clippy::needless_pass_by_value,

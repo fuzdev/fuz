@@ -9,9 +9,7 @@
 //! redeclaring a same-shape local type.
 //!
 //! Constructed by the `fuz_actions::auth_adapter` from the
-//! `fuz_actions` `ActionContext` at dispatch time. Future surfaces
-//! (e.g. `role_grant_revoke` + lifecycle methods) drop in
-//! on the same shape.
+//! `fuz_actions` `ActionContext` at dispatch time.
 
 use std::sync::Arc;
 

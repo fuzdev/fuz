@@ -7,7 +7,7 @@ use crate::app_settings_schema::AppSettings;
 /// The `app_settings` table's columns.
 ///
 /// Twin of `fuz_app`'s `APP_SETTINGS_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column.
 pub const APP_SETTINGS_COLUMNS: [&str; 4] = ["id", "open_signup", "updated_at", "updated_by"];
 

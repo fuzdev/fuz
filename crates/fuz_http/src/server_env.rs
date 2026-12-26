@@ -3,9 +3,12 @@
 //! The Rust twin of `fuz_app`'s `BaseServerEnv` (`server/env.ts`): the bind
 //! pair (`HOST` / `PORT`), `DATABASE_URL`, `SECRET_FUZ_COOKIE_KEYS`,
 //! `FUZ_ALLOWED_ORIGINS`, `FUZ_ALLOW_ORIGIN_WILDCARDS`,
-//! `FUZ_BOOTSTRAP_TOKEN_PATH`, and `FUZ_TRUSTED_PROXIES`, the trusted-proxy
-//! list ([`TRUSTED_PROXIES_VAR`]). A consumer with vars of its own
-//! reads them beside this through the same lookup and keeps them in its own
+//! `FUZ_BOOTSTRAP_TOKEN_PATH`, and the pool checkout bounds
+//! (`FUZ_DB_CHECKOUT_TIMEOUT_MS`, `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS`).
+//! `FUZ_TRUSTED_PROXIES`, the trusted-proxy list ([`TRUSTED_PROXIES_VAR`]), is
+//! read here alone: a TS server states its list in code, as
+//! `create_app_server`'s `proxy.trusted_proxies`. A consumer with vars of its
+//! own reads them beside this through the same lookup and keeps them in its own
 //! struct; the room ICE servers' (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`,
 //! `FUZ_TURN_TTL_SECONDS`) are read that way, by `fuz_actions::room::IceEnv`.
 //!
@@ -47,8 +50,8 @@
 //!   milliseconds in
 //!   `1..=600000` when set; anything else, blank included, fails the read
 //!   naming the var — there is no "0 = off" (the TS twin's `env_integer` takes
-//!   decimal digits only, so `5e3` is refused there as it is here and for
-//!   `PORT`).
+//!   decimal digits after at most one `+`, so `5e3` is refused there as it is
+//!   here and for `PORT`).
 //!
 //! The cookie keys and database URL are carried as read; the keyring and the
 //! pool are built from them by the server, which knows whether it needs them.
@@ -310,7 +313,7 @@ impl BaseServerEnv {
 /// # Errors
 ///
 /// [`ServerEnvError`] naming `var` and the value, for a blank value, anything
-/// but decimal digits, or a port outside the range.
+/// but decimal digits after at most one `+`, or a port outside the range.
 pub fn parse_port_var(var: &str, value: &str) -> Result<u16, ServerEnvError> {
     value
         .trim()

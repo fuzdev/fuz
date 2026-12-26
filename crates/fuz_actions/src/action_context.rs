@@ -18,6 +18,8 @@
 //!   Required on every credential-gated audit emit for the
 //!   `metadata.credential_type` contract (see `fuz_auth`
 //!   `audit_emitter.credential_type_value`).
+//! - `session_hash` — the `auth_session.id` of the caller's own session;
+//!   `None` for a bearer or daemon-token credential and on anonymous callers.
 //! - `request_id` — borrowed from the parsed envelope. Mirrors TS
 //!   `ctx.request_id`.
 //! - `connection_id` — `Some(id)` on WS; `None` on HTTP. Used by
@@ -25,6 +27,7 @@
 //!   `completion_create` SSE streaming → originating WS).
 //! - `post_commit_effects` — non-DB side-channels (audit listener fan-out,
 //!   WS broadcasts). Drained post-commit by [`fn@crate::perform_action`].
+//!   In-tx audit emits queue on it through [`fuz_auth::AuditPostCommit`].
 //! - `client_ip` — resolved client IP from `fuz_http::client_ip_middleware`.
 //!   Plumbed onto every `AuditLogInput.ip` emit site.
 //! - `log` — borrowed `&tracing::Span` so handlers can attach fields
@@ -46,9 +49,8 @@
 //!   [`fuz_auth::AUDIT_EVENT_SPECS`] row, the action-spec layer's
 //!   `AuthenticatedActionContext::audit_emit` does the lookup; this
 //!   field is the underlying emitter both paths funnel through.
-//! - `post_commit` — `&PostCommitEffects` exposed via the
-//!   [`fuz_auth::AuditPostCommit`] trait so in-tx audit emits can
-//!   queue listener fan-out for the post-commit drain.
+//! - `notification_sender` — pushes a server-initiated notification to every
+//!   socket of a target account. Used from the post-commit drain, not inline.
 //!
 //! ## No `&mut ActionContext`
 //!

@@ -33,7 +33,7 @@ use crate::error::CellError;
 ///
 /// `item_columns` projects them in this order and `decode_item_row`
 /// reads them positionally. Twin of `fuz_app`'s `CELL_ITEM_COLUMNS`; the
-/// PG-gated `columns` integration test asserts it names every live column.
+/// `columns` integration test asserts it names every live column.
 pub const CELL_ITEM_COLUMNS: [&str; 4] = ["list_id", "position", "item_id", "created_at"];
 
 /// The 4-column `CellItemRow` projection (decoded positionally by

@@ -1,8 +1,8 @@
 //! State struct consumed by the account REST router.
 //!
-//! The consumer assembles these from its own auth state (composed from
-//! `*Deps` traits). Held as `Arc` and cheaply cloned by axum's `State`
-//! extractor.
+//! A server gets one at the spine defaults from `fuz_actions::server`'s
+//! `AppBackend::account_route_state`. axum's `State` extractor clones it per
+//! request, which is cheap.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -15,7 +15,8 @@ use crate::rate_limiter::RateLimiter;
 
 /// Capabilities consumed by the account REST handlers.
 ///
-/// Built once at startup, wrapped in `Arc`, passed as `axum::State`.
+/// Built once at startup and handed to
+/// [`account_router`](crate::account_router::account_router).
 /// `Clone` is cheap: every field is an `Arc` (or an `Option` of one), the
 /// [`AuthGate`] (an Arc-backed `Pool` clone, `Arc`s, and a `&'static str`), or
 /// a plain `u64`.

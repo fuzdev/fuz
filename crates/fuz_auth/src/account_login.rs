@@ -381,8 +381,9 @@ struct MintedSession {
 ///
 /// # Errors
 ///
-/// The 503 for a pool checkout or a timed-out statement, the flat 500 for any
-/// other failure of the `BEGIN`, a statement, the cookie, the audit row, or the
+/// The 503 for a pool checkout, a timed-out statement, or a deadlock's victim,
+/// the flat 500 for any other failure of the `BEGIN`, a statement, the cookie,
+/// the audit row, or the
 /// commit. A failure of the commit step itself may have landed the cap's
 /// eviction, so it closes the evicted sessions' connections first.
 #[expect(

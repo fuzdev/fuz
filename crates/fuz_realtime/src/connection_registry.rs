@@ -67,10 +67,12 @@
 //! always admitted, and the account's oldest connections are closed with
 //! [`WS_CLOSE_CONNECTION_LIMIT`](crate::WS_CLOSE_CONNECTION_LIMIT) (4004)
 //! to make room. Refusing the new one instead would let half-open sockets
-//! (there is no server heartbeat timeout) lock a user out with their own
-//! dead connections, and would let a stolen credential fill the slots ahead
-//! of the real user — revocation is the fix for a stolen credential, and
-//! evict-oldest never stands in its way.
+//! lock a user out with their own dead connections, each holding its slot
+//! until something closes it, at the latest the loop's receive timeout
+//! (`WsLoopOptions::receive_timeout`, which a consumer can turn off), and
+//! would let a stolen credential fill the slots ahead of the real user —
+//! revocation is the fix for a stolen credential, and evict-oldest never
+//! stands in its way.
 //!
 //! The cap keys on `account_id` across every credential type (session, API
 //! token, daemon token — none exempt); a connection registered with no
@@ -102,8 +104,9 @@
 //!    broadcast / `send_to_account` / `send_to` is delivered to it, and the
 //!    count accessors and [`ConnectionRegistry::is_registered`] do not see it
 //!    ([`ConnectionRegistry::pending_connection_count`] does).
-//! 2. The caller re-checks the credential against the database
-//!    (`fuz_auth::revalidate_resolved_auth`).
+//! 2. The caller re-checks the credential, the acting actor and the
+//!    endpoint's roles against the database
+//!    (`fuz_auth::recheck_admission`).
 //! 3. [`ConnectionRegistry::admit`] flips the entry to admitted under one
 //!    write lock and hands back the [`Connection`] with the
 //!    [`ConnectionGuard`] that owns it from then on — or refuses with
@@ -735,13 +738,11 @@ impl ConnectionRegistry {
     /// over their auth identity. A registration pending admission is skipped
     /// before the predicate runs.
     ///
-    /// Mirrors `fuz_app`'s `broadcast_filtered` — used by the broadcast
-    /// API when a consumer supplies a per-connection ACL hook
-    /// (e.g. zap's `zap_run_created` only reaches the account that
-    /// owns the run). Returns the number of sockets the message was
-    /// queued for. Recipients are collected under a brief read lock and
-    /// the queueing runs outside the lock, with [`Self::broadcast`]'s
-    /// overflow handling.
+    /// Mirrors `fuz_app`'s `broadcast_filtered`, for an audience picked per
+    /// connection; for one account, use [`Self::send_to_account`].
+    /// Returns the number of sockets the message was queued for. Recipients
+    /// are collected under a brief read lock and the queueing runs outside the
+    /// lock, with [`Self::broadcast`]'s overflow handling.
     ///
     /// A predicate that picks a cell- or grant-scoped audience must decide it
     /// on each send from the grants live then: no connection is gated on a

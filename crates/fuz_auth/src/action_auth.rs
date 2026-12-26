@@ -16,9 +16,10 @@
 //!
 //! - [`check_action_auth_pre_authorization`] — the **401** (account / actor
 //!   required + no resolved account). Runs before the authorization phase.
-//! - [`check_action_auth_post_authorization`] — the **credential-type 403**
-//!   and the **role 403**, the latter evaluated over the *resolved* actor's
-//!   `role_grants`. Runs after the authorization phase resolves the actor.
+//! - [`check_action_auth_post_authorization`] — the **credential-type 403**,
+//!   the **token-scope 403**, and the **role 403**, in that order, the last
+//!   evaluated over the *resolved* actor's `role_grants`. Runs after the
+//!   authorization phase resolves the actor.
 //!
 //! The role gate **must** run after actor resolution: evaluating it over a
 //! different actor than the one the handler acts as is privilege confusion.
@@ -28,8 +29,12 @@ use crate::request_context::ResolvedAuthContext;
 use crate::token_scope::TokenScope;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode, unauthenticated};
 
-/// The token-scope 403 — one builder, so the RPC gate below and the non-RPC
-/// surface gates emit a byte-identical body.
+/// The token-scope 403 of the dispatcher's per-method gate
+/// ([`check_action_auth_post_authorization`]).
+///
+/// A non-RPC surface that refuses a narrowed token answers the flat body of
+/// [`token_scope_surface_denied_response`](crate::token_scope_surface_denied_response)
+/// instead.
 ///
 /// Shape takes the spine's `data.reason` discriminator (machine-dispatchable
 /// alongside `credential_type_required` / `insufficient_permissions`, which

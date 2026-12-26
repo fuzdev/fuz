@@ -34,8 +34,7 @@ use crate::error::DbError;
 
 /// Expected schema: table name → sorted column names, from a fresh bootstrap.
 ///
-/// Consumers deserialize a committed `expected_schema.json` into this shape
-/// (the serde dependency stays consumer-side; `fuz_db` is serde-free).
+/// A committed `expected_schema.json` deserializes into this shape.
 pub type ExpectedSchema = BTreeMap<String, Vec<String>>;
 
 /// Introspect every column in `schema`, grouped by relation.

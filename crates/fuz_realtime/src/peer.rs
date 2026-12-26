@@ -15,9 +15,11 @@
 //! [`fuz_auth::NotificationSender`] without a dependency cycle
 //! (`fuz_realtime` → `fuz_auth`). `fuz_realtime` is the cycle-free home —
 //! it already owns [`ConnectionId`] / [`ConnectionRegistry`] and depends
-//! on `fuz_http` for [`JsonrpcError`]. `fuz_actions::ActionContext`
-//! threads `&dyn ActionPeer` exactly as it threads
-//! `&Arc<dyn NotificationSender>`.
+//! on `fuz_http` for [`JsonrpcError`]. Of the handler contexts, only
+//! `fuz_actions::NoDbActionContext` carries it, as `peer`: `ActionContext`
+//! has no such field, so the
+//! dispatcher holds no database client for a handler that awaits a remote
+//! client's reply.
 //!
 //! ## Lock discipline
 //!

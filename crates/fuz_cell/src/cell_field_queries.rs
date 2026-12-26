@@ -31,7 +31,7 @@ use crate::error::CellError;
 ///
 /// `field_columns` projects them in this order and `decode_field_row`
 /// reads them positionally. Twin of `fuz_app`'s `CELL_FIELD_COLUMNS`; the
-/// PG-gated `columns` integration test asserts it names every live column.
+/// `columns` integration test asserts it names every live column.
 pub const CELL_FIELD_COLUMNS: [&str; 4] = ["source_id", "name", "target_id", "created_at"];
 
 /// The 4-column `CellFieldRow` projection (decoded positionally by

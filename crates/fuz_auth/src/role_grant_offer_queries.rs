@@ -283,7 +283,7 @@ pub enum RoleGrantOfferError {
     #[error("offer grantor check failed")]
     GrantorCheck(#[source] fuz_http::JsonrpcError),
     /// Tx-level driver failure. Caller propagates as JSON-RPC 500, or
-    /// 503 for a timed-out statement.
+    /// 503 for a timed-out statement or a deadlock's victim.
     #[error("query error: {0}")]
     Query(#[from] tokio_postgres::Error),
 }
@@ -293,7 +293,7 @@ pub enum RoleGrantOfferError {
 /// Twin of `fuz_app`'s `ROLE_GRANT_OFFER_COLUMNS` (same names, same order —
 /// on the TS side it lives in `auth/role_grant_offer_sql.ts` to keep two query
 /// modules acyclic; Rust module cycles don't bite, so it lives here with
-/// the queries). The PG-gated `columns` integration test asserts this
+/// the queries). The `columns` integration test asserts this
 /// names every live column. `expire_audited_at` is last: the appended
 /// `role_grant_offer_expire_audited_at` migration adds it after the frozen
 /// `CREATE TABLE`.
@@ -794,11 +794,10 @@ pub async fn query_actor_authority_context(
 /// [`crate::account_queries::query_account_lock_for_revoke`], whether or not
 /// its last-admin guard ran; a delete through its write of the row; a purge
 /// through its last-admin guard and
-/// [`crate::account_queries::query_account_lock_for_purge`]; the DB
-/// browser's delete, which takes none of them, excepted; a scope teardown,
-/// which revokes under the scope's lock exclusive and supersedes every offer
-/// at its scope, is ordered by the scope lock this accept takes shared
-/// instead). The scope lock comes
+/// [`crate::account_queries::query_account_lock_for_purge`]). One exception: a
+/// scope teardown revokes without the account row, under the scope's lock
+/// exclusive, and supersedes every pending offer at its scope, so the scope
+/// lock this accept takes shared orders the two. The scope lock comes
 /// first because the grant insert writes into the scope: taken there, after
 /// the claim, it would wait on a teardown that waits on the claimed offer (the
 /// TS twin's insert, `query_create_role_grant`, takes it). Taken first, a

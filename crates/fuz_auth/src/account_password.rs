@@ -418,7 +418,8 @@ struct ChangeRequest<'a> {
 ///
 /// # Errors
 ///
-/// The 503 for a pool checkout or a timed-out statement; the flat 500 for any
+/// The 503 for a pool checkout, a timed-out statement, or a deadlock's victim;
+/// the flat 500 for any
 /// other failure of the `BEGIN`, a statement, the audit row, or the commit. The transaction is rolled back,
 /// so the hash, the sessions, and the tokens are all as they were — unless the
 /// commit's answer was lost in transit, when the change may have landed. So a

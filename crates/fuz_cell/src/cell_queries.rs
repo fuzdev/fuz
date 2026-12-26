@@ -89,7 +89,7 @@ pub fn extract_refs(data: &Value) -> Option<Vec<String>> {
 /// after `data`; `parent_id` / `root_id` / `revision` (the directory tree
 /// and the content version) project right after `refs`.
 ///
-/// Twin of `fuz_app`'s `CELL_COLUMNS`. The PG-gated `columns` integration
+/// Twin of `fuz_app`'s `CELL_COLUMNS`. The `columns` integration
 /// test asserts this names every live column, so a column added to the DDL
 /// but not here fails loud instead of silently vanishing from every read.
 pub const CELL_COLUMNS: [&str; 14] = [

@@ -30,9 +30,8 @@
 //! // `cell_grant`s validate against too.
 //! let roles = Arc::new(fuz_auth::RoleRegistry::default());
 //! let mut specs = fuz_actions::PROTOCOL_ACTION_SPECS();
-//! specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
-//!     /* audit, closer, authorize, */ Arc::clone(&roles), /* login_account_rate_limiter */
-//! ));
+//! // `backend` is the server's `fuz_actions::server::AppBackend`.
+//! specs.extend(backend.auth_spec_set(authorize, Arc::clone(&roles)));
 //! // No validator + no authorizers = open create and open grant; the
 //! // create authorizer is named even when it is `None`.
 //! specs.extend(fuz_cell_actions::build_cell_spec_set(

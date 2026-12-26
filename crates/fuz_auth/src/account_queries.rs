@@ -65,7 +65,7 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 /// The `account` table's columns.
 ///
 /// Twin of `fuz_app`'s `ACCOUNT_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live
+/// `columns` integration test asserts this names every live
 /// column, so a column added to the DDL but not here fails loud instead of
 /// silently vanishing from every projection derived from it.
 pub const ACCOUNT_COLUMNS: [&str; 11] = [

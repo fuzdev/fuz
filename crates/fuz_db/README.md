@@ -45,7 +45,7 @@ Query helpers should accept a borrowed client and operate on it — no trait
 abstraction layer. Mirrors `fuz_app`'s `QueryDeps` convention.
 
 ```rust
-use tokio_postgres::GenericClient;
+use deadpool_postgres::GenericClient;
 
 async fn query_widget_count(
     client: &(impl GenericClient + ?Sized),
@@ -56,17 +56,20 @@ async fn query_widget_count(
 ```
 
 The same function works against a `&deadpool_postgres::Client` (read path) or
-a `&tokio_postgres::Transaction<'_>` (mutation path).
+a `&deadpool_postgres::Transaction<'_>` (mutation path).
 
 ## Public API
 
 The crate root exports the pool (`Pool`, `PoolClient`, `create_pool`),
 `commit_checked`, the migration runner (`run_migrations`, `baseline`,
 `Migration` / `MigrationNamespace` / `MigrationResult`, `migration_checksum`,
-`RESERVED_NAMESPACES`, `assert_migration_namespaces`), SQL-identifier validation, SQLSTATE
-classification (`PgErrorKind`, `classify_pg_error`), `UntypedTextParam`, schema
-readiness / snapshot / status queries, the column-projection drift guard, and
-`DbError`. Item docs: `cargo doc -p fuz_db`.
+`RESERVED_NAMESPACES`, `assert_migration_namespaces`), a request's database
+handle (`ActionDb` and its `action_db_*!` macros), `CommitWatch`,
+`query_opt_prepared`, SQL-identifier validation, SQLSTATE classification
+(`PgErrorKind`, `classify_pg_error`), `UntypedTextParam`, schema readiness /
+snapshot / status queries, the column-projection drift guard, and `DbError`.
+Keyset paging is the `find_page` module, and the `db-status` CLI is
+`status::run_db_status_cli`. Item docs: `cargo doc -p fuz_db`.
 
 ## Testing
 

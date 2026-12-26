@@ -10,8 +10,7 @@
 //!
 //! Lives in `fuz_db` (not a test crate) as a reusable introspection
 //! primitive; the JSON serialization that the cross-backend
-//! `_testing_schema_snapshot` action emits lives in `fuz_testing`, which
-//! keeps `fuz_db` free of a serde dependency.
+//! `_testing_schema_snapshot` action emits lives in `fuz_testing`.
 //!
 //! Every `information_schema` / `pg_catalog` column is cast `::text`
 //! before decode — those catalogs use domain types (`sql_identifier`,

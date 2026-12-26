@@ -1209,15 +1209,6 @@ async fn route_cache_control(
     (response.status().as_u16(), cache_control)
 }
 
-/// Database-backed pins for the row-`DELETE` path, each test on a fresh database
-/// of its own (`fuz_testing::fresh_test_db`).
-///
-/// These drive [`perform_row_delete`] directly (the auth gate is exercised by
-/// the cross-backend suites) so the real `DELETE` SQL runs against a live
-/// database: the safety property is that a composite-PK delete is refused and
-/// deletes **nothing** — a `LIMIT 1` (no `ORDER BY`) PK query would
-/// pick one arbitrary column and `WHERE "<col>" = $1` would over-delete
-/// every row sharing its value.
 /// The origin check comes first on every route — no database: the pool below
 /// never dials, and a refusal at the gate comes before any checkout.
 #[cfg(test)]
@@ -1421,6 +1412,15 @@ mod origin_gate_tests {
     }
 }
 
+/// Database-backed pins for the row-`DELETE` path, each test on a fresh database
+/// of its own (`fuz_testing::fresh_test_db`).
+///
+/// These drive [`perform_row_delete`] directly (the auth gate is exercised by
+/// the cross-backend suites) so the real `DELETE` SQL runs against a live
+/// database: the safety property is that a composite-PK delete is refused and
+/// deletes **nothing** — a `LIMIT 1` (no `ORDER BY`) PK query would
+/// pick one arbitrary column and `WHERE "<col>" = $1` would over-delete
+/// every row sharing its value.
 #[cfg(test)]
 mod row_delete_pg_tests {
     use super::*;

@@ -23,7 +23,7 @@ use crate::error::FactError;
 /// The `fact_holder` table's columns.
 ///
 /// Twin of `fuz_app`'s `FACT_HOLDER_COLUMNS` (same names, same order). The
-/// PG-gated `columns` integration test asserts this names every live column.
+/// `columns` integration test asserts this names every live column.
 /// No query reads whole rows — admission reads hashes only — so the const is
 /// the drift guard's anchor rather than a projection source.
 pub const FACT_HOLDER_COLUMNS: [&str; 3] = ["actor_id", "hash", "created_at"];
