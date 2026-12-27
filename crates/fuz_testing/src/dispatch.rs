@@ -334,6 +334,14 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "InternalError")]
+    fn another_code_is_not_the_fixed_refusal() {
+        let mut error = invalid_input_params("x", None);
+        error.code = JsonrpcErrorCode::InternalError;
+        assert_invalid_input_params(&error, None);
+    }
+
+    #[test]
     #[should_panic(expected = "'limit' is too large")]
     fn a_message_naming_the_field_is_not_the_fixed_refusal() {
         assert_invalid_input_params(&invalid_params("'limit' is too large", None), None);

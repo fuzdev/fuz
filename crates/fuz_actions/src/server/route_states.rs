@@ -268,7 +268,7 @@ impl AppBackend {
     }
 
     /// The dispatcher both transports run through: `registry`, charging
-    /// `limits`, through `gate` — what [`crate::rpc_router`] takes and
+    /// `limits`, through `gate` — what [`crate::rpc_router()`] takes and
     /// [`Self::ws_route_state`] wraps.
     ///
     /// # Errors

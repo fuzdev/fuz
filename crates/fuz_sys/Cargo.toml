@@ -35,6 +35,8 @@ argh = { workspace = true, optional = true }
 # Process-wide non-blocking tracing-subscriber init (the `logging` module).
 # Off by default — binaries opt in via
 # `fuz_sys = { workspace = true, features = ["logging"] }`.
+# Its unit tests run under `cargo test -p fuz_sys --features logging` (a
+# workspace test enables it through the binaries).
 logging = ["dep:tracing-subscriber", "dep:tracing-appender"]
 # Bounded subprocess-pipe capture (the `capture` module). Off by default —
 # `fuz_eval` and `fuz_storage` opt in. Pulls tokio's io-util only.

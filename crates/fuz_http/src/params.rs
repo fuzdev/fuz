@@ -370,7 +370,7 @@ pub fn deserialize_wire_uuid<'de, D: serde::Deserializer<'de>>(
 /// `None` without calling this function, while a **present** key always does.
 /// A **container-level** `#[serde(default)]` on a struct deriving `Default`
 /// satisfies the same requirement and is the right spelling when every field
-/// is optional (the `acting`-only admin inputs are the case). A present `null`
+/// is optional (the `acting`-only `app_settings_get` input is the case). A present `null`
 /// therefore fails as "expected a string", which is what the TS twin's
 /// `optional(...)` answers: it admits an absent key and nothing else, where
 /// serde's bare `Option<Uuid>` would quietly read `null` as "no value".

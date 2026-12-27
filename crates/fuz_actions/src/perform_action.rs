@@ -74,11 +74,13 @@
 //! ## The action's span
 //!
 //! From the method lookup on, a dispatch runs in an `INFO` span, `action`,
-//! with the spec's `method` and, on a socket, the `conn_id`. A line logged
-//! from any step says which action it belongs to, so a fault's own line names
-//! only what failed. The span carries the registry's method name, never the
-//! client's text, and reaches a handler as [`ActionContext::log`]. The
-//! post-commit effects run on a task of their own, outside it.
+//! with the spec's `method` and, on a socket, the `conn_id`. A line logged in
+//! it says which action it belongs to, so a fault's own line need only name
+//! what failed; a filter that leaves `INFO` out disables the span, and such a
+//! line then names no action. The span carries the registry's method name,
+//! never the client's text, and reaches a handler as [`ActionContext::log`].
+//! What runs on a task of its own is outside it: the post-commit effects, and
+//! an audit row written on the pool.
 //!
 //! ## Output validation
 //!
@@ -157,7 +159,7 @@ impl std::fmt::Debug for PerformActionInput<'_> {
 
 /// The long-lived state both transports dispatch through.
 ///
-/// The HTTP RPC router ([`crate::rpc_router`]) takes it as its state,
+/// The HTTP RPC router ([`crate::rpc_router()`]) takes it as its state,
 /// and the WS endpoint ([`crate::WsRouteState::dispatch`]) holds it beside its
 /// connection registry.
 ///
