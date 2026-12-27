@@ -112,9 +112,9 @@ use fuz_db::{ActionDb, Pool};
 use fuz_fact::{FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_delete};
 use fuz_http::JsonrpcError;
 use fuz_testing::{
-    RpcResult, TestEngine, TestingDbOptions, assert_rpc_ok, dispatch_options, execute_sql,
-    grant_role, grant_scoped_role, perform_as, query_scalar, race, rpc_refusal, seed_account_actor,
-    seed_extra_actor,
+    RpcResult, TestEngine, TestingDbOptions, assert_invalid_input_params, assert_rpc_ok,
+    dispatch_options, execute_sql, grant_role, grant_scoped_role, perform_as, query_scalar, race,
+    rpc_refusal, seed_account_actor, seed_extra_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -277,13 +277,7 @@ fn assert_invalid_params(result: &RpcResult, label: &str) {
         Err(error) => {
             let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
             assert_eq!(status.as_u16(), 400, "{label}: {error:?}");
-            assert_eq!(
-                error.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "{label}"
-            );
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{label}");
-            assert!(error.data.is_none(), "{label}: {error:?}");
+            assert_invalid_input_params(error, None);
         }
         Ok(_) => panic!("{label}: malformed params were admitted"),
     }
@@ -317,20 +311,8 @@ async fn cell_find_refuses_an_out_of_range_page() {
         json!({"order_by": "bogus"}),
         json!({"order_direction": "bogus"}),
     ] {
-        match run(&options, "cell_find", params.clone(), &owner).await {
-            Err(error) => {
-                let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
-                assert_eq!(status.as_u16(), 400, "{params}");
-                assert_eq!(
-                    error.code,
-                    fuz_http::JsonrpcErrorCode::InvalidParams,
-                    "{params}"
-                );
-                assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{params}");
-                assert!(error.data.is_none(), "{params}: {error:?}");
-            }
-            Ok(_) => panic!("{params}: an out-of-range page was served"),
-        }
+        let result = run(&options, "cell_find", params.clone(), &owner).await;
+        assert_invalid_params(&result, &params.to_string());
     }
 
     let at_max = assert_rpc_ok(
@@ -736,18 +718,8 @@ async fn cell_audit_find_pages_and_refuses_out_of_range_input() {
         json!({"cell_id": cell, "offset": 0}),
     ] {
         for caller in [&admin, &owner, &stranger] {
-            match run(&options, "cell_audit_find", params.clone(), caller).await {
-                Err(error) => {
-                    assert_eq!(
-                        error.code,
-                        fuz_http::JsonrpcErrorCode::InvalidParams,
-                        "{params}"
-                    );
-                    assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{params}");
-                    assert!(error.data.is_none(), "{params}: {error:?}");
-                }
-                Ok(_) => panic!("{params}: out-of-range input was served"),
-            }
+            let result = run(&options, "cell_audit_find", params.clone(), caller).await;
+            assert_invalid_params(&result, &params.to_string());
         }
     }
 

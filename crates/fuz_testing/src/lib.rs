@@ -50,7 +50,7 @@
 //! - **Doubles and the dispatcher harness** — [`RecordingConnectionCloser`],
 //!   [`InertActionPeer`], [`MemoryBootstrapTokenStore`],
 //!   [`dispatch_options`], [`perform_as`], [`perform_call`],
-//!   [`assert_rpc_ok`], [`assert_rpc_err`].
+//!   [`assert_rpc_ok`], [`assert_rpc_err`], [`assert_invalid_input_params`].
 //! - **Logs** — [`LogCapture`], the `tracing` events a test triggers on its
 //!   thread, each a [`CapturedEvent`] (level, target, message, fields,
 //!   the spans around it).
@@ -119,7 +119,8 @@
 //! as it; [`perform_call`] dispatches an [`RpcCall`]: a credential the test
 //! resolved itself, or none, and where the test is about them, the client's
 //! address and its connection. [`assert_rpc_ok`], [`assert_rpc_err`], and
-//! [`rpc_refusal`] read the result. Below the dispatcher,
+//! [`rpc_refusal`] read the result, and [`assert_invalid_input_params`] holds
+//! an error to the fixed input-validation refusal. Below the dispatcher,
 //! [`request_actor_context`], [`handler_context`], and
 //! [`account_handler_context`] build what a handler receives, for a test that
 //! calls a spine handler phase directly in a transaction it holds.
@@ -364,8 +365,9 @@ pub use credentials::{
 };
 pub use daemon_token::init_daemon_token;
 pub use dispatch::{
-    RpcCall, RpcResult, account_handler_context, assert_rpc_err, assert_rpc_ok, dispatch_options,
-    handler_context, perform_as, perform_call, request_actor_context, rpc_refusal,
+    RpcCall, RpcResult, account_handler_context, assert_invalid_input_params, assert_rpc_err,
+    assert_rpc_ok, dispatch_options, handler_context, perform_as, perform_call,
+    request_actor_context, rpc_refusal,
 };
 pub use doubles::{
     InertActionPeer, MemoryBootstrapTokenStore, RecordingConnectionCloser,

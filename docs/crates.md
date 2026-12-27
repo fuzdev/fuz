@@ -1295,7 +1295,8 @@ modules are private and its API is the crate root, one path per item
   `perform_as` (a fresh credential for an account) and `perform_call` (an
   `RpcCall`: a credential resolved by the test, or none, and optionally a
   client IP and a connection id), their `RpcResult` read with
-  `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`. Below it,
+  `assert_rpc_ok`, `assert_rpc_err`, and `rpc_refusal`, and an error held to
+  the fixed input-validation refusal with `assert_invalid_input_params`. Below it,
   `handler_context` and `account_handler_context` are what a handler receives,
   with the credential and the client IP of an ordinary session.
 - A `testing_*` server's toolkit wiring: `testing_spine_run_options` (over

@@ -189,7 +189,7 @@ fn parse_search_input(params: &Value) -> Result<SearchInput, JsonrpcError> {
 
 #[cfg(test)]
 mod tests {
-    use fuz_http::JsonrpcErrorCode;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::{Value, json};
 
     use super::{
@@ -209,7 +209,7 @@ mod tests {
         );
         let error = parse_search_input(&json!({"query": "ab", "acting": SCOPE}))
             .expect_err("actor_search declares no `acting`");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
     }
 
     /// `query` is the twin's `bounded_string({min: 1, max: 50})`: exactly the bound
@@ -224,9 +224,7 @@ mod tests {
 
         let error = parse_search_input(&json!({"query": "a".repeat(max + 1)}))
             .expect_err("one past the bound is refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert_eq!(error.data, None);
+        assert_invalid_input_params(&error, None);
 
         // U+1F600 is one `char` and two UTF-16 units.
         let astral_at_max = "\u{1F600}".repeat(max / 2);
@@ -238,10 +236,10 @@ mod tests {
         );
         let error = parse_search_input(&json!({"query": astral_over}))
             .expect_err("over the bound in UTF-16 units");
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
+        assert_invalid_input_params(&error, None);
 
         let error = parse_search_input(&json!({"query": ""})).expect_err("an empty query");
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
+        assert_invalid_input_params(&error, None);
     }
 
     /// Exactly the cap passes, one past it is refused in the spine's shared words.
@@ -255,9 +253,7 @@ mod tests {
         );
         let error = parse_search_input(&params(ACTOR_SEARCH_SCOPE_IDS_MAX + 1))
             .expect_err("one past the cap is refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert_eq!(error.data, None);
+        assert_invalid_input_params(&error, None);
     }
 
     /// Spellings of a uuid `Uuid::parse_str` alone would take, and the twin's
@@ -271,7 +267,7 @@ mod tests {
         ] {
             let error = parse_search_input(&json!({"query": "ab", "scope_ids": [SCOPE, id]}))
                 .expect_err(&id);
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{id}");
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -279,7 +275,7 @@ mod tests {
     fn actor_search_refuses_an_unknown_key() {
         let error = parse_search_input(&json!({"query": "ab", "nope": 1}))
             .expect_err("an undeclared key must be refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
     }
 
     /// `scope_ids` and `limit` are `optional(...)` on the twin — not
@@ -293,11 +289,7 @@ mod tests {
         ] {
             let error =
                 parse_search_input(&params).expect_err(&format!("{params} must be refused"));
-            assert_eq!(
-                error.code,
-                JsonrpcErrorCode::InvalidParams,
-                "params: {params}"
-            );
+            assert_invalid_input_params(&error, None);
         }
     }
 

@@ -22,7 +22,7 @@ use fuz_auth::{
     RequestContext,
 };
 use fuz_db::Pool;
-use fuz_http::JsonrpcError;
+use fuz_http::{JsonrpcError, JsonrpcErrorCode};
 use fuz_realtime::ConnectionId;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -192,6 +192,37 @@ pub fn assert_rpc_err(result: &RpcResult, status: StatusCode, reason: &str) {
     );
 }
 
+/// Assert `error` is the fixed input-validation refusal
+/// [`fuz_http::invalid_input_params`] builds: `invalid_params` with the
+/// generic message, and `data` exactly `{reason}` when `reason` is given, else
+/// none.
+///
+/// A refusal that names the field or the rule, or carries another `data`,
+/// fails. In a test of many inputs, name the input where the refusal is
+/// unwrapped (`.expect_err(case)`).
+///
+/// # Panics
+///
+/// When any of the three differs, printing the error.
+#[track_caller]
+pub fn assert_invalid_input_params(error: &JsonrpcError, reason: Option<&str>) {
+    assert_eq!(
+        error.code,
+        JsonrpcErrorCode::InvalidParams,
+        "the refusal: {error:?}"
+    );
+    assert_eq!(
+        error.message,
+        fuz_http::INVALID_PARAMS_MESSAGE,
+        "the refusal: {error:?}"
+    );
+    assert_eq!(
+        error.data,
+        reason.map(|reason| json!({"reason": reason})),
+        "the refusal: {error:?}"
+    );
+}
+
 /// The acting actor `actor_id` as a handler sees it: its actor and account
 /// rows and its active grants, read from the database.
 ///
@@ -288,4 +319,35 @@ fn inert_closer() -> &'static Arc<dyn ConnectionCloser> {
 fn inert_notification_sender() -> &'static Arc<dyn NotificationSender> {
     static SENDER: OnceLock<Arc<dyn NotificationSender>> = OnceLock::new();
     SENDER.get_or_init(|| Arc::new(NoopNotificationSender))
+}
+
+#[cfg(test)]
+mod tests {
+    use fuz_http::{invalid_input_params, invalid_params};
+
+    use super::*;
+
+    #[test]
+    fn the_fixed_input_refusal_passes_with_and_without_a_reason() {
+        assert_invalid_input_params(&invalid_input_params("x", None), None);
+        assert_invalid_input_params(&invalid_input_params("x", Some("r")), Some("r"));
+    }
+
+    #[test]
+    #[should_panic(expected = "'limit' is too large")]
+    fn a_message_naming_the_field_is_not_the_fixed_refusal() {
+        assert_invalid_input_params(&invalid_params("'limit' is too large", None), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "stray")]
+    fn a_stray_data_is_not_the_fixed_refusal() {
+        assert_invalid_input_params(&invalid_input_params("x", Some("stray")), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "another")]
+    fn another_reason_is_not_the_fixed_refusal() {
+        assert_invalid_input_params(&invalid_input_params("x", Some("another")), Some("r"));
+    }
 }
