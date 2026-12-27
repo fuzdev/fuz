@@ -680,12 +680,7 @@ fn queue_notification(
     method: &'static str,
     params: &Value,
 ) {
-    let message = serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-    })
-    .to_string();
+    let message = fuz_http::notification(method, params);
     let sender = std::sync::Arc::clone(notification_sender);
     post_commit.queue_notify(Box::new(move || {
         Box::pin(async move {
