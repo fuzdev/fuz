@@ -146,6 +146,19 @@ fn decode_invite_row(row: &tokio_postgres::Row) -> Invite {
     }
 }
 
+/// Input for [`query_create_invite`]: an `email`, a `username`, or both.
+///
+/// With neither, the table's `invite_has_identifier` CHECK rejects the insert.
+/// `username` is stored as given, so pass a parsed, lowercase one. Twin of
+/// `fuz_app`'s `CreateInviteInput`.
+#[derive(Debug, Clone, Copy)]
+pub struct CreateInviteInput<'a> {
+    pub email: Option<&'a str>,
+    pub username: Option<&'a str>,
+    /// The issuing actor, which must be active on a live account.
+    pub created_by: uuid::Uuid,
+}
+
 /// Why [`query_create_invite`] created no invite.
 #[derive(Debug, thiserror::Error)]
 pub enum InviteCreateError {
@@ -208,20 +221,21 @@ pub enum InviteCreateError {
 /// [`InviteCreateError::Query`] on any other driver error.
 pub async fn query_create_invite(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    email: Option<&str>,
-    username: Option<&str>,
-    created_by: &uuid::Uuid,
+    input: CreateInviteInput<'_>,
 ) -> Result<Invite, InviteCreateError> {
     // The issuer's account row, locked by its actor; the actor read after the
     // lock, so a delete it waited on is seen.
-    if !query_account_lock_live_parties(client, &[], &[*created_by])
+    if !query_account_lock_live_parties(client, &[], &[input.created_by])
         .await?
-        .actor_is_live(created_by)
+        .actor_is_live(&input.created_by)
     {
         return Err(InviteCreateError::IssuerNotActive);
     }
     match client
-        .query_one(&sql_create_invite(), &[&email, &username, created_by])
+        .query_one(
+            &sql_create_invite(),
+            &[&input.email, &input.username, &input.created_by],
+        )
         .await
     {
         Ok(row) => Ok(decode_invite_row(&row)),

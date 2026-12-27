@@ -288,7 +288,7 @@ async fn invite_delete_rejects_claimed_invite() {
 #[tokio::test]
 async fn query_create_invite_refuses_an_inactive_issuer_and_a_duplicate() {
     use fuz_auth::actor_queries::query_actor_soft_delete;
-    use fuz_auth::{InviteCreateError, query_create_invite};
+    use fuz_auth::{CreateInviteInput, InviteCreateError, query_create_invite};
 
     let pool = fresh_db().await;
     let client = pool.get().await.expect("pool.get");
@@ -321,7 +321,15 @@ async fn query_create_invite_refuses_an_inactive_issuer_and_a_duplicate() {
         (tombstoned, "a tombstoned actor"),
         (of_deleted, "an actor of a deleted account"),
     ] {
-        let result = query_create_invite(&client, None, Some("refused_invitee"), &issuer).await;
+        let result = query_create_invite(
+            &client,
+            CreateInviteInput {
+                email: None,
+                username: Some("refused_invitee"),
+                created_by: issuer,
+            },
+        )
+        .await;
         assert!(
             matches!(result, Err(InviteCreateError::IssuerNotActive)),
             "{label}: {result:?}"
@@ -330,11 +338,26 @@ async fn query_create_invite_refuses_an_inactive_issuer_and_a_duplicate() {
     assert_eq!(invites().await, 0, "nothing inserted");
 
     let issuer = fuz_testing::seed_actor(&pool, "live_issuer").await;
-    let invite = query_create_invite(&client, None, Some("dup_user"), &issuer)
-        .await
-        .expect("the first invite");
+    let invite = query_create_invite(
+        &client,
+        CreateInviteInput {
+            email: None,
+            username: Some("dup_user"),
+            created_by: issuer,
+        },
+    )
+    .await
+    .expect("the first invite");
     assert_eq!(invite.created_by, Some(issuer));
-    let result = query_create_invite(&client, None, Some("DUP_USER"), &issuer).await;
+    let result = query_create_invite(
+        &client,
+        CreateInviteInput {
+            email: None,
+            username: Some("DUP_USER"),
+            created_by: issuer,
+        },
+    )
+    .await;
     assert!(
         matches!(result, Err(InviteCreateError::Duplicate)),
         "a second unclaimed invite for the username: {result:?}"

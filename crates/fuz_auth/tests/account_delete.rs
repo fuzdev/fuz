@@ -23,7 +23,10 @@ use fuz_auth::admin_action_specs::{
     ERROR_PURGE_NOT_CONFIRMED,
 };
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
-use fuz_auth::{CredentialGate, CredentialType, account_delete_lock, credential_type_required};
+use fuz_auth::{
+    CreateInviteInput, CredentialGate, CredentialType, account_delete_lock,
+    credential_type_required,
+};
 use fuz_http::JsonrpcErrorCode;
 use fuz_testing::{
     backend_pid, handler_context, seed_account_actor, seed_actor, seed_extra_actor,
@@ -1237,10 +1240,17 @@ async fn account_removal_deletes_the_accounts_unclaimed_invites() {
     let client = pool.get().await.expect("pool.get");
     let (bystander, bystander_actor) = seed_account_actor(&pool, "invite_bystander").await;
     let invite = async |username: &str, created_by: uuid::Uuid| -> uuid::Uuid {
-        fuz_auth::query_create_invite(&client, None, Some(username), &created_by)
-            .await
-            .expect("invite")
-            .id
+        fuz_auth::query_create_invite(
+            &client,
+            CreateInviteInput {
+                email: None,
+                username: Some(username),
+                created_by,
+            },
+        )
+        .await
+        .expect("invite")
+        .id
     };
     let exists = async |id: uuid::Uuid| -> bool {
         client
@@ -1321,14 +1331,28 @@ async fn query_invite_delete_unclaimed_by_creators_deletes_only_those() {
     let client = pool.get().await.expect("pool.get");
     let issuer = seed_actor(&pool, "q_invite_issuer").await;
     let other = seed_actor(&pool, "q_invite_other").await;
-    let mine = fuz_auth::query_create_invite(&client, None, Some("q_mine"), &issuer)
-        .await
-        .expect("invite")
-        .id;
-    let theirs = fuz_auth::query_create_invite(&client, None, Some("q_theirs"), &other)
-        .await
-        .expect("invite")
-        .id;
+    let mine = fuz_auth::query_create_invite(
+        &client,
+        CreateInviteInput {
+            email: None,
+            username: Some("q_mine"),
+            created_by: issuer,
+        },
+    )
+    .await
+    .expect("invite")
+    .id;
+    let theirs = fuz_auth::query_create_invite(
+        &client,
+        CreateInviteInput {
+            email: None,
+            username: Some("q_theirs"),
+            created_by: other,
+        },
+    )
+    .await
+    .expect("invite")
+    .id;
     assert!(
         fuz_auth::query_invite_delete_unclaimed_by_creators(&client, &[])
             .await

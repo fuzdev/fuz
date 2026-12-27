@@ -52,7 +52,7 @@
 use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
-use fuz_auth::actor_queries::query_create_role_grant;
+use fuz_auth::actor_queries::{CreateRoleGrantInput, query_create_role_grant};
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::role_grant_offer_action_specs::{
@@ -445,12 +445,7 @@ async fn a_teardown_waits_on_an_uncommitted_direct_query_create_role_grant_then_
         &pool,
         first: |held| query_create_role_grant(
             &held,
-            &recipient.actor.id,
-            ROLE,
-            Some(SCOPE_KIND),
-            Some(&scope_id),
-            Some(&caller.actor.id),
-            None
+            CreateRoleGrantInput { scope_kind: Some(SCOPE_KIND), scope_id: Some(scope_id), ..CreateRoleGrantInput::new(recipient.actor.id, ROLE, Some(caller.actor.id)) }
         ),
         second: in_tx!(pool, |tx| teardown(&tx, scope_id))
     );
@@ -599,12 +594,11 @@ async fn two_scopes_reaching(
         let client = pool.get().await.unwrap();
         grants[i] = query_create_role_grant(
             &client,
-            &recipient.actor.id,
-            ROLE,
-            Some(SCOPE_KIND),
-            Some(&scope_id),
-            Some(&caller.actor.id),
-            None,
+            CreateRoleGrantInput {
+                scope_kind: Some(SCOPE_KIND),
+                scope_id: Some(scope_id),
+                ..CreateRoleGrantInput::new(recipient.actor.id, ROLE, Some(caller.actor.id))
+            },
         )
         .await
         .unwrap()
@@ -1018,12 +1012,11 @@ async fn a_cascade_paused_in_its_recheck_holds_every_offer_a_teardown_needs() {
     let client = pool.get().await.unwrap();
     query_create_role_grant(
         &client,
-        &recipient.actor.id,
-        ROLE,
-        Some(SCOPE_KIND),
-        Some(&scope_x),
-        Some(&caller.actor.id),
-        None,
+        CreateRoleGrantInput {
+            scope_kind: Some(SCOPE_KIND),
+            scope_id: Some(scope_x),
+            ..CreateRoleGrantInput::new(recipient.actor.id, ROLE, Some(caller.actor.id))
+        },
     )
     .await
     .unwrap();

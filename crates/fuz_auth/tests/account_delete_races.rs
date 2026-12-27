@@ -60,7 +60,10 @@ use fuz_auth::role_grant_offer_queries::{
     query_role_grant_offer_supersede_outgoing, query_role_grant_offer_sweep_expired,
     query_role_grant_revoke_for_scope,
 };
-use fuz_auth::{AdminOfferAuthorize, InviteCreateError, RoleGrantOfferActionSpecs, RoleRegistry};
+use fuz_auth::{
+    AdminOfferAuthorize, CreateInviteInput, InviteCreateError, RoleGrantOfferActionSpecs,
+    RoleRegistry,
+};
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
 use fuz_testing::{
@@ -239,9 +242,11 @@ async fn query_create_invite_refuses_an_issuer_deleted_before_it() {
     delete(&f, f.issuer.account.id).await;
     let result = in_tx!(f.pool, |tx| fuz_auth::query_create_invite(
         &tx,
-        None,
-        Some("race_invitee"),
-        &f.issuer.actor.id
+        CreateInviteInput {
+            email: None,
+            username: Some("race_invitee"),
+            created_by: f.issuer.actor.id,
+        }
     ));
     assert!(
         matches!(result, Err(InviteCreateError::IssuerNotActive)),
@@ -389,9 +394,11 @@ async fn query_create_invite_waits_on_an_uncommitted_delete_of_its_issuer_and_is
         first: |tx| delete_on(&f, f.issuer.account.id, &tx),
         second: in_tx!(f.pool, |invite_tx| fuz_auth::query_create_invite(
             &invite_tx,
-            None,
-            Some("race_invitee"),
-            &f.issuer.actor.id
+            CreateInviteInput {
+                email: None,
+                username: Some("race_invitee"),
+                created_by: f.issuer.actor.id,
+            }
         ))
     );
     held.expect("account_delete");

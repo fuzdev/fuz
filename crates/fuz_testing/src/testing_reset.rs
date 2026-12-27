@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use crate::credentials::signed_session_cookie_value;
 use fuz_actions::{ActionSpec, action_handler};
-use fuz_auth::account_queries::query_create_account;
+use fuz_auth::account_queries::{CreateAccountInput, query_create_account};
 use fuz_auth::actor_queries::{
-    query_create_actor, query_create_actor_with_clock_timestamp, query_create_role_grant,
+    CreateRoleGrantInput, query_create_actor, query_create_actor_with_clock_timestamp,
+    query_create_role_grant,
 };
 use fuz_auth::api_token::generate_api_token;
 use fuz_auth::api_token_queries::query_create_api_token;
@@ -482,15 +483,22 @@ where
         .map_err(|e| internal_error_with_source("hash_password", &e))?;
 
     let username = username.to_lowercase();
-    let account = query_create_account(db, &username, password_hash.as_str())
-        .await
-        .map_err(|e| internal_error_with_source("query_create_account", &e))?;
+    let account = query_create_account(
+        db,
+        CreateAccountInput {
+            username: &username,
+            password_hash: password_hash.as_str(),
+            email: None,
+        },
+    )
+    .await
+    .map_err(|e| internal_error_with_source("query_create_account", &e))?;
     let actor = query_create_actor(db, &account.id, &username)
         .await
         .map_err(|e| internal_error_with_source("query_create_actor", &e))?;
 
     for role in roles {
-        query_create_role_grant(db, &actor.id, role, None, None, None, None)
+        query_create_role_grant(db, CreateRoleGrantInput::new(actor.id, role, None))
             .await
             .map_err(|e| internal_error_with_source("query_create_role_grant", &e))?;
     }

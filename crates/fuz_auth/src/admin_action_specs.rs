@@ -47,7 +47,7 @@ use crate::credential_type::CredentialGate;
 use crate::credential_type::CredentialType;
 use crate::id_access::{IdAccess, IdAccessAdminGate};
 use crate::invite_queries::{
-    INVITE_FIND_CURSOR_GRAMMAR, Invite, InviteCreateError, query_create_invite,
+    CreateInviteInput, INVITE_FIND_CURSOR_GRAMMAR, Invite, InviteCreateError, query_create_invite,
     query_invite_delete_unclaimed, query_invite_delete_unclaimed_by_creators,
     query_invite_find_all_with_usernames,
 };
@@ -668,9 +668,11 @@ async fn handle_invite_create(
     // other unclaimed ones. Twin of the TS handler's.
     let invite = match query_create_invite(
         db,
-        email.as_deref(),
-        username.as_deref(),
-        &ctx.auth.actor.id,
+        CreateInviteInput {
+            email: email.as_deref(),
+            username: username.as_deref(),
+            created_by: ctx.auth.actor.id,
+        },
     )
     .await
     {

@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::account_queries::query_create_account_with_actor;
+use crate::account_queries::{CreateAccountInput, query_create_account_with_actor};
 use crate::account_schema::AccountRow;
 use crate::actor_schema::ActorRow;
 use crate::app_settings_queries::query_app_settings_load;
@@ -608,8 +608,15 @@ async fn signup_inner_tx(
         open_signup,
         client_ip,
     } = write;
-    let (account, actor) =
-        query_create_account_with_actor(tx, canonical_username, password_hash, email).await?;
+    let (account, actor) = query_create_account_with_actor(
+        tx,
+        CreateAccountInput {
+            username: canonical_username,
+            password_hash,
+            email,
+        },
+    )
+    .await?;
 
     if let Some(invite_id) = invite_id.as_ref() {
         // FOR UPDATE held the row for the duration of the tx, so no

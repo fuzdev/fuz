@@ -22,7 +22,9 @@ use fuz_actions::room::{
     RoomVerdict, build_room_spec_set,
 };
 use fuz_actions::{ActionRegistry, WsRoleGate, WsRouteState, register_action_ws};
-use fuz_auth::actor_queries::{query_actor_has_any_active_global_role, query_create_role_grant};
+use fuz_auth::actor_queries::{
+    CreateRoleGrantInput, query_actor_has_any_active_global_role, query_create_role_grant,
+};
 use fuz_auth::{
     AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode, RateLimiterOptions,
 };
@@ -587,12 +589,7 @@ async fn a_revoke_before_the_authorizer_reads_leaves_no_seat() {
         let client = pool.get().await.unwrap();
         query_create_role_grant(
             &client,
-            &actor_id,
-            fuz_auth::ROLE_ADMIN,
-            None,
-            None,
-            None,
-            None,
+            CreateRoleGrantInput::new(actor_id, fuz_auth::ROLE_ADMIN, None),
         )
         .await
         .unwrap();

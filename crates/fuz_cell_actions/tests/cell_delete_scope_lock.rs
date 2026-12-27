@@ -35,7 +35,7 @@
 use std::sync::Arc;
 
 use fuz_actions::perform_action::PerformActionOptions;
-use fuz_auth::actor_queries::query_create_role_grant;
+use fuz_auth::actor_queries::{CreateRoleGrantInput, query_create_role_grant};
 use fuz_auth::{
     AUTH_MIGRATIONS, CredentialType, GrantPath, RoleRegistry, RoleSpec, ScopeKindRegistry,
     ScopeKindSpec,
@@ -126,7 +126,7 @@ async fn race_delete_across_grant(scope_registered: bool) -> i64 {
     let space = seed_space(&pool, None, owner_actor).await;
     let (granted, deleted, waited) = race!(
         &pool,
-        first: |tx| query_create_role_grant(&tx, &grantee_actor, ROLE, Some(SCOPE_KIND), Some(&space), None, None),
+        first: |tx| query_create_role_grant(&tx, CreateRoleGrantInput { scope_kind: Some(SCOPE_KIND), scope_id: Some(space), ..CreateRoleGrantInput::new(grantee_actor, ROLE, None) }),
         second: perform_as(&options, "cell_delete", json!({ "cell_id": space }), owner, CredentialType::Session).await
     );
     granted.expect("the grant");
@@ -179,7 +179,7 @@ async fn a_strangers_delete_never_waits_on_an_uncommitted_grant_at_the_cell() {
     let space = seed_space(&pool, None, owner_actor).await;
     let (granted, refused, waited) = race!(
         &pool,
-        first: |tx| query_create_role_grant(&tx, &grantee_actor, ROLE, Some(SCOPE_KIND), Some(&space), None, None),
+        first: |tx| query_create_role_grant(&tx, CreateRoleGrantInput { scope_kind: Some(SCOPE_KIND), scope_id: Some(space), ..CreateRoleGrantInput::new(grantee_actor, ROLE, None) }),
         second: perform_as(&options, "cell_delete", json!({ "cell_id": space }), stranger, CredentialType::Session).await
     );
     granted.expect("the grant");

@@ -401,6 +401,27 @@ pub async fn query_account_with_password_hash(
     Ok(row.map(|r| decode_account_with_password_hash_row(&r)))
 }
 
+/// Input for [`query_create_account`] and [`query_create_account_with_actor`].
+///
+/// Twin of `fuz_app`'s `CreateAccountInput`. `Debug` redacts the hash — an
+/// argon2 hash is an offline guessing target.
+#[derive(Clone, Copy)]
+pub struct CreateAccountInput<'a> {
+    pub username: &'a str,
+    pub password_hash: &'a str,
+    pub email: Option<&'a str>,
+}
+
+impl std::fmt::Debug for CreateAccountInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateAccountInput")
+            .field("username", &self.username)
+            .field("password_hash", &"<redacted>")
+            .field("email", &self.email)
+            .finish()
+    }
+}
+
 /// Create an account and return the row.
 ///
 /// # Errors
@@ -408,15 +429,17 @@ pub async fn query_account_with_password_hash(
 /// Propagates `tokio_postgres::Error` from the underlying client.
 pub async fn query_create_account(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    username: &str,
-    password_hash: &str,
+    input: CreateAccountInput<'_>,
 ) -> Result<AccountRow, tokio_postgres::Error> {
     let sql = format!(
-        "INSERT INTO account (username, password_hash) VALUES ($1, $2)
+        "INSERT INTO account (username, password_hash, email)
+         VALUES ($1, $2, $3)
          RETURNING {columns}",
         columns = account_row_columns(),
     );
-    let row = client.query_one(&sql, &[&username, &password_hash]).await?;
+    let row = client
+        .query_one(&sql, &[&input.username, &input.password_hash, &input.email])
+        .await?;
     Ok(decode_account_row(&row))
 }
 
@@ -435,23 +458,11 @@ pub async fn query_create_account(
 /// [`SignupErrorKind::SignupConflict`](crate::error::SignupErrorKind).
 pub async fn query_create_account_with_actor(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    username: &str,
-    password_hash: &str,
-    email: Option<&str>,
+    input: CreateAccountInput<'_>,
 ) -> Result<(AccountRow, crate::actor_schema::ActorRow), tokio_postgres::Error> {
-    let sql = format!(
-        "INSERT INTO account (username, password_hash, email)
-         VALUES ($1, $2, $3)
-         RETURNING {columns}",
-        columns = account_row_columns(),
-    );
-    let row = client
-        .query_one(&sql, &[&username, &password_hash, &email])
-        .await?;
-    let account = decode_account_row(&row);
-
-    let actor = crate::actor_queries::query_create_actor(client, &account.id, username).await?;
-
+    let account = query_create_account(client, input).await?;
+    let actor =
+        crate::actor_queries::query_create_actor(client, &account.id, input.username).await?;
     Ok((account, actor))
 }
 
@@ -1254,6 +1265,19 @@ mod tests {
     use fuz_db::columns_not_in;
     use fuz_db::iso8601_timestamp_column;
     use fuz_db::omit_columns;
+
+    #[test]
+    fn create_account_input_debug_redacts_the_hash() {
+        let input = CreateAccountInput {
+            username: "hash_holder",
+            password_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaC1Ld3o5",
+            email: None,
+        };
+        let rendered = format!("{input:?}");
+        assert!(!rendered.contains("aGFzaC1Ld3o5"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert!(rendered.contains("hash_holder"), "{rendered}");
+    }
 
     #[test]
     fn shape_projections_are_subsets_of_the_table() {

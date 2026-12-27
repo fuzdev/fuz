@@ -9,7 +9,7 @@ use common::{
     seed_actor_context, seed_admin, seed_role_grant_direct,
 };
 use futures::future::BoxFuture;
-use fuz_auth::actor_queries::query_create_role_grant;
+use fuz_auth::actor_queries::{CreateRoleGrantInput, query_create_role_grant};
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role_grant_offer_action_specs::{
     ERROR_ROLE_GRANT_BUILTIN_SCOPED, ERROR_ROLE_GRANT_OFFER_ACTOR_ACCOUNT_MISMATCH,
@@ -717,12 +717,10 @@ async fn accept_offer_over_expired_grant_mints_fresh_grant() {
     let past = SystemTime::now() - Duration::from_secs(60);
     let expired = query_create_role_grant(
         &client,
-        &recipient_actor,
-        "teacher",
-        None,
-        None,
-        None,
-        Some(past),
+        CreateRoleGrantInput {
+            expires_at: Some(past),
+            ..CreateRoleGrantInput::new(recipient_actor, "teacher", None)
+        },
     )
     .await
     .expect("seed expired grant");

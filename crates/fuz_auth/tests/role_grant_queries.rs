@@ -11,7 +11,8 @@
 use std::time::{Duration, SystemTime};
 
 use fuz_auth::actor_queries::{
-    query_create_role_grant, query_keeper_account_id, query_role_grant_lock_active,
+    CreateRoleGrantInput, query_create_role_grant, query_keeper_account_id,
+    query_role_grant_lock_active,
 };
 use fuz_auth::role::{ROLE_ADMIN, ROLE_KEEPER};
 use fuz_testing::{seed_account_actor, seed_actor};
@@ -43,13 +44,21 @@ async fn grant_over_expired_row_revokes_it_and_inserts_fresh() {
     let actor_id = seed_actor(&pool, "expired_regrant").await;
     let client = pool.get().await.expect("pool.get");
     let past = SystemTime::now() - Duration::from_secs(60);
-    let expired =
-        query_create_role_grant(&client, &actor_id, ROLE_ADMIN, None, None, None, Some(past))
-            .await
-            .expect("seed expired grant");
-    let fresh = query_create_role_grant(&client, &actor_id, ROLE_ADMIN, None, None, None, None)
-        .await
-        .expect("re-grant");
+    let expired = query_create_role_grant(
+        &client,
+        CreateRoleGrantInput {
+            expires_at: Some(past),
+            ..CreateRoleGrantInput::new(actor_id, ROLE_ADMIN, None)
+        },
+    )
+    .await
+    .expect("seed expired grant");
+    let fresh = query_create_role_grant(
+        &client,
+        CreateRoleGrantInput::new(actor_id, ROLE_ADMIN, None),
+    )
+    .await
+    .expect("re-grant");
     assert_ne!(
         fresh.id, expired.id,
         "re-grant over an expired row mints a fresh grant"
@@ -72,18 +81,19 @@ async fn grant_over_unexpired_row_returns_same_row() {
     let future = SystemTime::now() + Duration::from_secs(3600);
     let first = query_create_role_grant(
         &client,
-        &actor_id,
-        ROLE_ADMIN,
-        None,
-        None,
-        None,
-        Some(future),
+        CreateRoleGrantInput {
+            expires_at: Some(future),
+            ..CreateRoleGrantInput::new(actor_id, ROLE_ADMIN, None)
+        },
     )
     .await
     .expect("seed unexpired grant");
-    let second = query_create_role_grant(&client, &actor_id, ROLE_ADMIN, None, None, None, None)
-        .await
-        .expect("re-grant");
+    let second = query_create_role_grant(
+        &client,
+        CreateRoleGrantInput::new(actor_id, ROLE_ADMIN, None),
+    )
+    .await
+    .expect("re-grant");
     assert_eq!(second.id, first.id, "idempotent over the active grant");
     assert_eq!(revoke_state(&client, first.id).await, (false, None, None));
 }
@@ -95,9 +105,14 @@ async fn grant_teacher(
     scope_id: Option<&uuid::Uuid>,
     expires_at: Option<SystemTime>,
 ) -> fuz_auth::RoleGrantRow {
-    let scope_kind = scope_id.map(|_| "class");
     query_create_role_grant(
-        client, &actor_id, "teacher", scope_kind, scope_id, None, expires_at,
+        client,
+        CreateRoleGrantInput {
+            scope_kind: scope_id.map(|_| "class"),
+            scope_id: scope_id.copied(),
+            expires_at,
+            ..CreateRoleGrantInput::new(actor_id, "teacher", None)
+        },
     )
     .await
     .expect("grant teacher")
@@ -151,12 +166,11 @@ async fn scoped_keeper_grant_does_not_resolve_keeper() {
     let scope_id = uuid::Uuid::new_v4();
     query_create_role_grant(
         &client,
-        &scoped_actor,
-        ROLE_KEEPER,
-        Some("class"),
-        Some(&scope_id),
-        None,
-        None,
+        CreateRoleGrantInput {
+            scope_kind: Some("class"),
+            scope_id: Some(scope_id),
+            ..CreateRoleGrantInput::new(scoped_actor, ROLE_KEEPER, None)
+        },
     )
     .await
     .expect("seed scoped keeper grant");
@@ -170,9 +184,12 @@ async fn scoped_keeper_grant_does_not_resolve_keeper() {
 
     // Control: the global keeper resolves even with the scoped row present.
     let (keeper_account, keeper_actor) = seed_account_actor(&pool, "global_keeper").await;
-    query_create_role_grant(&client, &keeper_actor, ROLE_KEEPER, None, None, None, None)
-        .await
-        .expect("seed global keeper grant");
+    query_create_role_grant(
+        &client,
+        CreateRoleGrantInput::new(keeper_actor, ROLE_KEEPER, None),
+    )
+    .await
+    .expect("seed global keeper grant");
     assert_eq!(
         query_keeper_account_id(&client)
             .await

@@ -26,7 +26,7 @@ use crate::account_queries::{query_account_lock_for_revoke, query_account_lock_l
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
 use crate::actor_queries::{
-    query_account_has_active_global_role, query_account_has_global_role,
+    CreateRoleGrantInput, query_account_has_active_global_role, query_account_has_global_role,
     query_count_active_accounts_with_global_role_locked, query_create_role_grant,
     query_role_grant_find_unrevoked_for_actor_roles,
 };
@@ -2445,12 +2445,11 @@ async fn handle_role_grant_assign(
     // row. `scope_kind` + `scope_id` land as the pair the input carried.
     let grant = query_create_role_grant(
         db,
-        &target_actor_id,
-        &parsed.role,
-        parsed.scope_kind.as_deref(),
-        parsed.scope_id.as_ref(),
-        Some(&admin_actor_id),
-        None,
+        CreateRoleGrantInput {
+            scope_kind: parsed.scope_kind.as_deref(),
+            scope_id: parsed.scope_id,
+            ..CreateRoleGrantInput::new(target_actor_id, &parsed.role, Some(admin_actor_id))
+        },
     )
     .await
     .map_err(|e| internal_error_with_source("create_role_grant failed", &e))?;

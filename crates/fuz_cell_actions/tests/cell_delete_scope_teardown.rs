@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use fuz_actions::perform_action::PerformActionOptions;
-use fuz_auth::actor_queries::query_create_role_grant;
+use fuz_auth::actor_queries::{CreateRoleGrantInput, query_create_role_grant};
 use fuz_auth::{
     AUTH_MIGRATIONS, CreateRoleGrantOfferInput, CredentialType, GrantPath, RoleRegistry, RoleSpec,
     ScopeExists, ScopeKindRegistry, ScopeKindSpec, default_expiry_from_now,
@@ -114,15 +114,13 @@ async fn seed_cell(
 
 /// A grant of `ROLE` to `actor` at `scope_id` (`None` for global).
 async fn seed_grant(pool: &Pool, actor: Uuid, scope_id: Option<Uuid>) -> Uuid {
-    let kind = scope_id.map(|_| SCOPE_KIND);
     query_create_role_grant(
         &pool.get().await.unwrap(),
-        &actor,
-        ROLE,
-        kind,
-        scope_id.as_ref(),
-        None,
-        None,
+        CreateRoleGrantInput {
+            scope_kind: scope_id.map(|_| SCOPE_KIND),
+            scope_id,
+            ..CreateRoleGrantInput::new(actor, ROLE, None)
+        },
     )
     .await
     .expect("the grant")

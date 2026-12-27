@@ -201,7 +201,9 @@ pub use action_auth::{
 };
 pub use action_rate_limit::RateLimitClass;
 pub use actor_lookup_action_specs::{ACTOR_LOOKUP_IDS_MAX, ActorLookupActionSpecs};
-pub use actor_queries::{ResolveActingActorResult, query_create_role_grant, resolve_acting_actor};
+pub use actor_queries::{
+    CreateRoleGrantInput, ResolveActingActorResult, query_create_role_grant, resolve_acting_actor,
+};
 pub use actor_schema::ActorRow;
 pub use actor_search_action_specs::ActorSearchActionSpecs;
 pub use admin_action_specs::{
@@ -263,8 +265,8 @@ pub use hash::{SESSION_ID_LENGTH, SessionHash, hash_session_token, is_valid_sess
 pub use id_access::{IdAccess, IdAccessAdminGate, IdAccessDecls, IdAccessGrain};
 pub use in_flight_accounts::{InFlightAccounts, InFlightClaim};
 pub use invite_queries::{
-    INVITE_FIND_CURSOR_GRAMMAR, Invite, InviteCreateError, InviteWithUsernames, LockedInvite,
-    query_create_invite, query_invite_claim_unscoped, query_invite_delete_unclaimed,
+    CreateInviteInput, INVITE_FIND_CURSOR_GRAMMAR, Invite, InviteCreateError, InviteWithUsernames,
+    LockedInvite, query_create_invite, query_invite_claim_unscoped, query_invite_delete_unclaimed,
     query_invite_delete_unclaimed_by_creators, query_invite_find_all_with_usernames,
     query_invite_find_unclaimed_match_for_update,
 };

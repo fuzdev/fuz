@@ -910,6 +910,42 @@ pub(crate) async fn revoke_expired_role_grant_slot(
     Ok(())
 }
 
+/// Input for [`query_create_role_grant`].
+///
+/// Twin of `fuz_app`'s `CreateRoleGrantInput`, less its `source_offer_id`: the
+/// offer accept writes its own grant row
+/// ([`crate::role_grant_offer_queries::query_accept_offer`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CreateRoleGrantInput<'a> {
+    pub actor_id: uuid::Uuid,
+    pub role: &'a str,
+    /// The kind of `scope_id`, set exactly when `scope_id` is. The
+    /// `role_grant_scope_kind_paired` CHECK rejects a mismatched pair.
+    pub scope_kind: Option<&'a str>,
+    /// The scope the grant applies to. `None` makes a global grant.
+    pub scope_id: Option<uuid::Uuid>,
+    /// The granting actor, for the audit trail.
+    pub granted_by: Option<uuid::Uuid>,
+    /// Absolute expiry. `None` never expires.
+    pub expires_at: Option<std::time::SystemTime>,
+}
+
+impl<'a> CreateRoleGrantInput<'a> {
+    /// A global grant of `role` to `actor_id` that never expires. A scoped or
+    /// expiring one sets those fields with the struct-update syntax.
+    #[must_use]
+    pub const fn new(actor_id: uuid::Uuid, role: &'a str, granted_by: Option<uuid::Uuid>) -> Self {
+        Self {
+            actor_id,
+            role,
+            scope_kind: None,
+            scope_id: None,
+            granted_by,
+            expires_at: None,
+        }
+    }
+}
+
 /// Create a role grant for an actor (idempotent — `ON CONFLICT DO NOTHING`).
 ///
 /// Idempotent over the *active* (unrevoked and unexpired) grant: an expired
@@ -926,9 +962,6 @@ pub(crate) async fn revoke_expired_role_grant_slot(
 /// unique index uses, and the idempotent fallback `SELECT` matches the scope
 /// with `IS NOT DISTINCT FROM` so a re-grant returns the existing scoped row
 /// rather than minting a duplicate. Mirrors TS `query_create_role_grant`.
-///
-/// `granted_by` records the granting actor (audit trail); `expires_at` sets an
-/// optional absolute expiry (`None` = non-expiring).
 ///
 /// A builtin role (`admin` / `keeper`) is global-only: pass it with
 /// `None`/`None`. The spine's grant verbs refuse a scoped builtin before they
@@ -951,17 +984,20 @@ pub(crate) async fn revoke_expired_role_grant_slot(
 /// Propagates `tokio_postgres::Error` from the underlying client.
 pub async fn query_create_role_grant(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    actor_id: &uuid::Uuid,
-    role: &str,
-    scope_kind: Option<&str>,
-    scope_id: Option<&uuid::Uuid>,
-    granted_by: Option<&uuid::Uuid>,
-    expires_at: Option<std::time::SystemTime>,
+    input: CreateRoleGrantInput<'_>,
 ) -> Result<RoleGrantRow, tokio_postgres::Error> {
+    let CreateRoleGrantInput {
+        actor_id,
+        role,
+        scope_kind,
+        scope_id,
+        granted_by,
+        expires_at,
+    } = input;
     if let Some(scope_id) = scope_id {
-        crate::role_grant_offer_queries::query_scope_lock_shared(client, *scope_id).await?;
+        crate::role_grant_offer_queries::query_scope_lock_shared(client, scope_id).await?;
     }
-    revoke_expired_role_grant_slot(client, actor_id, role, scope_kind, scope_id).await?;
+    revoke_expired_role_grant_slot(client, &actor_id, role, scope_kind, scope_id.as_ref()).await?;
 
     // Scope-aware partial unique index from the
     // `role_grant_offer_and_scoped_role_grants` migration:
@@ -989,7 +1025,7 @@ pub async fn query_create_role_grant(
         .query_opt(
             &insert_sql,
             &[
-                actor_id,
+                &actor_id,
                 &role,
                 &scope_kind,
                 &scope_id,
@@ -1012,7 +1048,7 @@ pub async fn query_create_role_grant(
         columns = role_grant_row_columns(),
     );
     let row = client
-        .query_one(&existing_sql, &[actor_id, &role, &scope_kind, &scope_id])
+        .query_one(&existing_sql, &[&actor_id, &role, &scope_kind, &scope_id])
         .await?;
     Ok(decode_role_grant_row(&row))
 }

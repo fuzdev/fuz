@@ -46,7 +46,9 @@ use serde_json::Value;
 use crate::account_queries::query_account_lock_live;
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
-use crate::actor_queries::{query_account_global_role_revoke_stands, query_create_role_grant};
+use crate::actor_queries::{
+    CreateRoleGrantInput, query_account_global_role_revoke_stands, query_create_role_grant,
+};
 use crate::audit_emitter::{AuditLogInput, RoleGrantAuditGrant, role_grant_audit_metadata};
 use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
@@ -247,10 +249,12 @@ async fn handle_self_service_role_set(
 
         // Self-service grants are global (scope `None`); `granted_by` is the
         // caller granting to themselves.
-        let role_grant =
-            query_create_role_grant(db, &actor_id, &role, None, None, Some(&actor_id), None)
-                .await
-                .map_err(|e| internal_error_with_source("create role_grant query failed", &e))?;
+        let role_grant = query_create_role_grant(
+            db,
+            CreateRoleGrantInput::new(actor_id, &role, Some(actor_id)),
+        )
+        .await
+        .map_err(|e| internal_error_with_source("create role_grant query failed", &e))?;
 
         // `role_grant_create` is the canonical actor-bound-subject event —
         // populate both target columns even on self-service (grantor and
