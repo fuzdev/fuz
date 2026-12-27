@@ -98,8 +98,9 @@ audit_event_types! {
     /// Account-grain self-service single-session revoke.
     SessionRevoke => "session_revoke",
     /// Account-grain self-service revoke-all-sessions. Admin-grain
-    /// cross-account revoke reuses this same `event_type` and carries
-    /// `target_account_id` to distinguish.
+    /// cross-account revoke reuses this same `event_type` and carries the
+    /// admin's `actor_id` and a `target_account_id`, which the self-service row
+    /// leaves null.
     SessionRevokeAll => "session_revoke_all",
     /// API token created via session-only self-service.
     TokenCreate => "token_create",
@@ -161,8 +162,9 @@ audit_event_types! {
     RoleGrantRevoke => "role_grant_revoke",
 
     // --- app settings ---
-    /// Global app settings updated (e.g. `open_signup` toggle). Account-shape
-    /// event: metadata carries `{setting, old_value, new_value}`.
+    /// Global app settings updated (e.g. `open_signup` toggle). Names the
+    /// acting admin's actor and account, and no target; metadata carries
+    /// `{setting, old_value, new_value}`.
     AppSettingsUpdate => "app_settings_update",
 
     // --- db-admin browser (`fuz_db_admin`) ---
@@ -174,8 +176,9 @@ audit_event_types! {
 
     // --- login lockout ---
     /// An admin cleared an account's login and password-change failure
-    /// buckets (`account_lockout_clear`). Account-grain; a success carries
-    /// no metadata, a miss `{reason, attempted_account_id}`.
+    /// buckets (`account_lockout_clear`). Names the acting admin's actor and
+    /// account; a success carries no metadata, a miss
+    /// `{reason, attempted_account_id}`.
     AccountLockoutClear => "account_lockout_clear",
 
     // --- role snapshot ---

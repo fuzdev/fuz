@@ -479,7 +479,6 @@ async fn handle_account_lockout_clear(
             db,
             &target_account_id,
             AuditEventType::AccountLockoutClear,
-            None,
         )
         .await);
     }
@@ -487,6 +486,7 @@ async fn handle_account_lockout_clear(
     ctx.audit_emit(
         db,
         AuditLogInput::for_event(AuditEventType::AccountLockoutClear)
+            .actor(ctx.auth.actor.id)
             .account(ctx.auth.account.id)
             .target_account(target_account_id)
             .ip(ctx.client_ip.clone()),
@@ -534,8 +534,7 @@ async fn handle_admin_revoke_all(
         .map_err(|e| internal_error_with_source("account lookup failed", &e))?;
 
     if target.is_none() {
-        // Account-grain (no `.actor()`), matching this verb's success row.
-        return Err(deny_account_not_found(ctx, db, &target_account_id, event_type, None).await);
+        return Err(deny_account_not_found(ctx, db, &target_account_id, event_type).await);
     }
 
     let count = match kind {
@@ -552,6 +551,7 @@ async fn handle_admin_revoke_all(
     ctx.audit_emit(
         db,
         AuditLogInput::for_event(event_type)
+            .actor(ctx.auth.actor.id)
             .account(admin_account_id)
             .target_account(target_account_id)
             .ip(ctx.client_ip.clone())
@@ -894,33 +894,29 @@ async fn guard_account_removable(
 /// build the masked 404.
 ///
 /// Shared by `admin_session_revoke_all` / `admin_token_revoke_all` /
-/// `account_delete` / `account_purge` / `account_undelete` — every admin verb
-/// keyed by a caller-supplied account uuid. The probe key is a uuid, so the
-/// failure row leaks nothing (no PII sink) while keeping the forensic trail.
+/// `account_lockout_clear` / `account_delete` / `account_purge` /
+/// `account_undelete` — every admin verb keyed by a caller-supplied account
+/// uuid. The probe key is a uuid, so the failure row leaks nothing (no PII
+/// sink) while keeping the forensic trail. The row names the acting admin's
+/// actor and account, as each verb's success row does.
 ///
-/// `actor_id` is `Option` because the revoke-all verbs are **account-grain**
-/// throughout (their success rows carry no `actor` either); the
-/// delete / purge / undelete verbs are actor-attributed. Returns the
-/// [`JsonrpcError`] to return — the emit's own failure when the audit write
-/// rejects, else the masked `not_found`.
+/// Returns the [`JsonrpcError`] to return — the emit's own failure when the
+/// audit write rejects, else the masked `not_found`.
 async fn deny_account_not_found(
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     target_account_id: &uuid::Uuid,
     event_type: AuditEventType,
-    actor_id: Option<uuid::Uuid>,
 ) -> JsonrpcError {
-    let mut input = AuditLogInput::for_event(event_type)
+    let input = AuditLogInput::for_event(event_type)
         .failure()
+        .actor(ctx.auth.actor.id)
         .account(ctx.auth.account.id)
         .ip(ctx.client_ip.clone())
         .metadata(serde_json::json!({
             "reason": ERROR_ACCOUNT_NOT_FOUND,
             "attempted_account_id": target_account_id.to_string(),
         }));
-    if let Some(actor_id) = actor_id {
-        input = input.actor(actor_id);
-    }
     if let Err(e) = ctx.audit_emit(db, input).await {
         return e;
     }
@@ -1207,7 +1203,6 @@ pub async fn account_delete_lock(
             db,
             &target_account_id,
             AuditEventType::AccountDelete,
-            Some(ctx.auth.actor.id),
         )
         .await);
     }
@@ -1250,7 +1245,6 @@ pub async fn account_delete_apply(
             db,
             &target_account_id,
             AuditEventType::AccountDelete,
-            Some(admin_actor_id),
         )
         .await);
     };
@@ -1356,7 +1350,6 @@ pub async fn account_purge_lock(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     target_account_id: uuid::Uuid,
 ) -> Result<(), JsonrpcError> {
-    let admin_actor_id = ctx.auth.actor.id;
     // The purge lock first, holding nothing: two purges' cascades cross at
     // rows no row lock ahead of them covers, so purges take turns
     // (`query_account_purge_advisory_lock` has why). The last-admin guard then
@@ -1378,7 +1371,6 @@ pub async fn account_purge_lock(
             db,
             &target_account_id,
             AuditEventType::AccountPurge,
-            Some(admin_actor_id),
         )
         .await);
     }
@@ -1450,7 +1442,6 @@ pub async fn account_purge_cascade(
             db,
             &target_account_id,
             AuditEventType::AccountPurge,
-            Some(admin_actor_id),
         )
         .await);
     };
@@ -1497,7 +1488,6 @@ async fn handle_account_undelete(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::ACCOUNT_UNDELETE)?;
-    let admin_actor_id = ctx.auth.actor.id;
     let target_account_id = parse_uuid_param(params, "account_id")?;
 
     // Snapshot actors (the listing includes soft-deleted rows) before
@@ -1516,7 +1506,6 @@ async fn handle_account_undelete(
             db,
             &target_account_id,
             AuditEventType::AccountUndelete,
-            Some(admin_actor_id),
         )
         .await);
     };
@@ -1704,9 +1693,9 @@ async fn handle_app_settings_get(
 /// Loads the old `open_signup` before mutating so the audit metadata
 /// carries `{setting, old_value, new_value}`. Emits `app_settings_update`
 /// in-tx (atomic with the `UPDATE`), then re-loads the joined row to
-/// return to the caller. Account-shape audit: `account_id` of the acting
-/// admin; no `target_account_id` (the event is not targeted at another
-/// account). Mirrors `app_settings_update_handler` in `fuz_app`.
+/// return to the caller. The row names the acting admin's actor and account,
+/// and no `target_account_id` (the event is not targeted at another account).
+/// Mirrors `app_settings_update_handler` in `fuz_app`.
 async fn handle_app_settings_update(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
@@ -1740,6 +1729,7 @@ async fn handle_app_settings_update(
     ctx.audit_emit(
         db,
         AuditLogInput::for_event(AuditEventType::AppSettingsUpdate)
+            .actor(ctx.auth.actor.id)
             .account(ctx.auth.account.id)
             .ip(ctx.client_ip.clone())
             .metadata(serde_json::json!({

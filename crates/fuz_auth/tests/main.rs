@@ -10,6 +10,7 @@ mod account_key_share;
 mod account_lock_parties;
 mod account_lockout_clear;
 mod actor_search;
+mod admin_audit_actor;
 mod admin_finds;
 mod api_token;
 mod api_token_capped;
