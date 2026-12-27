@@ -5,11 +5,10 @@
 //!
 //! ## Storage: `HashMap<&'static str, Arc<ActionSpec>>`
 //!
-//! `&str` keys are matched on cache-friendly small constants;
-//! `HashMap` (FxHash-able) wins over `Vec<(method, _)>` linear scan
-//! at >~10 entries, and a registry holds the spine's auth and cell
-//! families plus each consumer's own verbs. No `Box<dyn ActionRegistry>`
-//! trait — concrete struct, monomorphized lookup.
+//! The std `HashMap` with its default hasher, keyed by the method's
+//! `&'static str`: a registry holds the spine families its server mounts
+//! plus the server's own verbs, more than a linear scan suits. No
+//! `Box<dyn ActionRegistry>` trait — concrete struct, monomorphized lookup.
 //!
 //! ## Compile-time invariants enforced at build
 //!
