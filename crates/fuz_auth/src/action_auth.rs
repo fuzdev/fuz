@@ -280,21 +280,15 @@ impl AuthSpec {
                 "auth.account = None with auth.actor != None is unsupported (no accountless actors in v1)",
             );
         }
-        // Invariant 4: the unrestricted leaf cannot declare roles or credential
-        // gates (nothing left to gate).
-        if matches!(self.account, AuthAxis::None) && matches!(self.actor, AuthAxis::None) {
-            if let Some(roles) = self.roles
-                && !roles.is_empty()
-            {
-                return Err(
-                    "unrestricted auth (account = None, actor = None) cannot declare roles",
-                );
-            }
-            if !self.credentials.is_any() {
-                return Err(
-                    "unrestricted auth (account = None, actor = None) cannot declare credential_types",
-                );
-            }
+        // Invariant 4: the unrestricted leaf declares no gates, since nothing is
+        // left to gate. Roles on it are already refused by invariant 1.
+        if matches!(self.account, AuthAxis::None)
+            && matches!(self.actor, AuthAxis::None)
+            && !self.credentials.is_any()
+        {
+            return Err(
+                "unrestricted auth (account = None, actor = None) cannot declare credential_types",
+            );
         }
         // Invariant 5: an empty credential allowlist admits nothing, which is
         // never what a spec means — it renders the action unreachable while
@@ -554,19 +548,25 @@ mod tests {
 
     #[test]
     fn validate_invariant_1_roles_imply_actor_required() {
-        // roles declared but actor is only Optional → rejected.
-        let spec = AuthSpec {
-            account: AuthAxis::Required,
-            actor: AuthAxis::Optional,
-            roles: Some(ADMIN),
-            credentials: CredentialGate::Any,
-        };
-        assert_eq!(
-            spec.validate(),
-            Err(
-                "auth.roles requires auth.actor = Required (role checks read the resolved actor's role_grants)"
-            ),
-        );
+        // An `Optional` actor, and the unrestricted leaf, which resolves none.
+        for (account, actor) in [
+            (AuthAxis::Required, AuthAxis::Optional),
+            (AuthAxis::None, AuthAxis::None),
+        ] {
+            let spec = AuthSpec {
+                account,
+                actor,
+                roles: Some(ADMIN),
+                credentials: CredentialGate::Any,
+            };
+            assert_eq!(
+                spec.validate(),
+                Err(
+                    "auth.roles requires auth.actor = Required (role checks read the resolved actor's role_grants)"
+                ),
+                "{spec:?}"
+            );
+        }
     }
 
     #[test]
@@ -586,25 +586,15 @@ mod tests {
     }
 
     #[test]
-    fn validate_invariant_4_unrestricted_leaf_declares_no_gates() {
-        let roled = AuthSpec {
-            account: AuthAxis::None,
-            actor: AuthAxis::None,
-            roles: Some(ADMIN),
-            credentials: CredentialGate::Any,
-        };
-        assert_eq!(
-            roled.validate(),
-            Err("unrestricted auth (account = None, actor = None) cannot declare roles"),
-        );
-        let cred_gated = AuthSpec {
+    fn validate_invariant_4_unrestricted_leaf_declares_no_credential_gate() {
+        let spec = AuthSpec {
             account: AuthAxis::None,
             actor: AuthAxis::None,
             roles: None,
-            credentials: CredentialGate::Only(&[CredentialType::Session]),
+            credentials: CredentialGate::SESSION_ONLY,
         };
         assert_eq!(
-            cred_gated.validate(),
+            spec.validate(),
             Err("unrestricted auth (account = None, actor = None) cannot declare credential_types"),
         );
     }
