@@ -27,7 +27,7 @@
 use crate::credential_type::{CredentialGate, CredentialType};
 use crate::request_context::ResolvedAuthContext;
 use crate::token_scope::TokenScope;
-use fuz_http::{JsonrpcError, JsonrpcErrorCode, unauthenticated};
+use fuz_http::{ERROR_INSUFFICIENT_PERMISSIONS, JsonrpcError, JsonrpcErrorCode, unauthenticated};
 
 /// The token-scope 403 of the dispatcher's per-method gate
 /// ([`check_action_auth_post_authorization`]).
@@ -398,7 +398,7 @@ pub fn check_action_auth_post_authorization(
                 code: JsonrpcErrorCode::Forbidden,
                 message: "forbidden".to_owned(),
                 data: Some(serde_json::json!({
-                    "reason": "insufficient_permissions",
+                    "reason": ERROR_INSUFFICIENT_PERMISSIONS,
                     "required_roles": required_roles,
                 })),
             });
