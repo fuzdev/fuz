@@ -204,9 +204,11 @@ pub async fn query_db_status(
     let mut tables = Vec::with_capacity(table_names.len());
     for name in table_names {
         // A table's name is data, and can hold any character: it goes in quoted,
-        // an inner quote doubled, so it can't end the identifier early.
+        // an inner quote doubled, so it can't end the identifier early. The
+        // schema is the listing's, so a catalog table or an earlier
+        // `search_path` schema's of the same name isn't counted instead.
         let sql = format!(
-            "SELECT count(*)::bigint AS c FROM \"{}\"",
+            "SELECT count(*)::bigint AS c FROM public.\"{}\"",
             name.replace('"', "\"\"")
         );
         let row_count: i64 = client.query_one(&sql, &[]).await?.get("c");

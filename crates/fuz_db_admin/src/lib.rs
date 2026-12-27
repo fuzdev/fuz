@@ -38,9 +38,11 @@
 //!
 //! Every table name is validated against [`fuz_db::is_valid_sql_identifier`]
 //! before it is interpolated into SQL — that validation is the only reason the
-//! `"{name}"` interpolation is safe; the row id is always parameterized (`$1`).
-//! Wire shapes + error codes mirror the TS spine schemas so the cross-backend
-//! suites see one contract on every backend. Mount under `/api/db`.
+//! `public."{name}"` interpolation is safe; the row id is always parameterized
+//! (`$1`). The schema is named, so the session's `search_path` picks no other
+//! table. Wire shapes + error codes mirror the TS spine schemas so the
+//! cross-backend suites see one contract on every backend. Mount under
+//! `/api/db`.
 //!
 //! What the three reads answer, refusals included, is `Cache-Control:
 //! no-store`, so no browser or proxy cache keeps a table's rows. A foreign
@@ -500,7 +502,7 @@ async fn read_tables(
         // twin throws → 500 here too.
         let row_count: i64 = tx
             .query_one(
-                &format!("SELECT COUNT(*)::bigint FROM \"{table_name}\""),
+                &format!("SELECT COUNT(*)::bigint FROM public.\"{table_name}\""),
                 &[],
             )
             .await
@@ -741,7 +743,10 @@ async fn perform_table_detail(
     // the transaction and turn the next query into a confusing
     // "current transaction is aborted" 500.
     let total: i64 = tx
-        .query_one(&format!("SELECT COUNT(*)::bigint FROM \"{name}\""), &[])
+        .query_one(
+            &format!("SELECT COUNT(*)::bigint FROM public.\"{name}\""),
+            &[],
+        )
         .await
         .map(|r| r.get(0))
         .map_err(|e| internal_error_response_with_source("db.detail count", &e))?;
@@ -826,7 +831,7 @@ async fn perform_table_detail(
         format!(" ORDER BY {}", order_parts.join(", "))
     };
     let rows_sql = format!(
-        "SELECT to_jsonb(t)::text FROM (SELECT {select_list} FROM \"{name}\"{order_by} LIMIT $1 OFFSET $2) t"
+        "SELECT to_jsonb(t)::text FROM (SELECT {select_list} FROM public.\"{name}\"{order_by} LIMIT $1 OFFSET $2) t"
     );
     let row_rows = tx
         .query(&rows_sql, &[&limit, &offset])
@@ -1064,7 +1069,7 @@ async fn perform_row_delete(
     // values (e.g. a bytea column) are never materialized — giving the
     // audit trail the row's canonical PK rendering.
     let delete_sql = format!(
-        "DELETE FROM \"{name}\" WHERE \"{primary_key}\" = $1 RETURNING \"{primary_key}\"::text AS pk_text"
+        "DELETE FROM public.\"{name}\" WHERE \"{primary_key}\" = $1 RETURNING \"{primary_key}\"::text AS pk_text"
     );
     match tx.query(&delete_sql, &[&UntypedTextParam(id)]).await {
         Ok(rows) if rows.is_empty() => {
@@ -2470,6 +2475,83 @@ mod row_delete_pg_tests {
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{table}");
             assert_eq!(error_code(resp).await, "table_not_found", "{table}");
         }
+    }
+
+    /// The list's count, the detail's rows and total, and the row delete act on
+    /// `public`'s table, whatever same-named one a schema ahead of it in the
+    /// session's `search_path` holds.
+    #[tokio::test]
+    #[ignore = "postgres-only: pglet has one schema"]
+    async fn a_table_ahead_in_the_search_path_is_neither_read_nor_deleted_from() {
+        let db = DB.postgres_only().open().await;
+        fuz_testing::execute_sql(
+            &db,
+            "CREATE SCHEMA ahead; \
+             CREATE TABLE ahead.scratch_single (id text PRIMARY KEY, label text); \
+             INSERT INTO ahead.scratch_single VALUES ('a', 'ahead'); \
+             INSERT INTO public.scratch_single VALUES ('a', 'public'), ('b', 'public')",
+            &[],
+        )
+        .await;
+        let mut config: tokio_postgres::Config = db.url().parse().unwrap();
+        config.options("-c search_path=ahead,public");
+        let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+        let pool = Pool::builder(manager).build().unwrap();
+        let mut client = pool.get().await.unwrap();
+
+        let headers = admin_headers(&db, "db_admin_search_path").await;
+        let listed = handle_tables(
+            State(route_state(pool.clone())),
+            RawQuery(None),
+            None,
+            headers,
+        )
+        .await
+        .expect("list succeeds");
+        let body = fuz_testing::response_json(listed).await.1;
+        let tables = body["tables"].as_array().unwrap();
+        let single = tables.iter().find(|t| t["name"] == "scratch_single");
+        assert_eq!(
+            single,
+            Some(&json!({"name": "scratch_single", "row_count": 2}))
+        );
+
+        let detail = perform_table_detail(&mut client, detail_options("scratch_single"))
+            .await
+            .expect("detail succeeds");
+        let body = fuz_testing::response_json(detail).await.1;
+        assert_eq!(body["total"], json!(2));
+        assert_eq!(
+            body["rows"],
+            json!([{"id": "a", "label": "public"}, {"id": "b", "label": "public"}])
+        );
+
+        let (audit, caller) = test_audit(&pool);
+        perform_row_delete(
+            &mut client,
+            &audit,
+            delete_options("scratch_single", "a", &[], &caller),
+        )
+        .await
+        .expect("delete succeeds");
+        let left = client
+            .query(
+                "SELECT id, label FROM ahead.scratch_single \
+                 UNION ALL SELECT id, label FROM public.scratch_single ORDER BY id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect::<Vec<(String, String)>>();
+        assert_eq!(
+            left,
+            [
+                ("a".to_owned(), "ahead".to_owned()),
+                ("b".to_owned(), "public".to_owned())
+            ]
+        );
     }
 
     /// Route state over `pool` with the suite's allowlist — the shape a

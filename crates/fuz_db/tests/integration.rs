@@ -1119,6 +1119,22 @@ async fn query_db_status_counts_tables_whatever_their_name() {
     assert_eq!(counts, [("my-table", 1), ("odd\"name", 2)]);
 }
 
+/// A name the catalog has too counts `public`'s table: an unqualified read
+/// would resolve to `pg_catalog`'s first.
+#[tokio::test]
+#[ignore = "postgres-only: resolves a bare name in `pg_catalog` first"]
+async fn query_db_status_counts_the_public_table_a_catalog_name_shadows() {
+    let pool = DB.postgres_only().open().await;
+    execute_sql(&pool, "CREATE TABLE public.pg_am (id INTEGER)", &[]).await;
+    execute_sql(&pool, "INSERT INTO public.pg_am (id) VALUES (1)", &[]).await;
+
+    let status = query_db_status(&pool, &[]).await.unwrap();
+
+    assert_eq!(status.tables.len(), 1, "{:?}", status.tables);
+    assert_eq!(status.tables[0].name, "pg_am");
+    assert_eq!(status.tables[0].row_count, 1);
+}
+
 #[tokio::test]
 async fn query_db_status_reads_each_namespace_from_the_tracker() {
     const CLEAN: &[Migration] = &[Migration {
