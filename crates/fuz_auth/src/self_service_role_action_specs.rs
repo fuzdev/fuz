@@ -349,6 +349,7 @@ async fn handle_self_service_role_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fuz_testing::assert_invalid_input_params;
 
     /// The spec carries an actor axis, so the twin declares `acting` and the
     /// key list admits it — while any other key is `-32602`, the strict-object
@@ -369,7 +370,7 @@ mod tests {
         let error =
             parse_input(&serde_json::json!({"role": "educator", "enabled": true, "nope": 1}))
                 .expect_err("an undeclared key must be refused");
-        assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
     }
 
     #[test]
@@ -389,13 +390,8 @@ mod tests {
             over_length.as_str(),
         ] {
             let err = parse_input(&serde_json::json!({"role": role, "enabled": true}))
-                .expect_err("an off-grammar role is refused");
-            assert_eq!(
-                err.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "{role:?}"
-            );
-            assert!(err.data.is_none(), "{role:?}");
+                .expect_err(&format!("an off-grammar role is refused: {role:?}"));
+            assert_invalid_input_params(&err, None);
         }
         let parsed = parse_input(&serde_json::json!({"role": "educator", "enabled": true}));
         assert!(matches!(parsed, Ok((role, true)) if role == "educator"));

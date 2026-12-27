@@ -241,7 +241,7 @@ mod tests {
         ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID, ERROR_SINCE_SEQ_INVALID, SAFE_INTEGER_MAX,
         parse_optional_since_seq_param, parse_pagination_params, parse_role_param,
     };
-    use fuz_http::{JsonrpcError, JsonrpcErrorCode};
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::{Value, json};
 
     /// A role field is a string in the role-name grammar; anything else —
@@ -272,9 +272,8 @@ mod tests {
             json!({"role": "admin\n"}),
             json!({"role": "r\u{f4}le"}),
         ] {
-            let err = parse_role_param(&params, "role").expect_err("refused");
-            assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
-            assert!(err.data.is_none(), "{params}");
+            let err = parse_role_param(&params, "role").expect_err(&params.to_string());
+            assert_invalid_input_params(&err, None);
         }
     }
 
@@ -287,9 +286,8 @@ mod tests {
             json!({"offset": SAFE_INTEGER_MAX + 1}),
             json!({"offset": i64::MAX}),
         ] {
-            let e = parse_pagination_params(&params, 10, 100).expect_err("past the safe range");
-            assert_eq!(e.code, JsonrpcErrorCode::InvalidParams, "{params}");
-            assert_eq!(reason_of(&e), Some(ERROR_OFFSET_INVALID), "{params}");
+            let e = parse_pagination_params(&params, 10, 100).expect_err(&params.to_string());
+            assert_invalid_input_params(&e, Some(ERROR_OFFSET_INVALID));
         }
         assert_eq!(
             parse_optional_since_seq_param(&json!({"since_seq": SAFE_INTEGER_MAX}))
@@ -298,15 +296,7 @@ mod tests {
         );
         let e = parse_optional_since_seq_param(&json!({"since_seq": SAFE_INTEGER_MAX + 1}))
             .expect_err("past the safe range");
-        assert_eq!(e.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(reason_of(&e), Some(ERROR_SINCE_SEQ_INVALID));
-    }
-
-    fn reason_of(e: &JsonrpcError) -> Option<&str> {
-        e.data
-            .as_ref()
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str)
+        assert_invalid_input_params(&e, Some(ERROR_SINCE_SEQ_INVALID));
     }
 
     /// The twin's dispatcher answers a declared field's reason on every
@@ -328,9 +318,8 @@ mod tests {
             (json!({"offset": -1}), ERROR_OFFSET_INVALID),
             (json!({"offset": 1e16}), ERROR_OFFSET_INVALID),
         ] {
-            let e = parse_pagination_params(&params, 10, 100).expect_err("refused");
-            assert_eq!(e.code, JsonrpcErrorCode::InvalidParams, "{params}");
-            assert_eq!(reason_of(&e), Some(reason), "{params}");
+            let e = parse_pagination_params(&params, 10, 100).expect_err(&params.to_string());
+            assert_invalid_input_params(&e, Some(reason));
         }
         for params in [
             json!({"since_seq": "1"}),
@@ -338,8 +327,8 @@ mod tests {
             json!({"since_seq": -1}),
             json!({"since_seq": 1e16}),
         ] {
-            let e = parse_optional_since_seq_param(&params).expect_err("refused");
-            assert_eq!(reason_of(&e), Some(ERROR_SINCE_SEQ_INVALID), "{params}");
+            let e = parse_optional_since_seq_param(&params).expect_err(&params.to_string());
+            assert_invalid_input_params(&e, Some(ERROR_SINCE_SEQ_INVALID));
         }
     }
 
@@ -368,7 +357,7 @@ mod tests {
         // an integral float past the bound is still refused with the reason
         let e = parse_pagination_params(&wire(r#"{"limit": 101.0}"#), 10, 100)
             .expect_err("out of range");
-        assert_eq!(reason_of(&e), Some(ERROR_LIMIT_INVALID));
+        assert_invalid_input_params(&e, Some(ERROR_LIMIT_INVALID));
     }
 
     /// A reasoned refusal keeps the generic message: the reason rides in
@@ -376,8 +365,7 @@ mod tests {
     #[test]
     fn a_reasoned_type_refusal_keeps_the_generic_message() {
         let e = parse_pagination_params(&json!({"limit": "x"}), 10, 100).expect_err("refused");
-        assert_eq!(e.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert_eq!(e.data, Some(json!({"reason": ERROR_LIMIT_INVALID})));
+        assert_invalid_input_params(&e, Some(ERROR_LIMIT_INVALID));
     }
 
     #[test]
@@ -386,12 +374,8 @@ mod tests {
         // `invalid_params` there rather than a predicate matching every row.
         let e = parse_optional_since_seq_param(&json!({"since_seq": -1}))
             .expect_err("-1 must be refused");
-        assert_eq!(e.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(
-            e.data.as_ref().and_then(|d| d.get("reason")),
-            Some(&json!(ERROR_SINCE_SEQ_INVALID)),
-            "the reason names the field, not the pagination offset"
-        );
+        // the reason names the field, not the pagination offset
+        assert_invalid_input_params(&e, Some(ERROR_SINCE_SEQ_INVALID));
 
         // Zero is the floor, and omitted / null both read as absent.
         assert_eq!(
@@ -409,11 +393,8 @@ mod tests {
         );
 
         // A present wrong-typed cursor stays `-32602`, not silently absent.
-        assert_eq!(
-            parse_optional_since_seq_param(&json!({"since_seq": "1"}))
-                .expect_err("a string must be refused")
-                .code,
-            JsonrpcErrorCode::InvalidParams
-        );
+        let e = parse_optional_since_seq_param(&json!({"since_seq": "1"}))
+            .expect_err("a string must be refused");
+        assert_invalid_input_params(&e, Some(ERROR_SINCE_SEQ_INVALID));
     }
 }

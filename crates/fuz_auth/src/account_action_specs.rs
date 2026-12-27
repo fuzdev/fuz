@@ -645,7 +645,7 @@ mod tests {
         reject_null_keys, reject_unknown_keys,
     };
     use crate::token_scope::TokenScope;
-    use fuz_http::JsonrpcErrorCode;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::{Value, json};
 
     const ACTOR: &str = "3f8a1c2e-1234-4abc-9def-0123456789ab";
@@ -678,7 +678,7 @@ mod tests {
             );
             let error = reject_unknown_keys(&json!({"acting": ACTOR}), allowed)
                 .expect_err(&format!("{method} must refuse the selector"));
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{method}");
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -687,7 +687,7 @@ mod tests {
         for (method, allowed) in KEY_TABLE {
             let error = reject_unknown_keys(&json!({"nope": 1}), allowed)
                 .expect_err(&format!("{method} must refuse an undeclared key"));
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{method}");
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -701,7 +701,7 @@ mod tests {
             keys::TOKEN_CREATE_NON_NULLABLE,
         )
         .expect_err("a null name must be refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
         assert!(reject_null_keys(&json!({}), keys::TOKEN_CREATE_NON_NULLABLE).is_ok());
     }
 
@@ -719,9 +719,7 @@ mod tests {
         );
         let error = parse_token_name_param(&json!({"name": format!("{at_max}a")}))
             .expect_err("a name one unit past the cap must be refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert!(error.data.is_none(), "the refusal carries no reason");
+        assert_invalid_input_params(&error, None);
 
         // An astral-plane character costs two units, as `String.length` counts.
         let astral_at_max = format!(
@@ -784,14 +782,7 @@ mod tests {
             let err =
                 parse_token_lifetime_param(&params).expect_err(&format!("must reject {params}"));
             // every refusal names the one reason the TS twin's schema answers
-            assert_eq!(
-                err.data
-                    .as_ref()
-                    .and_then(|d| d.get("reason"))
-                    .and_then(Value::as_str),
-                Some(ERROR_TOKEN_LIFETIME_INVALID),
-                "{params}"
-            );
+            assert_invalid_input_params(&err, Some(ERROR_TOKEN_LIFETIME_INVALID));
         }
         // the upper bound itself is accepted
         assert_eq!(
@@ -875,12 +866,7 @@ mod tests {
         for scope in refused {
             let error = parse_token_scope_param(&json!({ "scope": scope }))
                 .expect_err(&format!("{scope} must be refused"));
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{scope}");
-            assert_eq!(
-                error.data,
-                Some(json!({"reason": ERROR_TOKEN_SCOPE_INVALID})),
-                "{scope}"
-            );
+            assert_invalid_input_params(&error, Some(ERROR_TOKEN_SCOPE_INVALID));
         }
     }
 

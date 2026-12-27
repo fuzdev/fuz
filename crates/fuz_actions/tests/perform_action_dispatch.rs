@@ -59,8 +59,9 @@ use fuz_http::InputShape;
 use fuz_realtime::ConnectionIdentity;
 use fuz_testing::{
     CapturedSpan, LogCapture, RpcCall, RpcResult, TestDb, TestEngine, TestingDbOptions,
-    dispatch_options, execute_sql, grant_role, grant_scoped_role, perform_as, perform_call,
-    query_scalar, refuse_audit_rows, rpc_refusal, seed_account_actor, seed_actor,
+    assert_invalid_input_params, dispatch_options, execute_sql, grant_role, grant_scoped_role,
+    perform_as, perform_call, query_scalar, refuse_audit_rows, rpc_refusal, seed_account_actor,
+    seed_actor,
 };
 use serde_json::{Value, json};
 
@@ -942,21 +943,7 @@ async fn non_object_params_are_invalid_params_and_reach_no_handler() {
         };
         let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
         assert_eq!(status, StatusCode::BAD_REQUEST, "params {raw}");
-        assert_eq!(
-            error.code,
-            fuz_http::JsonrpcErrorCode::InvalidParams,
-            "params {raw}"
-        );
-        assert_eq!(
-            error.message,
-            fuz_http::INVALID_PARAMS_MESSAGE,
-            "params {raw}"
-        );
-        assert!(
-            error.data.is_none(),
-            "params {raw}: no reason, got {:?}",
-            error.data
-        );
+        assert_invalid_input_params(error, None);
     }
     assert!(
         !h.effect_fired.load(Ordering::SeqCst),
@@ -999,17 +986,7 @@ async fn a_void_spec_takes_only_the_no_arg_call() {
         let Err(error) = &result else {
             panic!("params {params}: expected a refusal, got {result:?}");
         };
-        assert_eq!(
-            error.code,
-            fuz_http::JsonrpcErrorCode::InvalidParams,
-            "params {params}"
-        );
-        assert_eq!(
-            error.message,
-            fuz_http::INVALID_PARAMS_MESSAGE,
-            "params {params}"
-        );
-        assert!(error.data.is_none(), "params {params}: {:?}", error.data);
+        assert_invalid_input_params(error, None);
     }
     assert!(
         !h.effect_fired.load(Ordering::SeqCst),
@@ -1059,17 +1036,7 @@ async fn an_own_proto_key_anywhere_in_params_is_refused_with_its_reason() {
         let Err(error) = &result else {
             panic!("{method} {raw}: expected a refusal, got {result:?}");
         };
-        assert_eq!(
-            error.code,
-            fuz_http::JsonrpcErrorCode::InvalidParams,
-            "{raw}"
-        );
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{raw}");
-        assert_eq!(
-            error.data,
-            Some(json!({"reason": fuz_http::ERROR_PARAMS_PROTO_KEY})),
-            "{raw}"
-        );
+        assert_invalid_input_params(error, Some(fuz_http::ERROR_PARAMS_PROTO_KEY));
     }
     assert!(
         !h.effect_fired.load(Ordering::SeqCst),
@@ -1082,8 +1049,7 @@ async fn an_own_proto_key_anywhere_in_params_is_refused_with_its_reason() {
     let Err(error) = &result else {
         panic!("expected a refusal, got {result:?}");
     };
-    assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
-    assert!(error.data.is_none(), "{:?}", error.data);
+    assert_invalid_input_params(error, None);
     // `constructor` and `prototype` are ordinary keys
     let params = json!({"constructor": {"prototype": {"x": 1}}});
     let result = run(&h.options, "probe_ro", params, None, None).await;
@@ -1217,10 +1183,7 @@ async fn a_proto_key_refusal_sits_behind_the_rate_limit() {
     let Err(error) = &first else {
         panic!("expected the walk's refusal, got {first:?}");
     };
-    assert_eq!(
-        error.data,
-        Some(json!({"reason": fuz_http::ERROR_PARAMS_PROTO_KEY}))
-    );
+    assert_invalid_input_params(error, Some(fuz_http::ERROR_PARAMS_PROTO_KEY));
     let second = run(
         &h.options,
         "throttled_void",
@@ -1252,7 +1215,7 @@ async fn a_void_refusal_sits_behind_the_rate_limit() {
     let Err(error) = &first else {
         panic!("expected the void refusal, got {first:?}");
     };
-    assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
+    assert_invalid_input_params(error, None);
 
     let second = run(
         &h.options,

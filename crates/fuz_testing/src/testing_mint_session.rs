@@ -148,7 +148,7 @@ pub fn create_testing_mint_session_action_spec(
 #[cfg(test)]
 mod tests {
     use super::{TESTING_MINT_SESSION_KEYS, parse_mint_session_params};
-    use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode, SAFE_INTEGER_MAX};
+    use fuz_http::SAFE_INTEGER_MAX;
     use serde_json::{Value, json};
 
     const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
@@ -244,9 +244,7 @@ mod tests {
             Value::Null,
         ] {
             let error = parse(refused.clone()).expect_err(&format!("{refused} must be refused"));
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{refused}");
-            assert_eq!(error.message, INVALID_PARAMS_MESSAGE, "{refused}");
-            assert!(error.data.is_none(), "{refused}: {error:?}");
+            crate::assert_invalid_input_params(&error, None);
         }
     }
 }

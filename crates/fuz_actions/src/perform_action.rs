@@ -886,6 +886,7 @@ mod tests {
     use fuz_auth::{
         AuditPostCommit, AuthSpec, ConnectionCloseTarget, ConnectionCloser, CredentialGate,
     };
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::{Value, json};
     use uuid::Uuid;
 
@@ -995,14 +996,9 @@ mod tests {
             json!(false),
             json!([]),
         ] {
-            let error = check_params_shape(&params).expect("non-object refused");
-            assert_eq!(
-                error.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "{params}"
-            );
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{params}");
-            assert!(error.data.is_none(), "{params}");
+            let error = check_params_shape(&params)
+                .unwrap_or_else(|| panic!("non-object refused: {params}"));
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -1014,18 +1010,9 @@ mod tests {
             // the proto key answers first
             json!({"__proto__": {}, "a": "\u{0}"}),
         ] {
-            let error = check_params_walk(&params).expect("proto key refused");
-            assert_eq!(
-                error.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "{params}"
-            );
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{params}");
-            assert_eq!(
-                error.data,
-                Some(json!({"reason": fuz_http::ERROR_PARAMS_PROTO_KEY})),
-                "{params}"
-            );
+            let error =
+                check_params_walk(&params).unwrap_or_else(|| panic!("proto key refused: {params}"));
+            assert_invalid_input_params(&error, Some(fuz_http::ERROR_PARAMS_PROTO_KEY));
         }
         for params in [
             Value::Null,
@@ -1044,18 +1031,9 @@ mod tests {
             json!({"acting": UUID, "data": {"a": [1, "x\u{0}y"]}}),
             json!({"data": {"k\u{0}": 1}}),
         ] {
-            let error = check_params_walk(&params).expect("NUL refused");
-            assert_eq!(
-                error.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "{params}"
-            );
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{params}");
-            assert_eq!(
-                error.data,
-                Some(json!({"reason": fuz_http::ERROR_PARAMS_NUL})),
-                "{params}"
-            );
+            let error =
+                check_params_walk(&params).unwrap_or_else(|| panic!("NUL refused: {params}"));
+            assert_invalid_input_params(&error, Some(fuz_http::ERROR_PARAMS_NUL));
         }
     }
 
@@ -1159,11 +1137,7 @@ mod tests {
         ] {
             let error =
                 check_acting_selector(&params).unwrap_or_else(|| panic!("must refuse {params}"));
-            assert_eq!(
-                error.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "params: {params}"
-            );
+            assert_invalid_input_params(&error, None);
         }
     }
 

@@ -8,8 +8,9 @@ use fuz_auth::admin_action_specs::{
 };
 use fuz_auth::audit_log_queries::AUDIT_LOG_FIND_LIMIT_MAX;
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID, ERROR_OFFSET_INVALID};
-use fuz_http::JsonrpcErrorCode;
-use fuz_testing::{execute_sql, handler_context, seed_account_actor, seed_actor};
+use fuz_testing::{
+    assert_invalid_input_params, execute_sql, handler_context, seed_account_actor, seed_actor,
+};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -215,14 +216,7 @@ async fn admin_account_find_rejects_limit_over_max() {
     )
     .await
     .expect_err("limit > max should reject");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
-    assert_eq!(
-        err.data
-            .as_ref()
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str),
-        Some(ERROR_LIMIT_INVALID)
-    );
+    assert_invalid_input_params(&err, Some(ERROR_LIMIT_INVALID));
 }
 
 #[tokio::test]
@@ -236,14 +230,7 @@ async fn admin_account_find_rejects_negative_offset() {
     let err = common::admin_dispatch("admin_account_find", &json!({"offset": -1}), &ctx, &client)
         .await
         .expect_err("negative offset should reject");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
-    assert_eq!(
-        err.data
-            .as_ref()
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str),
-        Some(ERROR_OFFSET_INVALID)
-    );
+    assert_invalid_input_params(&err, Some(ERROR_OFFSET_INVALID));
 }
 
 // ============================================================
@@ -396,9 +383,8 @@ async fn admin_session_find_refuses_a_malformed_cursor_or_limit() {
     ] {
         let err = common::admin_dispatch("admin_session_find", &params, &ctx, &client)
             .await
-            .expect_err("refused");
-        assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
-        assert_eq!(common::error_reason(&err), Some(reason), "{params}");
+            .expect_err(&params.to_string());
+        assert_invalid_input_params(&err, Some(reason));
     }
     let out = common::admin_dispatch(
         "admin_session_find",
@@ -763,14 +749,7 @@ async fn audit_log_find_rejects_limit_over_max() {
     )
     .await
     .expect_err("limit > max should reject");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
-    assert_eq!(
-        err.data
-            .as_ref()
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str),
-        Some(ERROR_LIMIT_INVALID)
-    );
+    assert_invalid_input_params(&err, Some(ERROR_LIMIT_INVALID));
 }
 
 #[tokio::test]

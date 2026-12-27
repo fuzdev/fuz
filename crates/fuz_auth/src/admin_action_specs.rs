@@ -1748,7 +1748,8 @@ async fn handle_app_settings_update(
 
 #[cfg(test)]
 mod tests {
-    use fuz_http::{JsonrpcErrorCode, parse_strict_params};
+    use fuz_http::parse_strict_params;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::{Value, json};
 
     use super::{
@@ -1786,9 +1787,9 @@ mod tests {
             json!(42),
             json!(format!("{at_max}a")),
         ] {
-            let error = parse_event_type_filter(&json!({"event_type": bad})).unwrap_err();
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{bad}");
-            assert!(error.data.is_none(), "{bad}: no reason");
+            let error =
+                parse_event_type_filter(&json!({"event_type": bad})).expect_err(&bad.to_string());
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -1826,7 +1827,7 @@ mod tests {
             );
             let error = reject_unknown_keys(&json!({"nope": 1}), allowed)
                 .expect_err(&format!("{method} must refuse an undeclared key"));
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{method}");
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -1858,7 +1859,7 @@ mod tests {
         let params = json!({"account_id": ACTOR, "confirm": Value::Null});
         let error = reject_null_keys(&params, keys::ACCOUNT_PURGE_NON_NULLABLE)
             .expect_err("a null confirm must be refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
         // The walk visits only the keys it is given. A null `account_id` is
         // not its business — the key is a required `Uuid` on the twin, and
         // `parse_uuid_param` downstream is what refuses it.
@@ -1882,11 +1883,7 @@ mod tests {
         ] {
             let error = parse_invite_create_params(&params)
                 .expect_err(&format!("{params} must be refused"));
-            assert_eq!(
-                error.code,
-                JsonrpcErrorCode::InvalidParams,
-                "params: {params}"
-            );
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -1897,7 +1894,7 @@ mod tests {
     fn invite_create_refuses_an_unknown_key_and_reads_null_as_absent() {
         let error = parse_invite_create_params(&json!({"username": "bob", "nope": 1}))
             .expect_err("an undeclared key must be refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
 
         let parsed = parse_invite_create_params(&json!({"username": "bob", "email": Value::Null}))
             .expect("a nullish address reads as absent");
@@ -1925,11 +1922,7 @@ mod tests {
         for params in [json!({"nope": 1}), json!({"acting": ACTOR, "nope": 1})] {
             let error = parse_strict_params::<ActingOnlyInput>(params.clone())
                 .expect_err(&format!("{params} must be refused"));
-            assert_eq!(
-                error.code,
-                JsonrpcErrorCode::InvalidParams,
-                "params: {params}"
-            );
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -1946,11 +1939,7 @@ mod tests {
         ] {
             let error = parse_strict_params::<ActingOnlyInput>(params.clone())
                 .expect_err(&format!("{params} must be refused"));
-            assert_eq!(
-                error.code,
-                JsonrpcErrorCode::InvalidParams,
-                "params: {params}"
-            );
+            assert_invalid_input_params(&error, None);
         }
     }
 

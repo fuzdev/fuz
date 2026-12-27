@@ -403,13 +403,9 @@ mod tests {
     /// unknown key.
     #[test]
     fn every_refusal_of_the_lines_carries_the_one_reason() {
-        let reason_of = |params: Value| {
-            let error = parse_testing_credential_read_input(&params).expect_err("a refusal");
-            assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
-            error.data
+        let refusal_of = |params: &Value| {
+            parse_testing_credential_read_input(params).expect_err(&params.to_string())
         };
-        let reason = Some(json!({ "reason": ERROR_TESTING_CREDENTIAL_READ_LINE }));
         for params in [
             json!({}),
             json!({ "lines": "Cookie: a=1" }),
@@ -418,9 +414,12 @@ mod tests {
             // two UTF-16 code units a character, as the twin counts
             json!({ "lines": ["\u{1F600}".repeat(TESTING_CREDENTIAL_READ_LINE_LENGTH_MAX / 2 + 1)] }),
         ] {
-            assert_eq!(reason_of(params.clone()), reason, "{params}");
+            crate::assert_invalid_input_params(
+                &refusal_of(&params),
+                Some(ERROR_TESTING_CREDENTIAL_READ_LINE),
+            );
         }
-        assert_eq!(reason_of(json!({ "lines": [], "other": 1 })), None);
+        crate::assert_invalid_input_params(&refusal_of(&json!({ "lines": [], "other": 1 })), None);
         // an astral line within the cap passes the parse (the grammar refuses it)
         let within =
             json!({ "lines": ["\u{1F600}".repeat(TESTING_CREDENTIAL_READ_LINE_LENGTH_MAX / 2)] });

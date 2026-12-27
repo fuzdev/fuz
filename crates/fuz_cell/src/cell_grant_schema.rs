@@ -308,8 +308,6 @@ mod tests {
             "principal": {"kind": "role", "role": "Not_A_Role"},
         }))
         .unwrap_err();
-        assert_eq!(err.code, fuz_http::JsonrpcErrorCode::InvalidParams);
-        assert_eq!(err.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert!(err.data.is_none());
+        fuz_testing::assert_invalid_input_params(&err, None);
     }
 }

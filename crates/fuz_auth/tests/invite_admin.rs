@@ -7,7 +7,7 @@ use fuz_auth::admin_action_specs::{
 };
 use fuz_auth::params_helpers::{ERROR_CURSOR_INVALID, ERROR_LIMIT_INVALID};
 use fuz_http::JsonrpcErrorCode;
-use fuz_testing::handler_context;
+use fuz_testing::{assert_invalid_input_params, handler_context};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -46,7 +46,7 @@ async fn invite_create_requires_email_or_username() {
     let err = common::admin_dispatch("invite_create", &json!({}), &ctx, &client)
         .await
         .expect_err("must reject empty input");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
+    assert_invalid_input_params(&err, None);
 }
 
 #[tokio::test]
@@ -448,12 +448,11 @@ async fn invite_find_refuses_a_malformed_cursor_or_limit() {
     ] {
         let err = common::admin_dispatch("invite_find", &params, &ctx, &client)
             .await
-            .expect_err("refused");
-        assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
-        assert_eq!(common::error_reason(&err), Some(reason), "{params}");
+            .expect_err(&params.to_string());
+        assert_invalid_input_params(&err, Some(reason));
     }
     let err = common::admin_dispatch("invite_find", &json!({"offset": 0}), &ctx, &client)
         .await
         .expect_err("offset is not a key of a keyset page");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
+    assert_invalid_input_params(&err, None);
 }

@@ -1827,6 +1827,7 @@ mod tests {
     use fuz_cell::CellVisibility;
     use fuz_cell::cell_access_sql::CellAccess;
     use fuz_cell::cell_schema::CellRow;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::json;
     use uuid::Uuid;
 
@@ -1901,11 +1902,10 @@ mod tests {
             (Some(501), "cell_item_find"),
             (Some(-1), "cell_item_find"),
         ] {
-            let error = validate_find_limit(bad, 500, method).unwrap_err();
-            assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InvalidParams);
+            let error =
+                validate_find_limit(bad, 500, method).expect_err(&format!("{method} {bad:?}"));
             // the bound and the verb go to the debug log, not the wire
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{bad:?}");
-            assert!(error.data.is_none(), "{error:?}");
+            assert_invalid_input_params(&error, None);
         }
     }
 

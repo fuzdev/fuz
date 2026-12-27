@@ -123,7 +123,7 @@ fn parse_ids(params: &Value) -> Result<Vec<uuid::Uuid>, JsonrpcError> {
 
 #[cfg(test)]
 mod tests {
-    use fuz_http::JsonrpcErrorCode;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::json;
 
     use super::{ACTOR_LOOKUP_ACTION_ENTRIES, parse_ids};
@@ -140,14 +140,14 @@ mod tests {
         );
         let error = parse_ids(&json!({"ids": [ACTOR], "acting": ACTOR}))
             .expect_err("actor_lookup declares no `acting`");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
     }
 
     #[test]
     fn actor_lookup_refuses_an_unknown_key_and_takes_the_declared_shape() {
         let error = parse_ids(&json!({"ids": [ACTOR], "nope": 1}))
             .expect_err("an undeclared key must be refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
 
         let ids = parse_ids(&json!({"ids": [ACTOR]})).expect("the declared shape must parse");
         assert_eq!(ids.len(), 1);
@@ -163,7 +163,7 @@ mod tests {
             "11111111-1111-1111-1111-111111111111".to_owned(),
         ] {
             let error = parse_ids(&json!({"ids": [ACTOR, id]})).expect_err(&id);
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{id}");
+            assert_invalid_input_params(&error, None);
         }
     }
 }

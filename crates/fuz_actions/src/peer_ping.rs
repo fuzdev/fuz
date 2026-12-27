@@ -307,6 +307,7 @@ mod tests {
     use super::*;
     use fuz_auth::AuthSpec;
     use fuz_http::SAFE_INTEGER_MAX;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::json;
 
     #[test]
@@ -386,7 +387,7 @@ mod tests {
         // `.positive()` refuses zero, which `u64` and the adapter accept
         let zero: PingActionInput = serde_json::from_value(json!({"timeout_ms": 0})).unwrap();
         let error = zero.check_bounds().expect_err("a zero timeout is refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
 
         // The edges the twin admits, integral float spellings included.
         for params in [

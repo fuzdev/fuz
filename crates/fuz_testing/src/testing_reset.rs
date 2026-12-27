@@ -642,7 +642,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::{ExtraAccountSpec, TESTING_RESET_KEYS, parse_string_array};
-    use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode};
     use serde_json::json;
 
     #[test]
@@ -749,7 +748,7 @@ mod tests {
         let error = ExtraAccountSpec::from_value(&v)
             .map(drop)
             .expect_err("a null password_value is refused, not read as absent");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        crate::assert_invalid_input_params(&error, None);
     }
 
     #[test]
@@ -759,8 +758,7 @@ mod tests {
         let error = ExtraAccountSpec::from_value(&v)
             .map(drop)
             .expect_err("an undeclared key is refused");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(error.message, INVALID_PARAMS_MESSAGE);
+        crate::assert_invalid_input_params(&error, None);
     }
 
     #[test]
@@ -791,9 +789,7 @@ mod tests {
                 .expect_err("a non-array roles is refused"),
         ]);
         for error in errors {
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-            assert_eq!(error.message, INVALID_PARAMS_MESSAGE);
-            assert!(error.data.is_none(), "{error:?}");
+            crate::assert_invalid_input_params(&error, None);
         }
     }
 }

@@ -11,6 +11,7 @@ use fuz_realtime::{
     ROOM_ID_LENGTH_MAX, RoomError, RoomId, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit,
     RoomSeatRequest, connection_channel,
 };
+use fuz_testing::assert_invalid_input_params;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -191,13 +192,11 @@ fn the_inputs_are_strict() {
     // a bad room id is refused at the parse, as the generic invalid params
     for bad in [String::new(), "has space".to_owned(), "x".repeat(129)] {
         for error in [
-            parse_id(json!({"room_id": bad})).unwrap_err(),
-            parse_join(json!({"room_id": bad})).unwrap_err(),
-            parse_send(json!({"room_id": bad, "to": null, "payload": "p"})).unwrap_err(),
+            parse_id(json!({"room_id": bad})).expect_err(&bad),
+            parse_join(json!({"room_id": bad})).expect_err(&bad),
+            parse_send(json!({"room_id": bad, "to": null, "payload": "p"})).expect_err(&bad),
         ] {
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{bad:?}");
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{bad:?}");
-            assert!(error.data.is_none(), "{bad:?}");
+            assert_invalid_input_params(&error, None);
         }
     }
 }

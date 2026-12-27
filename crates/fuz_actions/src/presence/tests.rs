@@ -11,6 +11,7 @@ use fuz_realtime::{
     PresenceEvictTarget, PresenceHoldAdmit, PresenceRegistry, PresenceRegistryOptions,
     PresenceSetId, connection_channel,
 };
+use fuz_testing::assert_invalid_input_params;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -114,9 +115,8 @@ fn the_input_is_strict() {
         json!({"set_ids": [""]}),
         json!({"set_ids": [], "x": 1}),
     ] {
-        let error = parse(bad.clone()).unwrap_err();
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{bad}");
-        assert!(error.data.is_none(), "{bad}");
+        let error = parse(bad.clone()).expect_err(&bad.to_string());
+        assert_invalid_input_params(&error, None);
     }
 }
 
@@ -157,9 +157,7 @@ fn a_batch_is_bounded_at_params_with_repeats_then_deduplicated_in_order() {
             .to_string();
         assert!(detail.contains("invalid length"), "{detail}");
         let error = parse(over).unwrap_err();
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
-        assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
-        assert!(error.data.is_none(), "a plain schema refusal, no reason");
+        assert_invalid_input_params(&error, None);
     }
     let ids = |raw: &[&str]| raw.iter().map(|id| set(id)).collect::<Vec<_>>();
     assert_eq!(

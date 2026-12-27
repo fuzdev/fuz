@@ -29,8 +29,8 @@ use fuz_auth::{
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
 use fuz_testing::{
-    execute_sql, handler_context, query_scalar, seed_account_actor, seed_actor, seed_extra_actor,
-    until_lock_waiters,
+    assert_invalid_input_params, execute_sql, handler_context, query_scalar, seed_account_actor,
+    seed_actor, seed_extra_actor, until_lock_waiters,
 };
 use serde_json::{Value, json};
 
@@ -1911,7 +1911,7 @@ async fn role_grant_assign_scoped_app_role_writes_the_paired_scope() {
     }))
     .await
     .expect_err("scope_id without scope_kind");
-    assert_eq!(unpaired.code, JsonrpcErrorCode::InvalidParams);
+    assert_invalid_input_params(&unpaired, None);
 }
 
 /// The index's `'GLOBAL'` token as a `scope_kind`, with the all-zeros uuid —
@@ -1975,14 +1975,13 @@ async fn role_grant_assign_refuses_the_index_token_as_a_scope_kind() {
     let err = assign(token(held_account))
         .await
         .expect_err("the token on an actor holding the role globally");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
-    assert!(err.data.is_none(), "a validation refusal carries no reason");
+    assert_invalid_input_params(&err, None);
     assert_eq!(kinds(held_actor).await, vec![None], "only the global grant");
 
     let err = assign(token(fresh_account))
         .await
         .expect_err("the token on a fresh actor");
-    assert_eq!(err.code, JsonrpcErrorCode::InvalidParams);
+    assert_invalid_input_params(&err, None);
     assign(json!({ "to_account_id": fresh_account, "role": "teacher" }))
         .await
         .expect("a later global assign lands");
@@ -2561,15 +2560,11 @@ async fn an_off_grammar_role_is_invalid_params_and_is_not_audited() {
                 ActionDb::Pool(&client),
             )
             .await
-            .expect_err("an off-grammar role is refused");
-            let shown: String = role.chars().take(32).collect();
-            assert_eq!(
-                err.code,
-                JsonrpcErrorCode::InvalidParams,
-                "{method} {shown:?}"
-            );
-            assert_eq!(reason(&err), "", "{method} {shown:?}");
-            assert!(err.data.is_none(), "{method} {shown:?}: {:?}", err.data);
+            .expect_err(&format!(
+                "{method} refuses an off-grammar role: {:?}",
+                role.chars().take(32).collect::<String>()
+            ));
+            assert_invalid_input_params(&err, None);
         }
     }
     audit.drain_inflight().await;

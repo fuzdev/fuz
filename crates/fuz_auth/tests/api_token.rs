@@ -34,7 +34,7 @@ use fuz_auth::{
     generate_api_token,
     token_scope::{MAX_TOKEN_SCOPE_BYTES, TokenScope, TokenScopeDocument},
 };
-use fuz_testing::{account_handler_context, query_scalar};
+use fuz_testing::{account_handler_context, assert_invalid_input_params, query_scalar};
 use serde_json::{Value, json};
 
 async fn seed_request_context(pool: &fuz_db::Pool, username: &str) -> RequestContext {
@@ -206,7 +206,10 @@ async fn mint_without_lifetime_is_refused_not_defaulted() {
     )
     .await
     .expect_err("a mint without lifetime must be refused, never defaulted to eternal");
-    assert_eq!(err.code, fuz_http::JsonrpcErrorCode::InvalidParams);
+    assert_invalid_input_params(
+        &err,
+        Some(fuz_auth::account_action_specs::ERROR_TOKEN_LIFETIME_INVALID),
+    );
 
     // And nothing was inserted — the refusal precedes the mint.
     let client = pool.get().await.expect("pool.get");

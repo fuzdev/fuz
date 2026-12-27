@@ -2496,7 +2496,7 @@ mod tests {
     use crate::request_context::RequestActorContext;
     use crate::role_grant_schema::RoleGrantRow;
     use crate::{AccountRow, ActorRow};
-    use fuz_http::JsonrpcErrorCode;
+    use fuz_testing::assert_invalid_input_params;
     use serde_json::{Value, json};
     use uuid::Uuid;
 
@@ -2533,7 +2533,7 @@ mod tests {
             );
             let error = reject_unknown_keys(&json!({"nope": 1}), allowed)
                 .expect_err(&format!("{method} must refuse an undeclared key"));
-            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{method}");
+            assert_invalid_input_params(&error, None);
         }
     }
 
@@ -2548,11 +2548,7 @@ mod tests {
         ] {
             let error =
                 parse_create_params(&params).expect_err(&format!("{params} must be refused"));
-            assert_eq!(
-                error.code,
-                JsonrpcErrorCode::InvalidParams,
-                "params: {params}"
-            );
+            assert_invalid_input_params(&error, None);
         }
 
         let parsed = parse_create_params(&json!({
@@ -2574,10 +2570,12 @@ mod tests {
             json!({"to_account_id": TO_ACCOUNT, "role": "teacher", "scope_id": SCOPE}),
             json!({"to_account_id": TO_ACCOUNT, "role": "teacher", "scope_kind": "classroom"}),
         ] {
-            let assign = parse_assign_params(&params).expect_err("assign: unpaired scope");
-            assert_eq!(assign.code, JsonrpcErrorCode::InvalidParams, "{params}");
-            let create = parse_create_params(&params).expect_err("create: unpaired scope");
-            assert_eq!(create.code, JsonrpcErrorCode::InvalidParams, "{params}");
+            let assign = parse_assign_params(&params)
+                .expect_err(&format!("assign: unpaired scope {params}"));
+            assert_invalid_input_params(&assign, None);
+            let create = parse_create_params(&params)
+                .expect_err(&format!("create: unpaired scope {params}"));
+            assert_invalid_input_params(&create, None);
         }
 
         let parsed = parse_assign_params(&json!({
@@ -2645,15 +2643,11 @@ mod tests {
         for refused in &refused {
             for scope_id in [SCOPE, NIL] {
                 let assign = parse_assign_params(&params(refused, scope_id))
-                    .expect_err("assign: off the grammar");
-                assert_eq!(assign.code, JsonrpcErrorCode::InvalidParams, "{refused:?}");
-                assert_eq!(assign.message, fuz_http::INVALID_PARAMS_MESSAGE);
-                assert!(assign.data.is_none(), "the refusal carries no reason");
+                    .expect_err(&format!("assign: off the grammar {refused:?}"));
+                assert_invalid_input_params(&assign, None);
                 let create = parse_create_params(&params(refused, scope_id))
-                    .expect_err("create: off the grammar");
-                assert_eq!(create.code, JsonrpcErrorCode::InvalidParams, "{refused:?}");
-                assert_eq!(create.message, fuz_http::INVALID_PARAMS_MESSAGE);
-                assert!(create.data.is_none(), "the refusal carries no reason");
+                    .expect_err(&format!("create: off the grammar {refused:?}"));
+                assert_invalid_input_params(&create, None);
             }
         }
     }
@@ -2689,7 +2683,7 @@ mod tests {
             "message": "no such field on this verb",
         }))
         .expect_err("assign declares no `message`");
-        assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
+        assert_invalid_input_params(&error, None);
     }
 
     /// The free-text bound is the twin's `bounded_string({max: n})`: inclusive at
