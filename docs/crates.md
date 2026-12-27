@@ -439,6 +439,15 @@ doesn't compile. Twin of fuz_app's `prepared_sql`.
 server-minted cursor and its grammar, the SQL that reads the rows after it, and
 the `{rows, next_cursor}` page. Twin of fuz_app's `db/find_page.ts`. How each
 spine find pages is `fuz_testing`'s `SPINE_FIND_PAGING`.
+Which layer builds the page depends on who reads the find:
+
+- A find that only its paged verb reads takes the page's `limit`, reads one row
+  past it and returns the page from the query (`query_session_find_all_active`,
+  `query_invite_find_all_with_usernames`).
+- A find that other code reads too returns rows, each with its position, and
+  takes an optional limit (`None` reads them all), though `query_cell_find`
+  requires one. Its handler asks for `limit + 1` and calls `to_find_page`, or
+  `to_find_page_natural` for a natural-key cursor (the cell finds).
 
 `ColumnProjections` names the `*_COLUMNS` const each table's rows are read
 through, or exempts the table. Each migration chain exports its set, and a
