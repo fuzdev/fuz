@@ -1038,7 +1038,8 @@ keep:
   to the RPC body limit.
 - `ConnectionRegistry::broadcast` applies no per-recipient filter, so the WS
   endpoint's role gate is a consumer's ACL over broadcasts unless it uses
-  `broadcast_filtered`.
+  `broadcast_filtered`. The gate is a `WsRoleGate`: a socket open to any account
+  says `AnyAccount`, and a list naming no role doesn't compile.
 - `room` is the room verb set (`build_room_spec_set`, its seams on
   `RoomSpecSetOptions`, whose `new` takes the registry and authorizer and
   defaults the rest, failing closed): WS-only, actor-required specs without

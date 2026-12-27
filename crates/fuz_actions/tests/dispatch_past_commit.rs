@@ -24,7 +24,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use fuz_actions::{ActionHandler, ActionRegistry, ActionSpec, WsRouteState, register_action_ws};
+use fuz_actions::{
+    ActionHandler, ActionRegistry, ActionSpec, WsRoleGate, WsRouteState, register_action_ws,
+};
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRouteState, AuditEmitter, AuthSpec, ConnectionCloseTarget,
     ConnectionCloser, NoopConnectionCloser, PasswordHasher, SESSION_COOKIE_NAME,
@@ -258,7 +260,7 @@ async fn ws_socket(pool: &Pool, probe: &Arc<Probe>, writes: &Arc<BackgroundWrite
     let state = WsRouteState {
         dispatch: action_dispatch(pool, probe, writes, &connections),
         connection_registry: Arc::clone(&connections),
-        required_roles: Vec::new(),
+        required_roles: WsRoleGate::AnyAccount,
     };
     let addr = serve_app(register_action_ws(state)).await;
     open_socket(pool, addr).await
@@ -335,7 +337,7 @@ async fn the_shutdown_waits_for_a_ws_dispatch_past_its_commit() {
     let state = WsRouteState {
         dispatch: action_dispatch(&pool, &probe, &writes, &connections),
         connection_registry: Arc::clone(&connections),
-        required_roles: Vec::new(),
+        required_roles: WsRoleGate::AnyAccount,
     };
     let closer: Arc<dyn fuz_http::ShutdownCloser> = Arc::<ConnectionRegistry>::clone(&connections);
     let served = serve(

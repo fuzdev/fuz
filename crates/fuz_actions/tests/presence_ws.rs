@@ -21,7 +21,7 @@ use fuz_actions::presence::{
     PRESENCE_SET_IDS_MAX, PresenceAuthorize, PresenceAuthorizeInput, PresenceSpecSetOptions,
     PresenceVerdict, build_presence_spec_set,
 };
-use fuz_actions::{ActionRegistry, WsRouteState, register_action_ws};
+use fuz_actions::{ActionRegistry, WsRoleGate, WsRouteState, register_action_ws};
 use fuz_auth::{AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode};
 use fuz_db::Pool;
 use fuz_realtime::{
@@ -150,7 +150,7 @@ async fn serve(pool: &Pool, admit_credentials: Option<fuz_auth::CredentialGate>)
             inbound_budget: fuz_http::InboundBytesBudget::new(),
         },
         connection_registry: Arc::clone(&connections),
-        required_roles: Vec::new(),
+        required_roles: WsRoleGate::AnyAccount,
     };
     let addr = serve_app(register_action_ws(state)).await;
     Server {

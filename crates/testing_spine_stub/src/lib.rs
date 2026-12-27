@@ -959,7 +959,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // `required_roles`. The domain-free stub carries no privileged broadcast,
     // so any authenticated account may hold a socket; the cross-backend
     // conformance suites depend on that parity.
-    let ws_state = backend.ws_route_state(dispatch.clone(), Vec::new());
+    let ws_state = backend.ws_route_state(dispatch.clone(), fuz_actions::WsRoleGate::AnyAccount);
     // A second endpoint serving the same registry behind a role gate, on the
     // same connection registry — the twin of the TS spine binary's role-gated
     // `ws_endpoints` entry, which shares its transport. One account can then
@@ -969,7 +969,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // path and roles are that suite's `SPINE_ROLE_GATED_WS_PATH` and
     // `SPINE_ROLE_GATED_WS_ROLES`: `admin`, and the scopable `participant`.
     let gated_ws_state = fuz_actions::WsRouteState {
-        required_roles: vec![fuz_auth::ROLE_ADMIN, "participant"],
+        required_roles: fuz_actions::WsRoleGate::only(&[fuz_auth::ROLE_ADMIN, "participant"]),
         ..ws_state.clone()
     };
 

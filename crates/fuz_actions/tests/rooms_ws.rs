@@ -21,7 +21,7 @@ use fuz_actions::room::{
     RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomRateLimitOptions, RoomSpecSetOptions,
     RoomVerdict, build_room_spec_set,
 };
-use fuz_actions::{ActionRegistry, WsRouteState, register_action_ws};
+use fuz_actions::{ActionRegistry, WsRoleGate, WsRouteState, register_action_ws};
 use fuz_auth::actor_queries::{query_active_actor_holds_any_global_role, query_create_role_grant};
 use fuz_auth::{
     AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode, RateLimiterOptions,
@@ -208,7 +208,7 @@ async fn serve(pool: &Pool, limits: Limits) -> Server {
             inbound_budget: fuz_http::InboundBytesBudget::new(),
         },
         connection_registry: Arc::clone(&connections),
-        required_roles: Vec::new(),
+        required_roles: WsRoleGate::AnyAccount,
     };
     let addr = serve_app(register_action_ws(state)).await;
     Server {

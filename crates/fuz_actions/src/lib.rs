@@ -163,8 +163,8 @@ pub use post_commit_effects::{PostCommitEffect, PostCommitEffects, PostCommitRev
 pub use protocol::protocol_action_specs;
 pub use register_action_ws::{
     ActionWsOptions, DEFAULT_WS_MAX_MESSAGE_BYTES, DEFAULT_WS_OUTBOUND_QUEUE_BYTES,
-    DEFAULT_WS_RECEIVE_TIMEOUT, WsRouteState, admit_upgrade, register_action_ws,
-    register_action_ws_with_options,
+    DEFAULT_WS_RECEIVE_TIMEOUT, WsRoleGate, WsRoles, WsRouteState, admit_upgrade,
+    register_action_ws, register_action_ws_with_options,
 };
 pub use rpc_dispatch::RPC_GET_CACHE_CONTROL;
 pub use rpc_router::create_rpc_router;

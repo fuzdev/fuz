@@ -226,6 +226,68 @@ impl Default for ActionWsOptions {
     }
 }
 
+/// Who may hold a socket on an endpoint, for [`WsRouteState::required_roles`].
+///
+/// Both cases are spelled, as [`fuz_auth::CredentialGate`] spells its own: a
+/// socket any account may open says [`AnyAccount`](Self::AnyAccount), and a
+/// role list is never empty, so one that names no role can't stand for either
+/// "everyone" or "no one". The TS twin omits `required_roles` for the first and
+/// throws at assembly on an empty list.
+///
+/// ```
+/// use fuz_actions::WsRoleGate;
+///
+/// assert_eq!(WsRoleGate::only(&["admin"]).roles(), ["admin"]);
+/// assert!(WsRoleGate::AnyAccount.roles().is_empty());
+/// ```
+///
+/// ```compile_fail,E0080
+/// use fuz_actions::WsRoleGate;
+///
+/// let _ = WsRoleGate::only(&[]); // an empty list doesn't build
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsRoleGate {
+    /// Any signed-in account: no role gate, so every authenticated, unscoped
+    /// credential may upgrade.
+    AnyAccount,
+    /// Only an actor holding one of these roles (any-of). Built by
+    /// [`WsRoleGate::only`].
+    Only(WsRoles),
+}
+
+/// The roles of a [`WsRoleGate::Only`], never empty: the field is private and
+/// [`WsRoleGate::only`] is the one constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WsRoles(&'static [&'static str]);
+
+impl WsRoleGate {
+    /// Gate the socket on holding any one of `roles`. An empty list is a
+    /// compile error; [`Self::AnyAccount`] is how a socket is left open.
+    #[must_use]
+    pub const fn only<const N: usize>(roles: &'static [&'static str; N]) -> Self {
+        const {
+            assert!(
+                N > 0,
+                "WsRoleGate::only names no role — use WsRoleGate::AnyAccount for no role gate"
+            );
+        }
+        Self::Only(WsRoles(roles))
+    }
+
+    /// The roles as a slice — empty for [`AnyAccount`](Self::AnyAccount),
+    /// which is the shape the upgrade's role read, its re-check, and the
+    /// recorded registration take.
+    #[inline]
+    #[must_use]
+    pub const fn roles(self) -> &'static [&'static str] {
+        match self {
+            Self::AnyAccount => &[],
+            Self::Only(WsRoles(roles)) => roles,
+        }
+    }
+}
+
 /// Shared state for the WS upgrade handler.
 ///
 /// Built once at boot (`AppBackend::ws_route_state`), handed to
@@ -239,8 +301,8 @@ pub struct WsRouteState {
     /// re-read runs on.
     pub dispatch: ActionDispatch,
     pub connection_registry: Arc<ConnectionRegistry>,
-    /// Roles permitted to hold a socket — **any-of** disjunction, empty =
-    /// no role gate (any authenticated, unscoped credential may upgrade).
+    /// Who may hold a socket ([`WsRoleGate`]): any signed-in account, or the
+    /// holders of one of the listed roles.
     ///
     /// The coarse upgrade-time authority gate, twin of `fuz_app`'s
     /// `register_action_ws({required_roles})` → `require_role(roles)`.
@@ -268,7 +330,7 @@ pub struct WsRouteState {
     /// listener (`fuz_auth::register_revocation_guard`). An any-of
     /// gate over-closes: the loss of any listed role closes the socket,
     /// whether or not the account still holds another.
-    pub required_roles: Vec<&'static str>,
+    pub required_roles: WsRoleGate,
 }
 
 impl std::fmt::Debug for WsRouteState {
@@ -385,7 +447,8 @@ pub fn register_action_ws_with_options(state: WsRouteState, options: ActionWsOpt
 /// endpoint's `required_roles`, then admits it — the socket-free half of `on_upgrade`
 /// (module doc, "Admission: the revocation race").
 ///
-/// `required_roles` is the endpoint's gate ([`WsRouteState::required_roles`]):
+/// `required_roles` is the endpoint's gate ([`WsRouteState::required_roles`],
+/// read through [`WsRoleGate::roles`]):
 /// recorded on the registration, so a role close reaches it, and re-read
 /// after the credential, so a revocation that landed before the registration
 /// refuses. The re-read reads the grants of `acting_actor_id`, the actor the
@@ -615,16 +678,15 @@ async fn ws_handler(
     // Role gate — the coarse upgrade-time authority check over the resolved
     // actor's grants, run after the scope gate so a narrowed token is told
     // about its scope rather than about a role it also lacks (the TS twin
-    // mounts the same gates in the same order). Empty `required_roles` skips
+    // mounts the same gates in the same order). `WsRoleGate::AnyAccount` skips
     // the read.
     //
     // Grain + denial body are documented on `WsRouteState::required_roles`.
-    if !route.required_roles.is_empty() {
-        match query_active_actor_holds_any_global_role(&client, &actor.id, &route.required_roles)
-            .await
-        {
+    let required_roles = route.required_roles.roles();
+    if !required_roles.is_empty() {
+        match query_active_actor_holds_any_global_role(&client, &actor.id, required_roles).await {
             Ok(true) => {}
-            Ok(false) => return fuz_http::insufficient_permissions_response(&route.required_roles),
+            Ok(false) => return fuz_http::insufficient_permissions_response(required_roles),
             Err(e) => {
                 return fuz_http::internal_error_response_with_source(
                     "ws upgrade role gate: role query failed",
@@ -673,7 +735,7 @@ async fn ws_handler(
             &route.dispatch.gate.pool,
             &resolved,
             &acting_actor_id,
-            &route.required_roles,
+            required_roles,
             notify_tx,
         )
         .await

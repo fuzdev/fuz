@@ -67,8 +67,8 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use axum::http::header::{AUTHORIZATION, COOKIE};
 use fuz_actions::{
-    ActionRegistry, ActionWsOptions, DEFAULT_WS_OUTBOUND_QUEUE_BYTES, WsRouteState, admit_upgrade,
-    register_action_ws, register_action_ws_with_options,
+    ActionRegistry, ActionWsOptions, DEFAULT_WS_OUTBOUND_QUEUE_BYTES, WsRoleGate, WsRouteState,
+    admit_upgrade, register_action_ws, register_action_ws_with_options,
 };
 use fuz_auth::ConnectionCloseTarget;
 use fuz_auth::account_queries::query_account_soft_delete;
@@ -866,15 +866,14 @@ async fn a_failing_recheck_query_refuses_the_upgrade() {
 /// the upgrade has a database read between resolving its credential and
 /// registering the socket.
 async fn serve(pool: &Pool, registry: &Arc<ConnectionRegistry>) -> SocketAddr {
-    serve_gated(pool, registry, vec![ROLE_ADMIN]).await
+    serve_gated(pool, registry, WsRoleGate::only(&[ROLE_ADMIN])).await
 }
 
-/// Serve [`register_action_ws`] over `registry`, gated on `required_roles`
-/// (empty: no role gate).
+/// Serve [`register_action_ws`] over `registry`, gated on `required_roles`.
 async fn serve_gated(
     pool: &Pool,
     registry: &Arc<ConnectionRegistry>,
-    required_roles: Vec<&'static str>,
+    required_roles: WsRoleGate,
 ) -> SocketAddr {
     serve_app(ws_app(pool, registry, required_roles)).await
 }
@@ -883,7 +882,7 @@ async fn serve_gated(
 fn ws_app(
     pool: &Pool,
     registry: &Arc<ConnectionRegistry>,
-    required_roles: Vec<&'static str>,
+    required_roles: WsRoleGate,
 ) -> axum::Router {
     let state = WsRouteState {
         dispatch: fuz_actions::ActionDispatch {
@@ -1156,7 +1155,7 @@ async fn an_upgrade_in_flight_at_shutdown_is_refused_with_1001_before_serve_retu
     let pool = DB.postgres_only().open().await;
     let (account_id, cookie) = seed_admin_session(&pool, "ws_e2e_shutdown").await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let app = ws_app(&pool, &registry, vec![ROLE_ADMIN]);
+    let app = ws_app(&pool, &registry, WsRoleGate::only(&[ROLE_ADMIN]));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let token = CancellationToken::new();
@@ -1316,7 +1315,7 @@ fn bounded_state(pool: &Pool, registry: &Arc<ConnectionRegistry>, keeper: Uuid) 
             inbound_budget: fuz_http::InboundBytesBudget::new(),
         },
         connection_registry: Arc::clone(registry),
-        required_roles: Vec::new(),
+        required_roles: WsRoleGate::AnyAccount,
     }
 }
 
@@ -1697,7 +1696,7 @@ async fn a_multi_actor_upgrade_without_acting_is_refused_actor_required() {
     let pool = DB.open().await;
     let (_, first, second, cookie) = seed_two_actor_session(&pool, "ws_acting_required").await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
 
     let (status, body) = upgrade_refusal(addr, "/ws", &cookie).await;
     assert_eq!(status, "HTTP/1.1 400 Bad Request");
@@ -1722,7 +1721,7 @@ async fn acting_as_an_own_actor_upgrades() {
     let pool = DB.open().await;
     let (account_id, _, second, cookie) = seed_two_actor_session(&pool, "ws_acting_own").await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
 
     upgrade_admitted_at(
         &registry,
@@ -1744,7 +1743,7 @@ async fn acting_as_a_foreign_actor_is_refused_actor_not_on_account() {
     let cookie =
         mint_session_cookie(&pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
 
     for acting in [foreign_actor, Uuid::new_v4()] {
         let (status, body) = upgrade_refusal(addr, &format!("/ws?acting={acting}"), &cookie).await;
@@ -1765,7 +1764,7 @@ async fn a_malformed_acting_reads_as_omitted() {
         mint_session_cookie(&pool, &testing_keyring(), single, SESSION_COOKIE_NAME).await;
     let (_, _, _, multi_cookie) = seed_two_actor_session(&pool, "ws_acting_malformed_multi").await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
 
     upgrade_admitted_at(
         &registry,
@@ -1794,7 +1793,7 @@ async fn an_account_with_no_active_actor_is_refused_no_actors_on_account() {
             .unwrap()
     );
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
 
     let (status, body) = upgrade_refusal(addr, "/ws", &cookie).await;
     assert_eq!(status, "HTTP/1.1 500 Internal Server Error");
@@ -1858,7 +1857,7 @@ async fn a_duplicated_acting_reads_its_first_occurrence() {
     let pool = DB.open().await;
     let (account_id, _, second, cookie) = seed_two_actor_session(&pool, "ws_acting_dup").await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
     let (status, body) = upgrade_refusal(
         addr,
         &format!("/ws?acting={}&acting={second}", Uuid::new_v4()),
@@ -1889,7 +1888,7 @@ async fn the_scope_gate_answers_before_the_acting_actor_phase() {
     ]));
     let minted = mint_api_token(&pool, account_id, &narrowed).await;
     let registry = Arc::new(ConnectionRegistry::new());
-    let addr = serve_gated(&pool, &registry, Vec::new()).await;
+    let addr = serve_gated(&pool, &registry, WsRoleGate::AnyAccount).await;
     let mut stream = send_upgrade_to(
         addr,
         "/ws",

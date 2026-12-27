@@ -533,7 +533,7 @@ async fn the_ws_path_serves_get_alone_and_gates_before_the_upgrade() {
             fuz_actions::register_action_ws(fuz_actions::WsRouteState {
                 dispatch,
                 connection_registry: Arc::new(fuz_realtime::ConnectionRegistry::new()),
-                required_roles: Vec::new(),
+                required_roles: fuz_actions::WsRoleGate::AnyAccount,
             }),
             fuz_http::BodyCap::Bytes(fuz_http::DEFAULT_BODY_LIMIT_BYTES),
         )],
@@ -605,7 +605,7 @@ async fn a_failed_credential_checkout_refuses_the_ws_upgrade_with_the_503() {
     let router = fuz_actions::register_action_ws(fuz_actions::WsRouteState {
         dispatch,
         connection_registry: Arc::new(fuz_realtime::ConnectionRegistry::new()),
-        required_roles: Vec::new(),
+        required_roles: fuz_actions::WsRoleGate::AnyAccount,
     });
     let cookie = format!(
         "{}={}",

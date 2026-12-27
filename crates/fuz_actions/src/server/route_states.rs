@@ -14,7 +14,7 @@ use fuz_auth::{
 
 use crate::{
     ActionDispatch, ActionRateLimits, ActionRegistry, ActionSpec, ExtraActionSpecsFactory,
-    FinalActionSpecsFactory, WsRouteState,
+    FinalActionSpecsFactory, WsRoleGate, WsRouteState,
 };
 
 use super::backend::AppBackend;
@@ -298,15 +298,15 @@ impl AppBackend {
     /// The WebSocket endpoint over `dispatch` and the backend's connection
     /// registry.
     ///
-    /// `required_roles` is who may hold a socket (any-of; empty = any
-    /// authenticated, unscoped credential). A socket receives every
+    /// `required_roles` is who may hold a socket: [`WsRoleGate::AnyAccount`],
+    /// or [`WsRoleGate::only`] the roles named. A socket receives every
     /// unfiltered broadcast, so a server whose broadcasts are privileged
     /// gates the socket itself, not just the verbs.
     #[must_use]
     pub fn ws_route_state(
         &self,
         dispatch: ActionDispatch,
-        required_roles: Vec<&'static str>,
+        required_roles: WsRoleGate,
     ) -> WsRouteState {
         WsRouteState {
             dispatch,
