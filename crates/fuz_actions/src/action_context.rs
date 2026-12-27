@@ -35,7 +35,7 @@
 //!   `ws_dispatch.rs`) pass `tracing::Span::current()`, mirroring TS
 //!   `ctx.log`.
 //! - `notify` — **borrowed `&dyn Fn(&str, &Value)`**. HTTP passes
-//!   `&fuz_realtime::http_no_op_notify` (zero alloc, zero
+//!   `&fuz_realtime::http_noop_notify` (zero alloc, zero
 //!   capture); WS passes a borrow of the per-socket closure built once
 //!   via [`fuz_realtime::ws_notify_for_connection`].
 //! - `signal` — `fuz_realtime::SignalToken` (alias of
@@ -100,7 +100,7 @@ pub struct ActionContext<'a> {
     /// `ctx.log.record(...)`.
     pub log: &'a Span,
     /// Borrowed notify closure — `&dyn Fn(&str, &Value)`.
-    /// HTTP: `&fuz_realtime::http_no_op_notify`. WS: borrow of the
+    /// HTTP: `&fuz_realtime::http_noop_notify`. WS: borrow of the
     /// per-socket closure.
     pub notify: &'a (dyn Fn(&str, &Value) + Send + Sync),
     /// Per-request cancellation token. WS: a child of the socket's token,

@@ -271,7 +271,7 @@ pub async fn reconfirm_route_role_snapshot(
             )));
             Err(fuz_http::rest_error_response(
                 StatusCode::FORBIDDEN,
-                fuz_http::ROLE_REVOKED_REASON,
+                fuz_http::ERROR_ROLE_REVOKED,
             ))
         }
         Err(RoleSnapshotError::Db(e)) => Err(fuz_http::internal_error_response_with_source(

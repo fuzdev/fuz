@@ -109,7 +109,7 @@ pub mod stack;
 pub use body_limit::{DEFAULT_BODY_LIMIT_BYTES, read_content_length};
 pub use cookie_clear::CookieClearHook;
 pub use host::{
-    FORBIDDEN_HOST_REASON, HOST_REFUSAL_WARN_INTERVAL, HostGate, forbidden_host_response,
+    ERROR_FORBIDDEN_HOST, HOST_REFUSAL_WARN_INTERVAL, HostGate, forbidden_host_response,
     format_host_refusal_warning, host_layer, is_loopback_host,
 };
 pub use inbound_budget::{
@@ -133,12 +133,12 @@ pub use jsonrpc_error::{
     BASE_JSONRPC_ERROR_CODES, ConsumerErrorCode, DB_UNAVAILABLE_MESSAGE,
     INBOUND_BUDGET_EXHAUSTED_MESSAGE, INTERNAL_ERROR_MESSAGE, INVALID_PARAMS_MESSAGE, JsonrpcError,
     JsonrpcErrorCode, UnknownJsonrpcErrorCode, conflict, consumer_error, db_unavailable,
-    db_unavailable_with_source, error_code_to_http_status, forbidden, inbound_budget_exhausted,
-    internal_error, internal_error_with_logged_context, internal_error_with_public_message,
+    db_unavailable_with_source, forbidden, inbound_budget_exhausted, internal_error,
+    internal_error_with_logged_context, internal_error_with_public_message,
     internal_error_with_source, invalid_input_params, invalid_params, invalid_request,
-    is_unavailable_in_chain, method_not_found, not_found, parse_error, queue_overflow,
-    rate_limited, request_cancelled, service_unavailable, timeout, unauthenticated,
-    validation_error,
+    is_unavailable_in_chain, jsonrpc_error_code_to_http_status, method_not_found, not_found,
+    parse_error, queue_overflow, rate_limited, request_cancelled, service_unavailable, timeout,
+    unauthenticated, validation_error,
 };
 pub use lifecycle::{
     CancellationToken, DEFAULT_DRAIN_TIMEOUT, HEADER_READ_TIMEOUT, SHUTDOWN_CLOSE_TIMEOUT,
@@ -147,7 +147,7 @@ pub use lifecycle::{
 };
 pub use origin::{
     ALLOWED_ORIGINS_SEPARATOR, AllowedOrigins, AllowedOriginsError, AllowedOriginsErrors,
-    FORBIDDEN_ORIGIN_REASON, HostWildcard, OriginPattern, OriginPatternError, OriginWildcard,
+    ERROR_FORBIDDEN_ORIGIN, HostWildcard, OriginPattern, OriginPatternError, OriginWildcard,
     forbidden_origin_response, origin_layer,
 };
 pub use origin_wildcard::{
@@ -173,10 +173,10 @@ pub use request_headers::{
 };
 pub use request_target::{PercentDecodeError, RouteParams, read_path_segment, read_query_pairs};
 pub use rest_error::{
-    AUTHENTICATION_REQUIRED_REASON, INSUFFICIENT_PERMISSIONS_REASON, INTERNAL_ERROR_REASON,
-    INVALID_JSON_BODY_REASON, INVALID_QUERY_PARAMS_REASON, INVALID_REQUEST_BODY_REASON,
-    INVALID_ROUTE_PARAMS_REASON, METHOD_NOT_ALLOWED_REASON, PAYLOAD_TOO_LARGE_REASON,
-    ROLE_REVOKED_REASON, ROUTE_NOT_FOUND_REASON, SERVICE_UNAVAILABLE_REASON,
+    ERROR_AUTHENTICATION_REQUIRED, ERROR_INSUFFICIENT_PERMISSIONS, ERROR_INTERNAL_ERROR,
+    ERROR_INVALID_JSON_BODY, ERROR_INVALID_QUERY_PARAMS, ERROR_INVALID_REQUEST_BODY,
+    ERROR_INVALID_ROUTE_PARAMS, ERROR_METHOD_NOT_ALLOWED, ERROR_PAYLOAD_TOO_LARGE,
+    ERROR_ROLE_REVOKED, ERROR_ROUTE_NOT_FOUND, ERROR_SERVICE_UNAVAILABLE,
     audit_emit_failed_response, authentication_required_response, db_unavailable_response,
     db_unavailable_response_with_source, inbound_budget_exhausted_response,
     insufficient_permissions_response, internal_error_response,
@@ -190,7 +190,7 @@ pub use server_env::{
     parse_bootstrap_token_path, parse_checkout_timeout, parse_port_var,
 };
 pub use simple_request::{
-    UNSUPPORTED_CONTENT_TYPE_REASON, is_cors_simple_content_type, is_json_content_type,
+    ERROR_UNSUPPORTED_CONTENT_TYPE, is_cors_simple_content_type, is_json_content_type,
     simple_request_layer, unsupported_content_type_response,
 };
 #[cfg(any(test, feature = "test_router_access"))]

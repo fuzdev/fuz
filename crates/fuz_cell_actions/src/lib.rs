@@ -29,7 +29,7 @@
 //! // One role registry — the auth surface's, which role-shaped
 //! // `cell_grant`s validate against too.
 //! let roles = Arc::new(fuz_auth::RoleRegistry::default());
-//! let mut specs = fuz_actions::PROTOCOL_ACTION_SPECS();
+//! let mut specs = fuz_actions::protocol_action_specs();
 //! // `backend` is the server's `fuz_actions::server::AppBackend`.
 //! specs.extend(backend.auth_spec_set(authorize, Arc::clone(&roles)));
 //! // No validator + no authorizers = open create and open grant; the

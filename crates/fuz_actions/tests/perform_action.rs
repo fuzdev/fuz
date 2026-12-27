@@ -27,8 +27,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use fuz_actions::{
-    ActionContext, ActionHandler, ActionRegistry, ActionSpec, PROTOCOL_ACTION_SPECS,
-    PostCommitEffects, RegistryBuildError,
+    ActionContext, ActionHandler, ActionRegistry, ActionSpec, PostCommitEffects,
+    RegistryBuildError, protocol_action_specs,
 };
 use fuz_auth::AuthSpec;
 use fuz_http::InputShape;
@@ -83,7 +83,7 @@ fn registry_compose_account_and_protocol() {
     // loop owns, so a `cancel` that arrives as a request answers
     // `method_not_found` — the same as the twin, whose
     // `remote_notification` spec never reaches `action_map`.
-    let registry = ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap();
+    let registry = ActionRegistry::compile(protocol_action_specs()).unwrap();
     assert_eq!(registry.len(), 2);
     assert!(registry.get("heartbeat").is_some());
     assert!(registry.get("peer/ping").is_some());
@@ -174,7 +174,7 @@ fn protocol_specs_carry_the_transport_marker_the_ts_mount_shape_implies() {
     // `peer_no_transport` while an HTTP `heartbeat` is `method_not_found`.
     // One registry serves both transports here, so the same split is the
     // `ws_only` marker.
-    let by_method: Vec<(&str, bool)> = PROTOCOL_ACTION_SPECS()
+    let by_method: Vec<(&str, bool)> = protocol_action_specs()
         .iter()
         .map(|s| (s.method, s.ws_only))
         .collect();
@@ -237,7 +237,7 @@ fn dead_pool_rpc_state(registry: ActionRegistry) -> fuz_actions::ActionDispatch 
 /// cannot connect, so nothing past the gate could answer either way.
 #[tokio::test]
 async fn both_rpc_handlers_refuse_a_foreign_origin_first() {
-    let state = || dead_pool_rpc_state(ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap());
+    let state = || dead_pool_rpc_state(ActionRegistry::compile(protocol_action_specs()).unwrap());
     let mut foreign = axum::http::HeaderMap::new();
     foreign.insert(
         axum::http::header::ORIGIN,
@@ -284,7 +284,7 @@ async fn both_rpc_handlers_refuse_a_foreign_origin_first() {
 /// TS `RPC_GET_CACHE_CONTROL` header.
 #[tokio::test]
 async fn every_get_response_past_the_origin_check_is_no_store() {
-    let state = || dead_pool_rpc_state(ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap());
+    let state = || dead_pool_rpc_state(ActionRegistry::compile(protocol_action_specs()).unwrap());
     let cache_control = |response: &axum::response::Response| {
         response
             .headers()
@@ -374,7 +374,7 @@ async fn ws_only_specs_are_method_not_found_over_http() {
     // transport must answer exactly what it answers for an absent method, and
     // must answer it identically with and without credentials, so a WS-only
     // method is not an existence oracle.
-    let registry = ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap();
+    let registry = ActionRegistry::compile(protocol_action_specs()).unwrap();
     let state = dead_pool_rpc_state(registry);
 
     let anonymous = axum::http::HeaderMap::new();
@@ -427,7 +427,7 @@ async fn post_raw_over_http(
 /// the parse.
 #[tokio::test]
 async fn rpc_post_body_decodes_as_the_fetch_body_does() {
-    let state = dead_pool_rpc_state(ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap());
+    let state = dead_pool_rpc_state(ActionRegistry::compile(protocol_action_specs()).unwrap());
 
     for (body, id, method) in [
         (
@@ -474,7 +474,7 @@ async fn a_spec_without_the_marker_still_dispatches_over_http() {
     // no database and refuses for want of a socket; a public method that does
     // need one answers the dead pool's 503 — different answers entirely, which
     // is what proves the 404 above is the marker's doing.
-    let mut specs = PROTOCOL_ACTION_SPECS();
+    let mut specs = protocol_action_specs();
     specs.push(ActionSpec::read_only(
         "db_read",
         AuthSpec::public(),
@@ -509,7 +509,7 @@ async fn a_spec_without_the_marker_still_dispatches_over_http() {
 #[tokio::test]
 async fn a_failed_credential_checkout_answers_the_503_not_an_anonymous_call() {
     use tower::ServiceExt as _;
-    let state = dead_pool_rpc_state(ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap());
+    let state = dead_pool_rpc_state(ActionRegistry::compile(protocol_action_specs()).unwrap());
     let cookie = format!(
         "{}={}",
         fuz_auth::SESSION_COOKIE_NAME,
@@ -552,7 +552,7 @@ async fn a_failed_credential_checkout_answers_the_503_not_an_anonymous_call() {
 /// answers the 405.
 #[tokio::test]
 async fn the_ws_path_serves_get_alone_and_gates_before_the_upgrade() {
-    let dispatch = dead_pool_rpc_state(ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap());
+    let dispatch = dead_pool_rpc_state(ActionRegistry::compile(protocol_action_specs()).unwrap());
     let router = fuz_http::compose_stack(
         [fuz_http::RouteGroup::new(
             "ws",
@@ -627,7 +627,7 @@ async fn the_ws_path_serves_get_alone_and_gates_before_the_upgrade() {
 async fn a_failed_credential_checkout_refuses_the_ws_upgrade_with_the_503() {
     use tower::ServiceExt as _;
 
-    let dispatch = dead_pool_rpc_state(ActionRegistry::compile(PROTOCOL_ACTION_SPECS()).unwrap());
+    let dispatch = dead_pool_rpc_state(ActionRegistry::compile(protocol_action_specs()).unwrap());
     let router = fuz_actions::register_action_ws(fuz_actions::WsRouteState {
         dispatch,
         connection_registry: Arc::new(fuz_realtime::ConnectionRegistry::new()),

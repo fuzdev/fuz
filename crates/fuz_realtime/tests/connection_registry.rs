@@ -19,7 +19,7 @@ use fuz_realtime::ConnectionIdentity;
 use fuz_realtime::{
     CloseReason, Connection, ConnectionGuard, ConnectionReceiver, ConnectionRegistry,
     DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT, NotAdmitted, OUTBOUND_FRAME_OVERHEAD_BYTES,
-    PendingConnection, connection_channel, http_no_op_notify, ws_notify_for_connection,
+    PendingConnection, connection_channel, http_noop_notify, ws_notify_for_connection,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
@@ -423,7 +423,7 @@ fn connection_closer_trait_impl_routes_correctly() {
 #[test]
 fn http_no_op_notify_is_a_plain_fn() {
     // `fn` pointer — no closure, no Arc, no allocation.
-    let f: fn(&str, &serde_json::Value) = http_no_op_notify;
+    let f: fn(&str, &serde_json::Value) = http_noop_notify;
     f("ping", &serde_json::Value::Null);
 }
 

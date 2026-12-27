@@ -91,7 +91,7 @@
 //! ## Protocol actions
 //!
 //! [`heartbeat`] and [`peer_ping`] are the protocol specs every consumer
-//! registers, by merging [`PROTOCOL_ACTION_SPECS`] alongside its own specs;
+//! registers, by merging [`protocol_action_specs`] alongside its own specs;
 //! nothing registers them automatically. `cancel` has
 //! no spec — it is a notification the WS read loop owns
 //! ([`fuz_realtime::CANCEL_METHOD`]), never a dispatched method.
@@ -162,7 +162,7 @@ pub use peer_ping::{
 };
 pub use perform_action::{ActionDispatch, PerformActionInput, perform_action};
 pub use post_commit_effects::{PostCommitEffect, PostCommitEffects, PostCommitRevocation};
-pub use protocol::PROTOCOL_ACTION_SPECS;
+pub use protocol::protocol_action_specs;
 pub use register_action_ws::{
     ActionWsOptions, DEFAULT_WS_MAX_MESSAGE_BYTES, DEFAULT_WS_OUTBOUND_QUEUE_BYTES,
     DEFAULT_WS_RECEIVE_TIMEOUT, WsRouteState, admit_upgrade, register_action_ws,

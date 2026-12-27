@@ -169,7 +169,7 @@
 //! the strict `file:<shard>/<rest>` shape, or a row-injection bug upstream
 //! would hand nginx / the filesystem an attacker-controlled path, and it must
 //! be the address of the requested hash
-//! ([`fuz_fact::ParsedFactUrl::addresses`]), or a row whose URL names another
+//! ([`fuz_fact::ParsedFileFactUrl::addresses`]), or a row whose URL names another
 //! fact's file would serve those bytes under this hash — past this hash's
 //! admission, and with no re-hash on this path to catch it. Either failure is
 //! logged and answered as the masked `404`.
@@ -193,7 +193,7 @@ use fuz_auth::{AuthGate, ROLE_ADMIN, parse_acting_query};
 use fuz_cell::CellAccess;
 use fuz_cell::cell_queries::query_cell_for_caller;
 use fuz_crypto::ContentHash;
-use fuz_fact::{fact_disk_join, parse_fact_file_url, query_get_fact, query_get_fact_meta};
+use fuz_fact::{fact_disk_join, parse_file_fact_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
     ClientIp, RouteParams, assert_known_query_keys, invalid_query_params_response,
     invalid_route_params_response, is_valid_uuid, query_first, read_query_pairs,
@@ -510,7 +510,7 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
     // External — defense-in-depth re-validate the URL before trusting it to
     // address the filesystem / nginx: its shape, then that it is this hash's
     // own address (module doc, "Defense-in-depth").
-    let Some(parsed) = parse_fact_file_url(&external_url) else {
+    let Some(parsed) = parse_file_fact_url(&external_url) else {
         tracing::error!(hash = %hash.to_prefixed(), url = external_url, "serve_fact: rejecting malformed external_url");
         return StatusCode::NOT_FOUND.into_response();
     };

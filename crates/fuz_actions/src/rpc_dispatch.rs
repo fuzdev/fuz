@@ -59,7 +59,7 @@ use fuz_http::{
     Classified, ClientIp, JsonrpcError, classify, internal_error_with_source, invalid_params,
     invalid_request, jsonrpc_error_http_response, method_not_found, parse_error,
 };
-use fuz_realtime::{SignalToken, http_no_op_notify, noop_action_peer};
+use fuz_realtime::{SignalToken, http_noop_notify, noop_action_peer};
 use serde_json::Value;
 
 use crate::action_output::{ActionOutput, write_success_response};
@@ -164,7 +164,7 @@ pub(crate) async fn rpc_dispatch(
         auth: resolved.as_ref(),
         client_ip: client_ip_value,
         connection_id: None,
-        notify: &http_no_op_notify,
+        notify: &http_noop_notify,
         signal: &signal,
         log: &log,
     };
@@ -562,6 +562,6 @@ mod get_transport_tests {
             error.data.expect("carries a reason")["reason"],
             "method 'account_session_revoke_all' has side effects and must use POST"
         );
-        assert_eq!(fuz_http::error_code_to_http_status(error.code), 400);
+        assert_eq!(fuz_http::jsonrpc_error_code_to_http_status(error.code), 400);
     }
 }

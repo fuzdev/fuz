@@ -5,12 +5,12 @@
 //! that `compile_action_registry` keeps out of `action_map`; this crate's
 //! registry *is* the dispatch map, so `cancel` is simply absent (see
 //! [`fuz_realtime::CANCEL_METHOD`]). Consumers merge
-//! [`PROTOCOL_ACTION_SPECS`] alongside their own specs when building
+//! [`protocol_action_specs`] alongside their own specs when building
 //! their [`crate::ActionRegistry`]:
 //!
 //! ```ignore
 //! let mut specs: Vec<ActionSpec> = Vec::new();
-//! specs.extend(fuz_actions::PROTOCOL_ACTION_SPECS());
+//! specs.extend(fuz_actions::protocol_action_specs());
 //! specs.extend(my_app_specs());
 //! let registry = ActionRegistry::compile(specs)?;
 //! ```
@@ -30,16 +30,12 @@ use crate::peer_ping::peer_ping_action_spec;
 /// (every consumer registers it; `heartbeat` is `ws_only`, `peer/ping` is
 /// reachable on both transports) and so is **excluded
 /// from the cross-impl action-manifest** by the
-/// `PROTOCOL_ACTION_SPECS`-method filter — its parity is the behavioral
+/// `protocol_action_specs`-method filter — its parity is the behavioral
 /// `describe_peer_ping_ws_tests` suite, not the manifest gate.
 ///
 /// `cancel` is not here: it is a notification the WS read loop owns, never
 /// a dispatched method (see [`fuz_realtime::CANCEL_METHOD`]).
 #[must_use]
-#[expect(
-    non_snake_case,
-    reason = "named like the constant spec set it stands for; its specs own `Arc`'d handler closures, so it can't be a `const`"
-)]
-pub fn PROTOCOL_ACTION_SPECS() -> Vec<ActionSpec> {
+pub fn protocol_action_specs() -> Vec<ActionSpec> {
     vec![heartbeat_action_spec(), peer_ping_action_spec()]
 }

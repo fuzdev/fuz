@@ -27,7 +27,7 @@ const TOKEN_ENTROPY_BYTES: usize = 32;
 const TOKEN_BODY_LEN: usize = (TOKEN_ENTROPY_BYTES * 4).div_ceil(3);
 
 /// Length of a raw token: [`API_TOKEN_PREFIX`] plus the encoded body.
-pub const API_TOKEN_LEN: usize = API_TOKEN_PREFIX.len() + TOKEN_BODY_LEN;
+pub const API_TOKEN_LENGTH: usize = API_TOKEN_PREFIX.len() + TOKEN_BODY_LEN;
 
 /// Whether `raw` has the shape of a raw API token — [`API_TOKEN_PREFIX`]
 /// followed by exactly the generated body length of base64url characters.
@@ -37,7 +37,7 @@ pub const API_TOKEN_LEN: usize = API_TOKEN_PREFIX.len() + TOKEN_BODY_LEN;
 /// exists. Twin of `fuz_app`'s `is_api_token_shaped`.
 #[must_use]
 pub fn is_api_token_shaped(raw: &str) -> bool {
-    raw.len() == API_TOKEN_LEN
+    raw.len() == API_TOKEN_LENGTH
         && raw.starts_with(API_TOKEN_PREFIX)
         && raw.as_bytes()[API_TOKEN_PREFIX.len()..]
             .iter()
@@ -212,8 +212,8 @@ mod tests {
     #[test]
     fn token_is_sixty_chars() {
         assert_eq!(TOKEN_BODY_LEN, 43);
-        assert_eq!(API_TOKEN_LEN, 60);
-        assert_eq!(generate_api_token().token.len(), API_TOKEN_LEN);
+        assert_eq!(API_TOKEN_LENGTH, 60);
+        assert_eq!(generate_api_token().token.len(), API_TOKEN_LENGTH);
     }
 
     #[test]

@@ -82,7 +82,7 @@ pub const AUDIT_LOG_FIND_LIMIT_MAX: i64 = 200;
 /// surfaces — `event_type_in` is in-process-only on the TS side; not
 /// ported here because no RPC method exposes it).
 #[derive(Debug, Clone, Default)]
-pub struct AuditLogFindFilters {
+pub struct AuditLogFindOptions {
     pub event_type: Option<String>,
     pub outcome: Option<String>,
     /// Matches against both `account_id` AND `target_account_id` —
@@ -212,7 +212,7 @@ fn decode_with_usernames_row(row: &tokio_postgres::Row) -> AuditLogEventWithUser
 /// Propagates `tokio_postgres::Error` from the underlying client.
 pub async fn query_audit_log_find_with_usernames(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
-    filters: &AuditLogFindFilters,
+    filters: &AuditLogFindOptions,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<AuditLogEventWithUsernames>, tokio_postgres::Error> {

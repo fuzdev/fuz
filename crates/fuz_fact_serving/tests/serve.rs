@@ -39,7 +39,7 @@ use fuz_auth::{AUTH_MIGRATIONS, Keyring, ROLE_ADMIN, SharedDaemonTokenState, Tok
 use fuz_cell::CELL_MIGRATIONS;
 use fuz_crypto::ContentHash;
 use fuz_db::Pool;
-use fuz_fact::{FACT_MIGRATIONS, mint_fact_file_url};
+use fuz_fact::{FACT_MIGRATIONS, mint_file_fact_url};
 use fuz_fact_serving::{FactServingRouteState, bare_fact_router, cell_fact_router};
 use fuz_testing::{
     TESTING_DAEMON_TOKEN, TestEngine, TestingDbOptions, execute_sql, grant_role, grant_scoped_role,
@@ -147,7 +147,7 @@ async fn seed_embedded_fact(pool: &Pool, hash: &ContentHash, bytes: &[u8], conte
 
 /// Seed an external fact (`file:<shard>/<rest>` URL, bytes off-row).
 async fn seed_external_fact(pool: &Pool, hash: &ContentHash, content_type: &str) -> String {
-    let url = mint_fact_file_url(hash).expect("mint file url");
+    let url = mint_file_fact_url(hash).expect("mint file url");
     execute_sql(
         pool,
         "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",

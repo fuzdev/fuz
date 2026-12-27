@@ -230,7 +230,7 @@ pub use fence::PresenceFence;
 pub use types::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
-    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_MAX_LENGTH,
+    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_LENGTH_MAX,
     PRESENCE_WATCH_ENDED_METHOD, PresenceError, PresenceEvictTarget, PresenceEvicted, PresenceHeld,
     PresenceHoldLostReason, PresenceMember, PresencePublishError, PresenceRegistryOptions,
     PresenceSetId, PresenceSetIdError, PresenceSnapshot, PresenceWatchEndedReason,

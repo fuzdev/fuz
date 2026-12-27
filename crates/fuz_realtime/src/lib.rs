@@ -24,7 +24,7 @@
 //!   ([`WS_CLOSE_OUTBOUND_OVERFLOW`]).
 //! - Notify primitive ([`notify`] module) — the **borrowed `&dyn Fn`
 //!   shape**. HTTP supplies a static no-op
-//!   ([`notify::http_no_op_notify`]); WS supplies a closure capturing
+//!   ([`notify::http_noop_notify`]); WS supplies a closure capturing
 //!   `Arc<ConnectionRegistry>` + [`ConnectionId`] via
 //!   [`notify::ws_notify_for_connection`]. Stack-only on HTTP (no per-request
 //!   `Arc`); WS captures the registry + connection id into one long-lived
@@ -136,7 +136,7 @@ pub use connection_registry::{
     UpgradeHold,
 };
 pub use credential_deadline::CREDENTIAL_DEADLINE_SLEEP_CAP;
-pub use notify::{http_no_op_notify, ws_notify_for_connection};
+pub use notify::{http_noop_notify, ws_notify_for_connection};
 pub use outbound_queue::OUTBOUND_FRAME_OVERHEAD_BYTES;
 pub use peer::{
     ActionPeer, ConnectionPeer, DEFAULT_MAX_IN_FLIGHT_PEER_REQUESTS_PER_CONNECTION,
@@ -146,7 +146,7 @@ pub use peer::{
 pub use presence_registry::{
     DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION, DEFAULT_PRESENCE_MAX_PRESENT_PER_SET,
     DEFAULT_PRESENCE_MAX_WATCHES_PER_CONNECTION, PRESENCE_HOLD_LOST_METHOD, PRESENCE_JOINED_METHOD,
-    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_MAX_LENGTH,
+    PRESENCE_LEFT_METHOD, PRESENCE_RESERVED_METHOD_PREFIXES, PRESENCE_SET_ID_LENGTH_MAX,
     PRESENCE_WATCH_ENDED_METHOD, PendingPresenceHold, PendingPresenceWatch, PresenceError,
     PresenceEvictTarget, PresenceEvicted, PresenceFence, PresenceHeld, PresenceHoldAdmit,
     PresenceHoldLostReason, PresenceMember, PresencePublishError, PresenceRegistry,
@@ -158,7 +158,7 @@ pub use realtime_scope::{EvictReason, MAX_POISONED_SCOPES, RealtimeScope};
 pub use room_registry::{
     DEFAULT_ROOM_MAX_MEMBERS, DEFAULT_ROOM_MAX_PAYLOAD_BYTES, DEFAULT_ROOM_MAX_STATE_BYTES,
     DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION, MemberId, PendingSeat, PendingWatch,
-    ROOM_ID_MAX_LENGTH, ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD,
+    ROOM_ID_LENGTH_MAX, ROOM_MEMBER_JOINED_METHOD, ROOM_MEMBER_LEFT_METHOD,
     ROOM_MEMBER_STATE_METHOD, ROOM_MESSAGE_METHOD, ROOM_REJOIN_TOMBSTONE_TTL,
     ROOM_REJOIN_TOMBSTONES_PER_ACTOR, ROOM_SEAT_LOST_METHOD, ROOM_WATCH_ENDED_METHOD, RoomError,
     RoomEvictTarget, RoomEvicted, RoomId, RoomIdError, RoomJoined, RoomMember, RoomOccupancy,

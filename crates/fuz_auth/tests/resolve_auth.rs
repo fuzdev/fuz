@@ -388,7 +388,7 @@ async fn invalid_daemon_token_is_rejected() {
     let state = daemon_state(fuz_testing::TESTING_DAEMON_TOKEN, Some(Uuid::new_v4()));
     let mut headers = HeaderMap::new();
     // shaped like a token, so the refusal is the compare's
-    let wrong = "w".repeat(fuz_auth::DAEMON_TOKEN_LEN);
+    let wrong = "w".repeat(fuz_auth::DAEMON_TOKEN_LENGTH);
     headers.insert(DAEMON_TOKEN_HEADER, wrong.parse().unwrap());
     assert!(!resolve(&headers, Some(&state)).await);
 }

@@ -122,7 +122,7 @@ impl BootstrapErrorKind {
             Self::TokenFileMissing => "token_file_missing",
             Self::InvalidToken => "invalid_token",
             // the twin's route-schema refusal, `ERROR_INVALID_REQUEST_BODY`
-            Self::InvalidInput => fuz_http::INVALID_REQUEST_BODY_REASON,
+            Self::InvalidInput => fuz_http::ERROR_INVALID_REQUEST_BODY,
             Self::TokenFileUndeletable => "token_file_undeletable",
             Self::RateLimitExceeded { .. } => "rate_limit_exceeded",
         }
@@ -172,7 +172,7 @@ impl SignupErrorKind {
         match self {
             Self::NoMatchingInvite => "no_matching_invite",
             Self::SignupConflict => "signup_conflict",
-            Self::InvalidInput => fuz_http::INVALID_REQUEST_BODY_REASON,
+            Self::InvalidInput => fuz_http::ERROR_INVALID_REQUEST_BODY,
             Self::RateLimitExceeded { .. } => "rate_limit_exceeded",
             Self::InternalError => "internal_error",
         }

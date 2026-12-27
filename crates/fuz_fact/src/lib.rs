@@ -37,7 +37,7 @@
 //! `blake3:<hex64>` wire/storage form is `ContentHash::to_prefixed`, read back
 //! with `ContentHash::parse_fact_hash`. A disk-backed fact's file is
 //! `file:<shard>/<rest>` over the same lowercase hex, and a reader checks the
-//! URL names the row's own hash ([`ParsedFactUrl::addresses`]) before it
+//! URL names the row's own hash ([`ParsedFileFactUrl::addresses`]) before it
 //! touches the file.
 //!
 //! ## Orphan-fact sweep
@@ -67,8 +67,9 @@ pub mod migrations;
 
 pub use disk::{
     FACT_EMBEDDED_THRESHOLD_DEFAULT, FACT_TMP_DIRNAME, ORPHAN_TEMP_MAX_AGE,
-    ORPHAN_TEMP_SWEEP_INTERVAL, ParsedFactUrl, fact_disk_join, fact_disk_path, mint_fact_file_url,
-    parse_fact_file_url, spawn_orphan_temp_sweeper, sweep_orphan_temps, write_fact_atomic,
+    ORPHAN_TEMP_SWEEP_INTERVAL, ParsedFileFactUrl, fact_disk_join, fact_disk_path,
+    mint_file_fact_url, parse_file_fact_url, spawn_orphan_temp_sweeper, sweep_orphan_temps,
+    write_fact_atomic,
 };
 pub use error::FactError;
 pub use fact_holder_queries::{

@@ -1166,7 +1166,7 @@ hand.
   declared ref) — the same grammar, held equal by a test.
 - A disk-backed row's `external_url` is `file:<shard>/<rest>` over the same
   lowercase hex, and a reader resolves it only when it is the address of the
-  row's own hash (`ParsedFactUrl::addresses`), since the streaming read and
+  row's own hash (`ParsedFileFactUrl::addresses`), since the streaming read and
   the serving routes don't re-hash. A row that fails either check is a
   logged not-found on `get` and `open` alike (`Ok(None)`, as the TS `get`
   answers `null`), not an error.

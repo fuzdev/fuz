@@ -114,7 +114,7 @@ async fn answer_status(
         return (
             StatusCode::UNAUTHORIZED,
             Json(StatusUnauthenticated {
-                error: fuz_http::AUTHENTICATION_REQUIRED_REASON,
+                error: fuz_http::ERROR_AUTHENTICATION_REQUIRED,
                 bootstrap_available: bootstrap,
             }),
         )
@@ -153,7 +153,7 @@ async fn answer_status(
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(StatusUnauthenticated {
-                    error: fuz_http::AUTHENTICATION_REQUIRED_REASON,
+                    error: fuz_http::ERROR_AUTHENTICATION_REQUIRED,
                     bootstrap_available: bootstrap,
                 }),
             )

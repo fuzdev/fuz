@@ -111,7 +111,7 @@ pub async fn perform_call(options: &PerformActionOptions, call: RpcCall<'_>) -> 
         auth,
         client_ip: client_ip.map(str::to_owned),
         connection_id,
-        notify: &fuz_realtime::http_no_op_notify,
+        notify: &fuz_realtime::http_noop_notify,
         signal: &fuz_realtime::SignalToken::new(),
         log: &tracing::Span::none(),
     };
@@ -152,7 +152,7 @@ pub fn assert_rpc_ok(result: RpcResult) -> Value {
     match result {
         Ok(output) => output.to_value().expect("the output renders"),
         Err(error) => {
-            let status = fuz_http::error_code_to_http_status(error.code);
+            let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
             panic!("expected Ok, got {status}: {error:?}")
         }
     }
@@ -168,7 +168,7 @@ pub fn assert_rpc_ok(result: RpcResult) -> Value {
 pub fn rpc_refusal(result: &RpcResult) -> (StatusCode, Option<&str>) {
     match result {
         Err(error) => (
-            fuz_http::error_code_to_http_status(error.code),
+            fuz_http::jsonrpc_error_code_to_http_status(error.code),
             error
                 .data
                 .as_ref()

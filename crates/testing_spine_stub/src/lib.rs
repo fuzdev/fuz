@@ -805,7 +805,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     );
     let offer_authorize: Arc<dyn fuz_auth::OfferCreateAuthorize> =
         Arc::new(fuz_auth::AdminOfferAuthorize);
-    let mut specs: Vec<fuz_actions::ActionSpec> = fuz_actions::PROTOCOL_ACTION_SPECS();
+    let mut specs: Vec<fuz_actions::ActionSpec> = fuz_actions::protocol_action_specs();
     specs.extend(backend.auth_spec_set(Arc::clone(&offer_authorize), Arc::clone(&role_registry)));
     // `actor_lookup` — opt-in batched id → label resolver. Mounted
     // separately from the auth spec set (mirrors TS keeping it out of

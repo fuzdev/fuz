@@ -16,43 +16,43 @@ use serde::Serialize;
 
 /// Canonical reason for an unauthenticated request. Mirrors `fuz_app`'s
 /// `ERROR_AUTHENTICATION_REQUIRED`.
-pub const AUTHENTICATION_REQUIRED_REASON: &str = "authentication_required";
+pub const ERROR_AUTHENTICATION_REQUIRED: &str = "authentication_required";
 
 /// Canonical reason for an authenticated-but-unauthorized request. Mirrors
 /// `fuz_app`'s `ERROR_INSUFFICIENT_PERMISSIONS`.
-pub const INSUFFICIENT_PERMISSIONS_REASON: &str = "insufficient_permissions";
+pub const ERROR_INSUFFICIENT_PERMISSIONS: &str = "insufficient_permissions";
 
 /// Canonical reason for a request whose authority went away before its commit.
 ///
 /// A grant it was authorized on was revoked or expired, so its writes rolled
 /// back; or a handler's own re-read of its authority found it gone. Mirrors
 /// `fuz_app`'s `ERROR_ROLE_REVOKED`.
-pub const ROLE_REVOKED_REASON: &str = "role_revoked";
+pub const ERROR_ROLE_REVOKED: &str = "role_revoked";
 
 /// Canonical reason for an over-cap request body. Mirrors `fuz_app`'s
 /// `ERROR_PAYLOAD_TOO_LARGE`.
-pub const PAYLOAD_TOO_LARGE_REASON: &str = "payload_too_large";
+pub const ERROR_PAYLOAD_TOO_LARGE: &str = "payload_too_large";
 
 /// Canonical reason for a malformed query string. Mirrors `fuz_app`'s
 /// `ERROR_INVALID_QUERY_PARAMS`.
-pub const INVALID_QUERY_PARAMS_REASON: &str = "invalid_query_params";
+pub const ERROR_INVALID_QUERY_PARAMS: &str = "invalid_query_params";
 
 /// Canonical reason for a malformed path parameter. Mirrors `fuz_app`'s
 /// `ERROR_INVALID_ROUTE_PARAMS`.
-pub const INVALID_ROUTE_PARAMS_REASON: &str = "invalid_route_params";
+pub const ERROR_INVALID_ROUTE_PARAMS: &str = "invalid_route_params";
 
 /// Canonical reason for a request body that isn't a JSON object — unparseable,
 /// empty, or parsing to `null`, an array, or a scalar. Mirrors `fuz_app`'s
 /// `ERROR_INVALID_JSON_BODY`.
-pub const INVALID_JSON_BODY_REASON: &str = "invalid_json_body";
+pub const ERROR_INVALID_JSON_BODY: &str = "invalid_json_body";
 
 /// Canonical reason for a JSON-object request body that fails the route's
 /// input schema. Mirrors `fuz_app`'s `ERROR_INVALID_REQUEST_BODY`.
-pub const INVALID_REQUEST_BODY_REASON: &str = "invalid_request_body";
+pub const ERROR_INVALID_REQUEST_BODY: &str = "invalid_request_body";
 
 /// Canonical reason for a request whose method its path doesn't serve.
 /// Mirrors `fuz_app`'s `ERROR_METHOD_NOT_ALLOWED`.
-pub const METHOD_NOT_ALLOWED_REASON: &str = "method_not_allowed";
+pub const ERROR_METHOD_NOT_ALLOWED: &str = "method_not_allowed";
 
 /// Canonical reason for a path under the auth scope that no route serves.
 /// Mirrors `fuz_app`'s `ERROR_ROUTE_NOT_FOUND`.
@@ -60,12 +60,12 @@ pub const METHOD_NOT_ALLOWED_REASON: &str = "method_not_allowed";
 /// Distinct from a handler's own
 /// `not_found`, so a client — or a test asking whether a route is mounted —
 /// can tell a missing route from a missing row.
-pub const ROUTE_NOT_FOUND_REASON: &str = "route_not_found";
+pub const ERROR_ROUTE_NOT_FOUND: &str = "route_not_found";
 
 /// Canonical reason for an unexpected server-side failure. Mirrors the
 /// `{error: 'internal_error'}` body `fuz_app`'s route-spec error mapper
 /// (`http/route_spec.ts`) returns for a generic caught `Error`.
-pub const INTERNAL_ERROR_REASON: &str = "internal_error";
+pub const ERROR_INTERNAL_ERROR: &str = "internal_error";
 
 #[derive(Serialize)]
 struct PermissionErrorBody<'a> {
@@ -83,7 +83,7 @@ struct PermissionErrorBody<'a> {
 pub fn authentication_required_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({ "error": AUTHENTICATION_REQUIRED_REASON })),
+        Json(serde_json::json!({ "error": ERROR_AUTHENTICATION_REQUIRED })),
     )
         .into_response()
 }
@@ -98,7 +98,7 @@ pub fn insufficient_permissions_response(required_roles: &[&str]) -> Response {
     (
         StatusCode::FORBIDDEN,
         Json(PermissionErrorBody {
-            error: INSUFFICIENT_PERMISSIONS_REASON,
+            error: ERROR_INSUFFICIENT_PERMISSIONS,
             required_roles,
         }),
     )
@@ -116,7 +116,7 @@ pub fn insufficient_permissions_response(required_roles: &[&str]) -> Response {
 pub fn invalid_query_params_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": INVALID_QUERY_PARAMS_REASON })),
+        Json(serde_json::json!({ "error": ERROR_INVALID_QUERY_PARAMS })),
     )
         .into_response()
 }
@@ -131,7 +131,7 @@ pub fn invalid_query_params_response() -> Response {
 pub fn invalid_json_body_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": INVALID_JSON_BODY_REASON })),
+        Json(serde_json::json!({ "error": ERROR_INVALID_JSON_BODY })),
     )
         .into_response()
 }
@@ -146,7 +146,7 @@ pub fn invalid_json_body_response() -> Response {
 pub fn invalid_request_body_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": INVALID_REQUEST_BODY_REASON })),
+        Json(serde_json::json!({ "error": ERROR_INVALID_REQUEST_BODY })),
     )
         .into_response()
 }
@@ -167,7 +167,7 @@ pub fn invalid_request_body_response() -> Response {
 pub fn invalid_route_params_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "error": INVALID_ROUTE_PARAMS_REASON })),
+        Json(serde_json::json!({ "error": ERROR_INVALID_ROUTE_PARAMS })),
     )
         .into_response()
 }
@@ -183,7 +183,7 @@ pub fn invalid_route_params_response() -> Response {
 pub fn method_not_allowed_response() -> Response {
     (
         StatusCode::METHOD_NOT_ALLOWED,
-        Json(serde_json::json!({ "error": METHOD_NOT_ALLOWED_REASON })),
+        Json(serde_json::json!({ "error": ERROR_METHOD_NOT_ALLOWED })),
     )
         .into_response()
 }
@@ -197,7 +197,7 @@ pub fn method_not_allowed_response() -> Response {
 pub fn route_not_found_response() -> Response {
     (
         StatusCode::NOT_FOUND,
-        Json(serde_json::json!({ "error": ROUTE_NOT_FOUND_REASON })),
+        Json(serde_json::json!({ "error": ERROR_ROUTE_NOT_FOUND })),
     )
         .into_response()
 }
@@ -216,7 +216,7 @@ pub fn route_not_found_response() -> Response {
 pub fn internal_error_response() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "error": INTERNAL_ERROR_REASON })),
+        Json(serde_json::json!({ "error": ERROR_INTERNAL_ERROR })),
     )
         .into_response()
 }
@@ -224,7 +224,7 @@ pub fn internal_error_response() -> Response {
 /// The REST reason of a `503`: the database unavailable
 /// ([`db_unavailable_response`]), or the inbound budget exhausted
 /// ([`inbound_budget_exhausted_response`]).
-pub const SERVICE_UNAVAILABLE_REASON: &str = "service_unavailable";
+pub const ERROR_SERVICE_UNAVAILABLE: &str = "service_unavailable";
 
 /// Build the canonical `503` response to the database being unavailable.
 ///
@@ -239,7 +239,7 @@ pub const SERVICE_UNAVAILABLE_REASON: &str = "service_unavailable";
 /// known reset time.
 #[must_use]
 pub fn db_unavailable_response() -> Response {
-    rest_error_response(StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE_REASON)
+    rest_error_response(StatusCode::SERVICE_UNAVAILABLE, ERROR_SERVICE_UNAVAILABLE)
 }
 
 /// Build the `503` a REST body gets when the process's in-flight budget on
@@ -251,7 +251,7 @@ pub fn db_unavailable_response() -> Response {
 /// either way. No `Retry-After`: the budget frees as requests finish.
 #[must_use]
 pub fn inbound_budget_exhausted_response() -> Response {
-    rest_error_response(StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE_REASON)
+    rest_error_response(StatusCode::SERVICE_UNAVAILABLE, ERROR_SERVICE_UNAVAILABLE)
 }
 
 /// Log an internal failure's cause chain at `error` and answer
@@ -337,7 +337,7 @@ pub fn rest_error_response(status: StatusCode, reason: &str) -> Response {
 pub fn payload_too_large_response() -> Response {
     (
         StatusCode::PAYLOAD_TOO_LARGE,
-        Json(serde_json::json!({ "error": PAYLOAD_TOO_LARGE_REASON })),
+        Json(serde_json::json!({ "error": ERROR_PAYLOAD_TOO_LARGE })),
     )
         .into_response()
 }

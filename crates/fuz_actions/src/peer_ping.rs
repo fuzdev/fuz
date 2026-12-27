@@ -14,7 +14,7 @@
 //!
 //! ## Protocol-level, not declared-surface
 //!
-//! `peer/ping` joins [`crate::PROTOCOL_ACTION_SPECS`] beside `heartbeat`,
+//! `peer/ping` joins [`crate::protocol_action_specs`] beside `heartbeat`,
 //! so — like it — it is **excluded from the cross-impl action-manifest**
 //! (the two impls organize protocol actions differently: the TS spine
 //! keeps `heartbeat` WS-only and mounts `peer/ping` on both transports; the

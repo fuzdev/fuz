@@ -494,7 +494,7 @@ async fn swallowed_statement_error_fails_the_action_and_discards_effects() {
     let Err(error) = &result else {
         panic!("expected an error, got {result:?}");
     };
-    let status = fuz_http::error_code_to_http_status(error.code);
+    let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InternalError);
     assert_eq!(
@@ -845,7 +845,7 @@ async fn role_grant_offer_create_is_session_only() {
         let Err(error) = &refused else {
             panic!("{credential:?} must be refused, got {refused:?}");
         };
-        let status = fuz_http::error_code_to_http_status(error.code);
+        let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
         assert_eq!(status, StatusCode::FORBIDDEN, "{credential:?}");
         let data = error.data.as_ref().expect("refusal data");
         assert_eq!(data["reason"], "credential_type_required", "{credential:?}");
@@ -938,7 +938,7 @@ async fn non_object_params_are_invalid_params_and_reach_no_handler() {
         let Err(error) = &result else {
             panic!("params {raw}: expected a refusal, got {result:?}");
         };
-        let status = fuz_http::error_code_to_http_status(error.code);
+        let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
         assert_eq!(status, StatusCode::BAD_REQUEST, "params {raw}");
         assert_eq!(
             error.code,
@@ -1406,7 +1406,7 @@ async fn run_ok(
     )
     .await;
     if let Err(error) = result {
-        let status = fuz_http::error_code_to_http_status(error.code);
+        let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
         panic!("{method} failed: {status} {error:?}");
     }
 }
@@ -1864,7 +1864,7 @@ async fn a_failed_checkout_answers_service_unavailable_at_every_phase() {
             .await
             .expect_err(phase);
         assert_eq!(
-            fuz_http::error_code_to_http_status(error.code),
+            fuz_http::jsonrpc_error_code_to_http_status(error.code),
             StatusCode::SERVICE_UNAVAILABLE,
             "{phase}"
         );
@@ -2057,7 +2057,7 @@ async fn an_assign_across_a_revoke_of_the_callers_admin_grant_is_refused() {
     played.unwrap();
     assert_eq!(
         rpc_refusal(&assign),
-        (StatusCode::FORBIDDEN, Some(fuz_http::ROLE_REVOKED_REASON)),
+        (StatusCode::FORBIDDEN, Some(fuz_http::ERROR_ROLE_REVOKED)),
         "{assign:?}"
     );
     let minted: i64 = query_scalar(
@@ -2108,7 +2108,7 @@ async fn an_account_delete_across_a_revoke_of_the_callers_admin_grant_is_refused
     played.unwrap();
     assert_eq!(
         rpc_refusal(&deleted),
-        (StatusCode::FORBIDDEN, Some(fuz_http::ROLE_REVOKED_REASON)),
+        (StatusCode::FORBIDDEN, Some(fuz_http::ERROR_ROLE_REVOKED)),
         "{deleted:?}"
     );
     let live: i64 = query_scalar(

@@ -20,7 +20,7 @@ use deadpool_postgres::GenericClient;
 use fuz_crypto::ContentHash;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
-use crate::disk::{fact_disk_join, parse_fact_file_url};
+use crate::disk::{fact_disk_join, parse_file_fact_url};
 use crate::error::FactError;
 
 /// The `fact` table's columns.
@@ -705,7 +705,7 @@ pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
 ///   fails, it unlinks nothing
 /// - an `external_url` that isn't the `file:<shard>/<rest>` address of the
 ///   row's own hash, the check every reader makes
-///   ([`crate::ParsedFactUrl::addresses`])
+///   ([`crate::ParsedFileFactUrl::addresses`])
 /// - a file already gone, which is not a failure
 ///
 /// The unlinks run on a blocking task, so dropping this future once they have
@@ -779,7 +779,7 @@ fn deleted_fact_file(facts_dir: &Path, fact: &OrphanFact) -> Option<DeletedFactF
         tracing::warn!("a deleted fact's hash is not a fact hash; not unlinking its file");
         return None;
     };
-    let Some(parsed) = parse_fact_file_url(external_url) else {
+    let Some(parsed) = parse_file_fact_url(external_url) else {
         tracing::debug!(hash = fact.hash, "a deleted fact's file was not unlinked");
         tracing::warn!(
             "a deleted fact's external_url is not a file:<shard>/<rest> URL; not unlinking its file"

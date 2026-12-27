@@ -22,8 +22,8 @@
 //! A row with no embedded bytes carries an `external_url`, and the form `put`
 //! and `put_stream` write there is `file:<shard>/<rest>` — a facts-dir-relative
 //! address into the store's own disk CAS. Readers resolve that form and no
-//! other: [`parse_fact_file_url`] is the whole grammar, and the URL must name
-//! the row's own hash ([`crate::disk::ParsedFactUrl::addresses`]), so a row
+//! other: [`parse_file_fact_url`] is the whole grammar, and the URL must name
+//! the row's own hash ([`crate::disk::ParsedFileFactUrl::addresses`]), so a row
 //! whose `external_url` has any other shape or points at another fact's file
 //! (the column is free text, and `query_put_fact` inserts what it is given)
 //! has no bytes this store can reach. [`FactStore::get`] and
@@ -66,7 +66,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::disk::{
-    FACT_EMBEDDED_THRESHOLD_DEFAULT, StreamPlacement, fact_disk_join, parse_fact_file_url,
+    FACT_EMBEDDED_THRESHOLD_DEFAULT, StreamPlacement, fact_disk_join, parse_file_fact_url,
     stream_to_storage, write_fact_atomic,
 };
 use crate::error::FactError;
@@ -267,7 +267,7 @@ impl PgFactStore {
     ) -> Result<Option<PathBuf>, FactError> {
         // the URL is not echoed — the column is free text, so its shape and
         // length are whatever the row's writer chose
-        let Some(parsed) = parse_fact_file_url(external_url) else {
+        let Some(parsed) = parse_file_fact_url(external_url) else {
             tracing::warn!(
                 hash = %hash.to_prefixed(),
                 "external_url is not a file:<shard>/<rest> URL; treating as not-found"
@@ -393,7 +393,7 @@ impl FactStore for PgFactStore {
                 }
                 StreamPlacement::Disk => {
                     // The bytes already landed at `<shard>/<rest>`; mint the URL.
-                    let url = crate::disk::mint_fact_file_url(&streamed.hash).ok_or_else(|| {
+                    let url = crate::disk::mint_file_fact_url(&streamed.hash).ok_or_else(|| {
                         FactError::Internal(format!(
                             "non-blake3 streamed hash: {}",
                             streamed.hash.to_prefixed()

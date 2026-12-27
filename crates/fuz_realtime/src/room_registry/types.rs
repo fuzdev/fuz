@@ -32,7 +32,7 @@ pub const ROOM_SEAT_LOST_METHOD: &str = "room_seat_lost";
 pub const ROOM_WATCH_ENDED_METHOD: &str = "room_watch_ended";
 
 /// The longest [`RoomId`], in bytes (and characters: the id is ASCII).
-pub const ROOM_ID_MAX_LENGTH: usize = 128;
+pub const ROOM_ID_LENGTH_MAX: usize = 128;
 
 /// Default [`RoomRegistryOptions::max_members_per_room`]: generous for a
 /// full-mesh call, where every member holds a peer connection to every other.
@@ -48,7 +48,7 @@ pub const DEFAULT_ROOM_MAX_WATCHES_PER_CONNECTION: usize = 256;
 /// A room's key — an opaque string the consumer chooses and parses (e.g. a
 /// voice room keyed by a space id).
 ///
-/// Bounded: 1 to [`ROOM_ID_MAX_LENGTH`] printable ASCII characters (`!`
+/// Bounded: 1 to [`ROOM_ID_LENGTH_MAX`] printable ASCII characters (`!`
 /// through `~`, so no whitespace or control characters). ASCII keeps the
 /// bound one number on both twins, where a UTF-16 length and a UTF-8 one
 /// would differ. It deserializes through the same check, so an input field
@@ -63,7 +63,7 @@ impl RoomId {
     /// # Errors
     ///
     /// [`RoomIdError`] when `raw` is empty, longer than
-    /// [`ROOM_ID_MAX_LENGTH`], or holds a character outside `!`..=`~`.
+    /// [`ROOM_ID_LENGTH_MAX`], or holds a character outside `!`..=`~`.
     pub fn parse(raw: &str) -> Result<Self, RoomIdError> {
         check_room_id(raw)?;
         Ok(Self(raw.to_owned()))
@@ -115,7 +115,7 @@ impl<'de> Deserialize<'de> for RoomId {
 
 /// The bounds of a [`RoomId`], a presence set id's too.
 fn check_room_id(raw: &str) -> Result<(), RoomIdError> {
-    check_key(raw, ROOM_ID_MAX_LENGTH).map_err(|e| match e {
+    check_key(raw, ROOM_ID_LENGTH_MAX).map_err(|e| match e {
         KeyError::Length => RoomIdError::Length,
         KeyError::Character => RoomIdError::Character,
     })
@@ -130,7 +130,7 @@ impl fmt::Display for RoomId {
 /// Why a string is not a [`RoomId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RoomIdError {
-    #[error("a room id is 1 to {ROOM_ID_MAX_LENGTH} characters")]
+    #[error("a room id is 1 to {ROOM_ID_LENGTH_MAX} characters")]
     Length,
     #[error("a room id is printable ASCII with no spaces")]
     Character,

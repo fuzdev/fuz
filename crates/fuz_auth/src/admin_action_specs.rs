@@ -38,7 +38,7 @@ use crate::audit_emitter::AuditLogInput;
 use crate::audit_event_type::{AuditEventType, is_valid_audit_event_type_name};
 use crate::audit_log_queries::{
     AUDIT_LOG_FIND_LIMIT_DEFAULT, AUDIT_LOG_FIND_LIMIT_MAX, AuditLogEventWithUsernames,
-    AuditLogFindFilters, query_audit_log_find_role_grant_history,
+    AuditLogFindOptions, query_audit_log_find_role_grant_history,
     query_audit_log_find_with_usernames,
 };
 use crate::auth_action_context::AuthenticatedActionContext;
@@ -66,17 +66,13 @@ use crate::role_grant_offer_queries::{
     query_role_grant_offer_supersede_outgoing,
 };
 use fuz_http::{
-    InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
-    invalid_input_params, invalid_params, method_not_found, not_found, parse_optional_bool_param,
-    parse_optional_enum_param, parse_optional_str_param, parse_optional_uuid_param,
-    parse_strict_params, parse_uuid_param, reject_null_keys, reject_unknown_keys, require_text_len,
-    serialize_result, unauthenticated,
+    ERROR_INSUFFICIENT_PERMISSIONS, InputShape, JsonrpcError, conflict, forbidden,
+    internal_error_with_source, invalid_input_params, invalid_params, method_not_found, not_found,
+    parse_optional_bool_param, parse_optional_enum_param, parse_optional_str_param,
+    parse_optional_uuid_param, parse_strict_params, parse_uuid_param, reject_null_keys,
+    reject_unknown_keys, require_text_len, serialize_result, unauthenticated,
 };
 
-/// `data.reason` when a non-admin targets an account other than their own
-/// on `account_delete`. Mirrors the inline reason in `action_auth.rs` and
-/// TS `ERROR_INSUFFICIENT_PERMISSIONS`.
-const ERROR_INSUFFICIENT_PERMISSIONS: &str = "insufficient_permissions";
 use crate::connection_closer::ConnectionCloseTarget;
 use crate::session_queries::{query_session_find_all_active, query_session_revoke_all_for_account};
 
@@ -1623,7 +1619,7 @@ async fn handle_audit_log_find(
         AUDIT_LOG_FIND_LIMIT_DEFAULT,
         AUDIT_LOG_FIND_LIMIT_MAX,
     )?;
-    let filters = AuditLogFindFilters {
+    let filters = AuditLogFindOptions {
         event_type: parse_event_type_filter(params)?,
         outcome: parse_optional_enum_param(
             params,

@@ -90,7 +90,7 @@ pub const fn error_response(id: Value, error: JsonrpcError) -> JsonrpcErrorRespo
 /// The HTTP response for a JSON-RPC error.
 ///
 /// The error envelope on `id` as an `application/json` body, at the status
-/// the error's code maps to ([`crate::error_code_to_http_status`]) — the one
+/// the error's code maps to ([`crate::jsonrpc_error_code_to_http_status`]) — the one
 /// rendering every HTTP RPC refusal and dispatch error shares. A
 /// `rate_limited` error carrying a `data.retry_after` (seconds) whose ceiling
 /// is a whole number from 0 to 2^53 − 1 also answers
@@ -100,7 +100,7 @@ pub const fn error_response(id: Value, error: JsonrpcError) -> JsonrpcErrorRespo
 #[must_use]
 pub fn jsonrpc_error_http_response(id: Value, error: JsonrpcError) -> axum::response::Response {
     use axum::response::IntoResponse as _;
-    let status = crate::error_code_to_http_status(error.code);
+    let status = crate::jsonrpc_error_code_to_http_status(error.code);
     let retry_after = retry_after_header(&error);
     let mut response = (status, axum::Json(error_response(id, error))).into_response();
     if let Some(value) = retry_after {

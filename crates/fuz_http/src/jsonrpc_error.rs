@@ -60,7 +60,7 @@ pub struct JsonrpcError {
 /// `JSONRPC_ERROR_CODES` — and [`Consumer`](Self::Consumer), a code a
 /// consumer declares on top of it ([`ConsumerErrorCode`]). Modeled as an
 /// enum rather than scattered `pub const … : i32` so
-/// [`error_code_to_http_status`] is an exhaustive match — a new base code is
+/// [`jsonrpc_error_code_to_http_status`] is an exhaustive match — a new base code is
 /// a compile error there, not a silent `500` fallthrough — and
 /// [`JsonrpcError`]'s `code` field cannot hold a value outside the contract:
 /// a consumer code carries the HTTP status it was declared with.
@@ -339,15 +339,15 @@ pub fn method_not_found(method: &str) -> JsonrpcError {
 
 /// Build an `invalid_params` JSON-RPC error.
 ///
-/// Wire shape mirrors `fuz_app`'s `jsonrpc_errors.invalid_params(detail,
+/// Wire shape mirrors `fuz_app`'s `jsonrpc_errors.invalid_params(message,
 /// {reason})`. Caller controls the message; `data.reason` is the
 /// machine-readable discriminator (omitted on `None`).
 #[cold]
 #[must_use]
-pub fn invalid_params(detail: &str, reason: Option<&str>) -> JsonrpcError {
+pub fn invalid_params(message: &str, reason: Option<&str>) -> JsonrpcError {
     JsonrpcError {
         code: JsonrpcErrorCode::InvalidParams,
-        message: detail.to_owned(),
+        message: message.to_owned(),
         data: reason.map(|r| serde_json::json!({"reason": r})),
     }
 }
@@ -418,18 +418,18 @@ pub(crate) fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, Json
         .map_err(|e| invalid_input_params(&format!("params do not deserialize: {e}"), None))
 }
 
-/// Build an `internal_error` JSON-RPC error whose message is `detail`, sent to
-/// the client as it is. Logs nothing.
+/// Build an `internal_error` JSON-RPC error whose message is `message`, sent
+/// to the client as it is. Logs nothing.
 ///
 /// A fault whose text is an internal label uses
 /// [`internal_error_with_logged_context`], or [`internal_error_with_source`]
 /// when there is an error to log.
 #[cold]
 #[must_use]
-pub fn internal_error(detail: &str) -> JsonrpcError {
+pub fn internal_error(message: &str) -> JsonrpcError {
     JsonrpcError {
         code: JsonrpcErrorCode::InternalError,
-        message: detail.to_owned(),
+        message: message.to_owned(),
         data: None,
     }
 }
@@ -680,13 +680,13 @@ pub fn inbound_budget_exhausted() -> JsonrpcError {
 #[cold]
 #[must_use]
 pub fn db_unavailable_with_source(
-    detail: &str,
+    context: &str,
     error: &(dyn std::error::Error + 'static),
 ) -> JsonrpcError {
     tracing::error!(
         error = %fuz_sys::cli::format_error_chain(error),
         sqlstate = fuz_db::sqlstate_in_chain(error),
-        "{detail}"
+        "{context}"
     );
     db_unavailable()
 }
@@ -726,7 +726,7 @@ pub fn request_cancelled(message: &str) -> JsonrpcError {
 /// The twin of a `fuz_app` consumer's own constructor
 /// (`jsonrpc_error_messages.ai_provider_error(…)`): the caller supplies the
 /// message and `data`, and the HTTP status is the one the code was declared
-/// with ([`error_code_to_http_status`]).
+/// with ([`jsonrpc_error_code_to_http_status`]).
 #[cold]
 #[must_use]
 pub fn consumer_error(code: ConsumerErrorCode, message: &str, data: Option<Value>) -> JsonrpcError {
@@ -754,7 +754,7 @@ pub fn consumer_error(code: ConsumerErrorCode, message: &str, data: Option<Value
 /// `StatusCode` constant and `StatusCode::from_u16` is not `const`.
 #[inline]
 #[must_use]
-pub fn error_code_to_http_status(code: JsonrpcErrorCode) -> StatusCode {
+pub fn jsonrpc_error_code_to_http_status(code: JsonrpcErrorCode) -> StatusCode {
     use JsonrpcErrorCode as C;
     match code {
         C::ParseError | C::InvalidRequest | C::InvalidParams => StatusCode::BAD_REQUEST,
@@ -845,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn internal_error_with_context_logs_its_label_and_answers_the_fixed_message() {
+    fn internal_error_with_logged_context_logs_its_label_and_answers_the_fixed_message() {
         let log = fuz_testing::LogCapture::start();
         let e = internal_error_with_logged_context("unreachable: a step ran twice");
         assert_eq!(
@@ -1015,7 +1015,7 @@ mod tests {
         assert_eq!(error.code.to_string(), "-32020");
         assert_eq!(error.message, "claude: needs API key");
         assert_eq!(
-            error_code_to_http_status(error.code),
+            jsonrpc_error_code_to_http_status(error.code),
             StatusCode::BAD_GATEWAY
         );
         // the envelope: a bare integer code, like every base code
@@ -1093,23 +1093,23 @@ mod tests {
     #[test]
     fn status_mapping_covers_standard_codes() {
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::ParseError),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::ParseError),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::InvalidRequest),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::InvalidRequest),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::InvalidParams),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::InvalidParams),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::MethodNotFound),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::MethodNotFound),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::InternalError),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::InternalError),
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }
@@ -1117,39 +1117,39 @@ mod tests {
     #[test]
     fn status_mapping_covers_extensions() {
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::Unauthenticated),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::Unauthenticated),
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::Forbidden),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::Forbidden),
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::NotFound),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::NotFound),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::Conflict),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::Conflict),
             StatusCode::CONFLICT
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::ValidationError),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::ValidationError),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::RateLimited),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::RateLimited),
             StatusCode::TOO_MANY_REQUESTS
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::QueueOverflow),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::QueueOverflow),
             StatusCode::TOO_MANY_REQUESTS
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::ServiceUnavailable),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::ServiceUnavailable),
             StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::Timeout),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::Timeout),
             StatusCode::GATEWAY_TIMEOUT
         );
     }
@@ -1159,7 +1159,7 @@ mod tests {
         // request_cancelled (-32010) → 499 "client closed request", the
         // status `fuz_app`'s `jsonrpc_error_code_to_http_status` answers
         assert_eq!(
-            error_code_to_http_status(JsonrpcErrorCode::RequestCancelled).as_u16(),
+            jsonrpc_error_code_to_http_status(JsonrpcErrorCode::RequestCancelled).as_u16(),
             499
         );
     }

@@ -10,9 +10,9 @@
 //!
 //! Two cost wins:
 //!
-//! 1. **HTTP per-request allocation eliminated.** [`http_no_op_notify`]
+//! 1. **HTTP per-request allocation eliminated.** [`http_noop_notify`]
 //!    is a `fn` constant — no Arc, no closure capture, no per-request
-//!    allocation. The HTTP dispatcher passes `&http_no_op_notify`
+//!    allocation. The HTTP dispatcher passes `&http_noop_notify`
 //!    (free; converts to `&dyn Fn(&str, &Value)` implicitly).
 //! 2. **Owned `Value` → borrowed `&Value`.** Avoids the `params.clone()`
 //!    every WS notify site would pay on an owned shape. Callers serialize from
@@ -22,7 +22,7 @@
 //!
 //! ```ignore
 //! // HTTP dispatcher — zero alloc, zero capture.
-//! let notify: &dyn Fn(&str, &serde_json::Value) = &http_no_op_notify;
+//! let notify: &dyn Fn(&str, &serde_json::Value) = &http_noop_notify;
 //!
 //! // WS dispatcher — capture `Arc<ConnectionRegistry>` + connection id
 //! // once per socket, hand a reference to each dispatched request.
@@ -49,7 +49,7 @@ use crate::connection_registry::ConnectionRegistry;
 ///
 /// Logs at `debug` so tests can observe the call without leaking into
 /// release logs.
-pub fn http_no_op_notify(method: &str, _params: &Value) {
+pub fn http_noop_notify(method: &str, _params: &Value) {
     tracing::debug!(method, "http: notify is a no-op");
 }
 

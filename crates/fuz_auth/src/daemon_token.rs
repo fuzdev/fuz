@@ -83,10 +83,10 @@ pub type SharedDaemonTokenState = Arc<RwLock<DaemonTokenState>>;
 pub const DAEMON_TOKEN_HEADER: &str = "x-daemon-token";
 
 /// Length of a daemon token: 32 random bytes in unpadded base64url.
-pub const DAEMON_TOKEN_LEN: usize = 43;
+pub const DAEMON_TOKEN_LENGTH: usize = 43;
 
 /// Whether `raw` has the shape of a daemon token — exactly
-/// [`DAEMON_TOKEN_LEN`] base64url characters.
+/// [`DAEMON_TOKEN_LENGTH`] base64url characters.
 ///
 /// The daemon leg's precheck, ahead of the constant-time compare, so an
 /// off-form value is discarded without one. A `true` says nothing about
@@ -94,7 +94,7 @@ pub const DAEMON_TOKEN_LEN: usize = 43;
 /// `is_daemon_token_shaped`.
 #[must_use]
 pub fn is_daemon_token_shaped(raw: &str) -> bool {
-    raw.len() == DAEMON_TOKEN_LEN
+    raw.len() == DAEMON_TOKEN_LENGTH
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn shaped_is_forty_three_base64url_characters() {
-        assert_eq!(DAEMON_TOKEN_LEN, 43);
+        assert_eq!(DAEMON_TOKEN_LENGTH, 43);
         let token = "aZ09_-".repeat(7) + "b";
         assert!(is_daemon_token_shaped(&token));
         for off_form in [

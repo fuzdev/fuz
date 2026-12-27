@@ -8,7 +8,7 @@ use fuz_auth::{AuthAxis, CredentialGate, RateLimitClass};
 use fuz_http::{InputShape, JsonrpcErrorCode};
 use fuz_realtime::{
     ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, MemberId,
-    ROOM_ID_MAX_LENGTH, RoomError, RoomId, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit,
+    ROOM_ID_LENGTH_MAX, RoomError, RoomId, RoomRegistry, RoomRegistryOptions, RoomSeatAdmit,
     RoomSeatRequest, connection_channel,
 };
 use serde_json::{Value, json};
@@ -380,7 +380,7 @@ async fn a_full_burst_stays_under_half_a_readers_queue() {
     let options = RoomRegistryOptions::default();
     let rooms = Arc::new(RoomRegistry::new(Arc::clone(&connections), options));
     // a max-length room id whose every character escapes
-    let room_id = RoomId::parse(&"\"".repeat(ROOM_ID_MAX_LENGTH)).unwrap();
+    let room_id = RoomId::parse(&"\"".repeat(ROOM_ID_LENGTH_MAX)).unwrap();
     let mut reader = open(&connections);
     let sender = open(&connections);
     let reader_member = join(&rooms, &reader, &room_id);

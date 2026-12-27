@@ -43,7 +43,7 @@ use crate::request_headers::{HeaderRead, read_content_type};
 
 /// Canonical error reason for a refused content type. Mirrors `fuz_app`'s
 /// `ERROR_UNSUPPORTED_CONTENT_TYPE` (`http/error_schemas.ts`).
-pub const UNSUPPORTED_CONTENT_TYPE_REASON: &str = "unsupported_content_type";
+pub const ERROR_UNSUPPORTED_CONTENT_TYPE: &str = "unsupported_content_type";
 
 /// The content types a browser sends cross-origin without a preflight.
 const CORS_SAFELISTED_CONTENT_TYPES: [&str; 3] = [
@@ -58,7 +58,7 @@ const CORS_SAFELISTED_CONTENT_TYPES: [&str; 3] = [
 pub fn unsupported_content_type_response() -> Response {
     (
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        Json(serde_json::json!({ "error": UNSUPPORTED_CONTENT_TYPE_REASON })),
+        Json(serde_json::json!({ "error": ERROR_UNSUPPORTED_CONTENT_TYPE })),
     )
         .into_response()
 }

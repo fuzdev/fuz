@@ -266,7 +266,7 @@ impl Clone for PerformActionOptions {
 ///
 /// See module-level docs for the enforcement order. The transport renders the
 /// result to its wire shape: the success envelope, or the error envelope — at
-/// the status [`fuz_http::error_code_to_http_status`] maps its code to on
+/// the status [`fuz_http::jsonrpc_error_code_to_http_status`] maps its code to on
 /// HTTP (`fuz_http::jsonrpc_error_http_response`).
 ///
 /// # Errors

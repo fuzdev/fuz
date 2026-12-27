@@ -14,7 +14,7 @@ use common::{fresh_db, fresh_postgres_db, held_put, insert_cell_ref, system_put}
 use fuz_crypto::ContentHash;
 use fuz_fact::{
     FactContent, FactError, FactReferenceColumn, FactStore, OrphanFact, PgFactStore, PutOptions,
-    fact_disk_path, mint_fact_file_url, query_orphan_facts_delete, query_orphan_facts_find,
+    fact_disk_path, mint_file_fact_url, query_orphan_facts_delete, query_orphan_facts_find,
     unlink_deleted_fact_files, write_fact_atomic,
 };
 use fuz_testing::{LogCapture, execute_sql, seed_actor};
@@ -758,7 +758,7 @@ async fn external_url_naming_another_facts_file_is_not_read() {
     let dir = facts_dir.path();
     let store = disk_store(pool.clone(), dir);
     let other_hash = store.put(DISK_BODY, system_put()).await.unwrap();
-    let other_url = mint_fact_file_url(&other_hash).unwrap();
+    let other_url = mint_file_fact_url(&other_hash).unwrap();
     assert!(cas_path(dir, &other_hash).is_file());
 
     let hash = ContentHash::blake3(b"bytes this row claims to address");
@@ -944,7 +944,7 @@ async fn a_swept_url_that_is_not_its_own_facts_file_unlinks_nothing() {
     let outside = dir.join("outside");
     std::fs::write(&outside, b"not a fact").unwrap();
 
-    let live_url = mint_fact_file_url(&live).unwrap();
+    let live_url = mint_file_fact_url(&live).unwrap();
     let names_live = ContentHash::blake3(b"a row naming the live fact's file");
     seed_external_row(&pool, &names_live, &live_url, 1).await;
     let names_outside = ContentHash::blake3(b"a row naming a file outside the layout");

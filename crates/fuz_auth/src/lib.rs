@@ -205,7 +205,7 @@ pub use admin_action_specs::{
     account_purge_lock,
 };
 pub use api_token::{
-    API_TOKEN_ID_BODY_LENGTH, API_TOKEN_ID_PREFIX, API_TOKEN_LEN, API_TOKEN_PREFIX,
+    API_TOKEN_ID_BODY_LENGTH, API_TOKEN_ID_PREFIX, API_TOKEN_LENGTH, API_TOKEN_PREFIX,
     GeneratedApiToken, generate_api_token, hash_api_token, is_api_token_shaped,
     is_valid_api_token_id, to_api_token_id,
 };
@@ -225,7 +225,7 @@ pub use audit_event_type::{
 pub use audit_listener::{AuditListenerFn, AuditListenerId};
 pub use audit_log_queries::{
     AUDIT_LOG_FIND_LIMIT_DEFAULT, AUDIT_LOG_FIND_LIMIT_MAX, AuditLogEventWithUsernames,
-    AuditLogFindFilters, query_audit_log_delete_expired, query_audit_log_find_role_grant_history,
+    AuditLogFindOptions, query_audit_log_delete_expired, query_audit_log_find_role_grant_history,
     query_audit_log_find_with_usernames,
 };
 pub use auth_action_context::{AccountActionContext, AuthenticatedActionContext};
@@ -251,7 +251,7 @@ pub use connection_closer::{
 pub use credential_headers::{read_bearer_token, read_daemon_token, read_session_cookie_value};
 pub use credential_type::{CredentialGate, CredentialType};
 pub use daemon_token::{
-    DAEMON_TOKEN_HEADER, DAEMON_TOKEN_LEN, DaemonTokenKeeperResolved, DaemonTokenState,
+    DAEMON_TOKEN_HEADER, DAEMON_TOKEN_LENGTH, DaemonTokenKeeperResolved, DaemonTokenState,
     SharedDaemonTokenState, is_daemon_token_shaped, resolve_keeper_into, validate_daemon_token,
 };
 pub use error::{BootstrapError, BootstrapErrorKind, SignupError, SignupErrorKind};

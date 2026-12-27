@@ -342,7 +342,7 @@ pub enum RoleSnapshotError {
 
 impl RoleSnapshotError {
     /// The wire error: `forbidden` with `message` and `data.reason`
-    /// [`fuz_http::ROLE_REVOKED_REASON`] — the message is the reason, so the
+    /// [`fuz_http::ERROR_ROLE_REVOKED`] — the message is the reason, so the
     /// REST body the TS twin flattens from it reads `{"error": "role_revoked"}`
     /// with no `message` — or the read's failure (`service_unavailable` for an
     /// unavailable database, else `internal_error`).
@@ -350,8 +350,8 @@ impl RoleSnapshotError {
     pub fn into_jsonrpc(self) -> JsonrpcError {
         match self {
             Self::Revoked { .. } => fuz_http::forbidden(
-                fuz_http::ROLE_REVOKED_REASON,
-                Some(fuz_http::ROLE_REVOKED_REASON),
+                fuz_http::ERROR_ROLE_REVOKED,
+                Some(fuz_http::ERROR_ROLE_REVOKED),
             ),
             Self::Db(e) => internal_error_with_source("role snapshot reconfirm", &e),
         }

@@ -70,7 +70,7 @@ pub fn spine_specs(
     let roles = Arc::new(
         RoleRegistry::new(vec![RoleSpec::new("cell_editor", vec![])]).expect("the roles build"),
     );
-    let mut specs = fuz_actions::PROTOCOL_ACTION_SPECS();
+    let mut specs = fuz_actions::protocol_action_specs();
     specs.extend(build_auth_spec_set(
         Arc::clone(&audit),
         Arc::clone(&closer),

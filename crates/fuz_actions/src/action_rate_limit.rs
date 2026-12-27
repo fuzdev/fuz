@@ -1038,7 +1038,7 @@ mod tests {
         };
         assert_eq!(keys(&method_err), keys(&class_err));
         assert_eq!(
-            fuz_http::error_code_to_http_status(method_err.code),
+            fuz_http::jsonrpc_error_code_to_http_status(method_err.code),
             axum::http::StatusCode::TOO_MANY_REQUESTS
         );
     }

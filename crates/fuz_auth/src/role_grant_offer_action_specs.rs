@@ -2326,7 +2326,7 @@ async fn handle_role_grant_assign(
     if !ctx.auth.has_scoped_role(ROLE_ADMIN, None) {
         return Err(forbidden(
             "forbidden",
-            Some(fuz_http::INSUFFICIENT_PERMISSIONS_REASON),
+            Some(fuz_http::ERROR_INSUFFICIENT_PERMISSIONS),
         ));
     }
 

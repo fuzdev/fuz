@@ -316,7 +316,7 @@ fn find_masked_id_fields(spec: &ActionSpec, overrides: &[(&str, IdAccess)]) -> V
 /// The specs the runner covers, each method once: no testing backdoor, no
 /// WebSocket-only spec.
 fn mounted(specs: &[ActionSpec]) -> BTreeMap<&'static str, &ActionSpec> {
-    let protocol: Vec<&str> = fuz_actions::PROTOCOL_ACTION_SPECS()
+    let protocol: Vec<&str> = fuz_actions::protocol_action_specs()
         .iter()
         .map(|spec| spec.method)
         .collect();
@@ -547,7 +547,7 @@ fn to_answer(call: CensusedCall) -> Result<Value, String> {
             Ok(json!({"result": output.to_value().expect("the output renders")}))
         }
         CensusedCall::Answered(Err(error)) => Ok(json!({
-            "status": fuz_http::error_code_to_http_status(error.code).as_u16(),
+            "status": fuz_http::jsonrpc_error_code_to_http_status(error.code).as_u16(),
             "error": serde_json::to_value(&error).expect("the error renders"),
         })),
         CensusedCall::Asked => Err("asked its client, so it gave no answer to compare".to_owned()),

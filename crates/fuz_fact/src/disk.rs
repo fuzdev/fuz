@@ -84,14 +84,14 @@ pub fn fact_disk_path(hash: &ContentHash) -> Option<(String, String)> {
 
 /// A parsed `file:<shard>/<rest>` external URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedFactUrl {
+pub struct ParsedFileFactUrl {
     /// 2-hex shard directory.
     pub shard: String,
     /// 62-hex remainder (the file name).
     pub rest: String,
 }
 
-impl ParsedFactUrl {
+impl ParsedFileFactUrl {
     /// Whether this URL is the disk address of `hash` — `shard` + `rest` is
     /// its hex.
     ///
@@ -109,7 +109,7 @@ impl ParsedFactUrl {
 ///
 /// Returns `None` for a non-blake3 hash (see [`fact_disk_path`]).
 #[must_use]
-pub fn mint_fact_file_url(hash: &ContentHash) -> Option<String> {
+pub fn mint_file_fact_url(hash: &ContentHash) -> Option<String> {
     let (shard, rest) = fact_disk_path(hash)?;
     Some(format!("file:{shard}/{rest}"))
 }
@@ -120,11 +120,11 @@ pub fn mint_fact_file_url(hash: &ContentHash) -> Option<String> {
 /// `^file:[0-9a-f]{2}/[0-9a-f]{62}$` form is the defense-in-depth control that
 /// keeps a malformed/injected `external_url` from addressing an arbitrary path
 /// (no `..`, no absolute paths, lowercase hex only — the form
-/// [`mint_fact_file_url`] writes, and the TS twin's `file_fact_url.ts`
+/// [`mint_file_fact_url`] writes, and the TS twin's `file_fact_url.ts`
 /// grammar). The shape says nothing about *which* fact the file holds; a
-/// reader checks that with [`ParsedFactUrl::addresses`].
+/// reader checks that with [`ParsedFileFactUrl::addresses`].
 #[must_use]
-pub fn parse_fact_file_url(url: &str) -> Option<ParsedFactUrl> {
+pub fn parse_file_fact_url(url: &str) -> Option<ParsedFileFactUrl> {
     let is_lower_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let body = url.strip_prefix("file:")?;
     let (shard, rest) = body.split_once('/')?;
@@ -133,7 +133,7 @@ pub fn parse_fact_file_url(url: &str) -> Option<ParsedFactUrl> {
     if !shard_ok || !rest_ok {
         return None;
     }
-    Some(ParsedFactUrl {
+    Some(ParsedFileFactUrl {
         shard: shard.to_owned(),
         rest: rest.to_owned(),
     })
@@ -141,7 +141,7 @@ pub fn parse_fact_file_url(url: &str) -> Option<ParsedFactUrl> {
 
 /// Resolve a parsed `file:<shard>/<rest>` URL against a facts dir.
 #[must_use]
-pub fn fact_disk_join(facts_dir: &Path, parsed: &ParsedFactUrl) -> PathBuf {
+pub fn fact_disk_join(facts_dir: &Path, parsed: &ParsedFileFactUrl) -> PathBuf {
     facts_dir.join(&parsed.shard).join(&parsed.rest)
 }
 
@@ -512,10 +512,10 @@ mod tests {
     #[test]
     fn mint_and_parse_file_url_round_trip() {
         let h = ContentHash::blake3(b"abc");
-        let url = mint_fact_file_url(&h).unwrap();
+        let url = mint_file_fact_url(&h).unwrap();
         let (shard, rest) = fact_disk_path(&h).unwrap();
         assert_eq!(url, format!("file:{shard}/{rest}"));
-        let parsed = parse_fact_file_url(&url).unwrap();
+        let parsed = parse_file_fact_url(&url).unwrap();
         assert_eq!(parsed.shard, shard);
         assert_eq!(parsed.rest, rest);
     }
@@ -526,7 +526,7 @@ mod tests {
     fn disk_path_refuses_another_algorithm() {
         assert!(fact_disk_path(&ContentHash::sha256(b"hello")).is_none());
         assert!(fact_disk_path(&ContentHash::sha512(b"hello")).is_none());
-        assert!(mint_fact_file_url(&ContentHash::sha256(b"hello")).is_none());
+        assert!(mint_file_fact_url(&ContentHash::sha256(b"hello")).is_none());
     }
 
     /// The URL is the address of its own hash and no other.
@@ -534,7 +534,7 @@ mod tests {
     fn parsed_url_addresses_only_its_own_hash() {
         let h = ContentHash::blake3(b"abc");
         let other = ContentHash::blake3(b"abd");
-        let parsed = parse_fact_file_url(&mint_fact_file_url(&h).unwrap()).unwrap();
+        let parsed = parse_file_fact_url(&mint_file_fact_url(&h).unwrap()).unwrap();
         assert!(parsed.addresses(&h));
         assert!(!parsed.addresses(&other));
         // the same hex under another algorithm is not the same address
@@ -546,26 +546,26 @@ mod tests {
     /// writes, so it is refused like any other off-grammar URL.
     #[test]
     fn parse_refuses_uppercase_hex() {
-        let url = mint_fact_file_url(&ContentHash::blake3(b"abc")).unwrap();
+        let url = mint_file_fact_url(&ContentHash::blake3(b"abc")).unwrap();
         let body = url.strip_prefix("file:").unwrap();
-        assert!(parse_fact_file_url(&format!("file:{}", body.to_ascii_uppercase())).is_none());
+        assert!(parse_file_fact_url(&format!("file:{}", body.to_ascii_uppercase())).is_none());
         let one_upper = body.replacen(|c: char| c.is_ascii_alphabetic(), "F", 1);
-        assert!(parse_fact_file_url(&format!("file:{one_upper}")).is_none());
+        assert!(parse_file_fact_url(&format!("file:{one_upper}")).is_none());
     }
 
     #[test]
     fn parse_rejects_traversal_and_malformed() {
-        assert!(parse_fact_file_url("file:../../etc/passwd").is_none());
+        assert!(parse_file_fact_url("file:../../etc/passwd").is_none());
         assert!(
-            parse_fact_file_url(
+            parse_file_fact_url(
                 "file:zz/0000000000000000000000000000000000000000000000000000000000000z"
             )
             .is_none()
         );
-        assert!(parse_fact_file_url("https://x/y").is_none());
+        assert!(parse_file_fact_url("https://x/y").is_none());
         // wrong lengths (old `<hash>/content` shape and a short rest)
-        assert!(parse_fact_file_url("file:blake3:dead/content").is_none());
-        assert!(parse_fact_file_url("file:af/dead").is_none());
+        assert!(parse_file_fact_url("file:blake3:dead/content").is_none());
+        assert!(parse_file_fact_url("file:af/dead").is_none());
     }
 
     #[tokio::test]
@@ -573,7 +573,7 @@ mod tests {
         let tmp = tempfile_root();
         let h = ContentHash::blake3(b"hello world");
         let url = write_fact_atomic(&tmp, &h, b"hello world").await.unwrap();
-        assert_eq!(url, mint_fact_file_url(&h).unwrap());
+        assert_eq!(url, mint_file_fact_url(&h).unwrap());
         let (shard, rest) = fact_disk_path(&h).unwrap();
         let bytes = tokio::fs::read(tmp.join(&shard).join(&rest)).await.unwrap();
         assert_eq!(bytes, b"hello world");

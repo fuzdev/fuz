@@ -299,7 +299,7 @@ async fn cell_find_refuses_an_out_of_range_page() {
     ] {
         match run(&options, "cell_find", params.clone(), &owner).await {
             Err(error) => {
-                let status = fuz_http::error_code_to_http_status(error.code);
+                let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
                 assert_eq!(status.as_u16(), 400, "{params}");
                 assert_eq!(
                     error.code,
@@ -918,7 +918,7 @@ async fn cell_data_of_the_wrong_type_is_refused_before_any_cell_check() {
     ];
     let assert_invalid_params = |result: RpcResult, label: &str| match result {
         Err(error) => {
-            let status = fuz_http::error_code_to_http_status(error.code);
+            let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
             assert_eq!(status.as_u16(), 400, "{label}");
             assert_eq!(
                 error.code,
@@ -1736,7 +1736,7 @@ async fn self_revoke_with_a_remaining_role_grant_is_still_admitted() {
 fn status_of(result: &RpcResult) -> u16 {
     match result {
         Err(error) => {
-            let status = fuz_http::error_code_to_http_status(error.code);
+            let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
             status.as_u16()
         }
         Ok(_) => 200,
@@ -1793,7 +1793,7 @@ async fn seed_cell_with_data(
 fn refusal_body(result: &RpcResult) -> (u16, Value) {
     match result {
         Err(error) => {
-            let status = fuz_http::error_code_to_http_status(error.code);
+            let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
             (status.as_u16(), serde_json::to_value(error).expect("error"))
         }
         Ok(_) => panic!("expected a refusal, got Ok"),

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use fuz_actions::{ActionSpec, PROTOCOL_ACTION_SPECS, action_handler};
+use fuz_actions::{ActionSpec, action_handler, protocol_action_specs};
 use fuz_auth::{AuthAxis, AuthSpec, IdAccessDecls, RateLimitClass};
 use fuz_http::InputShape;
 use serde_json::{Value, json};
@@ -113,7 +113,7 @@ fn manifest_entry(
 /// identically regardless of mount order.
 fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
     let protocol_methods: HashSet<&str> =
-        PROTOCOL_ACTION_SPECS().iter().map(|s| s.method).collect();
+        protocol_action_specs().iter().map(|s| s.method).collect();
 
     let mut entries: Vec<(&str, Value)> = mounted
         .iter()
@@ -178,7 +178,7 @@ fn build_action_manifest(mounted: &[ActionSpec]) -> Value {
 /// in the dump it serves), and the handler serves that cached value.
 ///
 /// **Protocol actions excluded.** The builder drops every
-/// [`PROTOCOL_ACTION_SPECS`] method by name, matching the TS scope, which
+/// [`protocol_action_specs`] method by name, matching the TS scope, which
 /// filters them by name too. `cancel` needs no filter on either side: it is a
 /// notification the WS read loop owns and is mounted on no dispatch map at all.
 ///
@@ -212,7 +212,7 @@ pub fn create_testing_action_manifest_action_spec(mounted: &[ActionSpec]) -> Act
 mod tests {
     use std::sync::Arc;
 
-    use fuz_actions::{ActionHandler, ActionRegistry, ActionSpec, PROTOCOL_ACTION_SPECS};
+    use fuz_actions::{ActionHandler, ActionRegistry, ActionSpec, protocol_action_specs};
     use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass};
     use fuz_http::InputShape;
     use serde_json::Value;
@@ -231,7 +231,7 @@ mod tests {
     /// consumer spec that merely shares an auth-family method name — the
     /// shapes the manifest must normalize and the protocol filter must drop.
     fn sample_mount() -> Vec<ActionSpec> {
-        let mut specs = PROTOCOL_ACTION_SPECS();
+        let mut specs = protocol_action_specs();
         specs.push(ActionSpec::read_only(
             "zeta_read",
             AuthSpec::public(),
@@ -324,7 +324,7 @@ mod tests {
         let methods = methods_of(&manifest);
         // heartbeat / peer/ping dropped; the two domain methods + the
         // manifest's own descriptor present.
-        for protocol in PROTOCOL_ACTION_SPECS() {
+        for protocol in protocol_action_specs() {
             assert!(
                 !methods.contains(&protocol.method),
                 "protocol method {} must be excluded",

@@ -40,7 +40,7 @@ pub const PRESENCE_RESERVED_METHOD_PREFIXES: &[&str] = &["presence_", "room_"];
 
 /// The longest [`PresenceSetId`], in bytes (and characters: the id is
 /// ASCII), the same bound as a room id's.
-pub const PRESENCE_SET_ID_MAX_LENGTH: usize = crate::room_registry::ROOM_ID_MAX_LENGTH;
+pub const PRESENCE_SET_ID_LENGTH_MAX: usize = crate::room_registry::ROOM_ID_LENGTH_MAX;
 
 /// Default [`PresenceRegistryOptions::max_present_per_set`]: actors, not
 /// tabs, so a large group fits.
@@ -53,7 +53,7 @@ pub const DEFAULT_PRESENCE_MAX_HOLDS_PER_CONNECTION: usize = 256;
 /// A presence set's key — an opaque string the consumer chooses and parses
 /// (e.g. a group keyed by its id).
 ///
-/// Bounded as a room id is: 1 to [`PRESENCE_SET_ID_MAX_LENGTH`] printable
+/// Bounded as a room id is: 1 to [`PRESENCE_SET_ID_LENGTH_MAX`] printable
 /// ASCII characters (`!` through `~`). It deserializes through the same
 /// check, so an input field typed `PresenceSetId` refuses a bad id at params
 /// parse.
@@ -67,7 +67,7 @@ impl PresenceSetId {
     /// # Errors
     ///
     /// [`PresenceSetIdError`] when `raw` is empty, longer than
-    /// [`PRESENCE_SET_ID_MAX_LENGTH`], or holds a character outside
+    /// [`PRESENCE_SET_ID_LENGTH_MAX`], or holds a character outside
     /// `!`..=`~`.
     pub fn parse(raw: &str) -> Result<Self, PresenceSetIdError> {
         check_set_id(raw)?;
@@ -125,7 +125,7 @@ impl fmt::Display for PresenceSetId {
 
 /// The bounds of a [`PresenceSetId`], a room id's.
 fn check_set_id(raw: &str) -> Result<(), PresenceSetIdError> {
-    check_key(raw, PRESENCE_SET_ID_MAX_LENGTH).map_err(|e| match e {
+    check_key(raw, PRESENCE_SET_ID_LENGTH_MAX).map_err(|e| match e {
         KeyError::Length => PresenceSetIdError::Length,
         KeyError::Character => PresenceSetIdError::Character,
     })
@@ -134,7 +134,7 @@ fn check_set_id(raw: &str) -> Result<(), PresenceSetIdError> {
 /// Why a string is not a [`PresenceSetId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PresenceSetIdError {
-    #[error("a presence set id is 1 to {PRESENCE_SET_ID_MAX_LENGTH} characters")]
+    #[error("a presence set id is 1 to {PRESENCE_SET_ID_LENGTH_MAX} characters")]
     Length,
     #[error("a presence set id is printable ASCII with no spaces")]
     Character,

@@ -72,7 +72,7 @@ use crate::request_headers::{HeaderRead, read_origin};
 /// Canonical error reason for an origin rejection. Mirrors `fuz_app`'s
 /// `ERROR_FORBIDDEN_ORIGIN` (`http/error_schemas.ts`) so the wire body
 /// matches across both spines.
-pub const FORBIDDEN_ORIGIN_REASON: &str = "forbidden_origin";
+pub const ERROR_FORBIDDEN_ORIGIN: &str = "forbidden_origin";
 
 /// Separator between entries in an allowlist value.
 pub const ALLOWED_ORIGINS_SEPARATOR: char = ',';
@@ -90,7 +90,7 @@ const ENTRY_EXCERPT_MAX: usize = 200;
 pub fn forbidden_origin_response() -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(serde_json::json!({ "error": FORBIDDEN_ORIGIN_REASON })),
+        Json(serde_json::json!({ "error": ERROR_FORBIDDEN_ORIGIN })),
     )
         .into_response()
 }

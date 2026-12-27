@@ -51,7 +51,7 @@ pub const HOST_REFUSAL_WARN_INTERVAL: Duration = Duration::from_secs(60);
 const HOST_EXCERPT_MAX: usize = 200;
 
 /// Canonical error reason for a host rejection.
-pub const FORBIDDEN_HOST_REASON: &str = "forbidden_host";
+pub const ERROR_FORBIDDEN_HOST: &str = "forbidden_host";
 
 /// Build the canonical host-rejection response: `403` + the flat
 /// `{"error": "forbidden_host"}` REST body.
@@ -59,7 +59,7 @@ pub const FORBIDDEN_HOST_REASON: &str = "forbidden_host";
 pub fn forbidden_host_response() -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(serde_json::json!({ "error": FORBIDDEN_HOST_REASON })),
+        Json(serde_json::json!({ "error": ERROR_FORBIDDEN_HOST })),
     )
         .into_response()
 }
