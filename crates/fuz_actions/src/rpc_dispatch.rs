@@ -56,13 +56,13 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use fuz_auth::OriginChecked;
 use fuz_http::{
-    Classified, ClientIp, JsonrpcError, classify, internal_error_with_source, invalid_params,
-    invalid_request, jsonrpc_error_http_response, method_not_found, parse_error,
+    Classified, ClientIp, JsonrpcError, classify, invalid_params, invalid_request,
+    jsonrpc_error_http_response, method_not_found, parse_error,
 };
 use fuz_realtime::{SignalToken, http_noop_notify, noop_action_peer};
 use serde_json::Value;
 
-use crate::action_output::{ActionOutput, write_success_response};
+use crate::action_output::{ActionOutput, result_serialization_failed, write_success_response};
 use crate::perform_action::{ActionDispatch, PerformActionInput, perform_action};
 
 /// Which half of `/rpc` a request arrived on.
@@ -168,7 +168,7 @@ pub(crate) async fn rpc_dispatch(
     };
 
     match perform_action(input, &options).await {
-        Ok(output) => success_http_response(request_id, &output),
+        Ok(output) => success_http_response(method, request_id, &output),
         Err(error) => jsonrpc_error_http_response(request_id, error),
     }
 }
@@ -176,8 +176,9 @@ pub(crate) async fn rpc_dispatch(
 /// The HTTP response for a successful dispatch: the success envelope rendered
 /// once ([`write_success_response`]) as an `application/json` body — the
 /// bytes and content type `Json(success_response(..))` would give. A result
-/// that fails to serialize answers `internal_error` (HTTP 500).
-fn success_http_response(request_id: Value, output: &ActionOutput) -> Response {
+/// that fails to serialize answers `internal_error` (HTTP 500), its log line
+/// naming `method`.
+fn success_http_response(method: &str, request_id: Value, output: &ActionOutput) -> Response {
     match write_success_response(&request_id, output) {
         Ok(body) => (
             [(
@@ -187,10 +188,7 @@ fn success_http_response(request_id: Value, output: &ActionOutput) -> Response {
             body,
         )
             .into_response(),
-        Err(e) => jsonrpc_error_http_response(
-            request_id,
-            internal_error_with_source("result serialization failed", &e),
-        ),
+        Err(e) => jsonrpc_error_http_response(request_id, result_serialization_failed(method, &e)),
     }
 }
 

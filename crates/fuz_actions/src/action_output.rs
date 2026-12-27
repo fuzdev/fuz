@@ -14,6 +14,7 @@
 //! for `fuz_http::JsonrpcResponse`. A typed output renders the same JSON its
 //! `Value` would, with its keys in declaration order rather than sorted.
 
+use fuz_http::JsonrpcError;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -158,6 +159,22 @@ pub fn write_success_response(id: &Value, output: &ActionOutput) -> serde_json::
     output.write_json(&mut out)?;
     out.push(b'}');
     Ok(out)
+}
+
+/// Log a [`write_success_response`] failure at `error` and build the
+/// `internal_error` that answers it.
+///
+/// A transport renders after `perform_action` returns, outside the action's
+/// span, so the line carries `method` itself.
+#[cold]
+pub(crate) fn result_serialization_failed(method: &str, error: &serde_json::Error) -> JsonrpcError {
+    tracing::error!(
+        method,
+        context = "result serialization failed",
+        error = %fuz_sys::cli::format_error_chain(error),
+        "JSON-RPC internal error"
+    );
+    fuz_http::internal_error(fuz_http::INTERNAL_ERROR_MESSAGE)
 }
 
 #[cfg(test)]

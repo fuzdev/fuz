@@ -64,6 +64,8 @@ use fuz_testing::{
 };
 use serde_json::{Value, json};
 
+use crate::common::{Socket, serve_app};
+
 const ADMIN_ROLES: &[&str] = &[ROLE_ADMIN];
 
 /// This suite's database: the auth chain (for `audit_log` + `account` /
@@ -2246,4 +2248,86 @@ async fn a_failed_action_logs_inside_a_span_naming_it() {
             assert_eq!(by_context[0].spans, [span], "{method}: `ctx.log`");
         }
     }
+}
+
+/// A result that doesn't serialize fails in the transport, after the dispatch
+/// and so outside its span: the `error` line names the method itself, over
+/// HTTP and over a socket.
+#[tokio::test]
+async fn an_unserializable_result_logs_its_method_on_both_transports() {
+    use tower::ServiceExt as _;
+
+    let pool = DB.open().await;
+    let handler: ActionOutputHandler = Arc::new(|_params, _ctx| {
+        // a map with non-string keys can't be JSON
+        let map = std::collections::BTreeMap::from([(vec![1u8], 1)]);
+        Box::pin(async move { Ok(ActionOutput::serialize(map)) })
+    });
+    let dispatch = fuz_actions::ActionDispatch {
+        gate: fuz_testing::testing_auth_gate(pool.clone()),
+        registry: Arc::new(
+            fuz_actions::ActionRegistry::compile(vec![ActionSpec::new_output(
+                "unserializable",
+                AuthSpec::public(),
+                InputShape::Object,
+                false,
+                handler,
+            )])
+            .unwrap(),
+        ),
+        audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
+        connection_closer: Arc::new(NoopConnectionCloser),
+        notification_sender: Arc::new(fuz_auth::NoopNotificationSender),
+        rate_limits: ActionRateLimits::defaults(RateLimiterMode::DisabledForTesting),
+        inbound_budget: fuz_http::InboundBytesBudget::new(),
+    };
+    let addr = serve_app(fuz_actions::register_action_ws(fuz_actions::WsRouteState {
+        dispatch: dispatch.clone(),
+        connection_registry: Arc::new(fuz_realtime::ConnectionRegistry::new()),
+        required_roles: fuz_actions::WsRoleGate::AnyAccount,
+    }))
+    .await;
+    let mut socket = Socket::open(&pool, addr, "unserializable").await;
+
+    let assert_logged = |log: &LogCapture, transport: &str| {
+        let errors = log.at(tracing::Level::ERROR);
+        assert_eq!(errors.len(), 1, "{transport}: {errors:#?}");
+        assert_eq!(errors[0].message, "JSON-RPC internal error", "{transport}");
+        assert_eq!(
+            errors[0].field("context"),
+            Some("result serialization failed"),
+            "{transport}"
+        );
+        assert_eq!(
+            errors[0].field("error"),
+            Some("key must be a string"),
+            "{transport}"
+        );
+        assert_eq!(
+            errors[0].field("method"),
+            Some("unserializable"),
+            "{transport}"
+        );
+    };
+    let expected = json!({"code": -32603, "message": fuz_http::INTERNAL_ERROR_MESSAGE});
+
+    let log = LogCapture::start();
+    let envelope = json!({"jsonrpc": "2.0", "id": 1, "method": "unserializable"});
+    let request = axum::http::Request::post("/rpc")
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(envelope.to_string()))
+        .unwrap();
+    let response = fuz_actions::rpc_router(dispatch)
+        .oneshot(request)
+        .await
+        .unwrap();
+    let (status, body) = fuz_testing::response_json(response).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"], expected);
+    assert_logged(&log, "http");
+    drop(log);
+
+    let log = LogCapture::start();
+    assert_eq!(socket.refused("unserializable", json!({})).await, expected);
+    assert_logged(&log, "ws");
 }

@@ -22,10 +22,10 @@
 use std::sync::Arc;
 
 use fuz_auth::ResolvedAuth;
-use fuz_http::{error_response, internal_error_with_source};
+use fuz_http::error_response;
 use fuz_realtime::WsDispatchFn;
 
-use crate::action_output::write_success_response;
+use crate::action_output::{result_serialization_failed, write_success_response};
 use crate::perform_action::{PerformActionInput, PerformActionOptions, perform_action_with};
 
 /// Per-socket state captured by the WS dispatch closure.
@@ -119,7 +119,7 @@ async fn dispatch_one(
                 // serde_json writes UTF-8, so this never refuses
                 Ok(frame) => String::from_utf8(frame).ok(),
                 Err(e) => {
-                    let error = internal_error_with_source("result serialization failed", &e);
+                    let error = result_serialization_failed(input.method, &e);
                     serde_json::to_string(&error_response(input.request_id.clone(), error)).ok()
                 }
             }
