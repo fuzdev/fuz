@@ -704,22 +704,20 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     validator: Option<&CellDataValidator>,
     authorizer: Option<&Arc<dyn CellCreateAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
-    // Schema-level on the twin, so it answers ahead of every handler check.
+    // Schema-level on the twin, so both answer ahead of every handler check.
     if let Some(kind) = &input.kind {
         fuz_http::require_text_len(kind, CELL_KIND_LENGTH_MAX, "kind")?;
     }
-    // Admin gate before path-length validation: a non-admin supplying any
-    // `path` gets `cell_path_admin_only`, where the TS schema refuses a
-    // malformed one first.
+    if let Some(path) = &input.path {
+        validate_cell_path(path)?;
+    }
+    // Setting a `path` is admin-only.
     let path_write = input.path.is_some();
     if path_write && !auth.has_scoped_role(ROLE_ADMIN, None) {
         return Err(fuz_http::forbidden(
             "cell.path is admin-only",
             Some(ERROR_CELL_PATH_ADMIN_ONLY),
         ));
-    }
-    if let Some(path) = &input.path {
-        validate_cell_path(path)?;
     }
     // Input-shape checks run AFTER the authz gate (matching TS + the clone
     // path): `kind` is the top-level column, so a `kind` inside `data` is a

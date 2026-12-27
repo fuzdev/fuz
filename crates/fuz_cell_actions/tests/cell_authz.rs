@@ -269,6 +269,26 @@ fn refusal(result: &RpcResult) -> (u16, String) {
     (status.as_u16(), reason.unwrap_or("").to_owned())
 }
 
+/// A schema-level refusal: 400 `invalid_params` with the generic message and
+/// no `data`, whichever field was malformed.
+#[track_caller]
+fn assert_invalid_params(result: &RpcResult, label: &str) {
+    match result {
+        Err(error) => {
+            let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
+            assert_eq!(status.as_u16(), 400, "{label}: {error:?}");
+            assert_eq!(
+                error.code,
+                fuz_http::JsonrpcErrorCode::InvalidParams,
+                "{label}"
+            );
+            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{label}");
+            assert!(error.data.is_none(), "{label}: {error:?}");
+        }
+        Ok(_) => panic!("{label}: malformed params were admitted"),
+    }
+}
+
 async fn count_cells(pool: &Pool) -> i64 {
     query_scalar(pool, "SELECT count(*) FROM cell", &[]).await
 }
@@ -916,29 +936,15 @@ async fn cell_data_of_the_wrong_type_is_refused_before_any_cell_check() {
         json!({"summary": {}}),
         json!({"summary": false}),
     ];
-    let assert_invalid_params = |result: RpcResult, label: &str| match result {
-        Err(error) => {
-            let status = fuz_http::jsonrpc_error_code_to_http_status(error.code);
-            assert_eq!(status.as_u16(), 400, "{label}");
-            assert_eq!(
-                error.code,
-                fuz_http::JsonrpcErrorCode::InvalidParams,
-                "{label}"
-            );
-            assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE, "{label}");
-            assert!(error.data.is_none(), "{label}: {error:?}");
-        }
-        Ok(_) => panic!("{label}: mistyped data was admitted"),
-    };
     let before = count_cells(&pool).await;
     for data in bad_data {
         assert_invalid_params(
-            run(&options, "cell_create", json!({"data": data}), &owner).await,
+            &run(&options, "cell_create", json!({"data": data}), &owner).await,
             &format!("cell_create data {data}"),
         );
         for (cell_id, as_who) in [(missing, &owner), (hidden, &stranger)] {
             assert_invalid_params(
-                run(
+                &run(
                     &options,
                     "cell_update",
                     json!({"cell_id": cell_id, "data": data}),
@@ -948,7 +954,7 @@ async fn cell_data_of_the_wrong_type_is_refused_before_any_cell_check() {
                 &format!("cell_update {cell_id} data {data}"),
             );
             assert_invalid_params(
-                run(
+                &run(
                     &options,
                     "cell_clone",
                     json!({"original_id": cell_id, "with_data_patch": data}),
@@ -1042,6 +1048,54 @@ async fn the_cell_admin_bypass_requires_a_global_admin() {
         )
         .await,
     );
+}
+
+/// A malformed `path` is `invalid_params` to anyone, ahead of the admin-only
+/// refusal, on a create as on an update: the TS twin's schema refuses it
+/// before its handler runs.
+#[tokio::test]
+async fn a_malformed_path_is_invalid_params_before_it_is_admin_only() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (member, member_actor) = seed(&pool, "member").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, member_actor).await;
+    let before = count_cells(&pool).await;
+
+    for path in [String::new(), "a".repeat(257)] {
+        let label = format!("a path of {} characters", path.len());
+        assert_invalid_params(
+            &run(
+                &options,
+                "cell_create",
+                json!({"data": {}, "path": path}),
+                &member,
+            )
+            .await,
+            &format!("cell_create with {label}"),
+        );
+        assert_invalid_params(
+            &run(
+                &options,
+                "cell_update",
+                json!({"cell_id": cell, "path": path}),
+                &member,
+            )
+            .await,
+            &format!("cell_update with {label}"),
+        );
+    }
+    // a well-formed one still meets the admin gate, the longest included
+    for path in ["/mine".to_owned(), "a".repeat(256)] {
+        let result = run(
+            &options,
+            "cell_create",
+            json!({"data": {}, "path": path}),
+            &member,
+        )
+        .await;
+        assert_eq!(refusal(&result), (403, "cell_path_admin_only".to_owned()));
+    }
+    assert_eq!(count_cells(&pool).await, before, "a refused create wrote");
 }
 
 #[tokio::test]
