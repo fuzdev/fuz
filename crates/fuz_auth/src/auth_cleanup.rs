@@ -593,17 +593,3 @@ pub fn spawn_auth_cleanup(
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::audit_emitter::AuditOutcome;
-    use crate::audit_event_type::{AuditEventType, AuditRouting, audit_event_spec};
-
-    /// The sweep writes its expiry audits in its own transaction, so the
-    /// routing table declares the event in-tx on success.
-    #[test]
-    fn role_grant_offer_expire_routes_in_tx_on_success() {
-        let spec = audit_event_spec(AuditEventType::RoleGrantOfferExpire);
-        assert_eq!(spec.routing_for(AuditOutcome::Success), AuditRouting::InTx);
-    }
-}

@@ -78,9 +78,9 @@
 //! admitted. The gate and its rationale:
 //! [`ERROR_CELL_REF_NOT_HELD`] and the `cell_ref_admission` module.
 //!
-//! Every write verb emits its audit event in-tx with the mutation
-//! (routing via [`fuz_auth::AUDIT_EVENT_SPECS`]); `cell_audit_find` reads
-//! that per-cell timeline, for a global admin alone.
+//! Every write verb emits its audit event in-tx with the mutation, as every
+//! success row is written ([`fuz_auth::route_audit_emit`]); `cell_audit_find`
+//! reads that per-cell timeline, for a global admin alone.
 
 pub mod cell_action_specs;
 pub mod cell_audit_action_specs;

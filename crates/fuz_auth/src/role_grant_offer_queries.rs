@@ -19,8 +19,8 @@
 //! Audit rows: [`query_accept_offer`] returns the data the handler needs,
 //! and the handler writes the `role_grant_offer_accept` /
 //! `role_grant_create` / per-sibling `role_grant_offer_supersede` rows
-//! through `ctx.audit_emit`, which routes them per
-//! [`crate::AUDIT_EVENT_SPECS`]: a success row is written inside the
+//! through `ctx.audit_emit`, which routes them by outcome
+//! ([`crate::route_audit_emit`]): a success row is written inside the
 //! request transaction, its listener fan-out queued behind the commit — the
 //! rows TS `query_accept_offer` writes in-tx.
 

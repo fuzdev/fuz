@@ -1,30 +1,13 @@
-//! Closed enumeration of every audit event the spine emits + the
-//! per-event routing policy.
+//! Closed enumeration of every audit event the spine emits, and what each
+//! one's success revokes.
 //!
-//! ## Why this exists
+//! An event says nothing about where its row is written: the row's outcome
+//! alone decides that ([`crate::route_audit_emit`]).
 //!
-//! Audit events have two failure modes that conflict:
-//!
-//! - **Pool-routed** (fire-and-forget on a separate connection):
-//!   survives the request transaction rolling back. Right for ATTEMPT
-//!   and FAILURE audits — a denied admin operation's forensic record
-//!   should outlive the rollback that discarded the attempted state
-//!   change.
-//! - **In-tx** (INSERT in the request's transaction): atomic with the
-//!   handler. Right for SUCCESS audits paired with a state mutation
-//!   — the audit row should land iff the state row lands.
-//!
-//! Choosing per emit site by code-reading is footgun-prone. The
-//! [`AUDIT_EVENT_SPECS`] table lifts the choice to a single declarative
-//! surface: every variant of [`AuditEventType`] declares its
-//! `(success_routing, failure_routing)` policy. Compliance reviewers
-//! and agents auditing the audit surface read one table, not every
-//! emit site.
-//!
-//! The same table carries a second, unrelated policy for the same reason:
-//! [`RevocationScope`], which says what a successful row invalidates so the
-//! revocation guard ([`crate::revocation_guard`], closing WebSocket and SSE
-//! connections alike) dispatches off one declaration instead of a
+//! What an event does declare is its [`RevocationScope`]
+//! ([`AuditEventType::revocation_scope`]), what a successful row invalidates,
+//! so the revocation guard ([`crate::revocation_guard`], closing WebSocket and
+//! SSE connections alike) dispatches off one declaration instead of a
 //! hand-maintained string list.
 //!
 //! ## Adding an event
@@ -37,16 +20,11 @@
 //!    event, `cell_audit_events` (`auth/cell_audit_events.ts`)), its
 //!    [`AuditEventType::from_wire`] parse arm, and its
 //!    [`AuditEventType::ALL`] entry.
-//! 2. Add a row to [`AUDIT_EVENT_SPECS`] declaring the routing per
-//!    outcome **and** the [`RevocationScope`], and the TS-literal pair in
-//!    `wire_strings_match_ts_audit_emitter_literals` — the `ALL`-driven
-//!    completeness asserts fail until both exist.
-//!
-//! The lookup is a linear scan over a small static table — fine at every
-//! emit site; convert to `phf` only if the table grows past a few
-//! hundred entries.
+//! 2. Give it a scope in [`AuditEventType::revocation_scope`], whose match has
+//!    no wildcard, so the crate doesn't compile until it has one.
+//! 3. Add the TS-literal pair in `wire_strings_match_ts_audit_emitter_literals`,
+//!    whose `ALL`-driven assert fails until it exists.
 
-use crate::audit_emitter::AuditOutcome;
 use crate::name_schema::NAME_LENGTH_MAX;
 
 /// Declares [`AuditEventType`] together with its wire strings and the
@@ -59,10 +37,8 @@ macro_rules! audit_event_types {
         /// Closed set of audit event types the spine emits.
         ///
         /// `#[non_exhaustive]` so adding a variant isn't a downstream-breaking
-        /// change — but every variant MUST have a row in [`AUDIT_EVENT_SPECS`]
-        /// (enforced by the [`AuditEventType::ALL`]-driven
-        /// `every_variant_has_a_spec_row` test; missing rows also panic at
-        /// first use via the `unreachable!` in [`audit_event_spec`]).
+        /// change. What each variant's success revokes is
+        /// [`AuditEventType::revocation_scope`].
         ///
         /// Wire-format strings (used in the `audit_log.event_type` TEXT column
         /// and emitted over the audit-listener fan-out) come from
@@ -77,7 +53,7 @@ macro_rules! audit_event_types {
         impl AuditEventType {
             /// Every variant, in declaration order. Single-sourced from the
             /// `audit_event_types!` declaration, so it is complete by
-            /// construction — tests iterate this to hold the spec table and
+            /// construction — tests iterate this to hold the revoking set and
             /// the TS wire-literal pins to the full variant set.
             pub const ALL: &'static [Self] = &[ $(Self::$variant),+ ];
 
@@ -248,26 +224,10 @@ impl serde::Serialize for AuditEventType {
     }
 }
 
-/// Routing axis for an audit emit — pool-routed (rollback-resilient)
-/// or in-tx (atomic with the handler's transaction).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuditRouting {
-    /// Pool-routed, fire-and-forget on a separate connection from the
-    /// shared pool. Survives the request transaction rolling back —
-    /// use for ATTEMPT and FAILURE audits where forensic record must
-    /// outlive a denied operation.
-    Pool,
-    /// In-tx — INSERT runs against the handler's transaction client.
-    /// Atomic with the handler: the audit row commits iff the request
-    /// tx commits. Use for SUCCESS audits paired with a state mutation
-    /// where the audit and state should land together or neither.
-    InTx,
-}
-
 /// What a **successful** audit row invalidates — the axis the revocation
 /// listener dispatches on.
 ///
-/// ## Why this is a column and not a list
+/// ## Why this is declared per event and not a list
 ///
 /// The spine closes live connections in reaction to audit rows in one place:
 /// `register_revocation_guard`, whose
@@ -279,10 +239,10 @@ pub enum AuditRouting {
 /// revoking events would drift from the events themselves — the failure
 /// [`AuditEventType`] itself exists to prevent.
 ///
-/// Declaring the disposition here, once per event, means a new
-/// [`AuditEventType`] variant cannot compile without answering the question
-/// (it needs an [`AUDIT_EVENT_SPECS`] row), and every reader of it — the
-/// listener and any consumer's own match — reads the same answer.
+/// Declaring the disposition once per event, in the wildcard-free match of
+/// [`AuditEventType::revocation_scope`], means a new variant cannot compile
+/// without answering the question, and every reader of it — the listener and
+/// any consumer's own match — reads the same answer.
 ///
 /// ## Deliberately not `#[non_exhaustive]`
 ///
@@ -322,348 +282,65 @@ pub enum RevocationScope {
     Role,
 }
 
-/// Declared routing for one [`AuditEventType`].
-///
-/// The fields encode the **intended** routing per outcome — what the
-/// handler authors and compliance reviewers expect. The dispatcher's
-/// rollback behavior is a separate concern (in-tx writes inside an
-/// Err-returning handler get rolled back regardless of what the table
-/// says).
-#[derive(Debug, Clone, Copy)]
-pub struct AuditEventSpec {
-    pub event_type: AuditEventType,
-    /// Routing for `outcome: Success` emits. Typically `InTx` on
-    /// state-mutating action handlers; `Pool` on REST handlers that
-    /// don't dispatch through a request transaction.
-    pub success_routing: AuditRouting,
-    /// Routing for `outcome: Failure` emits. Typically `Pool` —
-    /// failure-outcome audits emitted on an Err path would be rolled
-    /// back with the handler if routed in-tx.
-    pub failure_routing: AuditRouting,
+impl AuditEventType {
     /// What a **`Success`** row of this event invalidates, for the revocation
-    /// guard (WS and SSE alike). `Failure` rows never revoke on either transport
-    /// (they carry caller-submitted metadata), so this axis has no
-    /// per-outcome split.
-    pub revocation_scope: RevocationScope,
-}
-
-impl AuditEventSpec {
-    /// Pick the routing for the given outcome.
+    /// guard (WS and SSE alike). `Failure` rows never revoke on either
+    /// transport: they carry caller-submitted metadata.
+    ///
+    /// [`None`](RevocationScope::None) unless the event's success *invalidates
+    /// a live connection's credential or access*. `PasswordChange` /
+    /// `SessionRevokeAll` / `TokenRevokeAll` / `AccountDelete` / `AccountPurge`
+    /// are account-wide, `SessionRevoke`, `Logout` and `TokenRevoke` name the
+    /// one credential they ended, and `RoleGrantRevoke` names the lost role.
+    /// Granting access (`RoleGrantCreate`, `TokenCreate`, `AccountUndelete`)
+    /// revokes nothing, and neither does an event about a *different* subject
+    /// than a live connection's identity (the `Cell*` and `Actor*` families,
+    /// `InviteDelete`, `DbAdminRowDelete`).
     #[must_use]
-    pub const fn routing_for(&self, outcome: AuditOutcome) -> AuditRouting {
-        match outcome {
-            AuditOutcome::Success => self.success_routing,
-            AuditOutcome::Failure => self.failure_routing,
+    pub const fn revocation_scope(self) -> RevocationScope {
+        match self {
+            Self::SessionRevoke | Self::Logout => RevocationScope::Session,
+            Self::TokenRevoke => RevocationScope::Token,
+            Self::PasswordChange
+            | Self::SessionRevokeAll
+            | Self::TokenRevokeAll
+            | Self::AccountDelete
+            | Self::AccountPurge => RevocationScope::Account,
+            Self::RoleGrantRevoke => RevocationScope::Role,
+            Self::Login
+            | Self::Signup
+            | Self::TokenCreate
+            | Self::InviteCreate
+            | Self::InviteDelete
+            | Self::AccountUndelete
+            | Self::ActorDelete
+            | Self::ActorPurge
+            | Self::ActorUndelete
+            | Self::Bootstrap
+            | Self::RoleGrantOfferCreate
+            | Self::RoleGrantOfferAccept
+            | Self::RoleGrantOfferDecline
+            | Self::RoleGrantOfferRetract
+            | Self::RoleGrantOfferExpire
+            | Self::RoleGrantOfferSupersede
+            | Self::RoleGrantCreate
+            | Self::AppSettingsUpdate
+            | Self::DbAdminRowDelete
+            | Self::AccountLockoutClear
+            | Self::RoleSnapshotRefused
+            | Self::CellCreate
+            | Self::CellUpdate
+            | Self::CellDelete
+            | Self::CellClone
+            | Self::CellGrantCreate
+            | Self::CellGrantRevoke
+            | Self::CellFieldSet
+            | Self::CellFieldRemove
+            | Self::CellItemInsert
+            | Self::CellItemMove
+            | Self::CellItemRemove => RevocationScope::None,
         }
     }
-}
-
-/// Per-event routing policy for every [`AuditEventType`].
-///
-/// The canonical declaration of which audit events are atomic-with-state
-/// vs rollback-resilient. Audit checklist / compliance reviewers read
-/// this single table to see the routing for every event the spine
-/// emits.
-///
-/// Conventions encoded here:
-///
-/// - **Every success row routes `InTx`** — action specs and the REST
-///   handlers (`Login`, `Logout`, `Signup`, `PasswordChange`, `Bootstrap`,
-///   `DbAdminRowDelete`) alike. The row is written in the request's
-///   transaction, last before its commit, so it is visible exactly when the
-///   change is: a refused INSERT rolls the change back and fails the request.
-///   A REST handler that owns its transaction passes a
-///   [`CollectingAuditPostCommit`](crate::CollectingAuditPostCommit) to
-///   [`route_audit_emit`](crate::route_audit_emit) and drains it after the
-///   commit. `seq` is taken at the INSERT, so it follows INSERT order, not
-///   commit order: a reader can see a higher `seq` commit before a lower one.
-///   `created_at` (`DEFAULT NOW()`) is the transaction's start, the same
-///   instant as the rows the transaction wrote before it.
-/// - **Every failure row routes `Pool`**, so the forensic record survives the
-///   rollback that discards the attempted change. A failure row never holds
-///   the response: the write is spawned, not awaited.
-/// - **[`RevocationScope`]** is [`None`](RevocationScope::None) unless the
-///   event's success *invalidates a live connection's credential or access*.
-///   The rows that do: `PasswordChange` / `SessionRevokeAll` /
-///   `TokenRevokeAll` / `AccountDelete` / `AccountPurge` are account-wide,
-///   `SessionRevoke`, `Logout` and `TokenRevoke` name the one credential they
-///   ended, and `RoleGrantRevoke` names the lost role. Granting access
-///   (`RoleGrantCreate`, `TokenCreate`, `AccountUndelete`) revokes nothing,
-///   and neither does an event about a *different* subject than a live
-///   connection's identity (the `Cell*` and `Actor*` families, `InviteDelete`,
-///   `DbAdminRowDelete`).
-///
-/// Add a new event by extending [`AuditEventType`] and appending a row
-/// here. The order isn't load-bearing.
-pub static AUDIT_EVENT_SPECS: &[AuditEventSpec] = &[
-    // --- REST handlers — success in the handler's own transaction ---
-    AuditEventSpec {
-        event_type: AuditEventType::Login,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::Logout,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Session,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::Signup,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::PasswordChange,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Account,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::Bootstrap,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::DbAdminRowDelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::AccountLockoutClear,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    // Never a success: written on the pool when the reconfirm refuses.
-    AuditEventSpec {
-        event_type: AuditEventType::RoleSnapshotRefused,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    // --- Action specs — success atomic with state, failure pool-routed ---
-    AuditEventSpec {
-        event_type: AuditEventType::SessionRevoke,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Session,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::SessionRevokeAll,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Account,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::TokenCreate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::TokenRevoke,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Token,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::TokenRevokeAll,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Account,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::InviteCreate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::InviteDelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    // --- account / actor deletion — success atomic with the mutation,
-    // failure pool-routed (forensic record of a denied delete/purge). ---
-    AuditEventSpec {
-        event_type: AuditEventType::AccountDelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Account,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::AccountPurge,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Account,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::AccountUndelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::ActorDelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::ActorPurge,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::ActorUndelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantOfferCreate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantOfferAccept,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantOfferDecline,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantOfferRetract,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantOfferExpire,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantOfferSupersede,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantCreate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::RoleGrantRevoke,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::Role,
-    },
-    // --- app settings — success atomic with the mutation ---
-    AuditEventSpec {
-        event_type: AuditEventType::AppSettingsUpdate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    // --- cell content primitive — success atomic with the mutation,
-    // failure pool-routed (the cell handlers emit on success only today). ---
-    AuditEventSpec {
-        event_type: AuditEventType::CellCreate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellUpdate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellDelete,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellClone,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellGrantCreate,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellGrantRevoke,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellFieldSet,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellFieldRemove,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellItemInsert,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellItemMove,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-    AuditEventSpec {
-        event_type: AuditEventType::CellItemRemove,
-        success_routing: AuditRouting::InTx,
-        failure_routing: AuditRouting::Pool,
-        revocation_scope: RevocationScope::None,
-    },
-];
-
-/// Look up the [`AuditEventSpec`] for an event type.
-///
-/// Panics with `unreachable!` if a variant is missing from
-/// [`AUDIT_EVENT_SPECS`] — every [`AuditEventType`] MUST have a spec
-/// row. The panic is a development-time bug, not a runtime
-/// condition.
-#[must_use]
-pub fn audit_event_spec(event_type: AuditEventType) -> &'static AuditEventSpec {
-    AUDIT_EVENT_SPECS
-        .iter()
-        .find(|s| s.event_type == event_type)
-        .unwrap_or_else(|| unreachable!("missing AuditEventSpec row for {event_type:?}"))
 }
 
 /// [`RevocationScope`] for a wire-format `audit_log.event_type` string.
@@ -683,9 +360,8 @@ pub fn audit_event_spec(event_type: AuditEventType) -> &'static AuditEventSpec {
 /// [`AuditLogEvent`]: crate::AuditLogEvent
 #[must_use]
 pub fn revocation_scope_for_wire(event_type: &str) -> RevocationScope {
-    AuditEventType::from_wire(event_type).map_or(RevocationScope::None, |t| {
-        audit_event_spec(t).revocation_scope
-    })
+    AuditEventType::from_wire(event_type)
+        .map_or(RevocationScope::None, AuditEventType::revocation_scope)
 }
 
 /// Audit event identity for an emit — a spine-canonical [`AuditEventType`]
@@ -693,23 +369,17 @@ pub fn revocation_scope_for_wire(event_type: &str) -> RevocationScope {
 ///
 /// The `audit_log.event_type` column is an open TEXT string (see
 /// `audit_event_schema`), so a consumer extends the audit log by emitting
-/// its own event names. Spine events route via [`AUDIT_EVENT_SPECS`]; custom
-/// events carry their own per-outcome routing since they have no spec row.
-/// `Serialize` emits the wire string, so JSON shapes are identical across
-/// variants. Build via [`crate::AuditLogInput::for_event`] (spine) or
+/// its own event names. `Serialize` emits the wire string, so JSON shapes are
+/// identical across variants. Build via [`crate::AuditLogInput::for_event`] (spine) or
 /// [`crate::AuditLogInput::for_custom_event`] (consumer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditEventKind {
-    /// A spine-canonical event; routing comes from [`AUDIT_EVENT_SPECS`].
+    /// A spine-canonical event.
     Spine(AuditEventType),
-    /// A consumer-defined event, carrying its own routing.
+    /// A consumer-defined event, which revokes nothing.
     Custom {
         /// Wire-format event name (the `audit_log.event_type` string).
         name: &'static str,
-        /// Routing for a `Success` outcome.
-        success_routing: AuditRouting,
-        /// Routing for a `Failure` outcome.
-        failure_routing: AuditRouting,
     },
 }
 
@@ -719,24 +389,7 @@ impl AuditEventKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Spine(event_type) => event_type.as_str(),
-            Self::Custom { name, .. } => name,
-        }
-    }
-
-    /// Resolve the routing for `outcome` — spine events consult
-    /// [`AUDIT_EVENT_SPECS`]; custom events use their carried routing.
-    #[must_use]
-    pub fn routing_for(self, outcome: AuditOutcome) -> AuditRouting {
-        match self {
-            Self::Spine(event_type) => audit_event_spec(event_type).routing_for(outcome),
-            Self::Custom {
-                success_routing,
-                failure_routing,
-                ..
-            } => match outcome {
-                AuditOutcome::Success => success_routing,
-                AuditOutcome::Failure => failure_routing,
-            },
+            Self::Custom { name } => name,
         }
     }
 }
@@ -934,22 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn every_variant_has_a_spec_row() {
-        // `ALL` is complete by construction (single-sourced from the
-        // `audit_event_types!` declaration), so this covers every variant —
-        // no hand list to forget. The length check catches a duplicate or
-        // orphaned spec row.
-        for et in AuditEventType::ALL {
-            let _ = audit_event_spec(*et);
-        }
-        assert_eq!(
-            AUDIT_EVENT_SPECS.len(),
-            AuditEventType::ALL.len(),
-            "one spec row per variant — no duplicates, no orphans",
-        );
-    }
-
-    #[test]
     fn wire_strings_match_ts_audit_emitter_literals() {
         // Pins every variant's wire string against the TS literal in
         // `fuz_app`'s `AUDIT_EVENT_TYPES` and `cell_audit_events`. The
@@ -959,8 +596,7 @@ mod tests {
         // every consumer reading the audit log.
         //
         // When porting a new TS event_type, add the variant to
-        // `AuditEventType`, the row to `AUDIT_EVENT_SPECS`, and the pair
-        // below.
+        // `AuditEventType` and the pair below.
         let pairs: &[(AuditEventType, &str)] = &[
             // REST handlers
             (AuditEventType::Login, "login"),
@@ -1050,60 +686,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn routing_for_picks_per_outcome() {
-        let spec = audit_event_spec(AuditEventType::TokenCreate);
-        assert_eq!(spec.routing_for(AuditOutcome::Success), AuditRouting::InTx);
-        assert_eq!(spec.routing_for(AuditOutcome::Failure), AuditRouting::Pool);
-    }
-
-    /// The REST handlers' rows route as the action specs' do: success in the
-    /// request's transaction, failure on the pool.
-    #[test]
-    fn rest_handler_events_are_in_tx_on_success_and_pool_on_failure() {
-        for et in [
-            AuditEventType::Login,
-            AuditEventType::Logout,
-            AuditEventType::Signup,
-            AuditEventType::PasswordChange,
-            AuditEventType::Bootstrap,
-            AuditEventType::DbAdminRowDelete,
-        ] {
-            let spec = audit_event_spec(et);
-            assert_eq!(
-                spec.success_routing,
-                AuditRouting::InTx,
-                "{et:?} success should be InTx"
-            );
-            assert_eq!(
-                spec.failure_routing,
-                AuditRouting::Pool,
-                "{et:?} failure should be Pool"
-            );
-        }
-    }
-
-    /// **Every spine success row is written in its request's transaction**,
-    /// and every failure row on the pool. Driven off `ALL`, so a new event
-    /// can't land with a success row that outlives a rolled-back change, or
-    /// a failure row that dies with one.
-    #[test]
-    fn every_spine_success_row_is_in_tx_and_every_failure_row_pool() {
-        for et in AuditEventType::ALL {
-            let spec = audit_event_spec(*et);
-            assert_eq!(
-                spec.success_routing,
-                AuditRouting::InTx,
-                "{et:?} success should be InTx"
-            );
-            assert_eq!(
-                spec.failure_routing,
-                AuditRouting::Pool,
-                "{et:?} failure should be Pool"
-            );
-        }
-    }
-
     /// `from_wire` is the inverse of `as_str` on every variant. Generated
     /// from the same macro arm, so this is a shape assert rather than a
     /// drift one — but a hand edit to either match is exactly the kind of
@@ -1124,7 +706,7 @@ mod tests {
         );
     }
 
-    /// **The revocation table is the one the revocation guard reads.**
+    /// **The revoking events, which the revocation guard closes on.**
     ///
     /// Pins the whole non-`None` set by name. A variant silently dropping to
     /// `None` fails here, and so does one silently gaining a scope.
@@ -1143,7 +725,7 @@ mod tests {
         ];
         for &(et, scope) in expected {
             assert_eq!(
-                audit_event_spec(et).revocation_scope,
+                et.revocation_scope(),
                 scope,
                 "{et:?} declares the wrong revocation scope"
             );
@@ -1155,7 +737,7 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                audit_event_spec(*et).revocation_scope,
+                et.revocation_scope(),
                 RevocationScope::None,
                 "{et:?} revokes but is not in the expected set — add it here \
                  and to the revocation guard's coverage"
@@ -1163,42 +745,10 @@ mod tests {
         }
     }
 
-    /// **No revocation is pool-routed.**
-    ///
-    /// A pool-routed success row could fail after its revocation committed,
-    /// and the revocation guard fires only on a written row — so the
-    /// handler's own close would be the only one guaranteed to run. Every
-    /// revocation's row is written in its transaction instead: a refused
-    /// INSERT rolls the revocation back, and a committed one has its row.
-    /// A `Role` revocation leans on this outright — no handler closes a
-    /// `ConnectionCloseTarget::Role`, whose close comes only from its audit
-    /// row.
-    ///
-    /// Pins the set empty. A revocation moved to the pool fails here, and the
-    /// question it raises is whether its handler closes directly on every
-    /// transport.
-    #[test]
-    fn no_revocation_is_pool_routed() {
-        let pool_routed: Vec<(AuditEventType, RevocationScope)> = AUDIT_EVENT_SPECS
-            .iter()
-            .filter(|spec| {
-                spec.revocation_scope != RevocationScope::None
-                    && spec.success_routing == AuditRouting::Pool
-            })
-            .map(|spec| (spec.event_type, spec.revocation_scope))
-            .collect();
-        assert_eq!(
-            pool_routed,
-            [],
-            "a pool-routed revocation's close must not depend on its audit \
-             write — confirm its handler closes directly on every transport",
-        );
-    }
-
-    /// The listeners' entry point resolves through the table, and gives a
+    /// The listeners' entry point answers the event's own scope, and gives a
     /// consumer's custom event the inert answer.
     #[test]
-    fn revocation_scope_for_wire_reads_the_table() {
+    fn revocation_scope_for_wire_answers_the_events_scope() {
         assert_eq!(
             revocation_scope_for_wire("token_revoke"),
             RevocationScope::Token
@@ -1224,12 +774,6 @@ mod tests {
     fn spine_event_kind_delegates_to_event_type() {
         let kind = AuditEventKind::Spine(AuditEventType::CellCreate);
         assert_eq!(kind.as_str(), "cell_create");
-        // Spine routing comes from the spec table.
-        let spec = audit_event_spec(AuditEventType::CellCreate);
-        assert_eq!(
-            kind.routing_for(AuditOutcome::Success),
-            spec.routing_for(AuditOutcome::Success)
-        );
         assert_eq!(
             serde_json::to_value(kind).unwrap(),
             serde_json::Value::String("cell_create".to_owned())
@@ -1237,15 +781,11 @@ mod tests {
     }
 
     #[test]
-    fn custom_event_kind_carries_name_and_routing() {
+    fn custom_event_kind_carries_its_name() {
         let kind = AuditEventKind::Custom {
             name: "classroom_create",
-            success_routing: AuditRouting::InTx,
-            failure_routing: AuditRouting::Pool,
         };
         assert_eq!(kind.as_str(), "classroom_create");
-        assert_eq!(kind.routing_for(AuditOutcome::Success), AuditRouting::InTx);
-        assert_eq!(kind.routing_for(AuditOutcome::Failure), AuditRouting::Pool);
         // Wire shape is the bare string — identical to a spine event.
         assert_eq!(
             serde_json::to_value(kind).unwrap(),

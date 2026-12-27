@@ -218,8 +218,8 @@ pub use audit_emitter::{
 };
 pub use audit_event_schema::AuditLogEvent;
 pub use audit_event_type::{
-    AUDIT_EVENT_SPECS, AuditEventKind, AuditEventSpec, AuditEventType, AuditRouting,
-    RevocationScope, audit_event_spec, is_valid_audit_event_type_name, revocation_scope_for_wire,
+    AuditEventKind, AuditEventType, RevocationScope, is_valid_audit_event_type_name,
+    revocation_scope_for_wire,
 };
 pub use audit_listener::{AuditListenerFn, AuditListenerId};
 pub use audit_log_queries::{

@@ -9,13 +9,13 @@
 //! closures.
 //!
 //! Mirrors `fuz_app`'s `create_revocation_guard`, which closes through a
-//! `ConnectionCloser` and dispatches on the same `RevocationScope` table.
+//! `ConnectionCloser` and dispatches on the same per-event `RevocationScope`.
 //!
 //! ## Which rows close, and why it isn't a list here
 //!
 //! The disposition is declared once per event, as
-//! [`AuditEventSpec::revocation_scope`](crate::AuditEventSpec), and this
-//! listener matches that enum **wildcard-free**
+//! [`AuditEventType::revocation_scope`](crate::AuditEventType::revocation_scope),
+//! and this listener matches that enum **wildcard-free**
 //! ([`ConnectionCloseTarget::from_audit_event`]). The alternative is a
 //! hand-written `&str` list against wire literals, and a list kept per
 //! transport drifts: `token_revoke` in one and missing from another means

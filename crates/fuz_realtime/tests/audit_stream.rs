@@ -618,7 +618,7 @@ async fn a_bearer_stream_on_a_widened_gate_closes_on_token_revoke() {
     // The row `account_token_revoke` emits, delivered through the real
     // listener chain rather than by closing the token directly — so
     // this fails if the handler stopped threading `api_token_id`, if the
-    // listener stopped dispatching `token_revoke`, or if the spec row lost
+    // listener stopped dispatching `token_revoke`, or if the event lost
     // its `RevocationScope::Token`.
     emitter
         .notify(Arc::new(AuditLogEvent {

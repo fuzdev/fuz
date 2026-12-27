@@ -845,9 +845,11 @@ rules a change must keep:
   self-service disable, a scoped anchor, or a direct query call.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
-- `AuditEventType` is the spine-wide closed registry (auth and cell events);
-  each `AUDIT_EVENT_SPECS` row fixes its wire literal, routing, and
-  `RevocationScope`.
+- `AuditEventType` is the spine-wide closed registry (auth and cell events):
+  each variant fixes its wire literal and its `RevocationScope`
+  (`AuditEventType::revocation_scope`). An audit row is routed by its outcome
+  alone (`route_audit_emit`), a consumer's custom event included: a success in
+  the transaction of its change, a failure on the pool.
 - The daemon token's consuming half is here; its producer is `fuz_testing`, so
   production assemblies leave it `None`.
 
@@ -1834,10 +1836,10 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
   commit within a request is tracked work once handed off, and a
   `BackgroundWrites::drain` called inside the tracker's own work returns at
   once — there is no barrier there.
-- The revocation guard (WS and SSE alike) dispatches on `AUDIT_EVENT_SPECS`'
-  `RevocationScope` and fires only on a written audit row. A global
-  `role_grant_revoke` closes the account's connections gated on the role (WS
-  with 4006) — through the close the emitter queues for the row, and again
+- The revocation guard (WS and SSE alike) dispatches on
+  `AuditEventType::revocation_scope` and fires only on a written audit row. A
+  global `role_grant_revoke` closes the account's connections gated on the role
+  (WS with 4006) — through the close the emitter queues for the row, and again
   from the listener.
 - Cap evictions (`/login` past the session cap, `account_token_create` past the
   token cap) write no revoking audit row, so their handlers close the evicted

@@ -43,9 +43,9 @@
 //!
 //! The actor-bound families share one `AuthenticatedActionContext`; the
 //! account-grain families share `AccountActionContext`. The handlers emit
-//! audit rows through the context's `audit_emit`, which routes each event
-//! per `fuz_auth::AUDIT_EVENT_SPECS` (in the request transaction, with its
-//! fan-out after the commit, or on the pool).
+//! audit rows through the context's `audit_emit`, which routes each row by
+//! its outcome (a success in the request transaction, with its fan-out after
+//! the commit, a failure on the pool).
 
 use std::collections::HashSet;
 use std::sync::Arc;

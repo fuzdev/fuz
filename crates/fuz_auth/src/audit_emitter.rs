@@ -1,13 +1,34 @@
 //! Audit log emitter — write rows to `audit_log` + fan out to listeners.
 //!
-//! Mirrors `fuz_app`'s `audit_emitter.ts`. The bound emitter closes over a [`Pool`] plus a
-//! listener chain; every `audit.emit(input)` site:
+//! Mirrors `fuz_app`'s `audit_emitter.ts`. The bound emitter closes over a
+//! [`Pool`] plus a listener chain, and fans each row it wrote out to every
+//! listener as an [`Arc<AuditLogEvent>`](AuditLogEvent).
 //!
-//! 1. Spawns a `tokio::task` that INSERTs the row via the captured pool
-//!    (rollback-resilient — audit rows persist even if the request
-//!    transaction rolls back).
-//! 2. On successful insert, fans the materialized
-//!    [`Arc<AuditLogEvent>`](AuditLogEvent) out to every listener.
+//! ## Where a row is written
+//!
+//! The row's outcome alone decides ([`route_audit_emit`]), whatever its event,
+//! a consumer's own included:
+//!
+//! - A **success** row is written in the transaction of the change it reports,
+//!   so it is visible exactly when the change is: a refused INSERT rolls the
+//!   change back and fails the request. A handler that owns its transaction
+//!   passes a [`CollectingAuditPostCommit`] and drains it after the commit.
+//!   `seq` is taken at the INSERT, so it follows INSERT order, not commit
+//!   order: a reader can see a higher `seq` commit before a lower one.
+//!   `created_at` (`DEFAULT NOW()`) is the transaction's start, the same
+//!   instant as the rows the transaction wrote before it.
+//! - A **failure** row is written on the pool, so the record of a refused
+//!   attempt survives the rollback that discards it. The write is spawned, not
+//!   awaited, so it never holds the response.
+//!
+//! That is [`route_audit_emit`]'s rule. [`AuditEmitter::emit`] called directly
+//! writes any row on the pool, a success included, so don't use it for a row
+//! that reports a change.
+//!
+//! So a revocation's row commits with the revocation, and the revocation
+//! guard, which fires only on a written row, hears every one that committed.
+//! A role revocation relies on it: no handler closes a
+//! [`ConnectionCloseTarget::Role`], whose close comes only from its audit row.
 //!
 //! ## Failure mode
 //!
@@ -38,8 +59,7 @@ use tokio::task::JoinHandle;
 
 use crate::audit_event_schema::AuditLogEvent;
 use crate::audit_event_type::{
-    AuditEventKind, AuditEventType, AuditRouting, is_spine_audit_event_type_name,
-    is_valid_audit_event_type_name,
+    AuditEventKind, AuditEventType, is_spine_audit_event_type_name, is_valid_audit_event_type_name,
 };
 use crate::audit_listener::{AuditListenerFn, AuditListenerId};
 use crate::audit_log_queries::{audit_log_columns, decode_audit_log_row};
@@ -68,7 +88,8 @@ impl AuditOutcome {
 }
 
 /// Input for [`AuditEmitter::emit`]. Mirrors `fuz_app`'s
-/// `AuditLogInput`. Both constructors start at [`AuditOutcome::Success`].
+/// `AuditLogInput`. Both constructors start at [`AuditOutcome::Success`], and
+/// the outcome decides where [`route_audit_emit`] writes the row.
 ///
 /// `event_type` is an [`AuditEventKind`]: a spine [`AuditEventType`]
 /// ([`Self::for_event`]), or a consumer's own event by name
@@ -88,7 +109,7 @@ impl AuditOutcome {
 #[derive(Debug, Clone)]
 pub struct AuditLogInput {
     pub event_type: AuditEventKind,
-    pub outcome: Option<AuditOutcome>,
+    pub outcome: AuditOutcome,
     pub actor_id: Option<uuid::Uuid>,
     pub account_id: Option<uuid::Uuid>,
     pub target_account_id: Option<uuid::Uuid>,
@@ -105,7 +126,7 @@ impl AuditLogInput {
     pub const fn for_event(event_type: AuditEventType) -> Self {
         Self {
             event_type: AuditEventKind::Spine(event_type),
-            outcome: Some(AuditOutcome::Success),
+            outcome: AuditOutcome::Success,
             actor_id: None,
             account_id: None,
             target_account_id: None,
@@ -117,11 +138,9 @@ impl AuditLogInput {
 
     /// Start a builder for a consumer-defined custom audit event.
     ///
-    /// Custom events have no [`AUDIT_EVENT_SPECS`](crate::AUDIT_EVENT_SPECS)
-    /// row, so the caller supplies per-outcome routing: typically
-    /// `success_routing = InTx` (atomic with the mutating handler tx) and
-    /// `failure_routing = Pool` (a failure audit emitted on an Err path must
-    /// survive the rollback). Defaults outcome to [`AuditOutcome::Success`].
+    /// The row is routed by its outcome, as a spine event's is
+    /// ([`route_audit_emit`]), and revokes nothing. Defaults outcome to
+    /// [`AuditOutcome::Success`] — flip with [`Self::failure`] on denial paths.
     ///
     /// # Panics
     ///
@@ -138,11 +157,7 @@ impl AuditLogInput {
     /// fan out a revocation). Twin of the TS startup refusal of an
     /// `extra_events` key that shadows a built-in event type.
     #[must_use]
-    pub const fn for_custom_event(
-        name: &'static str,
-        success_routing: AuditRouting,
-        failure_routing: AuditRouting,
-    ) -> Self {
+    pub const fn for_custom_event(name: &'static str) -> Self {
         assert!(
             is_valid_audit_event_type_name(name),
             "custom audit event name is off the audit event-type grammar (a letter, then letters, digits, `_`, `.`, `/` and `-`, at most 64 characters)"
@@ -152,12 +167,8 @@ impl AuditLogInput {
             "custom audit event name collides with a spine audit event type"
         );
         Self {
-            event_type: AuditEventKind::Custom {
-                name,
-                success_routing,
-                failure_routing,
-            },
-            outcome: Some(AuditOutcome::Success),
+            event_type: AuditEventKind::Custom { name },
+            outcome: AuditOutcome::Success,
             actor_id: None,
             account_id: None,
             target_account_id: None,
@@ -170,7 +181,7 @@ impl AuditLogInput {
     /// Override the outcome.
     #[must_use]
     pub const fn outcome(mut self, outcome: AuditOutcome) -> Self {
-        self.outcome = Some(outcome);
+        self.outcome = outcome;
         self
     }
 
@@ -466,8 +477,8 @@ impl AuditEmitter {
     /// rolls back — the right shape for attempt/failure audits whose
     /// forensic record should outlive a denied operation. For success
     /// audits that should be atomic with a state mutation, use
-    /// [`Self::emit_in_tx`] instead. See [`crate::AUDIT_EVENT_SPECS`]
-    /// for the per-event routing policy.
+    /// [`Self::emit_in_tx`] instead. [`route_audit_emit`] picks between the
+    /// two by the row's outcome.
     ///
     /// The write runs on a detached tokio task, counted in flight on
     /// [`Self::background_writes`] until it ends; no spine handler awaits
@@ -498,8 +509,8 @@ impl AuditEmitter {
     /// commit step itself fails, when the revocation may have landed.
     ///
     /// For attempt/failure audits that should survive rollback, use
-    /// [`Self::emit`] (pool-routed). See [`crate::AUDIT_EVENT_SPECS`]
-    /// for the per-event routing policy.
+    /// [`Self::emit`] (pool-routed). [`route_audit_emit`] picks between the
+    /// two by the row's outcome.
     ///
     /// # Errors
     ///
@@ -629,13 +640,14 @@ fn log_listener_panic(id: AuditListenerId, panic: &(dyn std::any::Any + Send)) {
 
 /// Routing-aware audit emit shared by every action-context type.
 ///
-/// Looks up `input.event_type` in
-/// [`AUDIT_EVENT_SPECS`](crate::AUDIT_EVENT_SPECS) and dispatches per the spec's
-/// `routing_for(outcome)`: [`AuditRouting::Pool`] spawns a fire-and-forget pool
-/// write (survives rollback); [`AuditRouting::InTx`] INSERTs against `db` in the
-/// request transaction and queues listener fan-out on `post_commit` for the
-/// post-commit drain. The single routing table is the source of truth for every
-/// emit site, auth or domain.
+/// Dispatches on `input.outcome` alone: a [`Failure`](AuditOutcome::Failure)
+/// spawns a fire-and-forget pool write (survives rollback); a
+/// [`Success`](AuditOutcome::Success) INSERTs against `db` in the request
+/// transaction and queues listener fan-out on `post_commit` for the post-commit
+/// drain. The rule holds for every emit site, auth or domain, and for a
+/// consumer's custom events. Twin of the `emit` of `fuz_app`'s `AuditEmitter`,
+/// which refuses a success row when no transaction is open. Nothing here
+/// checks that, so `db` must be the transaction of the change.
 ///
 /// `fuz_actions::ActionContext` (passing its `PostCommitEffects`) and
 /// [`AuthenticatedActionContext`](crate::AuthenticatedActionContext) (passing its
@@ -644,7 +656,7 @@ fn log_listener_panic(id: AuditListenerId, panic: &(dyn std::any::Any + Send)) {
 ///
 /// # Errors
 ///
-/// Pool routing always returns `Ok(())`. In-tx routing surfaces a
+/// A failure row always returns `Ok(())`. A success row surfaces a
 /// [`JsonrpcError`] on INSERT failure — propagate via `?` so the handler rolls
 /// the audit row back together with the state.
 pub async fn route_audit_emit<C>(
@@ -656,14 +668,12 @@ pub async fn route_audit_emit<C>(
 where
     C: GenericClient + ?Sized,
 {
-    let outcome = input.outcome.unwrap_or(AuditOutcome::Success);
-    let routing = input.event_type.routing_for(outcome);
-    match routing {
-        AuditRouting::Pool => {
+    match input.outcome {
+        AuditOutcome::Failure => {
             audit.emit(input);
             Ok(())
         }
-        AuditRouting::InTx => audit
+        AuditOutcome::Success => audit
             .emit_in_tx(db, input, post_commit)
             .await
             .map_err(|e| internal_error_with_source("audit emit failed", &e)),
@@ -675,18 +685,11 @@ where
 ///
 /// For the handlers that hold no client to pass [`route_audit_emit`] — login,
 /// password, bootstrap, signup refuse after their connection is back in the
-/// pool or their transaction rolled back. The routing table still decides:
-/// a failure row of an event whose [`AUDIT_EVENT_SPECS`](crate::AUDIT_EVENT_SPECS)
-/// row stopped routing failures to the pool fails this assertion in debug
-/// builds, rather than being written the old way unnoticed.
+/// pool or their transaction rolled back. The write is the one
+/// [`route_audit_emit`] makes of a failure row; a success row passed here fails
+/// the assertion in debug builds.
 pub(crate) fn emit_failure_row(audit: &Arc<AuditEmitter>, input: AuditLogInput) {
-    debug_assert_eq!(input.outcome, Some(AuditOutcome::Failure));
-    debug_assert_eq!(
-        input.event_type.routing_for(AuditOutcome::Failure),
-        AuditRouting::Pool,
-        "{} failure rows no longer route to the pool",
-        input.event_type.as_str()
-    );
+    debug_assert_eq!(input.outcome, AuditOutcome::Failure);
     drop(audit.emit(input));
 }
 
@@ -844,7 +847,7 @@ impl AuditPostCommit for CollectingAuditPostCommit {
 pub fn dropped_row_json(input: &AuditLogInput) -> Value {
     serde_json::json!({
         "event_type": input.event_type.as_str(),
-        "outcome": input.outcome.unwrap_or(AuditOutcome::Success).as_str(),
+        "outcome": input.outcome.as_str(),
         "actor_id": input.actor_id,
         "account_id": input.account_id,
         "target_account_id": input.target_account_id,
@@ -882,7 +885,7 @@ async fn insert_audit_row<C>(
 where
     C: GenericClient + ?Sized,
 {
-    let outcome = input.outcome.unwrap_or(AuditOutcome::Success).as_str();
+    let outcome = input.outcome.as_str();
     let event_type_str = input.event_type.as_str();
     let metadata_json = input.metadata.as_ref().map(Value::to_string);
 
@@ -920,7 +923,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::{AuditLogInput, AuditOutcome, RoleGrantAuditGrant, role_grant_audit_metadata};
-    use crate::audit_event_type::{AuditEventType, AuditRouting};
+    use crate::audit_event_type::AuditEventType;
 
     /// A scoped grant names its kind beside its id; a global one carries both
     /// as `null`; a create failure has no `role_grant_id`; a `null` extra is
@@ -973,7 +976,7 @@ mod tests {
     #[test]
     fn for_event_defaults_to_a_success_outcome() {
         let input = AuditLogInput::for_event(AuditEventType::Login);
-        assert_eq!(input.outcome, Some(AuditOutcome::Success));
+        assert_eq!(input.outcome, AuditOutcome::Success);
     }
 
     #[test]
@@ -991,13 +994,9 @@ mod tests {
 
     #[test]
     fn for_custom_event_accepts_an_on_grammar_name() {
-        const INPUT: AuditLogInput = AuditLogInput::for_custom_event(
-            "app.classroom_create",
-            AuditRouting::InTx,
-            AuditRouting::Pool,
-        );
+        const INPUT: AuditLogInput = AuditLogInput::for_custom_event("app.classroom_create");
         assert_eq!(INPUT.event_type.as_str(), "app.classroom_create");
-        assert_eq!(INPUT.outcome, Some(AuditOutcome::Success));
+        assert_eq!(INPUT.outcome, AuditOutcome::Success);
     }
 
     /// An off-grammar name is refused at construction: the `audit_log_find`
@@ -1005,11 +1004,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "off the audit event-type grammar")]
     fn for_custom_event_panics_on_an_off_grammar_name() {
-        let _ = AuditLogInput::for_custom_event(
-            std::hint::black_box("classroom create"),
-            AuditRouting::InTx,
-            AuditRouting::Pool,
-        );
+        let _ = AuditLogInput::for_custom_event(std::hint::black_box("classroom create"));
     }
 
     /// A name past the shared cap is refused at construction, as the
@@ -1017,13 +1012,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "at most 64 characters")]
     fn for_custom_event_panics_on_a_name_past_the_cap() {
-        let _ = AuditLogInput::for_custom_event(
-            std::hint::black_box(
-                "a_name_of_sixty_five_characters_which_is_one_past_the_cap_xxxxxxx",
-            ),
-            AuditRouting::InTx,
-            AuditRouting::Pool,
-        );
+        let _ = AuditLogInput::for_custom_event(std::hint::black_box(
+            "a_name_of_sixty_five_characters_which_is_one_past_the_cap_xxxxxxx",
+        ));
     }
 
     /// A spine event type's wire string is refused at construction: the
@@ -1032,11 +1023,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "collides with a spine audit event type")]
     fn for_custom_event_panics_on_a_spine_event_name() {
-        let _ = AuditLogInput::for_custom_event(
-            std::hint::black_box("session_revoke_all"),
-            AuditRouting::InTx,
-            AuditRouting::Pool,
-        );
+        let _ = AuditLogInput::for_custom_event(std::hint::black_box("session_revoke_all"));
     }
 }
 

@@ -12,7 +12,8 @@
 //! receiving every audit row on the instance, including other accounts'
 //! `login` / `password_change` / `session_revoke` metadata. One listener
 //! dispatches on the `RevocationScope` each event declares in `fuz_auth`'s
-//! `AUDIT_EVENT_SPECS`, and closes every transport through one closer.
+//! `AuditEventType::revocation_scope`, and closes every transport through one
+//! closer.
 //!
 //! Registry-level, not route-level: these drive the listeners with a
 //! constructed audit row, so they hold whether or not a given mount lets a
@@ -158,9 +159,9 @@ async fn the_fan_out_listener_alone_closes_nothing() {
 /// **The gap.** A stream opened under an api token is dropped when that token
 /// is revoked.
 ///
-/// Before the shared `RevocationScope` column this row hit the listener's
-/// `_ => None` arm: the frame was broadcast to the revoked token's stream and
-/// nothing closed it.
+/// An event with no close of its own is still broadcast, so a `token_revoke`
+/// missing its `RevocationScope` would reach the revoked token's stream and
+/// leave it open.
 #[tokio::test]
 async fn token_revoke_closes_the_revoked_tokens_stream() {
     let (registry, emitter) = guarded_registry();

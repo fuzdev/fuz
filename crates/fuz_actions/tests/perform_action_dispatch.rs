@@ -88,7 +88,7 @@ struct Harness {
 
 /// Build the test specs:
 /// - `probe` (public, side-effecting): writes a `probe` row, emits an in-tx
-///   audit row (`cell_create` → `InTx` routing), queues a post-commit effect
+///   audit row (a `cell_create` success), queues a post-commit effect
 ///   that flips `effect_fired`, then fails iff `params.fail == true`.
 /// - `probe_swallow` (public, side-effecting): `probe`'s writes and effect,
 ///   then a failing statement whose error it drops before returning `Ok` —
@@ -130,7 +130,7 @@ fn build_specs(
                 tx.execute("INSERT INTO probe DEFAULT VALUES", &[])
                     .await
                     .map_err(|e| fuz_http::internal_error_with_source("probe insert", &e))?;
-                // In-tx audit emit (cell_create routes InTx on success) — joins
+                // In-tx audit emit (a success row) — joins
                 // the handler's tx, so it commits or rolls back atomically.
                 ctx.audit_emit(
                     tx,
@@ -1671,8 +1671,8 @@ async fn a_token_mint_past_the_cap_closes_the_evicted_tokens_connections() {
 /// The REST `/logout` / `/password` pair share the contract: their rows are
 /// written in the revocation's transaction too (`fuz_realtime`'s
 /// `audit_stream` suite pins the stream staying open on a refused row).
-/// `fuz_auth`'s `no_revocation_is_pool_routed` keeps every revocation on this
-/// side of the line.
+/// Every success row is written in-tx (`fuz_auth::route_audit_emit`), so every
+/// revocation is on this side of the line.
 #[tokio::test]
 async fn a_revocation_whose_in_tx_audit_write_fails_is_rolled_back() {
     let pool = DB.open().await;

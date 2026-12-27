@@ -831,8 +831,8 @@ async fn guard_account_removable(
     } else {
         "delete"
     };
-    // The fail-loud failure-audit rows below route `Pool` (per
-    // `AUDIT_EVENT_SPECS`), so `ctx.audit_emit` spawns the write fire-and-forget
+    // The fail-loud failure-audit rows below are written on the pool, as every
+    // failure row is, so `ctx.audit_emit` spawns the write fire-and-forget
     // and returns immediately — the row lands eventually but is NOT observable
     // synchronously after dispatch. Integration tests therefore assert the
     // denial *result*, not the audit row, on the Rust side; the TS twin asserts

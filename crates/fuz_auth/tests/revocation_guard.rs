@@ -4,11 +4,11 @@
 //!
 //! What these pin is the mapping from an audit row to a `ConnectionCloser` call:
 //! the `RevocationScope`s the listener acts on — `Role` for a global grant
-//! only — the `success`-only rule, and the consumer-custom-event default. The listener reads its dispatch from
-//! `AUDIT_EVENT_SPECS`, so a variant losing its scope fails in
-//! `audit_event_type`'s own table test; what a *table* test cannot see is
-//! whether this listener still calls the method that scope names, which is
-//! the half that goes silently wrong.
+//! only — the `success`-only rule, and the consumer-custom-event default. The
+//! listener reads its dispatch from `AuditEventType::revocation_scope`, so a
+//! variant losing its scope fails in `audit_event_type`'s own test; what that
+//! test cannot see is whether this listener still calls the method that scope
+//! names, which is the half that goes silently wrong.
 //!
 //! No database: `AuditEmitter::notify` fans a row to the listener chain
 //! without touching the pool, so the pool here is a never-connected handle.

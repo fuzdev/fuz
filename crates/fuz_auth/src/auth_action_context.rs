@@ -29,13 +29,11 @@ use fuz_http::JsonrpcError;
 ///   request (cookie, daemon token, bearer); `None` only when the
 ///   credential type wasn't surfaced upstream.
 /// - `audit` — emitter for forensic-trail rows. Use [`Self::audit_emit`]
-///   for routing-aware emits (pool vs in-tx looked up from
-///   [`crate::AUDIT_EVENT_SPECS`]) or reach `audit.emit` directly for
-///   unconditional pool routing.
+///   to route a row by its outcome ([`crate::route_audit_emit`]), or reach
+///   `audit.emit` directly for unconditional pool routing.
 /// - `post_commit` — hook the dispatcher's post-commit drain queue
-///   implements; [`Self::audit_emit`] uses it when the event's routing
-///   is `AuditRouting::InTx` to defer listener fan-out until after
-///   the request transaction commits.
+///   implements; [`Self::audit_emit`] uses it on a success row to defer
+///   listener fan-out until after the request transaction commits.
 /// - `connection_closer` — capability to close all connections bound to a
 ///   target account (used by admin revoke-all and offer-supersede
 ///   cascades). In-transaction handlers close through
@@ -65,14 +63,14 @@ pub struct AuthenticatedActionContext<'a> {
 impl AuthenticatedActionContext<'_> {
     /// Routing-aware audit emit — the recommended handler-facing API.
     ///
-    /// Thin wrapper over [`route_audit_emit`](crate::route_audit_emit): looks up
-    /// `input.event_type`'s routing and either spawns a rollback-surviving pool
-    /// write or INSERTs in-tx and defers listener fan-out to `post_commit`. See
+    /// Thin wrapper over [`route_audit_emit`](crate::route_audit_emit): a failure
+    /// row is a spawned pool write that survives a rollback, a success row is
+    /// written in-tx with its listener fan-out deferred to `post_commit`. See
     /// that function for the full routing contract.
     ///
     /// # Errors
     ///
-    /// Pool routing returns `Ok(())`; in-tx routing surfaces a [`JsonrpcError`]
+    /// A failure row returns `Ok(())`; a success row surfaces a [`JsonrpcError`]
     /// on INSERT failure — propagate via `?` to roll the audit row back with the
     /// handler's state.
     pub async fn audit_emit<C>(&self, db: &C, input: AuditLogInput) -> Result<(), JsonrpcError>
@@ -125,7 +123,7 @@ impl AccountActionContext<'_> {
     ///
     /// # Errors
     ///
-    /// Pool routing returns `Ok(())`; in-tx routing surfaces a [`JsonrpcError`]
+    /// A failure row returns `Ok(())`; a success row surfaces a [`JsonrpcError`]
     /// on INSERT failure — propagate via `?` to roll the audit row back with the
     /// handler's state.
     pub async fn audit_emit<C>(&self, db: &C, input: AuditLogInput) -> Result<(), JsonrpcError>

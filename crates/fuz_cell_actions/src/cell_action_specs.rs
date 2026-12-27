@@ -14,8 +14,8 @@
 //! `cell_field_*`, and `cell_item_*` spec sets, and `cell_get` bundles the
 //! forward fields + items (visibility-filtered, truncation-flagged).
 //!
-//! Cell write handlers emit their audit events in-tx (routing via
-//! [`fuz_auth::AUDIT_EVENT_SPECS`]) atomically with the mutation. The wire
+//! Cell write handlers emit their audit events in-tx
+//! ([`fuz_auth::route_audit_emit`]), atomically with the mutation. The wire
 //! contract is the TS `cell_action_specs.ts` schemas.
 
 use std::sync::Arc;
@@ -596,11 +596,10 @@ pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Value {
     })
 }
 
-/// Emit a cell-domain audit event for the caller, routing per
-/// [`fuz_auth::AUDIT_EVENT_SPECS`] (in-tx on success — atomic with the
-/// mutation). Shared by the grant / field / item handlers too; `metadata`
-/// is the per-event envelope (IDs). `db` must be the handler's tx client so the audit row commits
-/// with the state row.
+/// Emit a cell-domain success row for the caller, in-tx
+/// ([`fuz_auth::route_audit_emit`]). Shared by the grant / field / item
+/// handlers too; `metadata` is the per-event envelope (IDs). `db` must be the
+/// handler's tx client so the audit row commits with the state row.
 pub(crate) async fn emit_cell_audit<C: deadpool_postgres::GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     db: &C,

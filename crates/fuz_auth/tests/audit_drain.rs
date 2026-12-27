@@ -1,12 +1,13 @@
-//! PG-backed test for [`fuz_auth::AuditEmitter::drain_inflight`]: an
-//! `emit` whose listener panics still settles the in-flight count, so the
+//! DB-backed tests of [`fuz_auth::AuditEmitter`]'s writes: which rows survive a
+//! rollback ([`fuz_auth::route_audit_emit`]), the pool write's checkout bound,
+//! the dropped row's log line, and [`fuz_auth::AuditEmitter::drain_inflight`].
+//!
+//! An `emit` whose listener panics still settles the in-flight count, so the
 //! drain — the barrier the `_testing_drain_effects` action awaits — resolves
 //! rather than hanging, and the panic, caught in `notify`, is logged rather
-//! than ending the emit's task.
-//!
-//! Needs Postgres because a listener only hears a row the emit wrote. The
-//! aborted-before-it-ran case needs no row and is a unit test beside the
-//! emitter.
+//! than ending the emit's task. That needs a database because a listener only
+//! hears a row the emit wrote. The aborted-before-it-ran case needs no row and
+//! is a unit test beside the emitter.
 
 use crate::common;
 
@@ -14,7 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use fuz_auth::{AuditEmitter, AuditEventType, AuditListenerFn, AuditLogInput};
+use fuz_auth::{
+    AuditEmitter, AuditEventType, AuditListenerFn, AuditLogInput, NoopAuditPostCommit,
+    route_audit_emit,
+};
 use fuz_testing::query_scalar;
 
 #[tokio::test]
@@ -102,6 +106,41 @@ async fn a_pool_write_waits_for_the_audit_checkout_bound() {
         .expect("the write task ends");
     drop(held);
     assert_eq!(rows_of(&db, "logout").await, 0, "the row was dropped");
+}
+
+/// The outcome alone decides where a row is written, for a spine event and a
+/// consumer's own: rolled back, a transaction takes the success rows with it,
+/// and the failure rows emitted inside it stay.
+#[tokio::test]
+async fn a_rollback_takes_the_success_rows_and_leaves_the_failure_rows() {
+    let pool = common::fresh_db().await;
+    let emitter = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let spine = || AuditLogInput::for_event(AuditEventType::TokenRevoke);
+    let custom = || AuditLogInput::for_custom_event("app_event");
+
+    let mut client = pool.get().await.expect("a client");
+    let tx = client.transaction().await.expect("a transaction");
+    for input in [spine(), spine().failure(), custom(), custom().failure()] {
+        route_audit_emit(&emitter, &NoopAuditPostCommit, &tx, input)
+            .await
+            .expect("the row is written");
+    }
+    tx.rollback().await.expect("the rollback");
+    emitter.drain_inflight().await;
+
+    let rows = client
+        .query(
+            "SELECT event_type, outcome FROM audit_log ORDER BY event_type",
+            &[],
+        )
+        .await
+        .expect("the rows");
+    let rows: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(
+        rows,
+        [("app_event", "failure"), ("token_revoke", "failure")]
+            .map(|(event_type, outcome)| (event_type.to_owned(), outcome.to_owned()))
+    );
 }
 
 /// The dropped-row log line carries the whole row.

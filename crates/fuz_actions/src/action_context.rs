@@ -44,11 +44,10 @@
 //!   when the socket closes, and a clone kept past the response fires only
 //!   at the close. Fresh per-request on HTTP.
 //! - `audit` — borrowed `&Arc<AuditEmitter>` for pool-routed
-//!   fire-and-forget emits (`ctx.audit.emit(input)`). For routing-
-//!   aware emits that pick pool-vs-in-tx based on the event's
-//!   [`fuz_auth::AUDIT_EVENT_SPECS`] row, the action-spec layer's
-//!   `AuthenticatedActionContext::audit_emit` does the lookup; this
-//!   field is the underlying emitter both paths funnel through.
+//!   fire-and-forget emits (`ctx.audit.emit(input)`).
+//!   [`ActionContext::audit_emit`] and the action-spec layer's
+//!   `AuthenticatedActionContext::audit_emit` pick pool or in-tx by the
+//!   row's outcome; this field is the underlying emitter both funnel through.
 //! - `notification_sender` — pushes a server-initiated notification to every
 //!   socket of a target account. Used from the post-commit drain, not inline.
 //!
@@ -112,11 +111,9 @@ pub struct ActionContext<'a> {
     /// WS broadcasts, log lines).
     pub post_commit_effects: &'a PostCommitEffects,
     /// Shared audit emitter for pool-routed fire-and-forget emits
-    /// (`ctx.audit.emit(input)`). For routing-aware emits, action-spec
-    /// handlers receive the same emitter via
-    /// [`fuz_auth::AuthenticatedActionContext::audit_emit`] which
-    /// looks up [`fuz_auth::AUDIT_EVENT_SPECS`] and dispatches to
-    /// pool or in-tx routing per the event's spec.
+    /// (`ctx.audit.emit(input)`). To route a row by its outcome, use
+    /// [`Self::audit_emit`]; action-spec handlers receive the same emitter via
+    /// [`fuz_auth::AuthenticatedActionContext::audit_emit`].
     pub audit: &'a Arc<AuditEmitter>,
     /// Capability to push a server-initiated JSON-RPC notification to
     /// all sockets bound to a target account (role-grant-offer inbox
@@ -134,11 +131,11 @@ impl ActionContext<'_> {
     ///
     /// Thin wrapper over [`fuz_auth::route_audit_emit`], passing this context's
     /// `post_commit_effects` as the post-commit queue. See that function for the
-    /// full routing contract (pool vs in-tx, looked up from the per-event table).
+    /// full routing contract (a failure row on the pool, a success row in-tx).
     ///
     /// # Errors
     ///
-    /// Pool routing always returns `Ok(())`. In-tx routing surfaces a
+    /// A failure row always returns `Ok(())`. A success row surfaces a
     /// [`JsonrpcError`] on INSERT failure — propagate via `?` so the
     /// handler rolls the audit row back together with the state.
     pub async fn audit_emit<C>(&self, db: &C, input: AuditLogInput) -> Result<(), JsonrpcError>
