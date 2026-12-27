@@ -81,7 +81,8 @@ fn resolve_home_dir(
 }
 
 /// Expand a leading `~` against the home directory, refusing when that home is
-/// unusable: `~/rest` → `<home>/rest`, bare `~` → `<home>`.
+/// unusable: `~/rest` → `<home>/rest`, bare `~` → `<home>`. More separators
+/// after the `~` change nothing: `~//rest` is `<home>/rest` too.
 ///
 /// An unusable home is an error rather than the literal `~/rest`, which would
 /// resolve under the process cwd. `home_dir` is consulted only for a `~` or `~/…`
@@ -98,7 +99,8 @@ pub fn expand_tilde_checked(
     home_dir: impl FnOnce() -> Result<PathBuf, HomeDirError>,
 ) -> Result<PathBuf, HomeDirError> {
     let rest = match path.strip_prefix("~/") {
-        Some(rest) => rest,
+        // `join` replaces the home with an absolute remainder
+        Some(rest) => rest.trim_start_matches('/'),
         None if path == "~" => "",
         None => return Ok(PathBuf::from(path)),
     };
@@ -251,6 +253,8 @@ mod tests {
         for (path, expected) in [
             ("~/foo/bar", "/home/u/foo/bar"),
             ("~", "/home/u"),
+            // an absolute remainder would replace the home in `PathBuf::join`
+            ("~//foo", "/home/u/foo"),
             ("~other/facts", "~other/facts"),
             ("/etc/config", "/etc/config"),
             ("relative/repos", "relative/repos"),
