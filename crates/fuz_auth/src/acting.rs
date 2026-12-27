@@ -59,8 +59,6 @@ pub struct ActingSelectorParseError;
 ///
 /// Returns [`ActingSelectorParseError`] when `raw` is present but is not a bare
 /// uuid.
-// TODO: the gap closes when the TS query schemas declare the `fuz_schema`
-// `ActingActor` twin
 pub fn parse_acting_selector(raw: Option<&str>) -> Result<Option<Uuid>, ActingSelectorParseError> {
     let Some(raw) = raw else {
         return Ok(None);
