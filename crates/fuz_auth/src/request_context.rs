@@ -154,7 +154,7 @@ impl<'a> ResolvedAuthContext<'a> {
     /// `internal_error` when no actor is resolved, logged at `error`.
     pub fn require_actor(self) -> Result<&'a RequestActorContext, JsonrpcError> {
         self.actor().ok_or_else(|| {
-            fuz_http::internal_error_with_context(
+            fuz_http::internal_error_with_logged_context(
                 "unreachable: an actor-bound action ran without an acting actor",
             )
         })

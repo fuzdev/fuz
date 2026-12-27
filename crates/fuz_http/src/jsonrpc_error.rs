@@ -421,8 +421,9 @@ pub(crate) fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, Json
 /// Build an `internal_error` JSON-RPC error whose message is `detail`, sent to
 /// the client as it is. Logs nothing.
 ///
-/// A fault whose text is an internal label uses [`internal_error_with_context`],
-/// or [`internal_error_with_source`] when there is an error to log.
+/// A fault whose text is an internal label uses
+/// [`internal_error_with_logged_context`], or [`internal_error_with_source`]
+/// when there is an error to log.
 #[cold]
 #[must_use]
 pub fn internal_error(detail: &str) -> JsonrpcError {
@@ -453,7 +454,7 @@ pub const INTERNAL_ERROR_MESSAGE: &str = "internal server error";
 /// through `source()`. The chain's text omits the SQLSTATE, so the first
 /// `tokio_postgres::Error` link's code, when present, is logged as its own
 /// `sqlstate` field ([`fuz_db::sqlstate_in_chain`]). A caller with no error
-/// value uses [`internal_error_with_context`].
+/// value uses [`internal_error_with_logged_context`].
 ///
 /// The database being unavailable ([`is_unavailable_in_chain`]) is logged the
 /// same and answers [`db_unavailable`].
@@ -483,7 +484,7 @@ pub fn internal_error_with_source(
 /// [`internal_error`] with [`INTERNAL_ERROR_MESSAGE`].
 #[cold]
 #[must_use]
-pub fn internal_error_with_context(context: &str) -> JsonrpcError {
+pub fn internal_error_with_logged_context(context: &str) -> JsonrpcError {
     tracing::error!(context, "JSON-RPC internal error");
     internal_error(INTERNAL_ERROR_MESSAGE)
 }
@@ -846,7 +847,7 @@ mod tests {
     #[test]
     fn internal_error_with_context_logs_its_label_and_answers_the_fixed_message() {
         let log = fuz_testing::LogCapture::start();
-        let e = internal_error_with_context("unreachable: a step ran twice");
+        let e = internal_error_with_logged_context("unreachable: a step ran twice");
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
             serde_json::json!({"code": -32603, "message": "internal server error"})

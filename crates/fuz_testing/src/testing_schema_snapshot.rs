@@ -6,7 +6,8 @@ use fuz_actions::{ActionSpec, action_handler};
 use fuz_db::ActionDb;
 use fuz_db::{SchemaSnapshot, query_schema_snapshot};
 use fuz_http::{
-    InputShape, internal_error_with_context, internal_error_with_source, invalid_input_params,
+    InputShape, internal_error_with_logged_context, internal_error_with_source,
+    invalid_input_params,
 };
 use serde_json::{Map, Value, json};
 
@@ -69,7 +70,7 @@ pub fn create_testing_schema_snapshot_action_spec() -> ActionSpec {
                     .await
                     .map_err(|e| internal_error_with_source("_testing_schema_snapshot", &e))?,
                 ActionDb::Tx(_) => {
-                    return Err(internal_error_with_context(
+                    return Err(internal_error_with_logged_context(
                         "_testing_schema_snapshot requires a read-only pooled client",
                     ));
                 }

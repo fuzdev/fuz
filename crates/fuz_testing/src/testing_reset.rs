@@ -21,7 +21,7 @@ use fuz_auth::token_scope::TokenScopeDocument;
 use fuz_auth::{ROLE_ADMIN, ROLE_KEEPER, SharedDaemonTokenState};
 use fuz_db::{ActionDb, action_db_dispatch};
 use fuz_http::{
-    InputShape, JsonrpcError, internal_error_with_context, internal_error_with_source,
+    InputShape, JsonrpcError, internal_error_with_logged_context, internal_error_with_source,
     invalid_input_params,
 };
 use serde_json::{Value, json};
@@ -471,7 +471,7 @@ where
     // breaks the login lookup: a username equal to another account's email
     // (fuz_app's `assert_username_not_email_shaped`).
     if username.contains('@') {
-        return Err(internal_error_with_context(
+        return Err(internal_error_with_logged_context(
             "seed_account: a username must never contain '@' (the login lookup's email side)",
         ));
     }
