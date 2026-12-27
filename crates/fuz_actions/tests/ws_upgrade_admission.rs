@@ -73,7 +73,7 @@ use fuz_actions::{
 use fuz_auth::ConnectionCloseTarget;
 use fuz_auth::account_queries::query_account_soft_delete;
 use fuz_auth::actor_queries::{
-    query_active_actor_holds_any_global_role, query_actor_soft_delete, query_actor_undelete,
+    query_actor_has_any_active_global_role, query_actor_soft_delete, query_actor_undelete,
 };
 use fuz_auth::api_token_queries::{
     query_revoke_all_api_tokens_for_account, query_revoke_api_token_for_account,
@@ -480,7 +480,7 @@ async fn a_soft_deleted_actor_is_refused_at_admission_with_4001() {
     let (account_id, actor_id, resolved) = seed_admin_upgrade(&pool, "ws_actor_deleted").await;
     let client = pool.get().await.unwrap();
     assert!(
-        query_active_actor_holds_any_global_role(&client, &actor_id, &[ROLE_ADMIN])
+        query_actor_has_any_active_global_role(&client, &actor_id, &[ROLE_ADMIN])
             .await
             .unwrap()
     );
@@ -490,7 +490,7 @@ async fn a_soft_deleted_actor_is_refused_at_admission_with_4001() {
             .unwrap()
     );
     assert!(
-        !query_active_actor_holds_any_global_role(&client, &actor_id, &[ROLE_ADMIN])
+        !query_actor_has_any_active_global_role(&client, &actor_id, &[ROLE_ADMIN])
             .await
             .unwrap(),
         "a tombstoned actor's grants count for nothing"
@@ -511,7 +511,7 @@ async fn a_soft_deleted_actor_is_refused_at_admission_with_4001() {
     let client = pool.get().await.unwrap();
     assert!(query_actor_undelete(&client, &actor_id).await.unwrap());
     assert!(
-        query_active_actor_holds_any_global_role(&client, &actor_id, &[ROLE_ADMIN])
+        query_actor_has_any_active_global_role(&client, &actor_id, &[ROLE_ADMIN])
             .await
             .unwrap(),
         "undelete restores the grants"

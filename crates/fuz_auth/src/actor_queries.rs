@@ -467,7 +467,7 @@ pub async fn query_role_grant_lock_active(
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_active_actor_holds_any_global_role(
+pub async fn query_actor_has_any_active_global_role(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     actor_id: &uuid::Uuid,
     roles: &[&str],
@@ -547,7 +547,7 @@ pub async fn query_role_grant_summaries_for_actor(
 /// active query is what matches TS. (The WS upgrade's `required_roles` gate
 /// reads neither: it resolves the acting actor and reads that actor's active
 /// global grants through the tombstone-aware
-/// [`query_active_actor_holds_any_global_role`], at the gate and again at
+/// [`query_actor_has_any_active_global_role`], at the gate and again at
 /// admission.)
 ///
 /// The exception rule for anything that reaches for this query in future: a

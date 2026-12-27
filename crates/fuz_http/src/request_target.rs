@@ -109,11 +109,11 @@ fn read_query_component(raw: &str) -> Result<String, PercentDecodeError> {
 /// first component that doesn't decode refuses the whole string — a key no
 /// handler reads included, so no reader of one key sees a query another
 /// reader would refuse. What a pair means is the caller's: [`query_first`]
-/// takes a key's first occurrence, [`assert_known_query_keys`] the twin of a
+/// takes a key's first occurrence, [`reject_unknown_query_keys`] the twin of a
 /// strict query schema.
 ///
 /// [`query_first`]: crate::query_first
-/// [`assert_known_query_keys`]: crate::assert_known_query_keys
+/// [`reject_unknown_query_keys`]: crate::reject_unknown_query_keys
 ///
 /// # Errors
 ///

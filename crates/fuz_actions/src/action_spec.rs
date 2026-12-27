@@ -86,7 +86,7 @@ pub struct ActionSpec {
     /// `_testing_action_manifest`, which reports it as the method's class.
     pub rate_limit: Option<RateLimitClass>,
     /// `true` ⇒ the method is served over WebSocket only; the HTTP RPC
-    /// transport ([`crate::create_rpc_router`]) refuses it with
+    /// transport ([`crate::rpc_router`]) refuses it with
     /// `method_not_found`, emitting the wire answer an unregistered method
     /// would.
     ///

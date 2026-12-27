@@ -224,7 +224,7 @@ pub use audit_emitter::{
 pub use audit_event_schema::AuditLogEvent;
 pub use audit_event_type::{
     AuditEventKind, AuditEventType, RevocationScope, is_valid_audit_event_type_name,
-    revocation_scope_for_wire,
+    to_revocation_scope,
 };
 pub use audit_listener::{AuditListenerFn, AuditListenerId};
 pub use audit_log_queries::{

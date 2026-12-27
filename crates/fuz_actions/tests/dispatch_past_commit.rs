@@ -182,7 +182,7 @@ const fn group(name: &'static str, router: axum::Router) -> fuz_http::RouteGroup
 fn rpc_group(dispatch: fuz_actions::ActionDispatch) -> fuz_http::RouteGroup {
     group(
         "api",
-        axum::Router::new().nest("/api", fuz_actions::create_rpc_router(dispatch)),
+        axum::Router::new().nest("/api", fuz_actions::rpc_router(dispatch)),
     )
 }
 
@@ -445,7 +445,7 @@ async fn a_drain_inside_a_handed_off_request_does_not_wait_on_itself() {
     let connections = Arc::new(ConnectionRegistry::new());
     let dispatch = action_dispatch(&pool, &probe, &writes, &connections);
     let draining = axum::Router::new()
-        .nest("/api", fuz_actions::create_rpc_router(dispatch))
+        .nest("/api", fuz_actions::rpc_router(dispatch))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&writes),
             drain_after,

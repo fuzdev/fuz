@@ -195,8 +195,8 @@ use fuz_cell::cell_queries::query_cell_for_caller;
 use fuz_crypto::ContentHash;
 use fuz_fact::{fact_disk_join, parse_file_fact_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
-    ClientIp, RouteParams, assert_known_query_keys, invalid_query_params_response,
-    invalid_route_params_response, parse_wire_uuid, query_first, read_query_pairs,
+    ClientIp, RouteParams, invalid_query_params_response, invalid_route_params_response,
+    parse_wire_uuid, query_first, read_query_pairs, reject_unknown_query_keys,
 };
 use uuid::Uuid;
 
@@ -382,7 +382,7 @@ async fn bare_fact_handler(
     let Ok(query_pairs) = read_query_pairs(query.as_deref()) else {
         return invalid_query_params_response();
     };
-    if let Err(resp) = assert_known_query_keys(&query_pairs, &["acting"]) {
+    if let Err(resp) = reject_unknown_query_keys(&query_pairs, &["acting"]) {
         return resp;
     }
     let acting = match parse_acting_query(query_first(&query_pairs, "acting")) {

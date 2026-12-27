@@ -14,7 +14,7 @@
 //!
 //! That pipeline is the one `fuz_db_admin` runs, and `fuz_fact_serving`'s bare
 //! route runs it without the credential-channel gate. All three share the
-//! pieces: [`assert_known_query_keys`] + [`parse_acting_query`] for the
+//! pieces: [`reject_unknown_query_keys`] + [`parse_acting_query`] for the
 //! `?acting=` query the twin declares (`object({acting})`), and
 //! [`require_acting_actor`] for the authorization phase. A multi-actor admin
 //! therefore **picks a persona** here rather than being refused, and the role
@@ -77,14 +77,15 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures::StreamExt as _;
-use fuz_auth::actor_queries::query_active_actor_holds_any_global_role;
+use fuz_auth::actor_queries::query_actor_has_any_active_global_role;
 use fuz_auth::route_helpers::require_acting_actor;
 use fuz_auth::{
     AdmissionRecheck, AuditEmitter, AuditLogEvent, AuthGate, CredentialGate, ROLE_ADMIN,
     credential_type_required_response, parse_acting_query, recheck_admission,
 };
 use fuz_http::{
-    ClientIp, assert_known_query_keys, invalid_query_params_response, query_first, read_query_pairs,
+    ClientIp, invalid_query_params_response, query_first, read_query_pairs,
+    reject_unknown_query_keys,
 };
 use serde::Serialize;
 
@@ -256,7 +257,7 @@ async fn audit_stream(
     let Ok(query_pairs) = read_query_pairs(query.as_deref()) else {
         return invalid_query_params_response();
     };
-    if let Err(response) = assert_known_query_keys(&query_pairs, &["acting"]) {
+    if let Err(response) = reject_unknown_query_keys(&query_pairs, &["acting"]) {
         return response;
     }
     let acting = match parse_acting_query(query_first(&query_pairs, "acting")) {
@@ -331,8 +332,7 @@ async fn audit_stream(
     // grant of the role (for `admin`, one no grant path mints) must not open
     // the instance-wide audit stream. Mirrors the TS `require_role` gate's
     // `has_any_scoped_role(_, _, null)`.
-    match query_active_actor_holds_any_global_role(&client, &actor.id, &[state.required_role]).await
-    {
+    match query_actor_has_any_active_global_role(&client, &actor.id, &[state.required_role]).await {
         Ok(true) => {}
         Ok(false) => return fuz_http::insufficient_permissions_response(&[state.required_role]),
         Err(e) => {

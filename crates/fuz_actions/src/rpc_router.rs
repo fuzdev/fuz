@@ -14,7 +14,7 @@
 //! ```ignore
 //! let api = fuz_http::RouteGroup::new(
 //!     "api",
-//!     axum::Router::new().nest("/api", fuz_actions::create_rpc_router(dispatch)),
+//!     axum::Router::new().nest("/api", fuz_actions::rpc_router(dispatch)),
 //!     fuz_http::BodyCap::Bytes(fuz_http::DEFAULT_BODY_LIMIT_BYTES),
 //! );
 //! let app = fuz_http::compose_stack([api], fallback, &backend.stack_options());
@@ -38,7 +38,7 @@ use crate::rpc_dispatch::{rpc_get_handler, rpc_post_handler};
 ///
 /// Both delegate to [`fn@crate::perform_action`] via the shared dispatch
 /// path in `rpc_dispatch`.
-pub fn create_rpc_router(dispatch: ActionDispatch) -> Router {
+pub fn rpc_router(dispatch: ActionDispatch) -> Router {
     // axum's `MethodRouter` supports chaining `.get()` after `.post()`
     // so one route registration handles both method-method pairs.
     Router::new()

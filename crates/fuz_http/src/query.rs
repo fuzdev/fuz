@@ -16,7 +16,7 @@
 //! read it with [`read_query_pairs`] (strict decoding, refusing an escape
 //! that doesn't decode where `Query`'s `form_urlencoded` writes U+FFFD) at the
 //! phase the TS route reads its query, and go through [`query_first`] — plus
-//! [`assert_known_query_keys`] when (and only when) the TS route declares a
+//! [`reject_unknown_query_keys`] when (and only when) the TS route declares a
 //! strict query schema. A TS route with **no** query schema (e.g.
 //! `GET /api/account/status`) ignores unknown keys, so its twin uses
 //! [`query_first`] alone.
@@ -26,7 +26,7 @@
 //! A pair with an empty name (`?=x`) is not a key on the TS side: the TS
 //! twin's query record skips a pair whose decoded name is empty,
 //! so a strict schema is never shown one. [`read_query_pairs`] keeps it, as
-//! `("", "x")`, and [`assert_known_query_keys`] passes over it.
+//! `("", "x")`, and [`reject_unknown_query_keys`] passes over it.
 
 use axum::response::Response;
 
@@ -58,7 +58,7 @@ use crate::rest_error::invalid_query_params_response;
     clippy::result_large_err,
     reason = "Err is the ready-to-return axum Response — the spine REST handler idiom"
 )]
-pub fn assert_known_query_keys(
+pub fn reject_unknown_query_keys(
     pairs: &[(String, String)],
     allowed: &[&str],
 ) -> Result<(), Response> {
@@ -99,14 +99,14 @@ mod tests {
     #[test]
     fn unknown_query_key_is_refused() {
         let p = pairs(&[("acting", "x"), ("foo", "1")]);
-        let resp = assert_known_query_keys(&p, &["acting"]).expect_err("foo refused");
+        let resp = reject_unknown_query_keys(&p, &["acting"]).expect_err("foo refused");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]
     fn empty_query_passes_any_allowlist() {
-        assert_known_query_keys(&[], &[]).expect("empty query passes");
-        assert_known_query_keys(&[], &["acting"]).expect("empty query passes");
+        reject_unknown_query_keys(&[], &[]).expect("empty query passes");
+        reject_unknown_query_keys(&[], &["acting"]).expect("empty query passes");
     }
 
     /// A nameless pair is not a key: it passes any allowlist — alone,
@@ -121,10 +121,10 @@ mod tests {
             pairs(&[("", "x"), ("acting", "a")]),
             pairs(&[("acting", "a"), ("", "x")]),
         ] {
-            assert_known_query_keys(&p, &["acting"])
+            reject_unknown_query_keys(&p, &["acting"])
                 .unwrap_or_else(|_| panic!("a nameless pair is not a key: {p:?}"));
         }
-        assert_known_query_keys(&pairs(&[("", "x")]), &[]).expect("no allowlist entry needed");
+        reject_unknown_query_keys(&pairs(&[("", "x")]), &[]).expect("no allowlist entry needed");
 
         for p in [
             pairs(&[("", "x"), ("foo", "1")]),
@@ -132,7 +132,7 @@ mod tests {
             // a one-space name is a name
             pairs(&[(" ", "x")]),
         ] {
-            let resp = assert_known_query_keys(&p, &["acting"])
+            let resp = reject_unknown_query_keys(&p, &["acting"])
                 .expect_err("an undeclared key is refused beside a nameless pair");
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{p:?}");
         }
@@ -178,7 +178,7 @@ mod tests {
             let read = crate::read_query_pairs(Some(raw));
             assert_eq!(
                 read.as_ref()
-                    .is_ok_and(|p| assert_known_query_keys(p, &["acting"]).is_ok()),
+                    .is_ok_and(|p| reject_unknown_query_keys(p, &["acting"]).is_ok()),
                 accepted,
                 "?{raw} → {read:?}"
             );
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn known_keys_pass_and_duplicates_take_the_first() {
         let p = pairs(&[("limit", "5"), ("limit", "1001"), ("offset", "0")]);
-        assert_known_query_keys(&p, &["offset", "limit"]).expect("known keys pass");
+        reject_unknown_query_keys(&p, &["offset", "limit"]).expect("known keys pass");
         assert_eq!(query_first(&p, "limit"), Some("5"), "first occurrence wins");
         assert_eq!(query_first(&p, "offset"), Some("0"));
         assert_eq!(query_first(&p, "acting"), None);

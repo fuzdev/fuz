@@ -334,7 +334,7 @@ async fn dispatch_over_http(
         .body(axum::body::Body::from(envelope.to_string()))
         .unwrap();
     request.headers_mut().extend(headers.clone());
-    let response = fuz_actions::create_rpc_router(state.clone())
+    let response = fuz_actions::rpc_router(state.clone())
         .oneshot(request)
         .await
         .unwrap();
@@ -385,7 +385,7 @@ async fn post_raw_over_http(
         .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
-    let response = fuz_actions::create_rpc_router(state.clone())
+    let response = fuz_actions::rpc_router(state.clone())
         .oneshot(request)
         .await
         .unwrap();
@@ -462,7 +462,7 @@ async fn a_spec_without_the_marker_still_dispatches_over_http() {
     assert_eq!(status, 400);
     assert_eq!(
         body["error"]["data"]["reason"],
-        fuz_actions::REASON_PEER_NO_TRANSPORT
+        fuz_actions::ERROR_PEER_NO_TRANSPORT
     );
 
     // the handler's failed checkout is the database unavailable:
@@ -498,7 +498,7 @@ async fn a_failed_credential_checkout_answers_the_503_not_an_anonymous_call() {
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::from(envelope.to_string()))
         .unwrap();
-    let response = fuz_actions::create_rpc_router(state)
+    let response = fuz_actions::rpc_router(state)
         .oneshot(request)
         .await
         .unwrap();
@@ -652,7 +652,7 @@ async fn rpc_over_http(
     request: axum::http::Request<axum::body::Body>,
 ) -> (u16, String) {
     use tower::ServiceExt as _;
-    let response = fuz_actions::create_rpc_router(state.clone())
+    let response = fuz_actions::rpc_router(state.clone())
         .oneshot(request)
         .await
         .unwrap();

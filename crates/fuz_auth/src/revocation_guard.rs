@@ -52,7 +52,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::audit_emitter::AuditEmitter;
-use crate::audit_event_type::{RevocationScope, revocation_scope_for_wire};
+use crate::audit_event_type::{RevocationScope, to_revocation_scope};
 use crate::connection_closer::{ConnectionCloseTarget, ConnectionCloser};
 
 /// Extract a string field from the row's `metadata` object.
@@ -95,7 +95,7 @@ impl ConnectionCloseTarget {
         if event.outcome != "success" {
             return None;
         }
-        match revocation_scope_for_wire(&event.event_type) {
+        match to_revocation_scope(&event.event_type) {
             RevocationScope::None => None,
             RevocationScope::Session => metadata_str(event, "session_id")
                 .filter(|id| !id.is_empty())

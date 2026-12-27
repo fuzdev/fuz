@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::account_queries::query_account_by_id;
 use crate::account_schema::AccountRow;
 use crate::actor_queries::{
-    query_active_actor_holds_any_global_role, query_active_actors_by_account,
+    query_active_actors_by_account, query_actor_has_any_active_global_role,
     query_role_grant_find_active_for_actor,
 };
 use crate::api_token::hash_api_token;
@@ -685,7 +685,7 @@ pub enum AdmissionRecheck {
 ///    would refuse it.
 /// 3. **The role**, when `required_roles` is non-empty: the acting actor must
 ///    hold an active **global** grant of any listed role while it and its
-///    account are active ([`query_active_actor_holds_any_global_role`]) →
+///    account are active ([`query_actor_has_any_active_global_role`]) →
 ///    [`AdmissionRecheck::RoleRevoked`]. A scoped grant never admits at a role
 ///    gate.
 ///
@@ -713,8 +713,7 @@ pub async fn recheck_admission(
         return Ok(AdmissionRecheck::ActorInactive);
     }
     if !required_roles.is_empty()
-        && !query_active_actor_holds_any_global_role(client, acting_actor_id, required_roles)
-            .await?
+        && !query_actor_has_any_active_global_role(client, acting_actor_id, required_roles).await?
     {
         return Ok(AdmissionRecheck::RoleRevoked);
     }

@@ -73,7 +73,7 @@ macro_rules! audit_event_types {
             /// TEXT column and a consumer emits its own names through
             /// [`AuditEventKind::Custom`]. Callers that dispatch policy off
             /// the result must therefore have a defined answer for `None` —
-            /// [`revocation_scope_for_wire`] resolves it to
+            /// [`to_revocation_scope`] resolves it to
             /// [`RevocationScope::None`], which is what keeps a consumer's
             /// custom event from silently closing connections.
             #[must_use]
@@ -360,9 +360,11 @@ impl AuditEventType {
 /// a post-commit close through
 /// [`AuthenticatedActionContext::close_connections_after_commit`](crate::AuthenticatedActionContext::close_connections_after_commit).
 ///
+/// Twin of the TS `to_revocation_scope`.
+///
 /// [`AuditLogEvent`]: crate::AuditLogEvent
 #[must_use]
-pub fn revocation_scope_for_wire(event_type: &str) -> RevocationScope {
+pub fn to_revocation_scope(event_type: &str) -> RevocationScope {
     AuditEventType::from_wire(event_type)
         .map_or(RevocationScope::None, AuditEventType::revocation_scope)
 }
@@ -751,23 +753,20 @@ mod tests {
     /// The listeners' entry point answers the event's own scope, and gives a
     /// consumer's custom event the inert answer.
     #[test]
-    fn revocation_scope_for_wire_answers_the_events_scope() {
+    fn to_revocation_scope_answers_the_events_scope() {
+        assert_eq!(to_revocation_scope("token_revoke"), RevocationScope::Token);
         assert_eq!(
-            revocation_scope_for_wire("token_revoke"),
-            RevocationScope::Token
-        );
-        assert_eq!(
-            revocation_scope_for_wire("role_grant_revoke"),
+            to_revocation_scope("role_grant_revoke"),
             RevocationScope::Role
         );
         assert_eq!(
-            revocation_scope_for_wire("login"),
+            to_revocation_scope("login"),
             RevocationScope::None,
             "a successful login revokes nothing through the listeners — the \
              sessions its cap evicts are closed by the login handler itself"
         );
         assert_eq!(
-            revocation_scope_for_wire("fuz_forge_repo_updated"),
+            to_revocation_scope("fuz_forge_repo_updated"),
             RevocationScope::None,
             "a consumer's custom event must not close spine connections"
         );

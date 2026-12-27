@@ -192,7 +192,7 @@ async fn no_db_calls_answer_on_an_exhausted_pool() {
     .expect_err("no transport");
     assert_eq!(
         refused.data.unwrap()["reason"],
-        fuz_actions::REASON_PEER_NO_TRANSPORT
+        fuz_actions::ERROR_PEER_NO_TRANSPORT
     );
 
     tokio::time::timeout(

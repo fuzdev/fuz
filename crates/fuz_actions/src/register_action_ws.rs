@@ -125,7 +125,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use deadpool_postgres::Pool;
-use fuz_auth::actor_queries::query_active_actor_holds_any_global_role;
+use fuz_auth::actor_queries::query_actor_has_any_active_global_role;
 use fuz_auth::{AdmissionRecheck, ResolvedAuth, recheck_admission};
 use fuz_http::{ClientIp, invalid_query_params_response, query_first, read_query_pairs};
 use fuz_realtime::{
@@ -684,7 +684,7 @@ async fn ws_handler(
     // Grain + denial body are documented on `WsRouteState::required_roles`.
     let required_roles = route.required_roles.roles();
     if !required_roles.is_empty() {
-        match query_active_actor_holds_any_global_role(&client, &actor.id, required_roles).await {
+        match query_actor_has_any_active_global_role(&client, &actor.id, required_roles).await {
             Ok(true) => {}
             Ok(false) => return fuz_http::insufficient_permissions_response(required_roles),
             Err(e) => {

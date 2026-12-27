@@ -70,8 +70,8 @@ use fuz_db::{
     UntypedTextParam, commit_checked, is_pg_foreign_key_violation, is_valid_sql_identifier,
 };
 use fuz_http::{
-    ClientIp, RouteParams, assert_known_query_keys, invalid_query_params_response,
-    invalid_route_params_response, query_first, read_query_pairs,
+    ClientIp, RouteParams, invalid_query_params_response, invalid_route_params_response,
+    query_first, read_query_pairs, reject_unknown_query_keys,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -323,7 +323,7 @@ async fn read_health(
     // identically whatever the caller's credentials.
     // every escape in the query decoded strictly first
     let query_pairs = read_query_pairs(query).map_err(|_| invalid_query_params_response())?;
-    assert_known_query_keys(&query_pairs, &["acting"])?;
+    reject_unknown_query_keys(&query_pairs, &["acting"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
     state.require_role(origin, client_ip, acting).await?;
@@ -460,7 +460,7 @@ async fn read_tables(
     // Query shape before auth — see `read_health`.
     // every escape in the query decoded strictly first
     let query_pairs = read_query_pairs(query).map_err(|_| invalid_query_params_response())?;
-    assert_known_query_keys(&query_pairs, &["acting"])?;
+    reject_unknown_query_keys(&query_pairs, &["acting"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
     state.require_role(origin, client_ip, acting).await?;
@@ -647,7 +647,7 @@ async fn read_table_detail(
     }
     // every escape in the query decoded strictly first
     let query_pairs = read_query_pairs(query).map_err(|_| invalid_query_params_response())?;
-    assert_known_query_keys(&query_pairs, &["acting", "offset", "limit"])?;
+    reject_unknown_query_keys(&query_pairs, &["acting", "offset", "limit"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
     let (offset, limit) = parse_paging(
         query_first(&query_pairs, "offset"),
@@ -874,7 +874,7 @@ async fn handle_row_delete(
     // every escape in the query decoded strictly first
     let query_pairs =
         read_query_pairs(query.as_deref()).map_err(|_| invalid_query_params_response())?;
-    assert_known_query_keys(&query_pairs, &["acting"])?;
+    reject_unknown_query_keys(&query_pairs, &["acting"])?;
     let acting = parse_acting_query(query_first(&query_pairs, "acting"))?;
 
     let ip = ClientIp::as_str_or_unresolved(client_ip.as_ref());

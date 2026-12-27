@@ -41,7 +41,7 @@ use fuz_actions::server::{
     AppBackendSpec, BootedAppBackend, ServeOptions, SpineBackendOptions, StartupError,
     compile_action_registry, create_app_backend, serve_until_shutdown,
 };
-use fuz_auth::actor_queries::query_active_actor_holds_any_global_role;
+use fuz_auth::actor_queries::query_actor_has_any_active_global_role;
 use fuz_http::{BaseServerEnv, TRUSTED_PROXIES_VAR};
 
 /// Default loopback bind address (port 1177). `HOST` overrides the host;
@@ -259,10 +259,10 @@ impl fuz_actions::room::RoomAuthorize for TestRoomAuthorize {
                 let actor_id = &input.actor_id;
                 match db {
                     fuz_db::ActionDb::Pool(client) => {
-                        query_active_actor_holds_any_global_role(*client, actor_id, &roles).await
+                        query_actor_has_any_active_global_role(*client, actor_id, &roles).await
                     }
                     fuz_db::ActionDb::Tx(tx) => {
-                        query_active_actor_holds_any_global_role(*tx, actor_id, &roles).await
+                        query_actor_has_any_active_global_role(*tx, actor_id, &roles).await
                     }
                 }
                 .map_err(|e| {
@@ -987,7 +987,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         ..ws_defaults
     };
     let api = Router::new()
-        .merge(fuz_actions::create_rpc_router(dispatch))
+        .merge(fuz_actions::rpc_router(dispatch))
         .merge(fuz_actions::register_action_ws_with_options(
             ws_state, ws_options,
         ))

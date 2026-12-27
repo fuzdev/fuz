@@ -421,7 +421,7 @@ fn connection_closer_trait_impl_routes_correctly() {
 }
 
 #[test]
-fn http_no_op_notify_is_a_plain_fn() {
+fn http_noop_notify_is_a_plain_fn() {
     // `fn` pointer — no closure, no Arc, no allocation.
     let f: fn(&str, &serde_json::Value) = http_noop_notify;
     f("ping", &serde_json::Value::Null);

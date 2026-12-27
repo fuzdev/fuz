@@ -168,7 +168,7 @@ pub use params::{
 };
 pub use parsed_proxy::{ParsedProxy, ProxyParseError};
 pub use proxy::{is_trusted_ip, parse_proxy_entry, parse_proxy_list};
-pub use query::{assert_known_query_keys, query_first};
+pub use query::{query_first, reject_unknown_query_keys};
 pub use ready::{READY_ANSWER_TTL, ReadyRouteState, ready_router};
 pub use request_headers::{
     HeaderRead, is_browser_context, read_content_type, read_host, read_origin, single_line,

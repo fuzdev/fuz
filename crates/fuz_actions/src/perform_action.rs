@@ -149,7 +149,7 @@ impl std::fmt::Debug for PerformActionInput<'_> {
 
 /// The long-lived state both transports dispatch through.
 ///
-/// The HTTP RPC router ([`crate::create_rpc_router`]) takes it as its state,
+/// The HTTP RPC router ([`crate::rpc_router`]) takes it as its state,
 /// and the WS endpoint ([`crate::WsRouteState::dispatch`]) holds it beside its
 /// connection registry.
 ///

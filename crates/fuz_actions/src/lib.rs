@@ -152,11 +152,11 @@ pub use action_spec::{ActionSpec, ActionSpecHandler, public_no_db_spec};
 pub use consumer_lifecycle::{ExtraActionSpecsFactory, FinalActionSpecsFactory};
 pub use heartbeat::{HEARTBEAT_METHOD, heartbeat_action_spec};
 pub use peer_ping::{
+    ERROR_PEER_CONNECTION_GONE, ERROR_PEER_NO_TRANSPORT, ERROR_PEER_PING_INVALID_REPLY,
+    ERROR_PEER_PING_NONCE_MISMATCH, ERROR_PEER_TIMEOUT, ERROR_PEER_TOO_MANY_IN_FLIGHT,
     PEER_CONNECTION_GONE_MESSAGE, PEER_NO_TRANSPORT_MESSAGE, PEER_PING_INVALID_REPLY_MESSAGE,
     PEER_PING_METHOD, PEER_PING_NONCE_MISMATCH_MESSAGE, PEER_TIMEOUT_MESSAGE,
-    PEER_TOO_MANY_IN_FLIGHT_MESSAGE, PingRequest, PingResponse, REASON_PEER_CONNECTION_GONE,
-    REASON_PEER_NO_TRANSPORT, REASON_PEER_PING_INVALID_REPLY, REASON_PEER_PING_NONCE_MISMATCH,
-    REASON_PEER_TIMEOUT, REASON_PEER_TOO_MANY_IN_FLIGHT, peer_ping_action_spec,
+    PEER_TOO_MANY_IN_FLIGHT_MESSAGE, PingRequest, PingResponse, peer_ping_action_spec,
 };
 pub use perform_action::{ActionDispatch, PerformActionInput, perform_action};
 pub use post_commit_effects::{PostCommitEffect, PostCommitEffects, PostCommitRevocation};
@@ -167,4 +167,4 @@ pub use register_action_ws::{
     register_action_ws, register_action_ws_with_options,
 };
 pub use rpc_dispatch::RPC_GET_CACHE_CONTROL;
-pub use rpc_router::create_rpc_router;
+pub use rpc_router::rpc_router;

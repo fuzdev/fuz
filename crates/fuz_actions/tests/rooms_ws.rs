@@ -22,7 +22,7 @@ use fuz_actions::room::{
     RoomVerdict, build_room_spec_set,
 };
 use fuz_actions::{ActionRegistry, WsRoleGate, WsRouteState, register_action_ws};
-use fuz_auth::actor_queries::{query_active_actor_holds_any_global_role, query_create_role_grant};
+use fuz_auth::actor_queries::{query_actor_has_any_active_global_role, query_create_role_grant};
 use fuz_auth::{
     AUTH_MIGRATIONS, AuditEmitter, NoopConnectionCloser, RateLimiterMode, RateLimiterOptions,
 };
@@ -124,11 +124,11 @@ impl RoomAuthorize for SuiteAuthorize {
                 let roles = [fuz_auth::ROLE_ADMIN];
                 let holds = match db {
                     fuz_db::ActionDb::Pool(client) => {
-                        query_active_actor_holds_any_global_role(*client, &input.actor_id, &roles)
+                        query_actor_has_any_active_global_role(*client, &input.actor_id, &roles)
                             .await
                     }
                     fuz_db::ActionDb::Tx(tx) => {
-                        query_active_actor_holds_any_global_role(*tx, &input.actor_id, &roles).await
+                        query_actor_has_any_active_global_role(*tx, &input.actor_id, &roles).await
                     }
                 }
                 .map_err(|e| fuz_http::internal_error_with_source("authorize", &e))?;

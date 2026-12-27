@@ -58,21 +58,21 @@ pub const PEER_PING_METHOD: &str = "peer/ping";
 
 /// The server-initiated ping timed out (the canonical liveness-failure
 /// signal — "dead or doesn't respond").
-pub const REASON_PEER_TIMEOUT: &str = "peer_timeout";
+pub const ERROR_PEER_TIMEOUT: &str = "peer_timeout";
 /// The connection ended before the client replied, or the request couldn't be
 /// sent.
-pub const REASON_PEER_CONNECTION_GONE: &str = "peer_connection_gone";
+pub const ERROR_PEER_CONNECTION_GONE: &str = "peer_connection_gone";
 /// `peer/ping` was invoked on a context with no return socket (HTTP / WS-less).
-pub const REASON_PEER_NO_TRANSPORT: &str = "peer_no_transport";
+pub const ERROR_PEER_NO_TRANSPORT: &str = "peer_no_transport";
 /// The per-connection in-flight bound was hit (backpressure).
-pub const REASON_PEER_TOO_MANY_IN_FLIGHT: &str = "peer_too_many_in_flight";
+pub const ERROR_PEER_TOO_MANY_IN_FLIGHT: &str = "peer_too_many_in_flight";
 /// The client's reply did not match [`PingResponse`] (wrong/oversized
 /// shape) — rejected at the validation boundary, never handed to the
 /// caller as untyped data.
-pub const REASON_PEER_PING_INVALID_REPLY: &str = "peer_ping_invalid_reply";
+pub const ERROR_PEER_PING_INVALID_REPLY: &str = "peer_ping_invalid_reply";
 /// The client echoed a different nonce than the one issued — not a valid
 /// liveness echo.
-pub const REASON_PEER_PING_NONCE_MISMATCH: &str = "peer_ping_nonce_mismatch";
+pub const ERROR_PEER_PING_NONCE_MISMATCH: &str = "peer_ping_nonce_mismatch";
 
 // -- Transport-refusal `message` strings (cross-impl contract) --------------
 //
@@ -194,12 +194,12 @@ fn peer_error_to_jsonrpc(err: PeerError) -> JsonrpcError {
         PeerError::Timeout => (
             JsonrpcErrorCode::Timeout,
             PEER_TIMEOUT_MESSAGE,
-            REASON_PEER_TIMEOUT,
+            ERROR_PEER_TIMEOUT,
         ),
         PeerError::ConnectionGone => (
             JsonrpcErrorCode::ServiceUnavailable,
             PEER_CONNECTION_GONE_MESSAGE,
-            REASON_PEER_CONNECTION_GONE,
+            ERROR_PEER_CONNECTION_GONE,
         ),
         // No return socket (HTTP / WS-less): `peer/ping` isn't available over
         // this transport. `invalid_request`'s generic `"invalid request"` is
@@ -208,12 +208,12 @@ fn peer_error_to_jsonrpc(err: PeerError) -> JsonrpcError {
         PeerError::NoTransport => (
             JsonrpcErrorCode::InvalidRequest,
             PEER_NO_TRANSPORT_MESSAGE,
-            REASON_PEER_NO_TRANSPORT,
+            ERROR_PEER_NO_TRANSPORT,
         ),
         PeerError::TooManyInFlight => (
             JsonrpcErrorCode::QueueOverflow,
             PEER_TOO_MANY_IN_FLIGHT_MESSAGE,
-            REASON_PEER_TOO_MANY_IN_FLIGHT,
+            ERROR_PEER_TOO_MANY_IN_FLIGHT,
         ),
     };
     JsonrpcError {
@@ -268,14 +268,14 @@ async fn handle(params: Value, ctx: NoDbActionContext<'_>) -> Result<Value, Json
             "peer/ping reply did not match PingResponse"
         );
         let mut err = validation_error(PEER_PING_INVALID_REPLY_MESSAGE);
-        err.data = Some(serde_json::json!({ "reason": REASON_PEER_PING_INVALID_REPLY }));
+        err.data = Some(serde_json::json!({ "reason": ERROR_PEER_PING_INVALID_REPLY }));
         err
     })?;
 
     // A reply echoing a different nonce isn't a valid liveness echo.
     if reply.nonce != nonce {
         let mut err = validation_error(PEER_PING_NONCE_MISMATCH_MESSAGE);
-        err.data = Some(serde_json::json!({ "reason": REASON_PEER_PING_NONCE_MISMATCH }));
+        err.data = Some(serde_json::json!({ "reason": ERROR_PEER_PING_NONCE_MISMATCH }));
         return Err(err);
     }
 
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn ping_response_rejects_wrong_shape() {
         // Missing protocol_version → validation failure (the wrong-shape
-        // negative the handler maps to REASON_PEER_PING_INVALID_REPLY).
+        // negative the handler maps to ERROR_PEER_PING_INVALID_REPLY).
         assert!(serde_json::from_value::<PingResponse>(json!({"nonce": 1})).is_err());
         // Wrong type.
         assert!(
@@ -449,25 +449,25 @@ mod tests {
                 PeerError::Timeout,
                 JsonrpcErrorCode::Timeout,
                 "peer request timed out",
-                REASON_PEER_TIMEOUT,
+                ERROR_PEER_TIMEOUT,
             ),
             (
                 PeerError::ConnectionGone,
                 JsonrpcErrorCode::ServiceUnavailable,
                 "peer connection gone",
-                REASON_PEER_CONNECTION_GONE,
+                ERROR_PEER_CONNECTION_GONE,
             ),
             (
                 PeerError::NoTransport,
                 JsonrpcErrorCode::InvalidRequest,
                 "peer/ping has no return transport",
-                REASON_PEER_NO_TRANSPORT,
+                ERROR_PEER_NO_TRANSPORT,
             ),
             (
                 PeerError::TooManyInFlight,
                 JsonrpcErrorCode::QueueOverflow,
                 "too many in-flight peer requests",
-                REASON_PEER_TOO_MANY_IN_FLIGHT,
+                ERROR_PEER_TOO_MANY_IN_FLIGHT,
             ),
         ];
         for (err, code, message, reason) in cases {

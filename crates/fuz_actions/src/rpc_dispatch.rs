@@ -8,7 +8,7 @@
 //!
 //! - `rpc_dispatch.rs` (this file) — handler bodies, request → envelope
 //!   → `perform_action` plumbing.
-//! - `rpc_router.rs` — `create_rpc_router(dispatch) -> Router` factory
+//! - `rpc_router.rs` — `rpc_router(dispatch) -> Router` factory
 //!   that wires the handlers under `GET /rpc` + `POST /rpc` over one
 //!   [`ActionDispatch`].
 //!
