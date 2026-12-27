@@ -174,11 +174,6 @@
 //! admission, and with no re-hash on this path to catch it. Either failure is
 //! logged, naming the hash and not the URL, and answered as the masked `404`.
 
-#![expect(
-    clippy::result_large_err,
-    reason = "the REST helpers return Result<_, Response>; the Err *is* the ready-to-return axum response — the spine's handler idiom"
-)]
-
 use std::path::PathBuf;
 
 use axum::Router;
@@ -188,7 +183,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use deadpool_postgres::GenericClient;
-use fuz_auth::route_helpers::require_acting_actor;
+use fuz_auth::route_helpers::require_acting_role;
 use fuz_auth::{AuthGate, ROLE_ADMIN, parse_acting_query};
 use fuz_cell::CellAccess;
 use fuz_cell::cell_queries::query_cell_for_caller;
@@ -198,7 +193,6 @@ use fuz_http::{
     ClientIp, RouteParams, invalid_query_params_response, invalid_route_params_response,
     parse_wire_uuid, query_first, read_query_pairs, reject_unknown_query_keys,
 };
-use uuid::Uuid;
 
 use crate::fact_security_headers::{FACT_CONTENT_SECURITY_POLICY, FACT_X_CONTENT_TYPE_OPTIONS};
 
@@ -417,49 +411,17 @@ async fn bare_fact_handler(
 
     // Admin check, honoring `?acting=` for multi-actor admins. No actor comes
     // out of the credential walk — it resolves account-grain identity
-    // only — so the actor is bound here, by `resolve_admin`'s
-    // `fuz_auth::resolve_acting_actor` call: a single-actor account auto-picks
+    // only — so the actor is bound here: a single-actor account auto-picks
     // its sole actor, and `acting`, when present, names the actor on the
-    // account whose grants decide.
-    let is_admin = match resolve_admin(&client, &auth, acting).await {
-        Ok(ok) => ok,
-        Err(resp) => return resp,
-    };
-    if !is_admin {
-        return fuz_http::insufficient_permissions_response(&[ROLE_ADMIN]);
+    // account whose global grants decide. The denials are the ones
+    // `fuz_db_admin` and `fuz_realtime`'s audit stream answer.
+    if let Err(refusal) =
+        require_acting_role(&client, &auth.account, acting, ROLE_ADMIN, "bare_fact").await
+    {
+        return refusal;
     }
 
     serve_fact_bytes(&client, &hash, &state).await
-}
-
-/// Decide whether the caller is an admin, resolving the acting actor from the
-/// account-grain credential and reading **that persona's** grants.
-///
-/// A single-actor admin auto-resolves; a multi-actor admin disambiguates with
-/// `?acting=`. The resolution and its denials come from the shared
-/// [`require_acting_actor`], so this route answers a selector exactly as
-/// `fuz_db_admin` and `fuz_realtime`'s audit stream do — 400 `actor_required`
-/// with the available list when a multi-actor account names no persona, an
-/// opaque 400 `actor_not_on_account` for a foreign one, 401 for an account
-/// removed since its credential was read, 500 `no_actors_on_account` for the
-/// signup-invariant violation.
-async fn resolve_admin<C: GenericClient + ?Sized>(
-    client: &C,
-    auth: &fuz_auth::ResolvedAuth,
-    acting: Option<Uuid>,
-) -> Result<bool, Response> {
-    let actor = require_acting_actor(client, &auth.account.id, acting, "bare_fact").await?;
-    let role_grants =
-        fuz_auth::actor_queries::query_role_grant_find_active_for_actor(client, &actor.id)
-            .await
-            .map_err(|e| {
-                fuz_http::internal_error_response_with_source("bare_fact: role_grants", &e)
-            })?;
-    // The global grant only — a scoped `admin` row (which no grant path mints)
-    // must not read every fact. Mirrors the TS route's `require_role` gate.
-    Ok(role_grants
-        .iter()
-        .any(|g| g.role == ROLE_ADMIN && g.scope_id.is_none()))
 }
 
 /// Serve a fact's bytes by hash, **after** the caller has been authorized.

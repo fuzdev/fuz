@@ -9,16 +9,12 @@
 //! data-exposure suites see one wire shape on every backend.
 
 use axum::response::{IntoResponse, Response};
-use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
-use fuz_auth::route_helpers::require_acting_actor;
+use fuz_auth::route_helpers::require_acting_role;
 use fuz_auth::{
     OriginChecked, RequestActorContext, TokenSurface, credential_type_required_response,
     token_scope_surface_denied_response,
 };
-use fuz_http::{
-    authentication_required_response, db_unavailable_response_with_source,
-    insufficient_permissions_response, internal_error_response_with_source,
-};
+use fuz_http::{authentication_required_response, db_unavailable_response_with_source};
 use uuid::Uuid;
 
 /// Why [`require_role`] or a read behind it refused, holding the response to
@@ -64,11 +60,10 @@ impl IntoResponse for Refusal {
 /// ## Actor grain
 ///
 /// The caller's parsed `?acting=` selector resolves with the spine's
-/// `resolve_acting_actor` semantics ([`require_acting_actor`]): a foreign
+/// `resolve_acting_actor` semantics ([`require_acting_role`]): a foreign
 /// actor 400s, and a multi-actor account must pick (`actor_required` with the
 /// available list). The role 403 then runs over the resolved actor's active
-/// grants (`query_role_grant_find_active_for_actor`, the load the spine's
-/// `apply_authorization_phase` makes), so on a multi-actor account a persona
+/// grants (the load the spine's `apply_authorization_phase` makes), so on a multi-actor account a persona
 /// without the role is refused even when a sibling actor holds it. Tombstones
 /// are excluded on both sides: resolution skips a soft-deleted actor and
 /// answers a removed account's 401, so a grant surviving on either is never
@@ -128,23 +123,16 @@ pub async fn require_role(
         .await
         .map_err(|e| db_unavailable_response_with_source("require_role pool", &e))?;
 
-    // Acting-selector resolution — the authorization phase, between the
-    // authority gates and the role gate exactly as the TS pipeline orders it
-    // (401 → channel → scope → acting → role). One checkout serves the
-    // resolution and the grant load, as `apply_authorization_phase` shares one
-    // client.
-    let actor = require_acting_actor(&client, &auth.account.id, acting, "db_admin").await?;
-    let role_grants = query_role_grant_find_active_for_actor(&client, &actor.id)
-        .await
-        .map_err(|e| internal_error_response_with_source("require_role role grants", &e))?;
-    let ctx = RequestActorContext {
-        account: auth.account,
-        actor,
-        role_grants,
-    };
-    if ctx.has_scoped_role(state.required_role, None) {
-        Ok(ctx)
-    } else {
-        Err(insufficient_permissions_response(&[state.required_role]).into())
-    }
+    // Acting-selector resolution, then the role gate — after the authority
+    // gates, exactly as the TS pipeline orders it (401 → channel → scope →
+    // acting → role). One checkout serves the resolution and the grant load,
+    // as `apply_authorization_phase` shares one client.
+    Ok(require_acting_role(
+        &client,
+        &auth.account,
+        acting,
+        state.required_role,
+        "db_admin",
+    )
+    .await?)
 }

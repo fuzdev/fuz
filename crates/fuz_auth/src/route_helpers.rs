@@ -9,6 +9,8 @@
 //! [`require_acting_actor`] is the authorization-phase step every
 //! actor-resolving REST surface runs between its authority gates and its role
 //! gate, with the three denial bodies its TS twin emits;
+//! [`require_acting_role`] is that step and the role gate together, over one
+//! global role;
 //! [`reconfirm_route_role_snapshot`] is the pre-commit role snapshot reconfirm
 //! such a surface's mutation runs last before its commit.
 
@@ -18,7 +20,9 @@ use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use crate::account_schema::AccountRow;
-use crate::actor_queries::{ResolveActingActorResult, resolve_acting_actor};
+use crate::actor_queries::{
+    ResolveActingActorResult, query_role_grant_find_active_for_actor, resolve_acting_actor,
+};
 use crate::actor_schema::ActorRow;
 use crate::audit_emitter::AuditEmitter;
 use crate::keyring::Keyring;
@@ -147,11 +151,11 @@ pub(crate) fn account_created_response(
 /// A query failure is the same 500 as any other (503 when it timed out), with the detail left in the
 /// `tracing::error!` breadcrumb rather than on the wire.
 ///
-/// The **returned actor is the one a role gate must read grants from** — the
-/// spine's security-critical rule is that the role 403 runs over the resolved
-/// actor's `role_grants`, never a credential-bound actor.
-/// `fuz_fact_serving`'s bare route, `fuz_realtime`'s audit stream,
-/// `fuz_actions`'s WS upgrade, and `fuz_db_admin`'s role gate do exactly that.
+/// The **returned actor is the one a role gate must read grants from**: a
+/// route that requires a role calls [`require_acting_role`] instead.
+/// `fuz_realtime`'s audit stream and `fuz_actions`'s WS upgrade call this one
+/// and read the role through a liveness-joined query,
+/// [`crate::actor_queries::query_actor_has_any_active_global_role`].
 ///
 /// # Errors
 ///
@@ -210,6 +214,55 @@ pub async fn require_acting_actor(
             )
                 .into_response())
         }
+    }
+}
+
+/// Resolve the request's acting actor and require `role` as a **global** grant
+/// of that actor — the authorization phase and the role gate of an
+/// actor-resolving REST route, over one client.
+///
+/// The spine's security-critical rule is that the role 403 runs over the
+/// resolved actor's `role_grants`, never a credential-bound actor: on a
+/// multi-actor account a persona without the role is refused even when a
+/// sibling holds it. A scoped row of the role confers nothing here.
+///
+/// The returned context's snapshot is every active grant the actor holds, of
+/// every role, so [`reconfirm_route_role_snapshot`] refuses on a revoke of any
+/// of them. `context` names the caller in the logs; a failed grant read logs it
+/// as `<context> role grants`.
+///
+/// # Errors
+///
+/// Returns the ready-to-return denial `Response` (`Err`): one of
+/// [`require_acting_actor`]'s, the 403 `insufficient_permissions` naming
+/// `role`, or a logged 500 when the grant read fails (503 when the database is
+/// unavailable).
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the ready-to-return axum Response — the spine REST handler idiom"
+)]
+pub async fn require_acting_role(
+    client: &(impl deadpool_postgres::GenericClient + ?Sized),
+    account: &AccountRow,
+    acting: Option<Uuid>,
+    role: &str,
+    context: &'static str,
+) -> Result<RequestActorContext, Response> {
+    let actor = require_acting_actor(client, &account.id, acting, context).await?;
+    let role_grants = query_role_grant_find_active_for_actor(client, &actor.id)
+        .await
+        .map_err(|e| {
+            fuz_http::internal_error_response_with_source(&format!("{context} role grants"), &e)
+        })?;
+    let ctx = RequestActorContext {
+        account: account.clone(),
+        actor,
+        role_grants,
+    };
+    if ctx.has_scoped_role(role, None) {
+        Ok(ctx)
+    } else {
+        Err(fuz_http::insufficient_permissions_response(&[role]))
     }
 }
 

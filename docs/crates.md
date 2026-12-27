@@ -652,7 +652,9 @@ rules a change must keep:
 - Builtin roles are global-only (refused with a scope, offered only by a
   global admin, never self-service); the dispatcher's role gate and every
   builtin-role check read the **global** grant. REST `?acting=` goes through
-  `route_helpers::require_acting_actor`.
+  `route_helpers::require_acting_actor`, and a route that requires a role calls
+  `route_helpers::require_acting_role`, which reads it from the resolved
+  actor's grants.
 - **The role registry decides both grantabilities**: `GrantPath::Admin` for the
   offer, assign and revoke verbs, `GrantPath::SelfService` for
   `self_service_role_set`, which takes no eligible list of its own.
@@ -1898,8 +1900,11 @@ or token, so admission is where a revoked credential is caught.
 
 The audit stream, `fuz_db_admin`, and `fuz_fact_serving`'s bare route run one
 pipeline: origin → params (`RouteParams`) → query (strict, `read_query_pairs`)
-→ credential (session-only by default) → `?acting=` through
-`require_acting_actor` → role, read from the **resolved actor's** grants.
+→ credential (session-only by default) → `?acting=` → role, read from the
+**resolved actor's** global grants. `fuz_db_admin` and the bare route take the
+last two together through `require_acting_role`; the audit stream resolves
+through `require_acting_actor` and reads the role with its actor and account
+still active.
 
 ## Error rendering
 

@@ -9,6 +9,7 @@ mod account_delete_races;
 mod account_key_share;
 mod account_lock_parties;
 mod account_lockout_clear;
+mod acting_role;
 mod actor_search;
 mod admin_audit_actor;
 mod admin_finds;
