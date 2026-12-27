@@ -12,10 +12,14 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use fuz_db::Pool;
+use fuz_db::deadpool_postgres::Manager;
+use fuz_db::tokio_postgres::{Config, NoTls};
 use fuz_http::{READY_ANSWER_TTL, ReadyRouteState, ready_router};
-use fuz_testing::{TestEngine, TestingDbOptions, execute_sql};
+use fuz_testing::{CapturedEvent, LogCapture, TestEngine, TestingDbOptions, execute_sql};
 use http_body_util::BodyExt;
 use tower::ServiceExt; // for `oneshot`
+use tracing::Level;
 
 /// A bare database with the probe table the expected maps name.
 const DB: TestingDbOptions<'static> = TestingDbOptions {
@@ -89,6 +93,62 @@ async fn ready_returns_200_on_match_and_503_on_drift() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body, serde_json::json!({ "error": "schema_drift" }));
+}
+
+/// A pool on `config`, whose connections are handed out again as they are
+/// left.
+fn pool_on(config: Config) -> Pool {
+    Pool::builder(Manager::new(config, NoTls)).build().unwrap()
+}
+
+/// Asks a router over `pool`, whose check fails, and returns the one line it
+/// logs.
+async fn unreachable_line(pool: Pool) -> CapturedEvent {
+    let log = LogCapture::start();
+    let (status, body) = get_ready(ReadyRouteState {
+        pool,
+        expected: expected(&["id", "name"]),
+    })
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, serde_json::json!({ "error": "db_unreachable" }));
+    let mut lines = log.at(Level::ERROR);
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    lines.remove(0)
+}
+
+#[tokio::test]
+async fn a_checkout_nothing_answered_logs_its_chain_and_no_sqlstate() {
+    let line = unreachable_line(fuz_testing::unreachable_pool()).await;
+    assert_eq!(line.message, "ready: db pool error");
+    assert!(line.field("error").is_some(), "{line:#?}");
+    assert_eq!(line.field("sqlstate"), None, "{line:#?}");
+}
+
+#[tokio::test]
+#[ignore = "postgres-only: refuses a login to a missing database"]
+async fn a_checkout_the_server_refuses_logs_its_sqlstate() {
+    let db = DB.postgres_only().open().await;
+    let mut config: Config = db.url().parse().unwrap();
+    config.dbname("fuz_testing_ready_missing");
+    let line = unreachable_line(pool_on(config)).await;
+    assert_eq!(line.message, "ready: db pool error");
+    assert_eq!(line.field("sqlstate"), Some("3D000"), "{line:#?}");
+}
+
+/// The pool's one open connection is left in a failed transaction, where the
+/// server refuses the check's read.
+#[tokio::test]
+async fn a_failed_introspection_logs_its_sqlstate() {
+    let db = DB.open().await;
+    let pool = pool_on(db.url().parse().unwrap());
+    let client = pool.get().await.unwrap();
+    client.batch_execute("BEGIN").await.unwrap();
+    client.batch_execute("SELECT 1 / 0").await.unwrap_err();
+    drop(client);
+    let line = unreachable_line(pool).await;
+    assert_eq!(line.message, "ready: schema introspection failed");
+    assert_eq!(line.field("sqlstate"), Some("25P02"), "{line:#?}");
 }
 
 /// The answer outlives a change to the schema until its time is up, so the

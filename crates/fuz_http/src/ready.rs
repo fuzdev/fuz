@@ -122,14 +122,22 @@ async fn check(state: &ReadyRouteState) -> ReadyAnswer {
     let client = match state.pool.get().await {
         Ok(client) => client,
         Err(error) => {
-            tracing::error!(error = %fuz_sys::cli::format_error_chain(&error), "ready: db pool error");
+            tracing::error!(
+                error = %fuz_sys::cli::format_error_chain(&error),
+                sqlstate = fuz_db::sqlstate_in_chain(&error),
+                "ready: db pool error"
+            );
             return ReadyAnswer::DbUnreachable;
         }
     };
     let live = match query_ready_columns(&client, "public").await {
         Ok(live) => live,
         Err(error) => {
-            tracing::error!(error = %fuz_sys::cli::format_error_chain(&error), "ready: schema introspection failed");
+            tracing::error!(
+                error = %fuz_sys::cli::format_error_chain(&error),
+                sqlstate = fuz_db::sqlstate_in_chain(&error),
+                "ready: schema introspection failed"
+            );
             return ReadyAnswer::DbUnreachable;
         }
     };
