@@ -18,12 +18,10 @@
 //! A server's backend owns its one tracker (`fuz_actions::server::AppBackend`'s
 //! `background_writes`); its `fuz_auth::AuditEmitter` is built over it and its
 //! `fuz_auth::AuthGate` holds it beside the credential walk, so one drain
-//! covers every write. The TS twin splits the one tracker in two, both
-//! awaited by `AppServer.close` in `fuz_app`: a `RequestFlushTracker`
-//! (`http/pending_effects.ts`) holds each request's effect flush — an HTTP
-//! request's eager writes (its token touch) and post-commit thunks, and a
-//! WS message's after its reply — and the audit emitter's own in-flight set
-//! (`AuditEmitter.drain_inflight`) holds its failure rows.
+//! covers every write. The TS twin is two trackers, both awaited by
+//! `AppServer.close` in `fuz_app`: `RequestTracker`
+//! (`http/pending_effects.ts`) and the audit emitter's own
+//! (`AuditEmitter.drain_inflight`).
 
 use std::future::Future;
 use std::pin::Pin;

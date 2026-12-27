@@ -421,8 +421,8 @@ impl AuditEmitter {
     /// `_testing_drain_effects` test action await directly. Twin of the TS
     /// `AuditEmitter.drain_inflight` in `fuz_app`, which also waits for zero
     /// rather than for a snapshot but covers neither the token touch nor
-    /// post-commit effects: both ride the TS request's effect flush, tracked by
-    /// its `RequestFlushTracker`.
+    /// post-commit effects: those are `RequestTracker`'s
+    /// (`http/pending_effects.ts`).
     pub async fn drain_inflight(&self) {
         self.background_writes.drain().await;
     }
