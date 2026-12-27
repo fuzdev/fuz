@@ -14,7 +14,6 @@ use axum::response::Response;
 use axum::routing::post;
 use fuz_http::{internal_error_response, internal_error_response_with_source};
 
-use crate::auth_gate::AuthGate;
 use crate::error::{SignupError, SignupErrorKind};
 use crate::password_hasher::PasswordHashError;
 use crate::rate_limiter::warn_if_limiters_disabled;
@@ -30,11 +29,6 @@ use fuz_http::ClientIp;
 #[derive(Clone)]
 pub struct SignupRouteState {
     pub options: Arc<SignupOptions>,
-    /// The origin check this route runs. The session cookie is signed by the
-    /// handler, with [`SignupOptions::keyring`] under
-    /// [`SignupOptions::session_cookie_name`] — the spine wires both from
-    /// this gate.
-    pub gate: AuthGate,
     /// The server's in-flight budget on inbound JSON
     /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
     /// ([`fuz_http::parse_json_body`]) after its token scan and before its
@@ -45,7 +39,7 @@ pub struct SignupRouteState {
 impl std::fmt::Debug for SignupRouteState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignupRouteState")
-            .field("gate", &self.gate)
+            .field("options", &self.options)
             .finish_non_exhaustive()
     }
 }
@@ -79,7 +73,7 @@ async fn signup_route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(refused) = state.gate.check_origin(&headers) {
+    if let Err(refused) = state.options.gate.check_origin(&headers) {
         return refused;
     }
     if !fuz_http::is_json_content_type(&headers) {

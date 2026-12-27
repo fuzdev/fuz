@@ -29,7 +29,6 @@
 
 use std::sync::Arc;
 
-use deadpool_postgres::Pool;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
@@ -42,11 +41,11 @@ use crate::audit_emitter::{
     AuditEmitter, AuditLogInput, CollectingAuditPostCommit, emit_failure_row, route_audit_emit,
 };
 use crate::audit_event_type::AuditEventType;
+use crate::auth_gate::AuthGate;
 use crate::error::{SignupError, SignupErrorKind};
 use crate::invite_queries::{
     query_invite_claim_unscoped, query_invite_find_unclaimed_match_for_update,
 };
-use crate::keyring::Keyring;
 use crate::password::{PASSWORD_LENGTH_MAX, PASSWORD_LENGTH_MIN};
 use crate::password_hasher::{PasswordHashError, PasswordHasher};
 use crate::primitive_schemas::{canonical_username_for_creation, is_valid_email};
@@ -132,8 +131,12 @@ impl std::fmt::Debug for SignupSuccess {
 
 /// Capabilities required by [`signup_handler`].
 pub struct SignupOptions {
-    /// Pool for the signup transaction + `app_settings` load.
-    pub pool: Pool,
+    /// The server's gate: the pool of the signup transaction and the
+    /// `app_settings` load, the keyring and cookie name the session cookie is
+    /// signed with inside that transaction, and the origin check
+    /// [`signup_router`](crate::signup_routes::signup_router) runs. One gate,
+    /// so the cookie a signup signs is the one the server reads.
+    pub gate: AuthGate,
     /// Password hasher (Argon2id in production,
     /// `TestingArgon2idHasher` in test binaries).
     pub password_hasher: Arc<dyn PasswordHasher>,
@@ -158,15 +161,12 @@ pub struct SignupOptions {
     /// Uniform jitter window (±ms) layered on the floor. Set to `0` to
     /// disable jitter while keeping the floor.
     pub signup_fail_jitter_ms: u64,
-    /// Signs the session cookie the signup mints, inside its transaction.
-    pub keyring: Arc<Keyring>,
-    /// The session cookie's name (default [`crate::SESSION_COOKIE_NAME`]).
-    pub session_cookie_name: &'static str,
 }
 
 impl std::fmt::Debug for SignupOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignupOptions")
+            .field("gate", &self.gate)
             .field(
                 "has_ip_rate_limiter",
                 &self.signup_ip_rate_limiter.is_some(),
@@ -292,7 +292,7 @@ pub async fn signup_handler(
         );
     };
 
-    let pool = &options.pool;
+    let pool = &options.gate.pool;
     let hasher = &options.password_hasher;
     let password = input.password;
     // From here a request dropped before it settles (a client that
@@ -636,9 +636,9 @@ async fn signup_inner_tx(
     // can't be written rolls the signup back, rather than answering 500 for
     // a committed one.
     let set_cookie = sign_session_cookie(
-        &options.keyring,
+        &options.gate.keyring,
         &session_token,
-        options.session_cookie_name,
+        options.gate.session_cookie_name,
     )
     .map_err(SignupError::SessionCookie)?;
 

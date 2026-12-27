@@ -36,10 +36,10 @@ use crate::audit_emitter::{
     AuditEmitter, AuditLogInput, CollectingAuditPostCommit, emit_failure_row, route_audit_emit,
 };
 use crate::audit_event_type::AuditEventType;
+use crate::auth_gate::AuthGate;
 use crate::bootstrap_keeper_resolved::BootstrapKeeperResolved;
 use crate::bootstrap_token_store::{BootstrapTokenStore, read_bootstrap_token_file};
 use crate::error::{BootstrapError, BootstrapErrorKind};
-use crate::keyring::Keyring;
 use crate::password_hasher::{HashedPassword, PasswordHasher};
 use crate::rate_limiter::{RESERVATION_WAIT_MAX, RateLimiter, reserve_optional};
 use crate::role::{ROLE_ADMIN, ROLE_KEEPER};
@@ -167,8 +167,12 @@ impl std::fmt::Debug for BootstrapSuccess {
 /// task its write phase runs on.
 #[derive(Clone)]
 pub struct BootstrapOptions {
-    /// `pool` for the bootstrap transaction.
-    pub pool: Pool,
+    /// The server's gate: the pool of the bootstrap transaction, the keyring
+    /// and cookie name the keeper's session cookie is signed with inside it,
+    /// and the origin check
+    /// [`bootstrap_router`](crate::bootstrap_routes::bootstrap_router) runs.
+    /// One gate, so the cookie a bootstrap signs is the one the server reads.
+    pub gate: AuthGate,
     /// Password hasher (Argon2id in production).
     pub password_hasher: Arc<dyn PasswordHasher>,
     /// Audit emitter. Only the legs reachable while the bootstrap window is
@@ -210,15 +214,12 @@ pub struct BootstrapOptions {
     /// `'unknown'` bucket — the difference signup has too, and one only a
     /// router mounted without the client-IP middleware can show.
     pub bootstrap_ip_rate_limiter: Option<Arc<RateLimiter>>,
-    /// Signs the session cookie the bootstrap mints, inside its transaction.
-    pub keyring: Arc<Keyring>,
-    /// The session cookie's name (default [`crate::SESSION_COOKIE_NAME`]).
-    pub session_cookie_name: &'static str,
 }
 
 impl std::fmt::Debug for BootstrapOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BootstrapOptions")
+            .field("gate", &self.gate)
             .field("has_token_store", &self.token_store.is_some())
             .field("has_keeper_callback", &self.on_keeper_resolved.is_some())
             .field(
@@ -493,7 +494,7 @@ async fn bootstrap_write(
     password_hash: HashedPassword,
     client_ip: Option<String>,
 ) -> Result<BootstrapSuccess, BootstrapError> {
-    let mut client = options.pool.get().await?;
+    let mut client = options.gate.pool.get().await?;
 
     let tx = client.transaction().await?;
 
@@ -535,9 +536,9 @@ async fn bootstrap_write(
     // can't be written rolls the bootstrap back with the token unburned,
     // rather than answering 500 for a committed bootstrap.
     let set_cookie = sign_session_cookie(
-        &options.keyring,
+        &options.gate.keyring,
         &session_token,
-        options.session_cookie_name,
+        options.gate.session_cookie_name,
     )
     .map_err(BootstrapError::SessionCookie)?;
 

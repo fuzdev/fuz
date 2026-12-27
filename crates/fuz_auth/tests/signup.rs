@@ -26,7 +26,7 @@ fn build_options(pool: Pool) -> SignupOptions {
     // commits with the signup).
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     SignupOptions {
-        pool,
+        gate: fuz_testing::testing_auth_gate(pool),
         password_hasher: hasher,
         audit,
         signup_ip_rate_limiter: None,
@@ -34,8 +34,6 @@ fn build_options(pool: Pool) -> SignupOptions {
         // 0-ms floor in tests so denial paths don't add wall-clock.
         signup_fail_floor_ms: 0,
         signup_fail_jitter_ms: 0,
-        keyring: Arc::new(fuz_testing::testing_keyring()),
-        session_cookie_name: fuz_auth::SESSION_COOKIE_NAME,
     }
 }
 
@@ -537,7 +535,7 @@ async fn signup_rate_limit_bypasses_deadline_floor() {
         max_keys: None,
     }));
     let options = SignupOptions {
-        pool: pool.clone(),
+        gate: fuz_testing::testing_auth_gate(pool.clone()),
         password_hasher: hasher,
         audit,
         signup_ip_rate_limiter: Some(Arc::clone(&ip_limiter)),
@@ -547,8 +545,6 @@ async fn signup_rate_limit_bypasses_deadline_floor() {
         // catches that regression.
         signup_fail_floor_ms: 500,
         signup_fail_jitter_ms: 0,
-        keyring: Arc::new(fuz_testing::testing_keyring()),
-        session_cookie_name: fuz_auth::SESSION_COOKIE_NAME,
     };
 
     // Burn the bucket.

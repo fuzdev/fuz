@@ -544,20 +544,16 @@ fn bootstrap_state(
     token_store: Option<Arc<dyn BootstrapTokenStore>>,
     available: bool,
 ) -> BootstrapRouteState {
-    let gate = fuz_testing::testing_auth_gate(pool.clone());
     BootstrapRouteState {
         options: Arc::new(BootstrapOptions {
             audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
-            pool,
+            gate: fuz_testing::testing_auth_gate(pool),
             password_hasher: StubHasher::accepting(),
             bootstrap_available: Arc::new(AtomicBool::new(available)),
             token_store,
             on_keeper_resolved: None,
             bootstrap_ip_rate_limiter: None,
-            keyring: Arc::clone(&gate.keyring),
-            session_cookie_name: gate.session_cookie_name,
         }),
-        gate,
         inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
@@ -574,20 +570,16 @@ fn token_store(read_fails: bool) -> Arc<dyn BootstrapTokenStore> {
 /// Signup-router state over `pool`: a stub hasher, no rate limiters, and no
 /// denial floor.
 fn signup_state(pool: Pool) -> SignupRouteState {
-    let gate = fuz_testing::testing_auth_gate(pool.clone());
     SignupRouteState {
         options: Arc::new(SignupOptions {
-            keyring: Arc::clone(&gate.keyring),
-            session_cookie_name: gate.session_cookie_name,
             audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
-            pool,
+            gate: fuz_testing::testing_auth_gate(pool),
             password_hasher: StubHasher::accepting(),
             signup_ip_rate_limiter: None,
             signup_account_rate_limiter: None,
             signup_fail_floor_ms: 0,
             signup_fail_jitter_ms: 0,
         }),
-        gate,
         inbound_budget: fuz_http::InboundBytesBudget::new(),
     }
 }
@@ -1404,20 +1396,16 @@ const SIGNUP_CLIENT_IP: &str = "10.0.0.20";
 /// `signup_router` over `pool` with both buckets limited, every request
 /// arriving from [`SIGNUP_CLIENT_IP`].
 fn limited_signup_router(pool: Pool, ip: &Arc<RateLimiter>, account: &Arc<RateLimiter>) -> Router {
-    let gate = fuz_testing::testing_auth_gate(pool.clone());
     let state = SignupRouteState {
         options: Arc::new(SignupOptions {
-            keyring: Arc::clone(&gate.keyring),
-            session_cookie_name: gate.session_cookie_name,
             audit: Arc::new(AuditEmitter::new(pool.clone(), Arc::default())),
-            pool,
+            gate: fuz_testing::testing_auth_gate(pool),
             password_hasher: StubHasher::accepting(),
             signup_ip_rate_limiter: Some(Arc::clone(ip)),
             signup_account_rate_limiter: Some(Arc::clone(account)),
             signup_fail_floor_ms: 0,
             signup_fail_jitter_ms: 0,
         }),
-        gate,
         inbound_budget: fuz_http::InboundBytesBudget::new(),
     };
     signup_router(state).layer(Extension(ClientIp(SIGNUP_CLIENT_IP.to_owned())))
@@ -1566,19 +1554,18 @@ async fn refusals_before_any_connection_keep_their_answers() {
     );
 
     // /bootstrap and /signup: a foreign origin is refused before the body is read
-    let foreign_gate = |pool| fuz_auth::AuthGate {
-        allowed_origins: fuz_http::AllowedOrigins::parse("https://allowed.example")
-            .expect("valid allowlist"),
-        ..fuz_testing::testing_auth_gate(pool)
-    };
-    let bootstrap = BootstrapRouteState {
-        gate: foreign_gate(unreachable_pool()),
-        ..bootstrap_state(unreachable_pool(), Some(token_store(false)), true)
-    };
-    let signup = SignupRouteState {
-        gate: foreign_gate(unreachable_pool()),
-        ..signup_state(unreachable_pool())
-    };
+    let allowed_origins =
+        fuz_http::AllowedOrigins::parse("https://allowed.example").expect("valid allowlist");
+    let mut bootstrap = bootstrap_state(unreachable_pool(), Some(token_store(false)), true);
+    Arc::get_mut(&mut bootstrap.options)
+        .expect("the state is unshared")
+        .gate
+        .allowed_origins = allowed_origins.clone();
+    let mut signup = signup_state(unreachable_pool());
+    Arc::get_mut(&mut signup.options)
+        .expect("the state is unshared")
+        .gate
+        .allowed_origins = allowed_origins;
     for (router, path) in [
         (bootstrap_router(bootstrap), "/bootstrap"),
         (signup_router(signup), "/signup"),

@@ -159,7 +159,7 @@ impl AppBackend {
     pub fn bootstrap_route_state(&self, gate: AuthGate) -> BootstrapRouteState {
         BootstrapRouteState {
             options: Arc::new(fuz_auth::BootstrapOptions {
-                pool: self.pool.clone(),
+                gate,
                 password_hasher: Arc::clone(&self.password_hasher),
                 audit: Arc::clone(&self.audit_emitter),
                 bootstrap_available: Arc::clone(&self.bootstrap_available),
@@ -179,12 +179,7 @@ impl AppBackend {
                 bootstrap_ip_rate_limiter: self
                     .rate_limiters
                     .limiter(fuz_auth::DEFAULT_LOGIN_IP_RATE_LIMIT),
-                // the gate's keyring and cookie name, so the cookie the
-                // handler signs in its transaction is the one the gate reads
-                keyring: Arc::clone(&gate.keyring),
-                session_cookie_name: gate.session_cookie_name,
             }),
-            gate,
             inbound_budget: self.inbound_budget.clone(),
         }
     }
@@ -197,7 +192,7 @@ impl AppBackend {
     pub fn signup_route_state(&self, gate: AuthGate) -> SignupRouteState {
         SignupRouteState {
             options: Arc::new(fuz_auth::SignupOptions {
-                pool: self.pool.clone(),
+                gate,
                 password_hasher: Arc::clone(&self.password_hasher),
                 audit: Arc::clone(&self.audit_emitter),
                 signup_ip_rate_limiter: self
@@ -208,12 +203,7 @@ impl AppBackend {
                     .limiter(fuz_auth::DEFAULT_LOGIN_ACCOUNT_RATE_LIMIT),
                 signup_fail_floor_ms: fuz_auth::DEFAULT_SIGNUP_FAIL_FLOOR_MS,
                 signup_fail_jitter_ms: fuz_auth::DEFAULT_SIGNUP_FAIL_JITTER_MS,
-                // the gate's keyring and cookie name, so the cookie the
-                // handler signs in its transaction is the one the gate reads
-                keyring: Arc::clone(&gate.keyring),
-                session_cookie_name: gate.session_cookie_name,
             }),
-            gate,
             inbound_budget: self.inbound_budget.clone(),
         }
     }

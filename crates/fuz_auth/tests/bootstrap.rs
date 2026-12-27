@@ -44,8 +44,8 @@ use fuz_auth::error::BootstrapErrorKind;
 use fuz_auth::{
     Argon2idHasher, AuditEmitter, BOOTSTRAP_TOKEN_LENGTH_MAX, BootstrapError, BootstrapInput,
     BootstrapKeeperResolved, BootstrapOptions, BootstrapTokenStore, FileBootstrapTokenStore,
-    PasswordHasher, ROLE_ADMIN, ROLE_KEEPER, RateLimiter, RateLimiterOptions, SESSION_COOKIE_NAME,
-    bootstrap_handler, hash_session_token, is_bootstrap_available,
+    PasswordHasher, ROLE_ADMIN, ROLE_KEEPER, RateLimiter, RateLimiterOptions, bootstrap_handler,
+    hash_session_token, is_bootstrap_available,
 };
 use fuz_db::Pool;
 use fuz_sys::secure_file::BurnOutcome;
@@ -140,7 +140,7 @@ fn build_options(
 ) -> BootstrapOptions {
     let password_hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2idHasher::new());
     BootstrapOptions {
-        pool: pool.clone(),
+        gate: fuz_testing::testing_auth_gate(pool.clone()),
         password_hasher,
         // A failure row is a spawned write, so asserting on `audit_log`
         // without `drain_inflight` races the spawn. That race is benign for a
@@ -152,8 +152,6 @@ fn build_options(
         token_store,
         on_keeper_resolved,
         bootstrap_ip_rate_limiter: None,
-        keyring: Arc::new(fuz_testing::testing_keyring()),
-        session_cookie_name: SESSION_COOKIE_NAME,
     }
 }
 
@@ -190,7 +188,7 @@ async fn bootstrap_failure_count(pool: &Pool) -> i64 {
 async fn latest_bootstrap_failure_error(options: &BootstrapOptions) -> String {
     options.audit.drain_inflight().await;
     let metadata: String = query_scalar(
-        &options.pool,
+        &options.gate.pool,
         "SELECT metadata::text FROM audit_log
          WHERE event_type = 'bootstrap' AND outcome = 'failure'
          ORDER BY seq DESC LIMIT 1",
@@ -1428,7 +1426,6 @@ async fn an_exhausted_limiter_answers_the_429() {
     options.bootstrap_ip_rate_limiter = Some(limiter);
     let router = fuz_auth::bootstrap_routes::bootstrap_router(fuz_auth::BootstrapRouteState {
         options: Arc::new(options),
-        gate: fuz_testing::testing_auth_gate(pool),
         inbound_budget: fuz_http::InboundBytesBudget::new(),
     })
     .layer(axum::Extension(fuz_http::ClientIp("1.2.3.4".to_owned())));
@@ -1479,7 +1476,7 @@ async fn a_cookie_that_cannot_be_signed_rolls_back_unburned() {
         None,
     );
     // no RFC 6265 cookie-name holds a space
-    options.session_cookie_name = "not a cookie name";
+    options.gate.session_cookie_name = "not a cookie name";
 
     let err = bootstrap_handler(&options, None, input(TOKEN, "keeper", "valid-password-123"))
         .await

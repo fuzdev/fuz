@@ -13,7 +13,6 @@ use axum::response::Response;
 use axum::routing::post;
 use fuz_http::{db_unavailable_response_with_source, internal_error_response_with_source};
 
-use crate::auth_gate::AuthGate;
 use crate::bootstrap::{BootstrapInput, BootstrapOptions, bootstrap_handler};
 use crate::error::{BootstrapError, BootstrapErrorKind};
 use crate::password_hasher::PasswordHashError;
@@ -28,11 +27,6 @@ use fuz_http::ClientIp;
 #[derive(Clone)]
 pub struct BootstrapRouteState {
     pub options: Arc<BootstrapOptions>,
-    /// The origin check this route runs. The keeper session cookie is signed
-    /// by the handler, with [`BootstrapOptions::keyring`] under
-    /// [`BootstrapOptions::session_cookie_name`] — the spine wires both from
-    /// this gate.
-    pub gate: AuthGate,
     /// The server's in-flight budget on inbound JSON
     /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
     /// ([`fuz_http::parse_json_body`]) after its token scan and before its
@@ -43,7 +37,7 @@ pub struct BootstrapRouteState {
 impl std::fmt::Debug for BootstrapRouteState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BootstrapRouteState")
-            .field("gate", &self.gate)
+            .field("options", &self.options)
             .finish_non_exhaustive()
     }
 }
@@ -70,7 +64,7 @@ async fn bootstrap_route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(refused) = state.gate.check_origin(&headers) {
+    if let Err(refused) = state.options.gate.check_origin(&headers) {
         return refused;
     }
     if !fuz_http::is_json_content_type(&headers) {

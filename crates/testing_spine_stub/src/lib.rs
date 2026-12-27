@@ -740,7 +740,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     auth_rest_routes.account.login_fail_jitter_ms = 0;
     auth_rest_routes.signup = Some(fuz_auth::SignupRouteState {
         options: Arc::new(fuz_auth::SignupOptions {
-            pool: backend.pool.clone(),
+            gate: gate.clone(),
             password_hasher: Arc::clone(&backend.password_hasher),
             audit: Arc::clone(&backend.audit_emitter),
             // Always off, under either flag, as the TS spine test server's
@@ -758,10 +758,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             // `signup_fail_floor_ms: 0`.
             signup_fail_floor_ms: 0,
             signup_fail_jitter_ms: 0,
-            keyring: Arc::clone(&gate.keyring),
-            session_cookie_name: gate.session_cookie_name,
         }),
-        gate: gate.clone(),
         inbound_budget: backend.inbound_budget.clone(),
     });
 
