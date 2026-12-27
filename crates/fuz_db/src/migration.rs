@@ -197,7 +197,8 @@ async fn with_namespace_lock<T>(
         Err(err) => {
             tracing::warn!(
                 namespace,
-                error = %err,
+                // `Display` prints only the driver error's kind
+                error = ?err,
                 "migration advisory unlock failed; closing its connection"
             );
             outcome.and(Err(err.into()))
@@ -509,7 +510,47 @@ async fn baseline_locked(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChecksumMismatch, checksum_warning, namespace_lock_key};
+    use fuz_testing::{LogCapture, TestEngine, TestingDbOptions};
+
+    use super::{
+        ChecksumMismatch, checksum_warning, migration_client, namespace_lock_key,
+        with_namespace_lock,
+    };
+
+    /// A failed unlock's log line says why, not only that the driver failed:
+    /// a run left in an aborted transaction has its unlock refused.
+    #[tokio::test]
+    async fn a_failed_unlock_logs_the_servers_message() {
+        let pool = TestingDbOptions {
+            suite: "fuz_db",
+            migrations: &[],
+            setup_sql: None,
+            engine: TestEngine::Any,
+        }
+        .open()
+        .await;
+        let mut client = migration_client(&pool).await.unwrap();
+        let log = LogCapture::start();
+        let result = with_namespace_lock(&mut client, "unlock_ns", async |client| {
+            client.batch_execute("BEGIN").await?;
+            client.batch_execute("SELECT 1/0").await.unwrap_err();
+            Ok(())
+        })
+        .await;
+        assert!(result.is_err(), "the failed unlock fails the run");
+        let warnings = log.at(tracing::Level::WARN);
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert_eq!(
+            warnings[0].message,
+            "migration advisory unlock failed; closing its connection"
+        );
+        assert_eq!(warnings[0].field("namespace"), Some("unlock_ns"));
+        let error = warnings[0].field("error").unwrap();
+        assert!(
+            error.contains("current transaction is aborted"),
+            "the server's message is in the line: {error}"
+        );
+    }
 
     /// The TS runner's text, pinned in `fuz_app`'s `migrate.db.test.ts`.
     #[test]
