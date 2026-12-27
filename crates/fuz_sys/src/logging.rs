@@ -18,14 +18,24 @@
 //! bounded, lossy channel — means logging can never block the runtime; it
 //! drops lines under sustained overload instead.
 
+use std::ffi::OsStr;
+
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
+use crate::text::{escape_message, escape_untrusted, truncate};
+
+/// Most bytes of a refused `RUST_LOG` the warning shows, before it is escaped.
+const RUST_LOG_EXCERPT_MAX: usize = 200;
+
 /// Initialize a non-blocking stdout `tracing` subscriber.
 ///
-/// Reads the filter from `RUST_LOG`, falling back to `default_filter`
-/// (e.g. `"info,zzz_server=info"`). Formatted events go through a
-/// background writer thread so logging never blocks the async runtime.
+/// Reads the filter from `RUST_LOG`, and uses `default_filter`
+/// (e.g. `"info,zzz_server=info"`) when it is unset, or when it doesn't parse,
+/// which one stderr line says, naming the value. A misspelled level alone
+/// (`RUST_LOG=inof`) does parse, as the name of a target. Formatted events go
+/// through a background writer thread so logging never blocks the async
+/// runtime.
 ///
 /// Idempotent-friendly: uses `try_init`, so a second call (e.g. across
 /// repeated test-harness setups in one process) is a silent no-op rather
@@ -41,12 +51,85 @@ use tracing_subscriber::EnvFilter;
 // `WorkerGuard` is itself `#[must_use]`, so no attribute is needed here
 // (a redundant one trips `clippy::double_must_use`).
 pub fn init_non_blocking_stdout(default_filter: &str) -> WorkerGuard {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
+    let rust_log = std::env::var_os(EnvFilter::DEFAULT_ENV);
+    let (filter, warning) = choose_filter(rust_log.as_deref(), default_filter);
     let (writer, guard) = tracing_appender::non_blocking(std::io::stdout());
-    let _ = tracing_subscriber::fmt()
+    let initialized = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(writer)
-        .try_init();
+        .try_init()
+        .is_ok();
+    // on stderr: the filter it falls back to may leave out a log line saying so
+    if let Some(warning) = warning.filter(|_| initialized) {
+        eprintln!("{warning}");
+    }
     guard
+}
+
+/// The filter `rust_log`, the value of `RUST_LOG`, asks for: `default_filter`
+/// when it is unset, and when it doesn't parse, with a line saying so.
+fn choose_filter(rust_log: Option<&OsStr>, default_filter: &str) -> (EnvFilter, Option<String>) {
+    let Some(rust_log) = rust_log else {
+        return (EnvFilter::new(default_filter), None);
+    };
+    let error = match rust_log.to_str() {
+        Some(value) => match EnvFilter::builder().parse(value) {
+            Ok(filter) => return (filter, None),
+            Err(error) => escape_message(&error.to_string()),
+        },
+        None => "not valid UTF-8".to_owned(),
+    };
+    let value = truncate(&rust_log.to_string_lossy(), RUST_LOG_EXCERPT_MAX);
+    let warning = format!(
+        "ignoring RUST_LOG `{}`: {error}; using `{default_filter}`",
+        escape_untrusted(&value)
+    );
+    (EnvFilter::new(default_filter), Some(warning))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::choose_filter;
+
+    fn choose(rust_log: Option<&[u8]>) -> (String, Option<String>) {
+        let (filter, warning) = choose_filter(rust_log.map(OsStr::from_bytes), "info,app=debug");
+        (filter.to_string(), warning)
+    }
+
+    #[test]
+    fn an_unset_rust_log_takes_the_default_silently() {
+        let (filter, warning) = choose(None);
+        assert_eq!(filter, "app=debug,info");
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_rust_log_that_parses_is_the_filter() {
+        assert_eq!(choose(Some(b"warn")), ("warn".to_owned(), None));
+        // set and empty is a filter of its own, not the default
+        assert_eq!(choose(Some(b"")), (String::new(), None));
+    }
+
+    #[test]
+    fn a_rust_log_that_does_not_parse_is_named_and_replaced_by_the_default() {
+        for (rust_log, shown) in [
+            (&b"info,app=loud"[..], "info,app=loud"),
+            // one line, whatever the value holds
+            (b"app=\x1b[31m\nERROR", r"app=\u{1b}[31m\nERROR"),
+            (b"info\xff", "info\u{fffd}"),
+        ] {
+            let (filter, warning) = choose(Some(rust_log));
+            assert_eq!(filter, "app=debug,info");
+            let warning = warning.unwrap();
+            assert!(
+                warning.starts_with(&format!("ignoring RUST_LOG `{shown}`: ")),
+                "{warning}"
+            );
+            assert!(warning.ends_with("; using `info,app=debug`"), "{warning}");
+            assert_eq!(warning.lines().count(), 1, "{warning}");
+        }
+    }
 }
