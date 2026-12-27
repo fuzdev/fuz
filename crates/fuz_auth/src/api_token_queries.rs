@@ -435,8 +435,10 @@ pub struct CreateCappedApiTokenOptions<'a> {
     /// The audit row's `ip`.
     pub client_ip: Option<&'a str>,
     pub name: &'a str,
-    /// The scope document, serialized with [`TokenScopeDocument::to_json`].
-    pub scope_json: &'a str,
+    /// The scope document. One too large to store
+    /// ([`TokenScopeDocument::to_json`]) is an internal error here, so a caller
+    /// that takes it from a request refuses it first.
+    pub scope: &'a TokenScopeDocument,
     /// `None` for a token that never expires.
     pub expires_at: Option<std::time::SystemTime>,
     /// The most tokens the account keeps, the minted one included. The caller
@@ -498,8 +500,9 @@ impl std::fmt::Debug for CappedApiToken {
 ///
 /// # Errors
 ///
-/// An internal error, its cause logged, when a query or the audit row's
-/// INSERT fails. Propagate it so the transaction rolls back.
+/// An internal error, its cause logged, when the scope doesn't serialize, or
+/// when a query or the audit row's INSERT fails. Propagate it so the
+/// transaction rolls back.
 pub async fn create_capped_api_token(
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
     options: CreateCappedApiTokenOptions<'_>,
@@ -513,7 +516,7 @@ pub async fn create_capped_api_token(
         credential_type,
         client_ip,
         name,
-        scope_json,
+        scope,
         expires_at,
         max_tokens,
     } = options;
@@ -534,6 +537,9 @@ pub async fn create_capped_api_token(
         return Ok(None);
     }
 
+    let scope_json = scope
+        .to_json()
+        .map_err(|e| internal_error_with_source("token create scope serialize failed", &e))?;
     let GeneratedApiToken {
         token,
         id,
@@ -545,7 +551,7 @@ pub async fn create_capped_api_token(
         &account_id,
         name,
         &token_hash,
-        scope_json,
+        &scope_json,
         expires_at,
     )
     .await

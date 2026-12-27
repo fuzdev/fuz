@@ -513,7 +513,9 @@ async fn handle_account_token_create(
     // wants full authority says so, and the resulting document records that
     // they did.
     let scope_doc = parse_token_scope_param(params)?;
-    let scope_json = scope_doc.to_json().map_err(|e| {
+    // The minter serializes the document itself and answers one too large as an
+    // internal error; from a request it is the caller's 400.
+    scope_doc.to_json().map_err(|e| {
         invalid_params(
             &format!("invalid scope: {e}"),
             Some(ERROR_TOKEN_SCOPE_INVALID),
@@ -538,7 +540,7 @@ async fn handle_account_token_create(
             credential_type: ctx.credential_type,
             client_ip: ctx.client_ip.as_deref(),
             name: &name,
-            scope_json: &scope_json,
+            scope: &scope_doc,
             expires_at,
             max_tokens: Some(DEFAULT_MAX_TOKENS),
         },

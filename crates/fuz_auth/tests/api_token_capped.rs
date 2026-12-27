@@ -19,11 +19,13 @@ use fuz_auth::api_token_queries::{
 };
 use fuz_auth::{
     AuditEmitter, AuditEventType, CollectingAuditPostCommit, ConnectionCloseTarget,
-    ConnectionCloser, CredentialType, TokenScope, TokenScopeDocument, create_capped_session,
-    generate_api_token, hash_api_token, hash_session_token,
+    ConnectionCloser, CredentialType, MAX_TOKEN_SCOPE_BYTES, TokenScope, TokenScopeDocument,
+    create_capped_session, generate_api_token, hash_api_token, hash_session_token,
 };
-use fuz_http::JsonrpcError;
-use fuz_testing::{RecordingConnectionCloser, TestDb, execute_sql, in_tx, refuse_audit_rows};
+use fuz_http::{INTERNAL_ERROR_MESSAGE, JsonrpcError, JsonrpcErrorCode};
+use fuz_testing::{
+    LogCapture, RecordingConnectionCloser, TestDb, execute_sql, in_tx, refuse_audit_rows,
+};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -40,7 +42,7 @@ struct Minter {
     post_commit: CollectingAuditPostCommit,
     account_id: uuid::Uuid,
     session_hash: String,
-    scope_json: String,
+    scope: TokenScopeDocument,
 }
 
 impl Minter {
@@ -56,7 +58,7 @@ impl Minter {
             post_commit: CollectingAuditPostCommit::default(),
             account_id,
             session_hash,
-            scope_json: TokenScopeDocument::full().to_json().expect("scope json"),
+            scope: TokenScopeDocument::full(),
             pool,
         }
     }
@@ -72,7 +74,7 @@ impl Minter {
             credential_type: Some(CredentialType::Session),
             client_ip: Some(CLIENT_IP),
             name: "minted",
-            scope_json: &self.scope_json,
+            scope: &self.scope,
             expires_at: None,
             max_tokens: None,
         }
@@ -97,7 +99,7 @@ impl Minter {
             &self.account_id,
             "seeded",
             &token.token_hash,
-            &self.scope_json,
+            &self.scope.to_json().expect("scope json"),
             None,
         )
         .await
@@ -173,12 +175,10 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
 #[tokio::test]
 async fn it_stores_the_hash_of_the_token_it_answers_with_the_scope_and_the_expiry() {
     let minter = Minter::new().await;
-    let scope_json = TokenScopeDocument::methods(["account_verify".to_owned()].into())
-        .to_json()
-        .expect("scope json");
+    let scope = TokenScopeDocument::methods(["account_verify".to_owned()].into());
     let minted = minter
         .mint(CreateCappedApiTokenOptions {
-            scope_json: &scope_json,
+            scope: &scope,
             // 2099-01-02T03:04:05Z
             expires_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(4_071_006_245)),
             ..minter.options()
@@ -361,6 +361,33 @@ async fn for_a_tombstoned_account_whose_session_stands_it_mints_nothing() {
         .await
         .expect("a refusal is no error");
     assert!(minted.is_none(), "{minted:?}");
+    minter.assert_minted_nothing().await;
+}
+
+/// A scope document too large to store fails the mint with an internal error,
+/// its cause logged and never on the wire, and stores nothing.
+#[tokio::test]
+async fn an_oversized_scope_fails_the_mint() {
+    let minter = Minter::new().await;
+    let scope = TokenScopeDocument::methods(["m".repeat(MAX_TOKEN_SCOPE_BYTES)].into());
+    let log = LogCapture::start();
+    let error = minter
+        .mint(CreateCappedApiTokenOptions {
+            scope: &scope,
+            ..minter.options()
+        })
+        .await
+        .expect_err("a document past the bound");
+    assert_eq!(error.code, JsonrpcErrorCode::InternalError);
+    assert_eq!(error.message, INTERNAL_ERROR_MESSAGE);
+    assert_eq!(error.data, None);
+    let errors = log.at(tracing::Level::ERROR);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(
+        errors[0].field("context"),
+        Some("token create scope serialize failed"),
+        "{errors:#?}"
+    );
     minter.assert_minted_nothing().await;
 }
 
