@@ -176,7 +176,7 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
 /// or [`CellError::DecodeJson`] if the returned row is malformed.
 #[expect(
     clippy::too_many_arguments,
-    reason = "positional create params mirror the kind hoist + the directory-tree columns; a struct would add ceremony for two callsites"
+    reason = "the columns a caller sets, in the INSERT's order"
 )]
 pub async fn query_cell_create<C: GenericClient + ?Sized>(
     client: &C,
