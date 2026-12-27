@@ -656,7 +656,8 @@ pub async fn query_account_lock_for_purge(
 }
 
 /// Lock a live account row for a credential mint authorized by a credential
-/// the account already holds (`account_token_create`).
+/// the account already holds
+/// ([`create_capped_api_token`](crate::api_token_queries::create_capped_api_token)).
 ///
 /// The request's credential was resolved outside the mint's transaction, so
 /// an account delete can commit between that read and the insert, revoking

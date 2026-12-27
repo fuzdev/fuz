@@ -690,8 +690,14 @@ rules a change must keep:
   such as an upload, where a rate limit alone lets an account run many at once.
 - `create_capped_session` is the only production session minter
   (`fuz_testing`'s fixtures insert uncapped rows directly).
+- `create_capped_api_token` mints an API token for a signed-in user, for
+  `account_token_create` and for a server's own token verb: it takes the
+  account lock, re-reads the session, inserts, evicts past the cap, queues the
+  evicted tokens' closes and writes the `token_create` row. A server's own row
+  for the token goes in after it, in the same transaction. The raw insert
+  (`query_create_api_token`) stays public for fixtures.
 - **A credential is minted under the account's row lock.** Login and
-  `account_token_create` run first, in their mint transaction, a
+  `create_capped_api_token` run first, in their mint transaction, a
   `FOR NO KEY UPDATE` re-check of the account (`query_account_lock_verified`:
   live and still the hash that was verified; `query_account_lock_live`, then
   `query_session_is_live` for the session that authorized the token). A
@@ -699,8 +705,8 @@ rules a change must keep:
   a mint in flight across either waits and is refused — the login exactly as
   a wrong password is — or commits first and is revoked. Two mints of one
   account take turns on the lock, so a cap's count and eviction never run
-  against a stale count. A server that mints a session or a token through
-  its own code takes the same lock. A password change verifies against the
+  against a stale count. A server that mints a session or a token through its
+  own code takes the same lock. A password change verifies against the
   hash read through its own live session (`query_session_live_password_hash`),
   never a later change's; its transaction then takes the account row
   (`query_account_lock_live`) and reads the session again
@@ -1846,8 +1852,9 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
   (WS with 4006) — through the close the emitter queues for the row, and again
   from the listener.
 - Cap evictions (`/login` past the session cap, `account_token_create` past the
-  token cap) write no revoking audit row, so their handlers close the evicted
-  credential's connections directly after the commit.
+  token cap) write no revoking audit row, so the login handler and
+  `create_capped_api_token` close the evicted credential's connections
+  themselves, after the commit.
 - Expiry: every WS and SSE connection closes at its credential's deadline in
   the process holding it; the session sweep closes each session it deletes
   again, for the connections the sweeping process holds. Expired API-token rows

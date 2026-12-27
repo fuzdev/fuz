@@ -12,6 +12,7 @@ mod account_lockout_clear;
 mod actor_search;
 mod admin_finds;
 mod api_token;
+mod api_token_capped;
 mod audit_drain;
 mod auth_cleanup;
 mod authorization_phase;

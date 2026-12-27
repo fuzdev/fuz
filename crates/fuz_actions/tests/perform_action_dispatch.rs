@@ -1560,9 +1560,9 @@ fn token_create_params() -> Value {
 /// cap deletes the oldest token row, but a WS socket keeps its upgrade-time
 /// authority and an SSE stream never rechecks, so only a close ends the
 /// connections that token opened. `token_create` carries no revocation scope,
-/// so neither audit listener reacts — the close is the handler's own, queued
-/// for after the commit. The newest token's connections stay open: the close
-/// names the evicted token, not the account.
+/// so neither audit listener reacts — the close is the one
+/// `create_capped_api_token` queues for after the commit. The newest token's
+/// connections stay open: the close names the evicted token, not the account.
 #[tokio::test]
 async fn a_token_mint_past_the_cap_closes_the_evicted_tokens_connections() {
     let pool = DB.open().await;

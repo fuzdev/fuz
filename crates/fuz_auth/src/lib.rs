@@ -209,6 +209,7 @@ pub use api_token::{
     GeneratedApiToken, generate_api_token, hash_api_token, is_api_token_shaped,
     is_valid_api_token_id, to_api_token_id,
 };
+pub use api_token_queries::{CappedApiToken, CreateCappedApiTokenOptions, create_capped_api_token};
 pub use api_token_schema::{ApiTokenFindRow, ApiTokenRow};
 pub use app_settings_schema::AppSettings;
 pub use audit_emitter::{

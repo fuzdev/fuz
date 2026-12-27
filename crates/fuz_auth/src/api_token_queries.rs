@@ -1,14 +1,29 @@
-//! Queries against the `api_token` table.
+//! Queries against the `api_token` table, plus the composite that mints a
+//! token for a signed-in user ([`create_capped_api_token`]).
+//!
+//! Deleting a token row doesn't end the connections the token opened. The
+//! caller of a query that deletes one closes them once its transaction commits
+//! ([`ConnectionCloseTarget::Token`]); the composite queues the closes of what
+//! its cap evicts.
 
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
+use crate::account_queries::query_account_lock_live;
+use crate::api_token::{GeneratedApiToken, generate_api_token};
 use crate::api_token_schema::{ApiTokenFindRow, ApiTokenMintedRow, ApiTokenRow};
+use crate::audit_emitter::{
+    AuditEmitter, AuditLogInput, AuditPostCommit, credential_type_value, route_audit_emit,
+};
+use crate::audit_event_type::AuditEventType;
+use crate::connection_closer::{ConnectionCloseTarget, ConnectionCloser, queue_connection_close};
 use crate::credential_deadline::{EXPIRES_IN_MS_SQL, remaining_from_db_ms};
+use crate::credential_type::CredentialType;
+use crate::session_queries::query_session_is_live;
 use crate::token_scope::TokenScopeDocument;
 use fuz_db::{col, iso8601_timestamp_column, iso8601_timestamp_expr, qualify_columns};
-use fuz_http::BackgroundWrites;
+use fuz_http::{BackgroundWrites, JsonrpcError, internal_error_with_source};
 
 /// The `api_token` table's columns.
 ///
@@ -248,6 +263,14 @@ pub fn spawn_api_token_touch(
 /// Insert a new API token row and return its mint-time timestamps
 /// (UTC ISO 8601).
 ///
+/// The insert alone: it takes no lock, re-reads no session, holds no cap and
+/// writes no audit row. A request that mints for a signed-in user calls
+/// [`create_capped_api_token`], which does all four around it. Any other
+/// caller locks the account row first in the same transaction
+/// ([`query_account_lock_live`]) and stores nothing when that answers `false`:
+/// a token stored for a tombstoned account would work once the account is
+/// undeleted.
+///
 /// `expires_at` is `None` for a deliberately eternal token; the validate
 /// chokepoint (`query_validate_api_token`) enforces the bound, so a stored
 /// expiry needs no further wiring to take effect. Twin of `fuz_app`'s
@@ -257,11 +280,6 @@ pub fn spawn_api_token_touch(
 /// caller has already decided, and there is no permissive value to fall into.
 /// Serialize it with [`TokenScopeDocument::to_json`](crate::TokenScopeDocument::to_json)
 /// so the size cap is enforced before the write.
-///
-/// A caller minting for an account takes `query_account_lock_live` on it
-/// first in the same transaction, then re-reads the session that authorized
-/// the mint (`query_session_is_live`), and refuses when either is gone, so a
-/// password change or a delete in flight is ordered against the mint.
 ///
 /// # Errors
 ///
@@ -347,18 +365,18 @@ pub async fn query_api_token_find_for_account(
 /// with. A `max_tokens` below 1 keeps `keep_id` alone.
 ///
 /// The ids are what
-/// [`ConnectionCloseTarget::Token`](crate::ConnectionCloseTarget::Token) keys on:
+/// [`ConnectionCloseTarget::Token`] keys on:
 /// deleting a token row does not end the connections it opened, so the
 /// caller closes each evicted token's connections once the transaction
-/// commits (`account_token_create` queues them on the post-commit queue).
+/// commits ([`create_capped_api_token`] queues them on the post-commit queue).
 ///
 /// Among the others, ordering carries the same `id DESC` stability
 /// tie-breaker as the session twin — see
 /// [`query_session_enforce_limit`](crate::session_queries::query_session_enforce_limit)
 /// for what it does, and for why the transaction is necessary but not
-/// sufficient against concurrent creators: the handler serializes them
+/// sufficient against concurrent creators: the minter serializes them
 /// first, taking the account row `FOR NO KEY UPDATE`
-/// ([`query_account_lock_live`](crate::account_queries::query_account_lock_live)).
+/// ([`query_account_lock_live`]).
 /// The victims are locked in id order before the delete, as the revoke-all
 /// ([`query_revoke_all_api_tokens_for_account`]) locks its rows.
 ///
@@ -392,6 +410,180 @@ pub async fn query_api_token_enforce_limit(
         )
         .await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// What [`create_capped_api_token`] mints, and the request it mints for.
+///
+/// `audit`, `post_commit` and `connection_closer` are an action context's own:
+/// its emitter, its post-commit queue and the server's closer.
+#[expect(
+    missing_debug_implementations,
+    reason = "borrowed capabilities; no useful `Debug` shape"
+)]
+pub struct CreateCappedApiTokenOptions<'a> {
+    pub audit: &'a Arc<AuditEmitter>,
+    pub post_commit: &'a dyn AuditPostCommit,
+    pub connection_closer: &'a Arc<dyn ConnectionCloser>,
+    /// The account to mint for, which must be the session's own.
+    pub account_id: uuid::Uuid,
+    /// The session that authorizes the mint, by its token hash. `None` (a
+    /// bearer or daemon-token credential) mints nothing.
+    pub session_hash: Option<&'a str>,
+    /// The credential the request authenticated with, for the audit row's
+    /// metadata.
+    pub credential_type: Option<CredentialType>,
+    /// The audit row's `ip`.
+    pub client_ip: Option<&'a str>,
+    pub name: &'a str,
+    /// The scope document, serialized with [`TokenScopeDocument::to_json`].
+    pub scope_json: &'a str,
+    /// `None` for a token that never expires.
+    pub expires_at: Option<std::time::SystemTime>,
+    /// The most tokens the account keeps, the minted one included
+    /// ([`DEFAULT_MAX_TOKENS`](crate::account_action_specs::DEFAULT_MAX_TOKENS)).
+    /// `None` evicts nothing.
+    pub max_tokens: Option<i64>,
+}
+
+/// A token minted by [`create_capped_api_token`].
+///
+/// `Debug` redacts the raw token.
+pub struct CappedApiToken {
+    /// The raw token, a live credential. Only its hash is stored, so the
+    /// caller shows it to the user or it is lost.
+    pub token: String,
+    /// The public token id.
+    pub id: String,
+    /// The stored expiry in wire form (UTC ISO 8601), `None` for a token that
+    /// never expires.
+    pub expires_at: Option<String>,
+}
+
+impl std::fmt::Debug for CappedApiToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CappedApiToken")
+            .field("token", &"<redacted>")
+            .field("id", &self.id)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Mint an API token under the session that authorizes it: insert its hashed
+/// row, evict past `max_tokens`, queue the closes of the evicted tokens'
+/// connections, and write the `token_create` audit row.
+///
+/// It first locks the account row ([`query_account_lock_live`]) and re-reads
+/// the session ([`query_session_is_live`]), both of which the request read
+/// before the transaction. When a delete, a password change or a revoke of the
+/// session has committed since then, it mints nothing. A delete or a password
+/// change still to commit waits on the lock and then revokes the token, and two
+/// mints of one account take turns, which the cap counts on
+/// ([`query_api_token_enforce_limit`]).
+///
+/// `db` must be the request's open transaction: the lock lasts as long as it
+/// does, and a mint that errors stores nothing only by its rollback. The
+/// caller writes any row of its own that references the token after this, in
+/// the same transaction.
+///
+/// The closes run from `post_commit`, after the commit or when the commit step
+/// fails ([`queue_connection_close`]). An eviction gets no audit row of its
+/// own: `token_create` records the mint that caused it.
+///
+/// Returns `None`, having written nothing, when `session_hash` is `None` or
+/// the account or the session is not live, which a caller answers as it does a
+/// dead credential ([`fuz_http::unauthenticated`]). Twin of `fuz_app`'s
+/// `create_capped_api_token`.
+///
+/// # Errors
+///
+/// An internal error, its cause logged, when a query or the audit row's
+/// INSERT fails. Propagate it so the transaction rolls back.
+pub async fn create_capped_api_token(
+    db: &(impl deadpool_postgres::GenericClient + ?Sized),
+    options: CreateCappedApiTokenOptions<'_>,
+) -> Result<Option<CappedApiToken>, JsonrpcError> {
+    let CreateCappedApiTokenOptions {
+        audit,
+        post_commit,
+        connection_closer,
+        account_id,
+        session_hash,
+        credential_type,
+        client_ip,
+        name,
+        scope_json,
+        expires_at,
+        max_tokens,
+    } = options;
+
+    if !query_account_lock_live(db, &account_id)
+        .await
+        .map_err(|e| internal_error_with_source("token create account lock failed", &e))?
+    {
+        return Ok(None);
+    }
+    let Some(session_hash) = session_hash else {
+        return Ok(None);
+    };
+    if !query_session_is_live(db, session_hash, &account_id)
+        .await
+        .map_err(|e| internal_error_with_source("token create session read failed", &e))?
+    {
+        return Ok(None);
+    }
+
+    let GeneratedApiToken {
+        token,
+        id,
+        token_hash,
+    } = generate_api_token();
+    let minted = query_create_api_token(
+        db,
+        &id,
+        &account_id,
+        name,
+        &token_hash,
+        scope_json,
+        expires_at,
+    )
+    .await
+    .map_err(|e| internal_error_with_source("token create query failed", &e))?;
+
+    let evicted = match max_tokens {
+        Some(max_tokens) => query_api_token_enforce_limit(db, &account_id, &id, max_tokens)
+            .await
+            .map_err(|e| internal_error_with_source("token enforce_limit query failed", &e))?,
+        None => Vec::new(),
+    };
+    for token_id in evicted {
+        queue_connection_close(
+            post_commit,
+            connection_closer,
+            ConnectionCloseTarget::Token(token_id),
+        );
+    }
+
+    route_audit_emit(
+        audit,
+        post_commit,
+        db,
+        AuditLogInput::for_event(AuditEventType::TokenCreate)
+            .account(account_id)
+            .ip(client_ip.map(str::to_owned))
+            .metadata(serde_json::json!({
+                "token_id": id,
+                "name": name,
+                "credential_type": credential_type_value(credential_type),
+            })),
+    )
+    .await?;
+
+    Ok(Some(CappedApiToken {
+        token,
+        id,
+        expires_at: minted.expires_at,
+    }))
 }
 
 /// Delete an API token by id, scoped to an account.

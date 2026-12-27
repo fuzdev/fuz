@@ -15,12 +15,10 @@ use serde::Deserialize;
 
 use serde_json::Value;
 
-use crate::account_queries::query_account_lock_live;
 use crate::action_auth::AuthSpec;
 use crate::action_rate_limit::RateLimitClass;
-use crate::api_token::generate_api_token;
 use crate::api_token_queries::{
-    query_api_token_enforce_limit, query_api_token_find_for_account, query_create_api_token,
+    CreateCappedApiTokenOptions, create_capped_api_token, query_api_token_find_for_account,
     query_revoke_api_token_for_account,
 };
 use crate::audit_emitter::{AuditLogInput, AuditOutcome, credential_type_value};
@@ -31,7 +29,7 @@ use crate::connection_closer::ConnectionCloseTarget;
 use crate::credential_type::CredentialGate;
 use crate::id_access::{IdAccess, IdAccessGrain};
 use crate::session_queries::{
-    query_session_find_for_account, query_session_is_live, query_session_revoke_all_for_account,
+    query_session_find_for_account, query_session_revoke_all_for_account,
     query_session_revoke_for_account,
 };
 use crate::token_scope::{RawTokenScopeInput, TokenScopeDocument};
@@ -506,7 +504,6 @@ async fn handle_account_token_create(
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(params, keys::TOKEN_CREATE)?;
     reject_null_keys(params, keys::TOKEN_CREATE_NON_NULLABLE)?;
-    let account_id = ctx.auth.account.id;
 
     let name = parse_token_name_param(params)?;
 
@@ -530,71 +527,31 @@ async fn handle_account_token_create(
         std::time::SystemTime::now() + std::time::Duration::from_secs(u64::from(days) * 86_400)
     });
 
-    let generated = generate_api_token();
-
-    // The session that authorized this was read before the transaction. A
-    // delete or a password change committed since mints nothing — refused as
-    // the dead session it now is, the two losers one answer — and one still
-    // to commit waits on the account lock and then revokes the token: both
-    // write the account row before they revoke (`query_account_lock_live`,
-    // then `query_session_is_live`, which sees a revoke committed before the
-    // lock was granted).
-    if !query_account_lock_live(db, &account_id)
-        .await
-        .map_err(|e| internal_error_with_source("token create account lock failed", &e))?
-    {
-        return Err(unauthenticated());
-    }
-    let Some(session_hash) = ctx.session_hash else {
+    let Some(minted) = create_capped_api_token(
+        db,
+        CreateCappedApiTokenOptions {
+            audit: ctx.audit,
+            post_commit: ctx.post_commit,
+            connection_closer: ctx.connection_closer,
+            account_id: ctx.auth.account.id,
+            session_hash: ctx.session_hash,
+            credential_type: ctx.credential_type,
+            client_ip: ctx.client_ip.as_deref(),
+            name: &name,
+            scope_json: &scope_json,
+            expires_at,
+            max_tokens: Some(DEFAULT_MAX_TOKENS),
+        },
+    )
+    .await?
+    else {
         return Err(unauthenticated());
     };
-    if !query_session_is_live(db, session_hash, &account_id)
-        .await
-        .map_err(|e| internal_error_with_source("token create session read failed", &e))?
-    {
-        return Err(unauthenticated());
-    }
-
-    let minted = query_create_api_token(
-        db,
-        &generated.id,
-        &account_id,
-        &name,
-        &generated.token_hash,
-        &scope_json,
-        expires_at,
-    )
-    .await
-    .map_err(|e| internal_error_with_source("token create query failed", &e))?;
-
-    let evicted = query_api_token_enforce_limit(db, &account_id, &generated.id, DEFAULT_MAX_TOKENS)
-        .await
-        .map_err(|e| internal_error_with_source("token enforce_limit query failed", &e))?;
-    // The cap deleted the evicted rows; their connections end only when closed,
-    // and only after the commit — the same post-commit close the revocations use.
-    // No audit row: fuz_app's event registry has no eviction event, and `token_create`
-    // records the mint that caused it.
-    for token_id in evicted {
-        ctx.close_connections_after_commit(ConnectionCloseTarget::Token(token_id));
-    }
-
-    ctx.audit_emit(
-        db,
-        AuditLogInput::for_event(AuditEventType::TokenCreate)
-            .account(account_id)
-            .ip(ctx.client_ip.clone())
-            .metadata(serde_json::json!({
-                "token_id": generated.id,
-                "name": name,
-                "credential_type": credential_type_value(ctx.credential_type),
-            })),
-    )
-    .await?;
 
     serialize_result(AccountTokenCreateResult {
         ok: true,
-        token: generated.token,
-        id: generated.id,
+        token: minted.token,
+        id: minted.id,
         name,
         expires_at: minted.expires_at,
     })
