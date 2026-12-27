@@ -71,6 +71,15 @@
 //!    through [`fuz_auth::queue_connection_close`] or
 //!    [`PostCommitEffects::push_revocation`] is not covered.
 //!
+//! ## The action's span
+//!
+//! From the method lookup on, a dispatch runs in an `INFO` span, `action`,
+//! with the spec's `method` and, on a socket, the `conn_id`. A line logged
+//! from any step says which action it belongs to, so a fault's own line names
+//! only what failed. The span carries the registry's method name, never the
+//! client's text, and reaches a handler as [`ActionContext::log`]. The
+//! post-commit effects run on a task of their own, outside it.
+//!
 //! ## Output validation
 //!
 //! The TS twin validates a handler's output against `spec.output` under DEV
@@ -90,8 +99,9 @@ use fuz_auth::{
 use fuz_http::{
     JsonrpcError, db_unavailable_with_source, internal_error_with_source, method_not_found,
 };
-use fuz_realtime::{ActionPeer, SignalToken};
+use fuz_realtime::{ActionPeer, ConnectionId, SignalToken};
 use serde_json::Value;
+use tracing::{Instrument, Span};
 use uuid::Uuid;
 
 use crate::action_context::{ActionContext, NoDbActionContext};
@@ -100,7 +110,7 @@ use crate::action_rate_limit::ActionRateLimits;
 use crate::action_registry::{
     ActionHandler, ActionOutputHandler, ActionRegistry, NoDbActionHandler,
 };
-use crate::action_spec::ActionSpecHandler;
+use crate::action_spec::{ActionSpec, ActionSpecHandler};
 use crate::post_commit_effects::PostCommitEffects;
 use fuz_db::ActionDb;
 
@@ -123,13 +133,11 @@ pub struct PerformActionInput<'a> {
     /// Resolved client IP, the request's `fuz_http::ClientIp`.
     pub client_ip: Option<String>,
     /// `Some(id)` on WS, `None` on HTTP.
-    pub connection_id: Option<fuz_realtime::ConnectionId>,
+    pub connection_id: Option<ConnectionId>,
     /// Borrowed notify closure — `&dyn Fn(&str, &Value)`.
     pub notify: &'a (dyn Fn(&str, &Value) + Send + Sync),
     /// Per-request cancellation token.
     pub signal: &'a SignalToken,
-    /// Request tracing span.
-    pub log: &'a tracing::Span,
 }
 
 impl std::fmt::Debug for PerformActionInput<'_> {
@@ -295,8 +303,26 @@ pub(crate) async fn perform_action_with(
     let Some(spec) = options.registry.get(input.method) else {
         return Err(method_not_found(input.method));
     };
-    let spec = Arc::clone(spec);
 
+    let span = tracing::info_span!(
+        "action",
+        method = spec.method,
+        conn_id = input.connection_id.map(ConnectionId::get),
+    );
+    dispatch_spec(input, spec, options, on_settled, &span)
+        .instrument(span.clone())
+        .await
+}
+
+/// [`perform_action_with`] past the method lookup, run inside `log`, the
+/// action's span.
+async fn dispatch_spec(
+    input: PerformActionInput<'_>,
+    spec: &ActionSpec,
+    options: &PerformActionOptions,
+    on_settled: &(dyn Fn() + Send + Sync),
+    log: &Span,
+) -> Result<ActionOutput, JsonrpcError> {
     // 2. Pre-authorization 401 — a required-account / required-actor spec needs
     //    a resolved account.
     if let Some(error) = check_action_auth_pre_authorization(&spec.auth, input.auth.is_some()) {
@@ -380,35 +406,37 @@ pub(crate) async fn perform_action_with(
     // server's one, which graceful shutdown awaits — so an effect outliving
     // its dropped dispatch (a socket closed at shutdown) is still waited on.
     let post_commit_effects = PostCommitEffects::new(Arc::clone(options.audit.background_writes()));
-    let auth = resolved.as_context();
     // the dispatch below takes `input`, its params moving into the handler
     let signal = input.signal;
+    let call = AdmittedCall {
+        input,
+        auth: resolved.as_context(),
+        log,
+    };
 
     // 7. Dispatch — with no database for a no-db handler, else transactional
     //    iff `spec.side_effects`. Drains `post_commit_effects` post-commit;
     //    clears them on rollback.
     let result = match DbHandler::of(&spec.handler) {
-        Err(handler) => dispatch_no_db(input, handler, options, auth).await,
+        Err(handler) => dispatch_no_db(call, handler, options).await,
         Ok(handler) if spec.side_effects => {
             dispatch_in_tx(
-                input,
-                &spec,
+                call,
+                spec,
                 handler,
                 options,
                 &post_commit_effects,
-                auth,
                 on_settled,
             )
             .await
         }
         Ok(handler) => {
             dispatch_pooled(
-                input,
+                call,
                 spec.method,
                 handler,
                 options,
                 &post_commit_effects,
-                auth,
                 on_settled,
             )
             .await
@@ -562,19 +590,28 @@ impl<'a> DbHandler<'a> {
     }
 }
 
-/// [`crate::ActionSpec::no_db`] path — no client and no effects to settle.
-async fn dispatch_no_db<'a>(
+/// A request past every check, as the dispatch paths hand it to its handler.
+struct AdmittedCall<'a> {
     input: PerformActionInput<'a>,
+    /// What the authorization phase resolved.
+    auth: ResolvedAuthContext<'a>,
+    /// The action's span.
+    log: &'a Span,
+}
+
+/// [`crate::ActionSpec::no_db`] path — no client and no effects to settle.
+async fn dispatch_no_db(
+    call: AdmittedCall<'_>,
     handler: &NoDbActionHandler,
     options: &PerformActionOptions,
-    auth: ResolvedAuthContext<'a>,
 ) -> Result<ActionOutput, JsonrpcError> {
+    let AdmittedCall { input, auth, log } = call;
     let ctx = NoDbActionContext {
         auth,
         request_id: input.request_id,
         connection_id: input.connection_id,
         client_ip: input.client_ip,
-        log: input.log,
+        log,
         notify: input.notify,
         signal: input.signal,
         peer: options.peer.as_ref(),
@@ -590,13 +627,12 @@ async fn dispatch_no_db<'a>(
 /// after swallowing a failed statement leaves the transaction aborted, where
 /// a bare `COMMIT` rolls back without an error — so the action fails and its
 /// effects are discarded instead of announcing rows that never committed.
-async fn dispatch_in_tx<'a>(
-    input: PerformActionInput<'a>,
-    spec: &Arc<crate::ActionSpec>,
+async fn dispatch_in_tx(
+    call: AdmittedCall<'_>,
+    spec: &ActionSpec,
     handler: DbHandler<'_>,
     options: &PerformActionOptions,
     post_commit_effects: &PostCommitEffects,
-    auth: ResolvedAuthContext<'a>,
     on_settled: &(dyn Fn() + Send + Sync),
 ) -> Result<ActionOutput, JsonrpcError> {
     let mut client = options
@@ -609,15 +645,15 @@ async fn dispatch_in_tx<'a>(
         .await
         .map_err(|e| internal_error_with_source("db tx begin failed", &e))?;
 
-    let client_ip = input.client_ip.clone();
+    let auth = call.auth;
+    let client_ip = call.input.client_ip.clone();
     let outcome = run_handler(
-        input,
+        call,
         handler,
         ActionDb::Tx(&tx),
         post_commit_effects,
         &options.audit,
         &options.notification_sender,
-        auth,
     )
     .await;
     // The role snapshot reconfirmed, last before the commit: a grant the
@@ -718,13 +754,12 @@ fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
 /// handlers don't open a tx; any audit emit happens against the pool
 /// client directly. Post-commit drain still runs (the pool client
 /// auto-commits each statement).
-async fn dispatch_pooled<'a>(
-    input: PerformActionInput<'a>,
+async fn dispatch_pooled(
+    call: AdmittedCall<'_>,
     method: &str,
     handler: DbHandler<'_>,
     options: &PerformActionOptions,
     post_commit_effects: &PostCommitEffects,
-    auth: ResolvedAuthContext<'a>,
     on_settled: &(dyn Fn() + Send + Sync),
 ) -> Result<ActionOutput, JsonrpcError> {
     let client = options
@@ -734,13 +769,12 @@ async fn dispatch_pooled<'a>(
         .map_err(|e| db_unavailable_with_source("db pool checkout failed", &e))?;
 
     let outcome = run_handler(
-        input,
+        call,
         handler,
         ActionDb::Pool(&client),
         post_commit_effects,
         &options.audit,
         &options.notification_sender,
-        auth,
     )
     .await;
 
@@ -758,14 +792,14 @@ async fn dispatch_pooled<'a>(
 
 /// Shared body: build the [`ActionContext`], call the handler closure.
 async fn run_handler<'a>(
-    input: PerformActionInput<'a>,
+    call: AdmittedCall<'a>,
     handler: DbHandler<'_>,
     db: ActionDb<'a>,
     post_commit_effects: &'a PostCommitEffects,
     audit: &'a Arc<AuditEmitter>,
     notification_sender: &'a Arc<dyn NotificationSender>,
-    auth: ResolvedAuthContext<'a>,
 ) -> Result<ActionOutput, JsonrpcError> {
+    let AdmittedCall { input, auth, log } = call;
     let ctx = ActionContext {
         db,
         auth,
@@ -774,7 +808,7 @@ async fn run_handler<'a>(
         request_id: input.request_id,
         connection_id: input.connection_id,
         client_ip: input.client_ip,
-        log: input.log,
+        log,
         notify: input.notify,
         signal: input.signal,
         post_commit_effects,

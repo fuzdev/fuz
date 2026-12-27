@@ -52,7 +52,8 @@
 //!   [`dispatch_options`], [`perform_as`], [`perform_call`],
 //!   [`assert_rpc_ok`], [`assert_rpc_err`].
 //! - **Logs** — [`LogCapture`], the `tracing` events a test triggers on its
-//!   thread, each a [`CapturedEvent`] (level, target, message, fields).
+//!   thread, each a [`CapturedEvent`] (level, target, message, fields,
+//!   the spans around it).
 //! - **Servers** — a `testing_*` binary's wiring ([`testing_spine_run_options`],
 //!   [`testing_standard_specs`], [`testing_action_manifest_factory`], the
 //!   `_testing_*` specs, and its `main`'s [`testing_server_start`]), any server
@@ -388,7 +389,7 @@ pub use lock_wait::{
     until_blocked_by, until_blocked_by_or, until_commit_sleeps, until_lock_waiters,
     until_lock_waiters_or,
 };
-pub use log_capture::{CapturedEvent, LogCapture};
+pub use log_capture::{CapturedEvent, CapturedSpan, LogCapture};
 pub use migration_sql_hashes::assert_migration_sql_hashes;
 pub use migration_tables::migration_created_tables;
 pub use password_argon2::{TESTING_DUMMY_HASH, TestingArgon2idHasher};

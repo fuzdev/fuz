@@ -92,7 +92,6 @@ async fn dispatch_one(
     options: &Arc<PerformActionOptions>,
     state: &Arc<WsConnectionState>,
 ) -> Option<String> {
-    let log = tracing::Span::current();
     let perform_input = PerformActionInput {
         method: input.method,
         params: input.params,
@@ -102,7 +101,6 @@ async fn dispatch_one(
         connection_id: Some(state.connection_id),
         notify: input.notify,
         signal: input.signal,
-        log: &log,
     };
 
     // Mark the request owed while its connection is still open: a handler

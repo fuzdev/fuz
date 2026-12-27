@@ -154,7 +154,6 @@ pub(crate) async fn rpc_dispatch(
     // HTTP can't observe disconnect granularly so a fresh token is
     // fine.
     let signal = SignalToken::new();
-    let log = tracing::Span::current();
     let client_ip_value = ClientIp::from_extension(client_ip).map(str::to_owned);
 
     let input = PerformActionInput {
@@ -166,7 +165,6 @@ pub(crate) async fn rpc_dispatch(
         connection_id: None,
         notify: &http_noop_notify,
         signal: &signal,
-        log: &log,
     };
 
     match perform_action(input, &options).await {

@@ -58,9 +58,9 @@ use fuz_db::Pool;
 use fuz_http::InputShape;
 use fuz_realtime::ConnectionIdentity;
 use fuz_testing::{
-    RpcCall, RpcResult, TestDb, TestEngine, TestingDbOptions, dispatch_options, execute_sql,
-    grant_role, grant_scoped_role, perform_as, perform_call, query_scalar, refuse_audit_rows,
-    rpc_refusal, seed_account_actor, seed_actor,
+    CapturedSpan, LogCapture, RpcCall, RpcResult, TestDb, TestEngine, TestingDbOptions,
+    dispatch_options, execute_sql, grant_role, grant_scoped_role, perform_as, perform_call,
+    query_scalar, refuse_audit_rows, rpc_refusal, seed_account_actor, seed_actor,
 };
 use serde_json::{Value, json};
 
@@ -2162,4 +2162,88 @@ async fn a_self_revoke_through_the_dispatcher_commits() {
     )
     .await;
     assert_eq!(revoked_by, Some(actor_id), "the revoke committed");
+}
+
+/// Every line logged in an action sits in an `action` span naming its method
+/// and, on a socket, the connection: a fault's line gives a label for the step
+/// that failed, and only the span says which action it was. Driven through
+/// each kind of handler context.
+#[tokio::test]
+async fn a_failed_action_logs_inside_a_span_naming_it() {
+    let pool = DB.open().await;
+    let failure = || {
+        let error = std::io::Error::other("the cause");
+        Err(fuz_http::internal_error_with_source("probe", &error))
+    };
+    let handler = || -> ActionHandler {
+        Arc::new(move |_params, ctx| {
+            Box::pin(async move {
+                tracing::info!(parent: ctx.log, "by the context's span");
+                failure()
+            })
+        })
+    };
+    let options = dispatch_options(
+        &pool,
+        vec![
+            ActionSpec::new(
+                "fails_in_tx",
+                AuthSpec::public(),
+                InputShape::Object,
+                true,
+                handler(),
+            ),
+            ActionSpec::read_only(
+                "fails_pooled",
+                AuthSpec::public(),
+                InputShape::Object,
+                handler(),
+            ),
+            ActionSpec::no_db(
+                "fails_no_db",
+                AuthSpec::public(),
+                InputShape::Object,
+                false,
+                Arc::new(move |_params, ctx| {
+                    Box::pin(async move {
+                        tracing::info!(parent: ctx.log, "by the context's span");
+                        failure()
+                    })
+                }),
+            ),
+        ],
+    );
+    let (sender, _receiver) = fuz_realtime::connection_channel(1 << 20);
+    let connection_id = Arc::new(fuz_realtime::ConnectionRegistry::new())
+        .add_connection(
+            sender,
+            ConnectionIdentity::default(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .id;
+
+    for method in ["fails_in_tx", "fails_pooled", "fails_no_db"] {
+        for connection_id in [None, Some(connection_id)] {
+            let log = LogCapture::start();
+            let call = RpcCall {
+                connection_id,
+                ..RpcCall::new(method, json!({}), None)
+            };
+            perform_call(&options, call).await.unwrap_err();
+
+            let errors = log.at(tracing::Level::ERROR);
+            assert_eq!(errors.len(), 1, "{method}: {errors:#?}");
+            assert_eq!(errors[0].message, "JSON-RPC internal error");
+            let mut fields = vec![("method", method.to_owned())];
+            fields.extend(connection_id.map(|id| ("conn_id", id.get().to_string())));
+            let span = CapturedSpan {
+                name: "action",
+                fields,
+            };
+            assert_eq!(errors[0].spans, [span.clone()], "{method}");
+            let by_context = log.at(tracing::Level::INFO);
+            assert_eq!(by_context.len(), 1, "{method}: {by_context:#?}");
+            assert_eq!(by_context[0].spans, [span], "{method}: `ctx.log`");
+        }
+    }
 }

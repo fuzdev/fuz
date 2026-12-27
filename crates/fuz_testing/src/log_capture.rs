@@ -1,15 +1,18 @@
 //! Capturing the `tracing` events a test triggers, to assert on what was
 //! logged.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::ThreadId;
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::DefaultGuard;
 use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
 
-/// One captured `tracing` event: its level, target, message, and fields.
+/// One captured `tracing` event: its level, target, message, fields, and the
+/// spans it was logged in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedEvent {
     /// The event's level.
@@ -21,24 +24,66 @@ pub struct CapturedEvent {
     /// The event's other fields in call order: a `&str` value as written, any
     /// other value as its `Debug` (a `%value` field renders its `Display`).
     pub fields: Vec<(&'static str, String)>,
+    /// The spans around the event, outermost first, each with the fields it
+    /// held when the event was logged.
+    pub spans: Vec<CapturedSpan>,
 }
 
 impl CapturedEvent {
-    /// The value of field `name`, if the event carries it.
+    /// The value of field `name`, if the event carries it. A field of a span
+    /// around it is [`CapturedSpan::field`]'s.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find(|(field, _)| *field == name)
-            .map(|(_, value)| value.as_str())
+        field_value(&self.fields, name)
+    }
+
+    /// The innermost span named `name` around the event.
+    #[must_use]
+    pub fn span(&self, name: &str) -> Option<&CapturedSpan> {
+        self.spans.iter().rev().find(|span| span.name == name)
     }
 }
 
-/// `LEVEL target: message key=value …` — close to `tracing_subscriber`'s
-/// `fmt` line without the time, but a `&str` field is unquoted.
+/// A span around a [`CapturedEvent`]: its name and fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedSpan {
+    /// The span's name.
+    pub name: &'static str,
+    /// The fields that have a value, rendered as [`CapturedEvent::fields`]
+    /// are. One recorded after the span opened replaces its earlier value.
+    pub fields: Vec<(&'static str, String)>,
+}
+
+impl CapturedSpan {
+    /// The value of field `name`, if the span has one.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&str> {
+        field_value(&self.fields, name)
+    }
+}
+
+fn field_value<'a>(fields: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(field, _)| *field == name)
+        .map(|(_, value)| value.as_str())
+}
+
+/// `LEVEL span{key=value …}: target: message key=value …` — close to
+/// `tracing_subscriber`'s `fmt` line without the time, but a `&str` field is
+/// unquoted.
 impl fmt::Display for CapturedEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}: {}", self.level, self.target, self.message)?;
+        write!(f, "{} ", self.level)?;
+        for span in &self.spans {
+            let fields: Vec<String> = span
+                .fields
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            write!(f, "{}{{{}}}: ", span.name, fields.join(" "))?;
+        }
+        write!(f, "{}: {}", self.target, self.message)?;
         for (name, value) in &self.fields {
             write!(f, " {name}={value}")?;
         }
@@ -65,10 +110,12 @@ static SECOND_SUBSCRIBER: OnceLock<Dispatch> = OnceLock::new();
 /// the one before. It is thread-scoped: an event logged on another thread —
 /// a task a multi-threaded runtime runs elsewhere, a `spawn_blocking` — is
 /// not captured, while a task spawned onto a current-thread runtime (the
-/// `#[tokio::test]` default) runs on this thread and is. Spans are accepted
-/// and not recorded. `DEBUG` and `TRACE` are left out, as
-/// `tracing_subscriber::fmt()` leaves them out by default, so a dependency's
-/// chatter doesn't fill the capture.
+/// `#[tokio::test]` default) runs on this thread and is. An event carries the
+/// spans around it ([`CapturedEvent::spans`]). `DEBUG` and `TRACE` events and
+/// spans are left out, as `tracing_subscriber::fmt()` leaves them out by
+/// default, so a dependency's chatter doesn't fill the capture.
+/// `tracing::Span::current()` names no span under a capture, so a task that
+/// takes its span from there logs outside it.
 ///
 /// ```
 /// let log = fuz_testing::LogCapture::start();
@@ -91,11 +138,13 @@ impl LogCapture {
         SECOND_SUBSCRIBER.get_or_init(|| {
             Dispatch::new(CaptureSubscriber {
                 events: Events::default(),
+                spans: Mutex::default(),
             })
         });
         let events = Events::default();
         let guard = tracing::subscriber::set_default(CaptureSubscriber {
             events: Arc::clone(&events),
+            spans: Mutex::default(),
         });
         Self {
             events,
@@ -138,6 +187,67 @@ impl LogCapture {
 /// The subscriber a [`LogCapture`] installs.
 struct CaptureSubscriber {
     events: Events,
+    spans: Mutex<Spans>,
+}
+
+/// Every span opened under one subscriber, kept until it drops: a capture is
+/// as short as its test.
+#[derive(Default)]
+struct Spans {
+    opened: HashMap<u64, OpenedSpan>,
+    /// The spans entered and not yet exited, in entry order, each with the
+    /// thread it was entered on: a span can be entered on a thread whose
+    /// default subscriber this isn't.
+    entered: Vec<(ThreadId, u64)>,
+}
+
+struct OpenedSpan {
+    metadata: &'static Metadata<'static>,
+    parent: Option<u64>,
+    fields: Vec<(&'static str, String)>,
+}
+
+impl Spans {
+    /// The span this thread is in.
+    fn current(&self) -> Option<u64> {
+        let thread = std::thread::current().id();
+        self.entered
+            .iter()
+            .rev()
+            .find(|(entered_on, _)| *entered_on == thread)
+            .map(|(_, id)| *id)
+    }
+
+    /// The span a new span or event is in: its explicit parent, the current
+    /// span when it names none, or no span for a root.
+    fn parent(&self, explicit: Option<&Id>, is_contextual: bool) -> Option<u64> {
+        if is_contextual {
+            self.current()
+        } else {
+            explicit.map(Id::into_u64)
+        }
+    }
+
+    /// `innermost` and the spans around it, outermost first.
+    fn scope(&self, innermost: Option<u64>) -> Vec<CapturedSpan> {
+        let mut spans: Vec<CapturedSpan> =
+            std::iter::successors(innermost.and_then(|id| self.opened.get(&id)), |span| {
+                span.parent.and_then(|id| self.opened.get(&id))
+            })
+            .map(|span| CapturedSpan {
+                name: span.metadata.name(),
+                fields: span.fields.clone(),
+            })
+            .collect();
+        spans.reverse();
+        spans
+    }
+}
+
+impl CaptureSubscriber {
+    fn spans(&self) -> std::sync::MutexGuard<'_, Spans> {
+        self.spans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Subscriber for CaptureSubscriber {
@@ -149,11 +259,34 @@ impl Subscriber for CaptureSubscriber {
         Some(tracing::level_filters::LevelFilter::INFO)
     }
 
-    fn new_span(&self, _span: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
+    fn new_span(&self, span: &Attributes<'_>) -> Id {
+        let mut visitor = CaptureVisitor::default();
+        span.record(&mut visitor);
+        let mut spans = self.spans();
+        // ids start at 1: zero isn't one
+        let id = spans.opened.len() as u64 + 1;
+        let parent = spans.parent(span.parent(), span.is_contextual());
+        spans.opened.insert(
+            id,
+            OpenedSpan {
+                metadata: span.metadata(),
+                parent,
+                fields: visitor.fields,
+            },
+        );
+        Id::from_u64(id)
     }
 
-    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+    fn record(&self, span: &Id, values: &Record<'_>) {
+        let mut visitor = CaptureVisitor::default();
+        values.record(&mut visitor);
+        if let Some(span) = self.spans().opened.get_mut(&span.into_u64()) {
+            for (name, value) in visitor.fields {
+                span.fields.retain(|(field, _)| *field != name);
+                span.fields.push((name, value));
+            }
+        }
+    }
 
     fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
 
@@ -161,11 +294,16 @@ impl Subscriber for CaptureSubscriber {
         let metadata = event.metadata();
         let mut visitor = CaptureVisitor::default();
         event.record(&mut visitor);
+        let spans = {
+            let spans = self.spans();
+            spans.scope(spans.parent(event.parent(), event.is_contextual()))
+        };
         let captured = CapturedEvent {
             level: *metadata.level(),
             target: metadata.target().to_owned(),
             message: visitor.message,
             fields: visitor.fields,
+            spans,
         };
         self.events
             .lock()
@@ -173,9 +311,18 @@ impl Subscriber for CaptureSubscriber {
             .push(captured);
     }
 
-    fn enter(&self, _span: &Id) {}
+    fn enter(&self, span: &Id) {
+        let entered = (std::thread::current().id(), span.into_u64());
+        self.spans().entered.push(entered);
+    }
 
-    fn exit(&self, _span: &Id) {}
+    fn exit(&self, span: &Id) {
+        let exited = (std::thread::current().id(), span.into_u64());
+        let mut spans = self.spans();
+        if let Some(index) = spans.entered.iter().rposition(|entered| *entered == exited) {
+            spans.entered.remove(index);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -230,6 +377,48 @@ mod tests {
         );
         assert_eq!(events[1].target, "elsewhere");
         assert_eq!(log.at(Level::INFO).len(), 1);
+    }
+
+    #[test]
+    fn captures_the_spans_around_an_event() {
+        let log = LogCapture::start();
+        let outer = tracing::info_span!("outer", kind = "request", id = tracing::field::Empty);
+        let inner = outer.in_scope(|| tracing::info_span!("inner", id = 7));
+        let debug = tracing::debug_span!("left_out");
+        inner.in_scope(|| {
+            debug.in_scope(|| tracing::warn!("in both"));
+        });
+        outer.record("id", 1);
+        outer.record("kind", "recorded");
+        // entered alone, `inner` keeps the span it was opened in
+        inner.in_scope(|| tracing::warn!("after the record"));
+        inner.in_scope(|| tracing::warn!(parent: None, "a root"));
+        tracing::warn!(parent: &outer, "a named parent");
+        tracing::warn!("outside");
+
+        let lines: Vec<String> = log.events().iter().map(ToString::to_string).collect();
+        let target = module_path!();
+        assert_eq!(
+            lines,
+            [
+                format!("WARN outer{{kind=request}}: inner{{id=7}}: {target}: in both"),
+                format!(
+                    "WARN outer{{id=1 kind=recorded}}: inner{{id=7}}: {target}: after the record"
+                ),
+                format!("WARN {target}: a root"),
+                format!("WARN outer{{id=1 kind=recorded}}: {target}: a named parent"),
+                format!("WARN {target}: outside"),
+            ]
+        );
+        let events = log.events();
+        assert_eq!(events[0].span("inner").unwrap().field("id"), Some("7"));
+        assert_eq!(events[0].span("outer").unwrap().field("id"), None);
+        assert_eq!(events[0].span("left_out"), None);
+        assert_eq!(
+            events[0].field("id"),
+            None,
+            "a span's field isn't the event's"
+        );
     }
 
     #[test]

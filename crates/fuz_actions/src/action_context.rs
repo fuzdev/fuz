@@ -30,10 +30,11 @@
 //!   In-tx audit emits queue on it through [`fuz_auth::AuditPostCommit`].
 //! - `client_ip` — resolved client IP, the request's `fuz_http::ClientIp`.
 //!   Plumbed onto every `AuditLogInput.ip` emit site.
-//! - `log` — borrowed `&tracing::Span` so handlers can attach fields
-//!   without owning a span clone. The dispatchers (`rpc_dispatch.rs`,
-//!   `ws_dispatch.rs`) pass `tracing::Span::current()`, mirroring TS
-//!   `ctx.log`.
+//! - `log` — the `action` span [`fn@crate::perform_action`] opens per call,
+//!   with the spec's `method` and, on WS, the `conn_id`. A handler already
+//!   runs inside it, so a plain `tracing::error!` names its action; the field
+//!   is for a task the handler spawns, which leaves the span unless it is
+//!   instrumented with a clone of this one.
 //! - `notify` — **borrowed `&dyn Fn(&str, &Value)`**. HTTP passes
 //!   `&fuz_realtime::http_noop_notify` (zero alloc, zero
 //!   capture); WS passes a borrow of the per-socket closure built once
@@ -96,8 +97,9 @@ pub struct ActionContext<'a> {
     pub connection_id: Option<fuz_realtime::ConnectionId>,
     /// Resolved client IP, the request's `fuz_http::ClientIp`.
     pub client_ip: Option<String>,
-    /// Request-scoped tracing span. Handlers attach fields via
-    /// `ctx.log.record(...)`.
+    /// The action's span, which the handler runs inside (module doc).
+    /// `ctx.log.record(...)` sets only a field the span declares, `method` or
+    /// `conn_id`; a handler with a field of its own opens a child span.
     pub log: &'a Span,
     /// Borrowed notify closure — `&dyn Fn(&str, &Value)`.
     /// HTTP: `&fuz_realtime::http_noop_notify`. WS: borrow of the

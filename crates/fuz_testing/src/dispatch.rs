@@ -113,7 +113,6 @@ pub async fn perform_call(options: &PerformActionOptions, call: RpcCall<'_>) -> 
         connection_id,
         notify: &fuz_realtime::http_noop_notify,
         signal: &fuz_realtime::SignalToken::new(),
-        log: &tracing::Span::none(),
     };
     perform_action(input, options).await
 }
