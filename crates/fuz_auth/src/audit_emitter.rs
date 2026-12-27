@@ -488,6 +488,9 @@ impl AuditEmitter {
     /// server's shutdown drains the tracker, bounded, before it lets the
     /// runtime go. A reader that must see the row (a test) drains the same
     /// way ([`Self::drain_inflight`]).
+    ///
+    /// Twin of the TS `AuditEmitter.emit_pool` in `fuz_app`; the TS `emit` is
+    /// [`route_audit_emit`].
     pub fn emit(self: &Arc<Self>, input: AuditLogInput) -> JoinHandle<()> {
         let emitter = Arc::clone(self);
         self.background_writes
