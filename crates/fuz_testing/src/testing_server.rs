@@ -11,9 +11,9 @@
 //! A consumer's binary is then its own choices over the kit:
 //!
 //! ```ignore
-//! let extra: ExtraActionSpecsFactory = Box::new(move |_app, runtime| {
+//! let extra: ExtraActionSpecsFactory = Box::new(move |_app, backend| {
 //!     let mut specs = fuz_testing::testing_standard_specs(
-//!         &runtime,
+//!         backend,
 //!         Some(fuz_testing::truncate_reset_state(&[CELL, OWN].concat())),
 //!     )?;
 //!     specs.push(my_own_testing_spec()); // what only this server mounts
@@ -37,7 +37,7 @@ use fuz_actions::server::{
     AppBackend, AppBackendSpec, ServerInvocation, SpineBackendOptions, SpineRunOptions,
     StartupError, build_app_backend_with_pool_size,
 };
-use fuz_actions::{ActionSpec, ExtraActionSpecsRuntime, FinalActionSpecsFactory};
+use fuz_actions::{ActionSpec, FinalActionSpecsFactory};
 use fuz_auth::SharedDaemonTokenState;
 
 use crate::testing_action_manifest::create_testing_action_manifest_action_spec;
@@ -175,12 +175,13 @@ pub const TESTING_STANDARD_BACKDOOR_METHODS: &[&str] = &[
 ///
 /// First what `fuz_app`'s cross-process setups call around each test:
 /// `_testing_reset` wipes the auth tables and seeds a fresh keeper as the
-/// runtime's daemon-token state, running `reset_state` (the server's domain
+/// backend's daemon-token state, running `reset_state` (the server's domain
 /// state — [`truncate_reset_state`] over its tables) on the same transaction;
-/// `_testing_drain_effects` awaits the emitter's in-flight writes;
+/// `_testing_drain_effects` awaits the backend's detached writes
+/// ([`AppBackend::background_writes`]);
 /// `_testing_db_invariants` answers the rows breaking a database invariant,
 /// which the setup checks after each test. Then the ones its conformance suites
-/// drive — `_testing_credential_read` (over the runtime's keyring and cookie
+/// drive — `_testing_credential_read` (over the backend's keyring and cookie
 /// name), `_testing_origin_check`, `_testing_shorten_credential_expiry`, and
 /// `_testing_flood_notifications`.
 ///
@@ -190,14 +191,13 @@ pub const TESTING_STANDARD_BACKDOOR_METHODS: &[&str] = &[
 ///
 /// # Errors
 ///
-/// [`StartupError::Config`] (exit `2`) when `runtime` carries no daemon-token
-/// state: the backend was built without one, so the reset has no keeper
-/// credential to authenticate.
+/// [`StartupError::Config`] (exit `2`) when `backend` was built without a
+/// daemon-token state, so the reset has no keeper credential to authenticate.
 pub fn testing_standard_specs(
-    runtime: &ExtraActionSpecsRuntime,
+    backend: &AppBackend,
     reset_state: Option<ResetStateFn>,
 ) -> Result<Vec<ActionSpec>, StartupError> {
-    let daemon_token_state = runtime.daemon_token_state.clone().ok_or_else(|| {
+    let daemon_token_state = backend.daemon_token_state.clone().ok_or_else(|| {
         StartupError::Config(
             "_testing_reset needs a daemon-token credential: the backend was built without one \
              (see `fuz_testing::testing_backend_options`)"
@@ -206,17 +206,17 @@ pub fn testing_standard_specs(
     })?;
     Ok(vec![
         create_testing_reset_action_spec(TestingResetOptions {
-            password_hasher: Arc::clone(&runtime.password_hasher),
-            keyring: Arc::clone(&runtime.keyring),
+            password_hasher: Arc::clone(&backend.password_hasher),
+            keyring: Arc::clone(&backend.keyring),
             daemon_token_state,
-            session_cookie_name: runtime.session_cookie_name,
+            session_cookie_name: backend.session_cookie_name,
             reset_state,
         }),
-        create_testing_drain_effects_action_spec(Arc::clone(&runtime.background_writes)),
+        create_testing_drain_effects_action_spec(Arc::clone(backend.background_writes())),
         create_testing_db_invariants_action_spec(),
         create_testing_credential_read_action_spec(
-            Arc::clone(&runtime.keyring),
-            runtime.session_cookie_name,
+            Arc::clone(&backend.keyring),
+            backend.session_cookie_name,
         ),
         create_testing_origin_check_action_spec(),
         create_testing_shorten_credential_expiry_action_spec(),
@@ -491,15 +491,44 @@ mod tests {
     /// order, the manifest last — the list `fuz_app`'s twin is held to.
     #[test]
     fn the_standard_kit_mounts_the_standard_backdoors() {
-        let mut runtime =
-            inert_app_backend(&TEST_SPEC, "http://localhost").extra_action_specs_runtime();
-        runtime.daemon_token_state =
+        let mut backend = inert_app_backend(&TEST_SPEC, "http://localhost");
+        backend.daemon_token_state =
             Some(crate::daemon_token_state(crate::TESTING_DAEMON_TOKEN, None));
-        let mut specs = testing_standard_specs(&runtime, None).expect("the standard specs");
+        let mut specs = testing_standard_specs(&backend, None).expect("the standard specs");
         let manifest = testing_action_manifest_factory()(&specs);
         specs.extend(manifest);
         let methods: Vec<&str> = specs.iter().map(|spec| spec.method).collect();
         assert_eq!(methods, TESTING_STANDARD_BACKDOOR_METHODS);
+    }
+
+    /// `assemble_action_registry` hands an extra factory the server's own
+    /// backend, so a backdoor acts on the instances the live routes read, and
+    /// mounts what the factory returns beside the server's specs.
+    #[test]
+    fn the_extra_factory_gets_the_servers_backend() {
+        let mut backend = inert_app_backend(&TEST_SPEC, "http://localhost");
+        backend.daemon_token_state =
+            Some(crate::daemon_token_state(crate::TESTING_DAEMON_TOKEN, None));
+        let served = backend.clone();
+        let extra: fuz_actions::ExtraActionSpecsFactory<()> = Box::new(move |_app, backend| {
+            assert!(Arc::ptr_eq(&backend.realtime, &served.realtime));
+            assert!(Arc::ptr_eq(&backend.keyring, &served.keyring));
+            testing_standard_specs(backend, None)
+        });
+        let registry = fuz_actions::server::assemble_action_registry(
+            fuz_actions::protocol_action_specs(),
+            &backend,
+            || Arc::new(()),
+            Some(extra),
+            Some(testing_action_manifest_factory()),
+        )
+        .expect("the registry compiles");
+        for method in TESTING_STANDARD_BACKDOOR_METHODS
+            .iter()
+            .chain(&["heartbeat"])
+        {
+            assert!(registry.get(method).is_some(), "{method} is mounted");
+        }
     }
 
     #[test]
@@ -537,15 +566,14 @@ mod tests {
         );
     }
 
-    /// A runtime with no daemon-token state refuses the boot (exit `2`)
+    /// A backend with no daemon-token state refuses the boot (exit `2`)
     /// rather than mounting a reset with no keeper credential.
     #[tokio::test]
-    async fn the_reset_specs_refuse_a_runtime_with_no_daemon_token() {
+    async fn the_reset_specs_refuse_a_backend_with_no_daemon_token() {
         // the inert backend mounts no daemon token
-        let runtime =
-            inert_app_backend(&TEST_SPEC, "http://localhost").extra_action_specs_runtime();
-        assert!(runtime.daemon_token_state.is_none());
-        let error = testing_standard_specs(&runtime, None).expect_err("no daemon token");
+        let backend = inert_app_backend(&TEST_SPEC, "http://localhost");
+        assert!(backend.daemon_token_state.is_none());
+        let error = testing_standard_specs(&backend, None).expect_err("no daemon token");
         assert_eq!(error.exit_code(), 2);
         assert!(
             error

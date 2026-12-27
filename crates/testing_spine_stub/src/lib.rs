@@ -904,7 +904,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         truncate(db)
     });
     specs.extend(fuz_testing::testing_standard_specs(
-        &backend.extra_action_specs_runtime(),
+        &backend,
         Some(reset_state),
     )?);
     // `_testing_room_evict` — evict in the room registry the room verbs run

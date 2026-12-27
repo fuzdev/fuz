@@ -1299,7 +1299,7 @@ modules are private and its API is the crate root, one path per item
   `AuthCleanupSchedule::DEFAULT`), `require_daemon_token_from_env` and
   `require_daemon_token` (a directory the binary already resolved),
   `testing_standard_specs` — `_testing_reset`, `_testing_drain_effects` and
-  `_testing_db_invariants`, over the runtime's daemon-token state and
+  `_testing_db_invariants`, over the backend's daemon-token state and
   `truncate_reset_state` (the spine's `fuz_cell::CELL_DROP_TABLES` /
   `fuz_fact::FACT_DROP_TABLES` joined with the server's own tables), then the
   conformance backdoors — `testing_action_manifest_factory`, the final factory

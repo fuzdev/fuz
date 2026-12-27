@@ -367,19 +367,6 @@ impl AppBackend {
         registry
     }
 
-    /// What an [`crate::ExtraActionSpecsFactory`] receives.
-    #[must_use]
-    pub fn extra_action_specs_runtime(&self) -> crate::ExtraActionSpecsRuntime {
-        crate::ExtraActionSpecsRuntime {
-            password_hasher: Arc::clone(&self.password_hasher),
-            keyring: Arc::clone(&self.keyring),
-            daemon_token_state: self.daemon_token_state.clone(),
-            session_cookie_name: self.session_cookie_name,
-            audit_emitter: Arc::clone(&self.audit_emitter),
-            background_writes: Arc::clone(self.background_writes()),
-        }
-    }
-
     /// The auth cleanup's options over this backend — its pool, its emitter
     /// (so expiry audits reach the emitter's listeners),
     /// [`Self::connection_closer`] (so a swept session's connections close),
