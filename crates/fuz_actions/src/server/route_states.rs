@@ -89,10 +89,9 @@ impl AuthRestRoutes {
             bootstrap,
             signup,
         } = self;
-        let router = fuz_auth::account_router(account)
-            .merge(fuz_auth::bootstrap_routes::bootstrap_router(bootstrap));
+        let router = fuz_auth::account_router(account).merge(fuz_auth::bootstrap_router(bootstrap));
         match signup {
-            Some(signup) => router.merge(fuz_auth::signup_routes::signup_router(signup)),
+            Some(signup) => router.merge(fuz_auth::signup_router(signup)),
             None => router,
         }
     }

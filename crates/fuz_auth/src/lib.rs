@@ -249,7 +249,7 @@ pub use bootstrap::{
     bootstrap_handler, is_bootstrap_available,
 };
 pub use bootstrap_keeper_resolved::BootstrapKeeperResolved;
-pub use bootstrap_routes::BootstrapRouteState;
+pub use bootstrap_routes::{BootstrapRouteState, bootstrap_router};
 pub use bootstrap_token_store::{BootstrapTokenStore, FileBootstrapTokenStore};
 pub use connection_closer::{
     ConnectionCloseTarget, ConnectionCloser, NoopConnectionCloser, queue_connection_close,
@@ -356,7 +356,7 @@ pub use signup::{
     DEFAULT_SIGNUP_FAIL_FLOOR_MS, DEFAULT_SIGNUP_FAIL_JITTER_MS, SignupInput, SignupOptions,
     SignupSuccess, signup_handler,
 };
-pub use signup_routes::SignupRouteState;
+pub use signup_routes::{SignupRouteState, signup_router};
 pub use timing::{compute_fail_deadline, wait_for_deadline};
 pub use token_scope::{
     MAX_TOKEN_SCOPE_BYTES, SurfaceCapability, TOKEN_SCOPE_VERSION, TokenScope, TokenScopeDocument,
