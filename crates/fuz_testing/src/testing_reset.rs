@@ -64,7 +64,8 @@ pub type BoxFutureResetResult<'a> =
 /// DB-domain consumers (e.g. one truncating its cell / fact tables) run their
 /// domain reset on this same in-tx handle so the wipe and re-seed commit or
 /// roll back atomically — mirrors the TS `reset_state(db)` shape. In-memory
-/// consumers (zzz: workspaces + terminals + scratch) ignore the handle.
+/// consumers (zzz: open projects, terminals, jobs and a scratch dir) ignore
+/// the handle.
 ///
 /// It runs while the previous test's accounts and actors still exist, so a
 /// domain table holding a restricting FK to `actor` / `account` empties before
@@ -126,12 +127,13 @@ pub struct TestingResetOptions {
 /// Reset semantics:
 ///
 /// 1. Fire the consumer-supplied `reset_state` callback for domain-state
-///    reset (zzz clears workspaces + terminals + scoped FS; the DB consumers
-///    empty their cell, fact, and domain tables). It runs first, while the
-///    previous test's accounts and actors still exist: domain rows depend on
-///    auth rows, so a domain table with a restricting FK to `actor` or
-///    `account` (no `ON DELETE` action) is emptied before the auth wipe
-///    deletes the rows it references.
+///    reset (zzz closes its open projects, kills its terminals, cancels its
+///    jobs and removes its scratch dir; the DB consumers empty their cell,
+///    fact, and domain tables). It runs first, while the previous test's
+///    accounts and actors still exist: domain rows depend on auth rows, so a
+///    domain table with a restricting FK to `actor` or `account` (no
+///    `ON DELETE` action) is emptied before the auth wipe deletes the rows it
+///    references.
 /// 2. Wipe every auth-namespace row (no keeper-preserve filter).
 ///    Mutation-cascade tests (password change, revoke-all) + hardcoded-
 ///    username signup-uniqueness tests can't pollute siblings.
@@ -217,12 +219,12 @@ pub fn create_testing_reset_action_spec(options: TestingResetOptions) -> ActionS
 
             tracing::info!("[_testing_reset] wiping domain + auth state + re-seeding keeper");
 
-            // 1. Fire domain-state reset (zzz workspaces/terminals/scratch, a
-            //    DB consumer's cell/fact/domain truncation) on the reset
-            //    transaction's handle, so it commits or rolls back with the
-            //    auth wipe. First, because domain rows depend on auth rows: a
-            //    domain table with a restricting FK to `actor` would make the
-            //    auth wipe below fail once it holds a row.
+            // 1. Fire domain-state reset (zzz's projects, terminals, jobs and
+            //    scratch dir, a DB consumer's cell/fact/domain truncation) on
+            //    the reset transaction's handle, so a DB reset commits or rolls
+            //    back with the auth wipe. First, because domain rows depend on
+            //    auth rows: a domain table with a restricting FK to `actor`
+            //    would make the auth wipe below fail once it holds a row.
             if let Some(reset_state) = reset_state {
                 reset_state(ctx.db.clone()).await?;
             }
