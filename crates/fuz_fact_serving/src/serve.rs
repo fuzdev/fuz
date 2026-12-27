@@ -172,7 +172,7 @@
 //! ([`fuz_fact::ParsedFileFactUrl::addresses`]), or a row whose URL names another
 //! fact's file would serve those bytes under this hash — past this hash's
 //! admission, and with no re-hash on this path to catch it. Either failure is
-//! logged and answered as the masked `404`.
+//! logged, naming the hash and not the URL, and answered as the masked `404`.
 
 #![expect(
     clippy::result_large_err,
@@ -506,13 +506,14 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
 
     // External — defense-in-depth re-validate the URL before trusting it to
     // address the filesystem / nginx: its shape, then that it is this hash's
-    // own address (module doc, "Defense-in-depth").
+    // own address (module doc, "Defense-in-depth"). The URL is not echoed: the
+    // column is free text.
     let Some(parsed) = parse_file_fact_url(&external_url) else {
-        tracing::error!(hash = %hash.to_prefixed(), url = external_url, "serve_fact: rejecting malformed external_url");
+        tracing::error!(hash = %hash.to_prefixed(), "serve_fact: rejecting malformed external_url");
         return StatusCode::NOT_FOUND.into_response();
     };
     if !parsed.addresses(hash) {
-        tracing::error!(hash = %hash.to_prefixed(), url = external_url, "serve_fact: rejecting an external_url that addresses another fact");
+        tracing::error!(hash = %hash.to_prefixed(), "serve_fact: rejecting an external_url that addresses another fact");
         return StatusCode::NOT_FOUND.into_response();
     }
 

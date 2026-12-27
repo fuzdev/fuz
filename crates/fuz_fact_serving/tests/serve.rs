@@ -42,9 +42,9 @@ use fuz_db::Pool;
 use fuz_fact::{FACT_MIGRATIONS, mint_file_fact_url};
 use fuz_fact_serving::{FactServingRouteState, bare_fact_router, cell_fact_router};
 use fuz_testing::{
-    TESTING_DAEMON_TOKEN, TestEngine, TestingDbOptions, execute_sql, grant_role, grant_scoped_role,
-    mint_api_token, narrowed_scope, query_scalar, response_json, response_text, seed_account_actor,
-    seed_actor, seed_extra_actor, testing_keyring,
+    LogCapture, TESTING_DAEMON_TOKEN, TestEngine, TestingDbOptions, execute_sql, grant_role,
+    grant_scoped_role, mint_api_token, narrowed_scope, query_scalar, response_json, response_text,
+    seed_account_actor, seed_actor, seed_extra_actor, testing_keyring,
 };
 use tower::ServiceExt; // for `oneshot`
 use uuid::Uuid;
@@ -1216,11 +1216,51 @@ async fn cell_fact_external_url_of_another_fact_is_404() {
             StatusCode::OK
         );
         let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
+        let log = LogCapture::start();
         let response = get(router, &uri, None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(response.headers().get("x-accel-redirect").is_none());
         assert_eq!(response_text(response).await.1, "");
+        assert_refusal_logs_the_hash_only(
+            &log,
+            "serve_fact: rejecting an external_url that addresses another fact",
+            &hash,
+        );
     }
+}
+
+/// Assert `log` holds one error, `message`, whose only field is the hash: the
+/// row's `external_url` is free text, so no log line repeats it.
+fn assert_refusal_logs_the_hash_only(log: &LogCapture, message: &str, hash: &ContentHash) {
+    let errors = log.at(tracing::Level::ERROR);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].message, message);
+    assert_eq!(errors[0].fields, [("hash", hash.to_prefixed())]);
+}
+
+#[tokio::test]
+async fn cell_fact_malformed_external_url_is_404() {
+    let pool = DB.open().await;
+    let hash = hash_of(b"malformed external url");
+    execute_sql(
+        &pool,
+        "INSERT INTO fact (hash, external_url, content_type, size) VALUES ($1, $2, $3, $4)",
+        &[
+            &hash.to_prefixed(),
+            &"file:../../etc/passwd",
+            &"text/plain",
+            &22_i64,
+        ],
+    )
+    .await;
+    let cell_id = seed_cell(&pool, "public", &[&hash.to_prefixed()], None).await;
+    let router = cell_fact_router(state(pool.clone(), keyring(), None));
+    let uri = format!("/api/cells/{cell_id}/facts/{}", hash.to_prefixed());
+    let log = LogCapture::start();
+    let response = get(router, &uri, None).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response_text(response).await.1, "");
+    assert_refusal_logs_the_hash_only(&log, "serve_fact: rejecting malformed external_url", &hash);
 }
 
 #[tokio::test]
