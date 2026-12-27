@@ -118,9 +118,10 @@ impl BrowserGateSpec {
 
 /// How a server's audit-log SSE stream behaves — [`AppBackendSpec::audit_sse`].
 ///
-/// Twin of the object form of the TS `create_app_server`'s `audit_log_sse`,
-/// less its `role`: the role the stream requires lives on
-/// [`fuz_realtime::AuditStreamRouteState::required_role`].
+/// Twin of the object form of the TS `create_app_server`'s `audit_log_sse`.
+/// The role the stream requires is the route's on both spines:
+/// [`fuz_realtime::AuditStreamRouteState::required_role`] here,
+/// `required_role` of `create_audit_log_route_specs` there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditSseSpec {
     /// Each stream's keep-alive interval ([`SseRegistry::with_keep_alive`]);
