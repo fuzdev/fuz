@@ -1,6 +1,10 @@
 //! The find-paging census: every find method a backend mounts declares how it
 //! pages, so an unbounded find can't land silently.
 //!
+//! A method that lists rows under another name, such as a `_history`, is
+//! declared in the table by hand: the census can't tell it from a method that
+//! answers one thing, so nothing fails until someone adds it.
+//!
 //! The overview is the crate doc § The find-paging census. A `cursor` entry
 //! names the tags its cursors carry, and no two finds, the inherited and the
 //! own together, share a tag, so no find's cursor is well-formed on another. Twin of `fuz_app`'s
@@ -23,7 +27,8 @@ pub enum FindPagingShape {
     /// A keyset on the find's own monotonic key carried as a plain input (an
     /// audit `seq`), with no tagged cursor.
     NaturalKey,
-    /// The newest N rows, the older ones unreachable; to convert.
+    /// The first N rows of the find's order, the rest unreachable; to convert,
+    /// unless a narrower query reaches them.
     Capped,
     /// Every row at once, uncapped; to convert.
     Unbounded,
@@ -47,7 +52,7 @@ impl FindPagingShape {
     }
 }
 
-/// A find method's paging entry.
+/// A paging entry, for a find method or another that lists rows.
 ///
 /// Its shape, and why, for every shape but [`FindPagingShape::Cursor`] (empty
 /// there), and for that shape the tags its cursors carry
@@ -81,8 +86,8 @@ const fn cursor(tags: &'static [&'static str]) -> FindPagingEntry {
     }
 }
 
-/// The spine's own find methods and how each pages. Twin of `fuz_app`'s
-/// `SPINE_FIND_PAGING`, entry for entry.
+/// The spine's own find methods, and its lists of another name, and how each
+/// pages. Twin of `fuz_app`'s `SPINE_FIND_PAGING`, entry for entry.
 pub const SPINE_FIND_PAGING: &[(&str, FindPagingEntry)] = &[
     (
         "account_session_find",
@@ -99,6 +104,13 @@ pub const SPINE_FIND_PAGING: &[(&str, FindPagingEntry)] = &[
         ),
     ),
     (
+        "actor_search",
+        entry(
+            FindPagingShape::Capped,
+            "a prefix search: the first matches by name, capped at ACTOR_SEARCH_LIMIT_MAX",
+        ),
+    ),
+    (
         "admin_account_find",
         entry(
             FindPagingShape::Offset,
@@ -111,6 +123,13 @@ pub const SPINE_FIND_PAGING: &[(&str, FindPagingEntry)] = &[
         entry(
             FindPagingShape::Offset,
             "limit and offset, with since_seq gap-fill for the audit stream",
+        ),
+    ),
+    (
+        "audit_log_role_grant_history",
+        entry(
+            FindPagingShape::Offset,
+            "limit and offset over the role_grant_create and role_grant_revoke events",
         ),
     ),
     (
@@ -135,9 +154,17 @@ pub const SPINE_FIND_PAGING: &[(&str, FindPagingEntry)] = &[
             "an account's pending offers, each expiring, none capped",
         ),
     ),
+    (
+        "role_grant_offer_history",
+        entry(
+            FindPagingShape::Offset,
+            "limit and offset over every offer to or from an account",
+        ),
+    ),
 ];
 
-/// Whether `method` is a find method the census covers.
+/// Whether `method` is a find method, which the census fails when no entry
+/// names it.
 #[must_use]
 pub fn find_paging_census_covers(method: &str) -> bool {
     method.ends_with(FIND_PAGING_CENSUS_SUFFIX)
@@ -162,9 +189,8 @@ fn sorted<'a>(table: &'a [(&'a str, FindPagingEntry)]) -> Vec<(&'a str, &'a Find
 /// `cursor` entry without tags or another shape with them, an own entry
 /// repeating an inherited one), then each tag two finds share, then each
 /// mounted find method with no entry, then each stale own entry (no such method
-/// mounted, or not a find method); each group in method order, but the shared
-/// tags by tag, and the inherited table's lines ahead of the own. The TS twin's
-/// word for word.
+/// mounted); each group in method order, but the shared tags by tag, and the
+/// inherited table's lines ahead of the own. The TS twin's word for word.
 #[must_use]
 pub fn check_find_paging_census(
     methods: &[&str],
@@ -247,8 +273,6 @@ pub fn check_find_paging_census_inheriting(
             problems.push(format!(
                 "stale paging entry: {method} — no such method is mounted"
             ));
-        } else if !find_paging_census_covers(method) {
-            problems.push(format!("stale paging entry: {method} — not a find method"));
         }
     }
     problems

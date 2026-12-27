@@ -1,6 +1,6 @@
 //! The find-paging census over the spine's own action specs
-//! (`common::spine_specs`): every find method is named in
-//! `fuz_testing::SPINE_FIND_PAGING` with its shape. The planted cases and their
+//! (`common::spine_specs`): every find method, and each list of another name,
+//! is in `fuz_testing::SPINE_FIND_PAGING` with its shape. The planted cases and their
 //! lines are `fuz_app`'s `find_paging_census.test.ts` own.
 
 use crate::common;
@@ -93,6 +93,23 @@ fn the_spine_passes_as_a_consumer_runs_it() {
 }
 
 #[test]
+fn the_spine_lists_that_a_name_does_not_mark_as_finds_are_declared() {
+    let declared: Vec<_> = SPINE_FIND_PAGING
+        .iter()
+        .filter(|(method, _)| !method.ends_with("_find"))
+        .map(|(method, entry)| (*method, entry.shape))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            ("actor_search", FindPagingShape::Capped),
+            ("audit_log_role_grant_history", FindPagingShape::Offset),
+            ("role_grant_offer_history", FindPagingShape::Offset),
+        ]
+    );
+}
+
+#[test]
 fn an_undeclared_find_fails_a_non_find_needs_nothing_a_backdoor_is_skipped() {
     assert_eq!(
         check_find_paging_census(&["gizmo_find", "gizmo_get", "_testing_gizmo_find"], &[]),
@@ -122,20 +139,37 @@ fn every_shape_but_cursor_needs_a_reason() {
 }
 
 #[test]
+fn an_own_entry_may_name_a_list_whose_name_is_not_a_find() {
+    assert_eq!(
+        check_find_paging_census(
+            &["gizmo_history"],
+            &[(
+                "gizmo_history",
+                entry(FindPagingShape::Offset, "limit and offset"),
+            )],
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn a_stale_or_repeated_entry_fails_an_unmounted_inherited_one_does_not() {
     assert_eq!(
         check_find_paging_census(
-            &["gizmo_get", "invite_find"],
+            &["invite_find"],
             &[
                 ("gizmo_gone_find", cursor(&["gizmo_cd"])),
-                ("gizmo_get", entry(FindPagingShape::Bounded, "one row")),
+                (
+                    "gizmo_history",
+                    entry(FindPagingShape::Offset, "limit and offset"),
+                ),
                 ("invite_find", cursor(&["invite_cd"])),
             ],
         ),
         [
             "paging entry already inherited: invite_find — the spine's table declares it, pass only your own",
-            "stale paging entry: gizmo_get — not a find method",
             "stale paging entry: gizmo_gone_find — no such method is mounted",
+            "stale paging entry: gizmo_history — no such method is mounted",
         ]
     );
 }

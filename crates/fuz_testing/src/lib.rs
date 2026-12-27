@@ -279,9 +279,10 @@
 //! finds. A consumer passes its own entries and inherits
 //! [`SPINE_FIND_PAGING`], loosely (an inherited entry its server doesn't mount
 //! is not stale), and an own entry repeating an inherited one is refused. It
-//! reads method names only, so a find named otherwise escapes it, and it can't
-//! see whether a `cursor` entry's verb answers the page shape. `fuz_app`'s twin
-//! runs the same rule over the same table, word for word.
+//! reads method names only: a list named otherwise, such as a `_history`, is
+//! declared by hand, and escapes until someone does. It can't see whether a
+//! `cursor` entry's verb answers the page shape. `fuz_app`'s twin runs the same
+//! rule over the same table, word for word.
 //!
 //! ## The id seeding runner
 //!
