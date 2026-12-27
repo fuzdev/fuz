@@ -13,8 +13,9 @@
 //!
 //! ## fsync posture
 //!
-//! Both write paths ([`write_fact_atomic`] and `SpillFile::commit`) `sync_all`
-//! the file's **data** before the rename makes it the canonical CAS body, then
+//! Both write paths ([`write_fact_atomic`] and `SpillFile::commit`) flush and
+//! `sync_all` the file's **data** before the rename makes it the canonical CAS
+//! body (`finish_temp`, whose flush is what reports a failed last write), then
 //! deliberately **waive the parent-dir fsync** (per the workspace CAS
 //! convention). The data sync matters because the serving path
 //! ([`crate::fact_store::FactStore::open`] + `fuz_fact_serving`) streams the
@@ -150,7 +151,7 @@ pub fn fact_disk_join(facts_dir: &Path, parsed: &ParsedFileFactUrl) -> PathBuf {
 /// `ErrorKind::StorageFull` (Rust's ENOSPC) becomes [`FactError::StorageFull`]
 /// — a non-retryable "server out of space" a consumer answers `507`, not a
 /// generic `500`. ENOSPC can surface at the write *or* at the
-/// `sync_all`/`rename`, so every disk-write boundary maps through here.
+/// flush/`sync_all`/`rename`, so every disk-write boundary maps through here.
 ///
 /// Logs the full disk at `error` with its cause: [`FactError::StorageFull`]
 /// carries no io error, so a handler that answers it has nothing to log.
@@ -165,6 +166,21 @@ pub(crate) fn io_to_fact_err(e: std::io::Error) -> FactError {
     } else {
         FactError::Io(e)
     }
+}
+
+/// Flush, fsync and close a written temp, so the rename that follows publishes
+/// a whole file.
+///
+/// The serving path streams the CAS file without re-hashing, so its bytes must
+/// be complete and durable before the rename (the module-level §fsync posture).
+/// tokio's `File` runs each write behind the call and reports it at the next
+/// write or flush: `sync_all` waits for the last one but keeps its error, so
+/// without the flush a disk that fills on that write goes unreported. A flush
+/// that succeeds also means every byte was written, since the write behind the
+/// call is itself a `write_all`.
+async fn finish_temp(mut file: tokio::fs::File) -> std::io::Result<()> {
+    file.flush().await?;
+    file.sync_all().await
 }
 
 /// Atomic disk write — temp + rename.
@@ -202,12 +218,7 @@ pub async fn write_fact_atomic(
     let write_result = async {
         let mut file = tokio::fs::File::create(&tmp_path).await?;
         file.write_all(bytes).await?;
-        // fsync the data before the rename publishes it — the serving path
-        // streams this file without re-hashing, so the bytes must be durable
-        // before they become the canonical CAS body (see the module-level
-        // §fsync posture; matches the streaming `SpillFile::commit` path).
-        file.sync_all().await?;
-        drop(file);
+        finish_temp(file).await?;
         tokio::fs::rename(&tmp_path, &final_path).await
     }
     .await;
@@ -360,7 +371,7 @@ impl SpillFile {
         Ok(())
     }
 
-    /// fsync + atomically rename the temp into `<facts_dir>/<shard>/<rest>`.
+    /// Flush, fsync and atomically rename the temp into `<facts_dir>/<shard>/<rest>`.
     /// The rename replaces any file already at that path: the temp's bytes were
     /// hashed on the way in, so a repeat put heals a corrupt CAS file and is
     /// otherwise a no-op. On **any** failure the temp is unlinked before
@@ -380,10 +391,8 @@ impl SpillFile {
         facts_dir: &Path,
         hash: &ContentHash,
     ) -> Result<(), FactError> {
-        // ENOSPC can surface at the deferred flush (`sync_all`) even when the
-        // buffered `write_all`s succeeded, so map disk-full here too.
-        file.sync_all().await.map_err(io_to_fact_err)?;
-        drop(file);
+        // the last `write_all`'s ENOSPC surfaces here, so map disk-full too
+        finish_temp(file).await.map_err(io_to_fact_err)?;
         let (shard, rest) = fact_disk_path(hash).ok_or_else(|| {
             FactError::Internal(format!("non-blake3 fact hash: {}", hash.to_prefixed()))
         })?;
@@ -547,6 +556,109 @@ mod tests {
         assert_eq!(events.len(), 1, "{events:#?}");
         assert_eq!(events[0].level, tracing::Level::ERROR);
         assert_eq!(events[0].message, "fact storage is full");
+    }
+
+    /// The last write's failure is the commit's: the file reports a write only
+    /// at the next call on it, and there is no next write to report this one.
+    #[tokio::test]
+    async fn a_commit_reports_a_disk_that_filled_on_the_last_write() {
+        let file = tokio::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .await
+            .unwrap();
+        let mut spill = SpillFile {
+            tmp_path: PathBuf::from("/dev/null/no_such_temp"),
+            file,
+        };
+        let log = LogCapture::start();
+        spill.write(b"last").await.unwrap();
+        let error = spill
+            .commit(
+                Path::new("/dev/null/no_such_dir"),
+                &ContentHash::blake3(b"last"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, FactError::StorageFull), "{error:?}");
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].message, "fact storage is full");
+    }
+
+    /// Names the facts dir the size-limited child writes to.
+    const SIZE_LIMITED_CHILD_DIR_ENV: &str = "FUZ_FACT_TEST_SIZE_LIMITED_CHILD_DIR";
+
+    /// Printed by the child once its assertions hold.
+    const SIZE_LIMITED_CHILD_PASSED: &str = "size-limited-child: both writes refused";
+
+    /// A write that stops partway publishes nothing, whichever path wrote it.
+    ///
+    /// The kernel cuts the last write short at the process's file size limit,
+    /// as a disk that fills does, and the temp still syncs and renames after
+    /// it. The limit is inherited, so the parent re-runs this test binary under
+    /// a shell that sets it, ignoring `SIGXFSZ` so the write answers an error
+    /// in place of killing the child.
+    #[test]
+    fn a_write_cut_short_publishes_nothing() {
+        let tmp = tempfile_root();
+        // POSIX `ulimit -f` counts 512-byte units: 64 KiB
+        let output = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 128 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disk::tests::the_size_limited_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SIZE_LIMITED_CHILD_DIR_ENV, &tmp)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed ({:?}):\n{stdout}\n{stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains(SIZE_LIMITED_CHILD_PASSED),
+            "{stdout}\n{stderr}"
+        );
+    }
+
+    /// The child: a buffered and a streamed put, each twice the size limit. A
+    /// no-op outside the parent's re-run.
+    #[tokio::test]
+    async fn the_size_limited_child() {
+        let Some(tmp) = std::env::var_os(SIZE_LIMITED_CHILD_DIR_ENV).map(PathBuf::from) else {
+            return;
+        };
+        let assert_refused = |path: &str, data: &[u8], error: Option<FactError>| {
+            let (shard, rest) = fact_disk_path(&ContentHash::blake3(data)).unwrap();
+            let published = std::fs::metadata(tmp.join(shard).join(rest)).map(|m| m.len());
+            assert!(
+                matches!(&error, Some(FactError::Io(e)) if e.kind() == ErrorKind::FileTooLarge),
+                "{path}: answered {error:?}, published {published:?} of {} bytes",
+                data.len()
+            );
+            assert!(published.is_err(), "{path}: published {published:?} bytes");
+            assert_eq!(count_dir(&tmp.join(FACT_TMP_DIRNAME)), 0, "{path}: temp");
+        };
+
+        // one write, cut partway
+        let buffered = vec![1u8; 128 * 1024];
+        let result = write_fact_atomic(&tmp, &ContentHash::blake3(&buffered), &buffered).await;
+        assert_refused("buffered", &buffered, result.err());
+
+        // one chunk to the limit, then a last one past it
+        let streamed = vec![2u8; 2 * STREAM_CHUNK_BYTES];
+        let result = stream_to_storage(boxed_reader(&streamed), usize::MAX, Some(&tmp), 16).await;
+        assert_refused("streamed", &streamed, result.err());
+
+        println!("{SIZE_LIMITED_CHILD_PASSED}");
     }
 
     #[test]
