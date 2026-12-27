@@ -7,9 +7,10 @@ publish.workspace = true
 description = "HTTP framework primitives for the fuz spine — JSON-RPC envelopes, the compose_stack composition root, origin / Host / CORS gates, trusted-proxy + IP resolution, body limits, error response shapes, readiness, request tracing"
 
 [features]
-# Test-only. Exposes `GatedRouter::into_router_for_testing`, so a consumer's
-# tests can drive its composed router in-process (`oneshot`). Enable it only on
-# a `[dev-dependencies]` entry: resolver 2 then leaves it out of a build that
+# Test-only. Exposes `GatedRouter::into_router_for_testing`,
+# `GatedRouter::send_for_testing` and `TEST_PEER`, so a consumer's tests can
+# drive its composed router in-process. Enable it only on a
+# `[dev-dependencies]` entry: resolver 2 then leaves it out of a build that
 # compiles no tests. Enabled on a normal edge — by any package the build
 # compiles, a `testing_*` server or an xtask included — resolver 2 unifies it
 # into every binary of that build. `cargo xtask check-release` refuses such an
