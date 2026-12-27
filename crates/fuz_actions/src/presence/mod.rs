@@ -632,7 +632,7 @@ impl Presence {
                 verdicts = verdicts.len(),
                 "a presence authorizer answered a verdict count other than the batch's"
             );
-            return Err(fuz_http::internal_error("presence authorization failed"));
+            return Err(fuz_http::internal_error(fuz_http::INTERNAL_ERROR_MESSAGE));
         }
         if ctx.signal.is_cancelled() {
             return Err(request_cancelled());

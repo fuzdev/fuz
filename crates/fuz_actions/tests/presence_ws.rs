@@ -299,6 +299,7 @@ async fn refusals_answer_their_reasons() {
         .refused("presence_hold", json!({"set_ids": ["short:x"]}))
         .await;
     assert_eq!(error["code"], -32603, "{error}");
+    assert_eq!(error["message"], "internal server error", "{error}");
     assert!(server.presence.snapshot(&set("short:x")).is_none());
 }
 
