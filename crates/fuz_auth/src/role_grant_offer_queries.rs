@@ -1526,7 +1526,7 @@ pub async fn query_role_grant_offer_sweep_expired(
 ///
 /// Drives the `role_grant_revoke`
 /// IDOR check + audit envelope `target_account_id`. Mirrors TS
-/// `query_role_grant_find_active_role_for_actor`.
+/// `query_role_grant_find_unrevoked_role_for_actor`.
 ///
 /// Returns `None` when the role grant is missing, revoked, or belongs
 /// to a different actor.
@@ -1534,11 +1534,11 @@ pub async fn query_role_grant_offer_sweep_expired(
 /// # Errors
 ///
 /// Propagates `tokio_postgres::Error` from the underlying client.
-pub async fn query_role_grant_find_active_role_for_actor(
+pub async fn query_role_grant_find_unrevoked_role_for_actor(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     role_grant_id: Uuid,
     actor_id: Uuid,
-) -> Result<Option<ActiveRoleGrantForActor>, tokio_postgres::Error> {
+) -> Result<Option<UnrevokedRoleGrantForActor>, tokio_postgres::Error> {
     let row = client
         .query_opt(
             "SELECT p.id, p.role, p.scope_kind, p.scope_id, a.account_id
@@ -1550,7 +1550,7 @@ pub async fn query_role_grant_find_active_role_for_actor(
             &[&role_grant_id, &actor_id],
         )
         .await?;
-    Ok(row.map(|r| ActiveRoleGrantForActor {
+    Ok(row.map(|r| UnrevokedRoleGrantForActor {
         id: r.get(0),
         role: r.get(1),
         scope_kind: r.get(2),
@@ -1559,9 +1559,9 @@ pub async fn query_role_grant_find_active_role_for_actor(
     }))
 }
 
-/// Result of [`query_role_grant_find_active_role_for_actor`].
+/// Result of [`query_role_grant_find_unrevoked_role_for_actor`].
 #[derive(Debug, Clone)]
-pub struct ActiveRoleGrantForActor {
+pub struct UnrevokedRoleGrantForActor {
     pub id: Uuid,
     pub role: String,
     pub scope_kind: Option<String>,

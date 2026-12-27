@@ -46,11 +46,11 @@ use crate::role::{
     ROLE_ADMIN, ROLE_GRANT_REVOKED_WITH_REASON, ROLE_KEEPER, RoleRegistry, is_builtin_role,
 };
 use crate::role_grant_offer_queries::{
-    AcceptOfferInput, AcceptOfferResult, ActiveRoleGrantForActor, BuiltinOfferRefusal,
-    CreateRoleGrantOfferInput, DeclineOfferInput, RevokeRoleGrantResult, RoleGrantOffer,
-    RoleGrantOfferError, SupersededOffer, default_expiry_from_now, query_accept_offer,
+    AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,
+    DeclineOfferInput, RevokeRoleGrantResult, RoleGrantOffer, RoleGrantOfferError, SupersededOffer,
+    UnrevokedRoleGrantForActor, default_expiry_from_now, query_accept_offer,
     query_actor_authority_context, query_revoke_role_grant,
-    query_role_grant_find_active_role_for_actor, query_role_grant_offer_create,
+    query_role_grant_find_unrevoked_role_for_actor, query_role_grant_offer_create,
     query_role_grant_offer_decline, query_role_grant_offer_find,
     query_role_grant_offer_history_for_account, query_role_grant_offer_lock_for_revoke_cascade,
     query_role_grant_offer_retract, query_scope_lock_shared,
@@ -1799,7 +1799,7 @@ async fn handle_role_grant_revoke(
 #[derive(Debug)]
 pub struct RoleGrantRevokeLocked {
     actor_id: uuid::Uuid,
-    active: ActiveRoleGrantForActor,
+    active: UnrevokedRoleGrantForActor,
     dependent_roles: Vec<String>,
 }
 
@@ -1836,10 +1836,10 @@ pub async fn role_grant_revoke_lock(
     // IDOR guard + role lookup + actor → account JOIN. Single SELECT
     // resolves the role-grant's account_id for the audit envelope's
     // `target_account_id` and the post-tx socket-close fan-out target.
-    let active = query_role_grant_find_active_role_for_actor(db, role_grant_id, actor_id)
+    let active = query_role_grant_find_unrevoked_role_for_actor(db, role_grant_id, actor_id)
         .await
         .map_err(|e| {
-            internal_error_with_source("role_grant_find_active_role_for_actor failed", &e)
+            internal_error_with_source("role_grant_find_unrevoked_role_for_actor failed", &e)
         })?;
     let Some(active) = active else {
         return Err(not_found("role_grant", Some(ERROR_ROLE_GRANT_NOT_FOUND)));
