@@ -181,34 +181,10 @@ step of a workspace's `check.yml` to the members that dev-depend on
 It also holds every workspace member that re-declares its own
 `[lints.<tool>]` tables (instead of `[lints] workspace = true`) to the
 workspace's, since Cargo replaces a crate's `[lints]` whole and a hand-kept
-copy drifts:
-
-- the same set of tool tables as `[workspace.lints.*]`;
-- every workspace lint at the same level and priority, except
-  `rust.unsafe_code` (`fuz_audit::UNSAFE_CODE`): where the workspace sets it,
-  the crate declares it at `deny` or `forbid`, at the workspace's priority.
-  `deny` is the boundary-crate setting, each item that needs `unsafe` lifting
-  it with `#[expect(unsafe_code, reason = "…")]`; `allow` or `warn` fails, and
-  there is no opt-out;
-- lints the crate adds pass and are listed with its `unsafe_code` difference
-  in the output;
-- a crate whose `unsafe_code` isn't `forbid` carries no inner attribute at the
-  top of a lib or bin crate root whose `allow(…)` / `expect(…)` / `warn(…)`
-  argument list names `unsafe_code`, a `cfg_attr` of one included. The
-  boundary is the crate root: a lift at the top of a submodule file or on a
-  `mod` declaration isn't seen (a module that is entirely ABI surface may lift
-  the lint for itself).
-
-`cargo metadata` has no lint tables, so the manifests are read by a
-line-based reader that fails the audit as a tooling error, never a pass, on a
-lint-table shape it doesn't understand; the shapes it reads and refuses are
-`fuz_audit::lint_tables`'s module doc and `read_lints`'s.
-
-A member with no `[lints]` at all fails, since no workspace lint reaches it.
-The root manifest is read only once a member doesn't inherit, so a workspace
-where every member does never depends on the reader understanding its
-`[workspace.lints]`. A workspace with no `[workspace.lints]` doesn't check its
-members (the output names the re-declaring ones).
+copy drifts: the same tool tables, and every workspace lint at the same level
+and priority, except `rust.unsafe_code`, which it declares at `deny` or
+`forbid`. The rules, the lint-table shapes it reads, and what it doesn't see are
+`fuz_audit::lint_tables`'s module doc.
 
 Exit codes: `0` clean, `65` a policy violation, `69` `cargo metadata`
 unavailable, `70` its output unusable, a manifest or crate root it names
@@ -583,21 +559,22 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   `strict_params` is the typed half (`parse_strict_params`). Field rules that
   name auth-owned fields (role names, the paging reasons) stay in `fuz_auth`,
   and a text field's limit with the crate that owns the field.
-- **Logged causes** — `internal_error_with_source` and
-  `db_unavailable_with_source`, and their flat-REST twins
-  `internal_error_response_with_source` / `db_unavailable_response_with_source`,
-  log at `error` the error's `format_error_chain` (plus a `sqlstate` field,
-  `fuz_db::sqlstate_in_chain`, when a driver error carries one) and answer a
-  fixed text (`INTERNAL_ERROR_MESSAGE` over JSON-RPC, `internal_error` over
-  REST), or the 503's for a failed checkout, a timed-out statement, or a
-  deadlock's victim (`is_unavailable_in_chain`). The label a caller passes is
-  for the log and never reaches the client. `internal_error_with_public_message`
-  logs the same and, unless the answer is that 503, sends the message it is
-  given, for a text meant for a person. `internal_error_with_logged_context`
-  takes a label alone, for a fault with no error value: it logs the label and
-  answers `INTERNAL_ERROR_MESSAGE`. A `tokio_postgres::Error` or
-  `fuz_db::DbError` prints only its kind, so a direct log of one uses
-  `error = ?e`.
+- **Logged causes** — the helpers that log an internal failure at `error` and
+  answer the client:
+  - `internal_error_with_source`, and its flat-REST twin
+    `internal_error_response_with_source`, log the error's chain and answer the
+    fixed 500, or the 503 when the database was unavailable
+    (`is_unavailable_in_chain`);
+  - `db_unavailable_with_source`, and its flat-REST twin
+    `db_unavailable_response_with_source`, log a failed checkout and answer the
+    503;
+  - `internal_error_with_public_message` logs the same and, unless the answer is
+    that 503, sends the message it is given, for a text meant for a person;
+  - `internal_error_with_logged_context` logs the label it is given, for a fault
+    with no error value.
+
+  A `tokio_postgres::Error` or `fuz_db::DbError` prints only its kind, so a
+  direct log of one uses `error = ?e`.
 - **`BaseServerEnv`** — the env every spine server reads the same way, twin of
   fuz_app's `BaseServerEnv`; the vars and their rules are
   `fuz_http::server_env`'s rustdoc. A server reads the process env through
@@ -667,9 +644,10 @@ rules a change must keep:
 - **The role registry decides both grantabilities**: `GrantPath::Admin` for the
   offer, assign and revoke verbs, `GrantPath::SelfService` for
   `self_service_role_set`, which takes no eligible list of its own.
-- On the REST routes a failed pool checkout, a timed-out statement, or a deadlock's victim answers `fuz_http`'s flat 503
-  `service_unavailable` and any other internal failure its flat 500 — a refused
-  success audit row included, since it is written in the request's transaction.
+- On the REST routes a failed pool checkout, a timed-out statement, or a
+  deadlock's victim answers `fuz_http`'s flat 503 `service_unavailable` and any
+  other internal failure its flat 500 — a refused success audit row included,
+  since it is written in the request's transaction.
   A failure row is spawned on the pool, never holding the answer, and so is the
   bearer leg's `api_token` use (`spawn_api_token_touch`) and the bootstrap's
   burn-and-commit — all on the one tracker of detached writes,
@@ -950,59 +928,16 @@ callback `fuz_actions` supplies.
   consumer mounting the audit stream binds, and the closer it passes
   `serve_with_shutdown`.
 - `RoomRegistry` (`room_registry`) — rooms over one `ConnectionRegistry`, a
-  call's members: seats, each member one addressable endpoint with one state by
-  its random id in the room (a connection id never reaches the wire), relayed
-  payloads, and watches, all in memory; seats are keyed by connection and actor,
-  so under `acting` each actor's seat operations touch only its own. Who is
-  present, a person present while any tab is, is `PresenceRegistry`'s, not a
-  room's. What a change must keep: one lock over rooms and indexes, every event
-  queued under it with a per-room `seq` (lock order: rooms, then connections,
-  which never calls back); the two-phase join (reserve before the consumer's
-  authorizer, admit after), so an eviction reaches a join in flight; the
-  two-phase watch (`reserve_watch`, `admit_watch`), its per-connection bound
-  counted at both, a watch evicted in flight refused; eviction
-  covering seats, watches, and joins in flight; a departure telling the room
-  only who left (`room_member_left` carries no reason), and why only to the
-  connection that lost the seat or watch (`room_seat_lost`, `room_watch_ended`);
-  one disconnect waiter per connection on its socket token, which the registry
-  reads crate-privately; one seat per actor across the registry with the newest
-  admitted winning, and the rejoin tombstone that keeps a dead seat from taking
-  back its actor's newer one. The verbs are `fuz_actions`'. The registry is
-  composed of crate-private building blocks (`hub`: the work in flight, the
-  eviction target, the disconnect waiter, the watchers, a batch's bound and its
-  admissible entries, the key's bounds, the fan-out), each with its own state
-  the registry holds under its one lock; what is a room's alone (seats, members,
-  `seq`, the one seat per actor, tombstones) stays in `room_registry`.
+  call's members: seats, one per actor across the registry, relayed payloads,
+  and watches, all in memory. What a change must keep is in its module doc; the
+  reserve and admit around a consumer's authorizer are its "Two-phase join".
 - `PresenceRegistry` (`presence_registry`) — presence sets over one
-  `ConnectionRegistry`, composed of the same blocks: a set's watchers hear
-  the set's publishes and who is present. A hold is an actor's place in a
-  set on one connection, keyed by connection and actor, and an actor is
-  present while it has any hold, so a person's tabs are one member (where a
-  room's newer join takes over the seat). What a change must keep: one lock,
-  every event queued under it with a per-set `seq` bumped by
-  `presence_joined` and `presence_left` alone; an actor's first hold joining
-  and its last hold's end leaving, a call ending several of its holds in a
-  set leaving once, so nothing on the wire counts holds; the cap counting
-  actors, a verdict's `max_present` lowering it only for a new actor; the
-  two phases for batches of holds and of watches, each all or none against
-  its per-connection bound, an entry evicted in flight left out; a scope
-  eviction matching each hold by its own scope; `withdraw` (an actor's holds
-  in one set, its watches kept); the set told only who left, why told only
-  to each connection whose hold or watch the server ended
-  (`presence_hold_lost` once for each hold, naming the actor;
-  `presence_watch_ended`); a disconnect releasing
-  everything; publish and `publish_to_actors` reaching watches alone, under
-  the lock evict takes, and async: each waits out the set's publish fence
-  (`PresenceFence`), an in-process read-write lock per set that a removal
-  holds from last in its transaction until its eviction has run, so a write
-  committing after a removal never reaches the removed; a consumer takes it
-  through `fuz_actions::presence::queue_presence_evict`, and `fence` hands
-  one out bare for test seams. A set with
-  no fence held or awaited has no entry and its publish waits on nothing;
-  an entry goes with its last holder or waiter. The rule (fence last, after
-  every database lock; drop only in the revocation; publish only after
-  commit; one fence per set per request, neither lock reentrant) and the
-  lock-order argument are the module doc's "The publish fence". The verbs are `fuz_actions::presence`'.
+  `ConnectionRegistry`: a set's watchers hear the set's publishes and who is
+  present, a person present while any tab is. What a change must keep is in its
+  module doc; the fence a removal holds against publishes, and its lock-order
+  rule, are its "The publish fence".
+- Both registries are composed of the crate-private building blocks in `hub`.
+  Their verbs are in `fuz_actions::room` and `fuz_actions::presence`.
 
 ### `fuz_actions`
 
@@ -1051,60 +986,34 @@ keep:
   endpoint's role gate is a consumer's ACL over broadcasts unless it uses
   `broadcast_filtered`. The gate is a `WsRoleGate`: a socket open to any account
   says `AnyAccount`, and a list naming no role doesn't compile.
-- `room` is the room verb set (`build_room_spec_set`, its seams on
-  `RoomSpecSetOptions`, whose `new` takes the registry and authorizer and
-  defaults the rest, failing closed): WS-only, actor-required specs without
-  side effects; join and watch take only the credentials the
-  `admit_credentials` gate admits, a cookie session by default
-  (`CredentialGate::Any` widens it), the rest any credential. A
-  consumer's `RoomAuthorize` decides each join and watch, a deny
-  answering `room_not_found` like a missing room; it gets the caller's ids
-  and the database, never the request's role grants, which the dispatcher
-  loaded before the registry's reserve, so authority is read live inside
-  the reserve window. The consumer evicts through the registry after its own
-  change commits, queued with `queue_room_evict`, a revocation that also
-  runs when the commit step fails.
-  A watch names one room; watching many groups in one request is
-  `presence`'s job. The verbs' flow pieces (the caller, the cancelled
-  answer) are the crate-private `hub_flow`. `room_join` and `room_watch` carry the per-account
-  rate-limit class (each runs the consumer's database authorizer); joins,
-  sends, and state sets charge a `RoomRateLimiter` the set builds from
-  `limit` (`DEFAULT_ROOM_RATE_LIMIT` by default, `None` for none), per
-  connection, with a byte budget beside the count, charged at each
-  payload's or state's JSON-escaped length and sized under the outbound
-  queue a room-wide send fills in every member; `build_room_spec_set`
-  refuses a limit that can never cover a max-size payload or state. A join answers the consumer's
-  `join_extra` as `extra`; `IceEnv` is the spine's, the ICE servers a mesh
-  connects through, read from `FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, and
-  `FUZ_TURN_TTL_SECONDS` beside `BaseServerEnv`, minting a TURN REST
-  credential (coturn's `use-auth-secret`) per seat, the member id its user.
-  The secret never reaches `Debug` or an error. `_testing_action_manifest` lists
-  WS-only domain specs with `transport: "ws"` and omits the key for the
-  rest, so a mount without one dumps only the keys every entry carries.
-- `presence` is the presence verb set (`build_presence_spec_set`, its seams
-  on `PresenceSpecSetOptions`, whose `new` defaults as the room one's
-  does): `presence_watch`, `presence_unwatch`, `presence_hold`, and
-  `presence_release`, WS-only, actor-required specs without side effects,
-  each taking a batch (`set_ids`, at most `PRESENCE_SET_IDS_MAX`, repeats
-  included, refused at params past it as the twin's `max_length` refuses,
-  then each set once). Watch and hold take only the credentials
-  `admit_credentials` admits, a cookie session by default, and carry
-  the per-account rate-limit class, charged once per request; a consumer's
-  `PresenceAuthorize` decides a batch with one read, live inside the
-  reserve window, a denied set absent from the answer. A hold the
-  connection has already as the actor is answered with no read. A batch
-  past a connection's bound refuses whole (`presence_watch_limit`,
-  `presence_hold_limit`). The consumer evicts and withdraws through the
-  registry after its own change commits, queued with `queue_presence_evict`
-  (async, awaited last in the transaction: a `PresenceEviction` whose
-  `fence` sets it fences in set-id order, deduped, before queueing the
-  revocation that evicts its `targets` and then drops the fences; it
-  answers an `internal_error` for a set the request already fences, which
-  `PostCommitEffects` records until the fence drops, refused before anything
-  is acquired) and `queue_presence_withdraw` (an actor's holds of several sets),
-  revocations like the room ones, and publishes after its own commit with
-  `queue_presence_publish` (behind the fence, an optional audience, a
-  refusal logged).
+- `room` is the room verb set (`build_room_spec_set`) and `presence` the
+  presence verb set (`build_presence_spec_set`): WS-only, actor-required specs
+  without side effects, whose verbs, limits, and refusals are in each module's
+  doc. A consumer passes `RoomSpecSetOptions::new` or
+  `PresenceSpecSetOptions::new` a registry and an authorizer, and the rest
+  defaults, failing closed. What a consumer must keep:
+  - its `RoomAuthorize` or `PresenceAuthorize` reads authority live, through the
+    database it is given, inside the reserve window: it gets the caller's ids,
+    never the request's role grants, which the dispatcher loaded before the
+    registry's reserve;
+  - it evicts through the registry after its own change commits, queued with
+    `queue_room_evict` or `queue_presence_evict`, a revocation that also runs
+    when the commit step fails. `queue_presence_evict` is awaited last in the
+    transaction, after every database lock, and names the sets to fence: one
+    fence per set per request, and two removals whose sets overlap share a
+    database lock taken before fencing (`presence_registry`'s "The publish
+    fence");
+  - it takes back holds an actor chose (a member hiding from a roster) after its
+    own change commits, queued with `queue_presence_withdraw`, a revocation like
+    the evictions; the actor's watches stay;
+  - it publishes to a presence set after its own write commits, queued with
+    `queue_presence_publish`;
+  - `room_join` and `room_watch`, and `presence_watch` and `presence_hold`,
+    take only a cookie session unless it widens `admit_credentials`; the other
+    verbs take any credential.
+- `room::IceEnv` reads the ICE servers a room's peers connect through from
+  `FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, and `FUZ_TURN_TTL_SECONDS`, beside
+  `BaseServerEnv`; the rules are the `ice` module's doc.
 - WS upgrade admission: § Spine cross-crate rules.
 
 ### `fuz_cell` / `fuz_cell_actions`
@@ -1120,8 +1029,9 @@ nothing). `query_cell_for_caller` reads a cell with the caller's level in one
 statement, and a gate that needs the row decides on it; the edit gate and the
 gate on a link's far end read the level alone (`query_cell_access_for_caller`).
 A missing id and a hidden one answer the same 404. Under a row lock the level is
-a second statement after the lock, never a column of the locking `SELECT`. Relation finds keep only edges whose far end the caller
-can see, before `LIMIT`; the `cell_get` bundle reads the same way, so
+a second statement after the lock, never a column of the locking `SELECT`.
+Relation finds keep only edges whose far end the caller can see, before
+`LIMIT`; the `cell_get` bundle reads the same way, so
 `*_truncated` means more edges the caller may view. Slot verbs act by slot:
 `cell_item_move` reaches only the slots forward `cell_item_find` shows (a
 hidden or soft-deleted item cell's slot answers as an empty one), while
@@ -1289,8 +1199,9 @@ modules are private and its API is the crate root, one path per item
   the whole error chain.
 - Fixtures and doubles: the seeding (`seed_account_actor`, its `_with_email`
   form, `seed_actor` for the actor's id alone, `seed_extra_actor`,
-  `grant_role` / `grant_scoped_role` returning the grant id, `refuse_audit_rows` over `AuditEventType`), the credential mints
-  (`mint_session_cookie`, `mint_api_token`, `resolve_test_credential`),
+  `grant_role` / `grant_scoped_role` returning the grant id, `refuse_audit_rows`
+  over `AuditEventType`), the credential mints (`mint_session_cookie`,
+  `mint_api_token`, `resolve_test_credential`),
   `unreachable_pool` over `UNREACHABLE_DATABASE_URL`, `budgeted_pool`,
   `RecordingConnectionCloser`, `InertActionPeer` (a client that never
   replies, counting each request), and `MemoryBootstrapTokenStore` (a
@@ -1343,75 +1254,36 @@ modules are private and its API is the crate root, one path per item
   deletes from) among them, is held to its chain's DDL by
   `migration_created_tables`, and each spine chain's SQL to the hashes both
   spines keep by `assert_migration_sql_hashes`.
-- The request-reads census (`assert_clippy_configs_disallow_lenient_readers`,
-  `assert_suppressions_listed`, `assert_no_lints_table_allows_disallows`): the
-  checks that hold a workspace's lenient-reader disallows in place — every
-  `clippy.toml` carries each canonical entry, every in-source suppression is
-  listed, no `[lints]` table allows them — run by the spine and the consumer
-  workspaces that adopt it, each over its own root through
-  `request_reads_census!` (the three tests, the invoking file's own
-  suppression sites listed through `file!()`), beside the positive controls,
-  which stay in the invoking file: they must compile under its own clippy
-  config as its own code, since an expectation inside another crate's macro
-  that clippy never fulfills goes unreported.
-- The rate census (`assert_rate_limit_census`, `check_rate_limit_census`):
-  every spec with side effects or callable without an account (any account
-  axis but `Required`) carries a rate class or a `(method, reason)`
-  exemption — the spine's `SPINE_RATE_LIMIT_EXEMPTIONS`, inherited, or the
-  consumer's own — and no exemption is stale; `_testing_*` specs are skipped. The spine runs it over
-  its own specs (`fuz_cell_actions/tests/rate_limit_census.rs`); it is the
-  census for a consumer with no TS cross suite.
-- The pool census (`assert_pool_census`, `check_pool_census`,
-  `PoolCensusOptions`): every spec, built over a backend whose pool holds one
-  client, answers within a few seconds when dispatched with a
-  connection id and an `InertActionPeer` — so no handler checks a second
-  client out of a pool it captured while the dispatcher holds the first, or
-  holds one while it awaits its caller. Exemptions follow the rate census's
-  rules (the spine's own inherited), stale once their method
-  answers; `inputs` gives the params that carry a method past its input checks
-  (`SPINE_POOL_CENSUS_INPUTS` inherited, a consumer row replacing an inherited
-  one). A call answering `invalid_params` never reached its handler, so it
-  fails unless `unexercised` lists it with a reason, an entry stale once its
-  method answers anything else; a call that panics fails. Rust only. The
-  spine runs it over its own specs (`fuz_cell_actions/tests/pool_census.rs`),
-  and each consumer server beside its rate census.
-- The id seeding runner (`assert_id_seeding`, `check_id_seeding`,
-  `IdSeedingOptions`, `IdSeeder`, `SPINE_ID_SEEDERS`): on the pool census's
-  backend, each masked id field (`view`, `edit`, `manage`, `member`, `own`,
-  `self_or_admin`, or `bound` to one) answers another world's row as it
-  answers a nil id, and the owner's own row otherwise; every call is held
-  to the pool census's offenses. A consumer passes seeders for its own
-  masked methods or a reasoned skip, replacing an inherited seeder only with
-  `replaces_inherited`; the coverage lines it shares with `fuz_app`'s twin
-  match word for word (the TS twin's name-detected nil line needs an input
-  schema, so here such a field fails when it runs). The spine runs it over its own specs
-  (`fuz_cell_actions/tests/id_seeding.rs`), with a planted existence oracle.
-  Rows a method's run left are cleared after it, from every table that was
-  empty when the runner began, so a seeder can't share a world across
-  methods, and a run's time doesn't grow with what ran before it.
+- The censuses and the id seeding runner: the crate root's doc has a section for
+  each, with its rules, and the runner's are in the `id_seeding` module's doc.
+  The spine runs the first in `fuz_testing/tests/request_reads_census.rs` and
+  the rest over its own specs, each in the file named, under
+  `fuz_cell_actions/tests/`; a consumer runs the ones it adopts over its own,
+  and each consumer server runs the pool census beside its rate census. All but
+  the first skip the `_testing_*` methods.
+  - Request reads (`request_reads_census!`, over
+    `assert_clippy_configs_disallow_lenient_readers`,
+    `assert_suppressions_listed`, and
+    `assert_no_lints_table_allows_disallows`): a workspace's lenient-reader
+    disallows stay in place; the invoking file keeps its own positive controls,
+    which can't come from the macro.
+  - Rate (`assert_rate_limit_census`; `rate_limit_census.rs`): every spec with
+    side effects or callable without an account carries a rate class or a
+    reasoned exemption.
+  - Pool (`assert_pool_census`; `pool_census.rs`): on a pool of one client, no
+    handler waits on a second client, or holds one while it awaits its caller,
+    without a reasoned exemption.
+  - Id access (`assert_id_access_census`; `id_access_census.rs`): each spec's
+    `id_access` declarations are well formed, and its `admin` kinds agree with
+    its role gate.
+  - Find paging (`assert_find_paging_census`; `find_paging_census.rs`): every
+    `*_find` method a backend mounts has an entry naming how it pages.
+  - Id seeding (`assert_id_seeding`; `id_seeding.rs`): each masked id field of a
+    spec that isn't WS-only answers another world's row as it answers a nil id,
+    and answers the owner's own row differently, unless a reasoned skip leaves
+    it out.
 - `TestDir`: a `0700` directory under the system temp directory, removed on
   drop, for a test that writes files.
-- The id-access census (`assert_id_access_census`, `check_id_access_census`):
-  each spec's `id_access` declarations (`fuz_auth::IdAccess` per id field,
-  set by `ActionSpec::with_id_access` or an `AuthActionEntry`) declare each
-  field once, in the path grammar; `admin:role` sits on an admin-gated
-  method (at least one role, every one `admin` or `keeper`, since gates are
-  any-of) and `admin:field` on one that isn't; a
-  `bound` field binds to another declared, non-`bound` field of the same
-  spec. `_testing_*` specs are skipped; no exemption or override table, since
-  a Rust spec has no schema to find an undeclared field in — `fuz_app`'s twin
-  census does that, and the `admin`/`bound` lines match it word for word. The
-  spine runs it over its own specs
-  (`fuz_cell_actions/tests/id_access_census.rs`). `_testing_action_manifest`
-  reports the declarations as each entry's `id_access` column.
-- The find-paging census (`assert_find_paging_census`,
-  `check_find_paging_census`, `FindPagingEntry`): every `*_find` method a
-  backend mounts, the `_testing_*` ones aside, has an entry naming how it
-  pages — a `cursor` entry its cursor tags, any other shape a reason — in the
-  spine's `SPINE_FIND_PAGING`, inherited, or the consumer's own; no two finds
-  share a tag, and no own entry is stale. A list named otherwise (a
-  `_history`) is declared by hand: one with no entry passes. The spine runs it
-  over its own specs (`fuz_cell_actions/tests/find_paging_census.rs`).
 - A dev-dependency of the other spine crates, those it depends on included, and
   of consumer servers, and a normal dependency of `testing_spine_stub`
   (`fuz_audit` walks runtime edges only, so the dev cycles are allowed).
@@ -1647,41 +1519,19 @@ until `fuzp` exists)**.
   same policy as a lockfile's `resolved` when it is built, and a
   packument's `dist.tarball` is readable only through
   `VersionMeta::checked_tarball`, which applies that policy.
-- **Registry signatures** (`verify_registry_signatures`): ECDSA P-256 over
-  `<name>@<version>:<integrity>`, checked with graviola against npm's keys,
-  which **ship in fuzi** (`NPM_REGISTRY_KEYS`; a test recomputes each keyid).
-  A version passes when a known key's signature verifies and no known key's
-  fails (unknown keys' are ignored); a retired key refuses a version
-  published at or after its end (checked only when the full document's
-  unsigned `time` is at hand). Every graviola call is gated on its CPU check
-  (`unsupported_cpu`, 78), since graviola aborts otherwise.
+- **Registry signatures** (`verify_registry_signatures`): a version's
+  `dist.signatures`, checked against npm's keys, which **ship in fuzi**
+  (`NPM_REGISTRY_KEYS`). What passes, what the unsigned publish time leaves
+  open, and the CPU check are `registry::signatures`' module doc.
 - **npm's version and range semantics** (`semver`, not yet wired to a verb;
-  the resolver's npm side is its caller): `NpmVersion` (node-semver's `SemVer`:
-  build metadata outside `Eq`/`Ord`, numbers at most 2^53−1; `line()` is the
-  caret line, a prerelease taking its base's), `NpmRange` (node-semver's
-  `Range`: `as_str` equals `new Range(r).range` and is its equality,
-  `Display` is the range as written less surrounding whitespace, `test`
-  applies its prerelease rule, `max_satisfying` takes the first of equal
-  versions), and
-  `NpmSpec::classify` (npm-package-arg's registry-spec reading: version,
-  range, tag, or not a registry spec). The parse is node-semver's own regex
-  pipeline over its own patterns, run by a small backtracking matcher with
-  JS's matching rules. The grammar is strict; `RangeError`'s named
-  differences (`is_npm_difference`) are refusals on grounds npm does not
-  apply. npm accepts loose-only input (it reads every spec loosely) and a
-  prerelease number above 2^53−1 (as a lossy float); it reads an empty
-  `||` alternative (as `*`), non-ASCII input it trims or partly drops (JS
-  whitespace, a comparator its loose parse can't read), or a range over
-  `MAX_RANGE_LENGTH` (256 bytes), on its other merits. A major, minor, or
-  patch above 2^53−1 (incl. a desugared upper bound), and other non-ASCII,
-  npm refuses too. Its
-  `Display` texts are reason fragments for a caller's message. `NpmSemver`
-  is the three as the resolver's `VersionScheme`: a policy slot in line
-  form (`3`, `0.30`) is a line, a full version spelled as npm prints it an
-  exact version, and `0.0.p` the line. Packument
-  version keys parse through `NpmVersion` and must be spelled canonically. Held to npm by the
-  `semver_diff` test over a table generated from npm's bundled semver
-  (`scripts/semver-diff/README.md`), regenerated in CI.
+  the resolver's npm side is its caller): `NpmVersion`, `NpmRange`, and
+  `NpmSpec::classify` are node-semver's `SemVer` and `Range` and
+  npm-package-arg's registry-spec reading, and `NpmSemver` is the three as the
+  resolver's `VersionScheme`. The grammar is strict; the refusals on grounds npm
+  does not apply (`RangeError::is_npm_difference`) are listed in the module doc.
+  Packument version keys parse through `NpmVersion` and must be spelled
+  canonically. Held to npm by the `semver_diff` test over a table generated from
+  npm's bundled semver (`scripts/semver-diff/README.md`), regenerated in CI.
 - **The resolver's npm side** (`resolve`, not yet wired to a verb):
   `NpmMetadata`, the `MetadataSource` over a `MetadataSession` (versions from
   the abbreviated document; a manifest read in arborist's load order, one
@@ -1746,47 +1596,20 @@ until `fuzp` exists)**.
   manifest fuzi doesn't model (nested bundling, `directories.bin`,
   `acceptDependencies`, `workspaces`, a loose version).
 - **`fuzi.lock`** (`NpmLock`, not yet wired to a verb): npm's arm of the
-  engine's lock. Its entry fields are `resolved` (held to the resolved-URL
-  policy), `integrity` (one canonical sha512 through `Integrity`; a lone
-  sha256 or blake3 refuses), `has_install_script`, `engines`, `deprecated`,
-  `peer_dependencies_meta` (as the registry wrote it, kept when JS reads it
-  as truthy and not empty), and `bundle_dependencies` (in declared order)
-  with `bundled` (each child under a `node_modules/` key, its `license`
-  and `funding` raw; absent until the tarball is read, `{}` when the read
-  keeps none); the root adds
-  `peer_dependencies_meta`.
-  `write_fuzi_lock` writes one from a resolution and the project's
-  manifest, `prefer_fuzi_lock` makes one the resolver's preference (every
-  instance `Held`), and a read refusal is `FuziError::FuziLock` (kind
-  `lockfile`, 65). `NpmExtra` carries what the lock writes beyond the
-  graph: the declared maps, `deprecated` (`Deprecation`: a message or a
-  bare flag), `engines`, the raw `peerDependenciesMeta`, the platform axes
-  as declared (`libc` keeping a `null` element, written raw as npm writes
-  it), and bundled children; a version kept from `package-lock.json`
-  carries the entry's `engines` and `libc` too, so it writes what a fresh
-  pick would.
+  engine's lock, its fields in `resolve::fuzi_lock`'s module doc.
+  `write_fuzi_lock` writes one from a resolution and the project's manifest,
+  `prefer_fuzi_lock` makes one the resolver's preference, and a read refusal is
+  `FuziError::FuziLock` (kind `lockfile`, 65). `NpmExtra` carries what the lock
+  writes beyond the graph; a version kept from `package-lock.json` carries the
+  entry's `engines` and `libc` too, so it writes what a fresh pick would.
 - **The `package-lock.json` projection** (`project_package_lock`, not yet
   wired to a verb): the v3 lock npm writes for a settled graph's placed
   tree, from the graph and the root `package.json` alone, so a `fuzi.lock`
   decides it (`record_package_lock` keeps its blake3 in the lock's
-  `projections`). npm's serialization (`json-stringify-nice` order:
-  scalars before objects, npm's preferred keys, then ICU `en` collation,
-  which `locale_compare_en` hand-implements over ASCII and the
-  `collate_diff` test holds to node's, `scripts/collate-diff/README.md`;
-  `JSON.stringify`'s escapes and JS number text; indent and line ending
-  read from `package.json` as npm reads them), the root entry as npm
-  normalizes `package.json`, and an entry per placed copy, every
-  platform's (`resolved`, `integrity`, `copy_flags`' flags, the platform
-  axes, `bin`, `engines`, `deprecated`, `hasInstallScript`, the maps as
-  declared; no `license` or `funding`). A bundling copy writes
-  `bundleDependencies` and an entry per child under it, as npm writes a
-  package loaded from a tarball: `inBundle`, flags by npm's walk inside the
-  bundle (`bundled_flags`), `license` (an object's `type`) and `funding` (a
-  string as `{url}`), no `resolved` or `integrity`. A bundling package whose
-  children were never read refuses (`bundled_unsupported`), a copy placed
-  inside a bundle's `node_modules/` is `bundle_unmodeled`, and a root that
-  bundles or takes its `bin` from `directories.bin` refuses
-  (`unmodeled_field`). Its rustdoc carries the rules.
+  `projections`). Its entries and refusals are `resolve::package_lock`'s module
+  doc, and npm's serialization `js_json`'s; the keys' ICU `en` collation is
+  `locale_compare_en`, implemented by hand over ASCII and held to node's by the
+  `collate_diff` test (`scripts/collate-diff/README.md`).
 - The metadata cache reads an entry's header first: the request is
   conditional on its `ETag`, and the body is read and checked only after a
   `304` or offline, so a `200` replaces a corrupt body without reading it;
@@ -1912,11 +1735,14 @@ revoked credential is caught.
 
 The audit stream, `fuz_db_admin`, and `fuz_fact_serving`'s bare route run one
 pipeline: origin → params (`RouteParams`) → query (strict, `read_query_pairs`)
-→ credential (session-only by default) → `?acting=` → role, read from the
-**resolved actor's** global grants. `fuz_db_admin` and the bare route take the
-last two together through `require_acting_role`; the audit stream resolves
-through `require_acting_actor` and reads the role with its actor and account
-still active.
+→ credential → the credential gate, where the route has one → token scope (a
+narrowed token is refused) → `?acting=` → role, read from the **resolved
+actor's** global grants. The audit stream's credential gate is session-only by
+default, `fuz_db_admin`'s is the mounting server's to name, and the bare route
+has none: it takes a credential of any type. `fuz_db_admin` and the bare route
+take the last two together through `require_acting_role`; the audit stream
+resolves through `require_acting_actor` and reads the role with its actor and
+account still active.
 
 ## Error rendering
 

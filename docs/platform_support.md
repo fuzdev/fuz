@@ -105,8 +105,8 @@ binaries). Three things are Linux-bound:
 
 1. **Self-uid** — `fuzd_server` and `fuz_eval` read `/proc/self/status`, so
    `fuzd` refuses to start and `fuz_eval` can't settle a trust root. A portable
-   `geteuid()` fixes both (nix's `user` feature is already on for `fuz_eval`).
-   `fuz_eval` also execs through `/proc/self/fd`, and `gro eval` is
+   `geteuid()` fixes both (nix's `user` feature is already on in `fuz_sys` and
+   `fuz_eval`). `fuz_eval` also execs through `/proc/self/fd`, and `gro eval` is
    Linux-only.
 2. **Observer process / network domains** read `/proc` with no fallback, so
    they error; the port is a libproc/sysctl `ObserverSource`.

@@ -5,7 +5,7 @@ for the Rust spine.
 
 Mirrors `fuz_app`'s TypeScript `db/` subsystem (pool wrapper, advisory-lock
 migrations, `query_*` helpers over a borrowed client). PostgreSQL only —
-there is no embedded backend (PGlite's role in fuz_app).
+there is no embedded backend (PGlite's and pglet's role in fuz_app).
 
 ## Quick reference
 

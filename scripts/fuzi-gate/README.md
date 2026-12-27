@@ -118,4 +118,4 @@ project:
 
 Each fixture's `package-lock.json` is committed (generated once with
 `npm install --package-lock-only`); `fuzi` installs exactly from it. Regenerate
-with npm — `fuzi` has no resolver.
+with npm — `fuzi` has no verb that resolves.

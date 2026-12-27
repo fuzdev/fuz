@@ -214,7 +214,8 @@ storage the attacker controls.
 `fuz` trusts exactly the keys built into it: it keeps trusting the compromised
 key until its binary is replaced, and it cannot verify a release signed by a new
 key. Removing the old key protects only binaries built afterwards. An offline
-root key that could sign a key rotation is deferred (./deferred_security.md).
+root key that could sign a key rotation is planned before the first public
+release and not built (./deferred_security.md).
 
 Incident response (within hours):
 

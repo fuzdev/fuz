@@ -29,9 +29,11 @@ mode checks); canonical-JSON manipulation. **Not protected**: a compromised
 build machine, a compromised backup (keys are unencrypted), side channels.
 
 **Key protection**: file-only (never env vars — visible in
-`/proc/*/environ`); `0600` checked on the open fd; seed and `SigningKey`
-zeroized. The key lives only on the publisher machine — never on the forge or
-any byte-serving host, which stores signed bytes and can't forge a signature.
+`/proc/*/environ`); `0600` checked on the open fd; when a key loads, the
+32-byte seed it is built from is zeroized, and the `SigningKey` is on drop, but
+other copies made while loading are not, among them the key file's bytes and the
+decoded buffer. The key lives only on the publisher machine — never on the forge
+or any byte-serving host, which stores signed bytes and can't forge a signature.
 
 ## Key File Format
 
@@ -52,9 +54,9 @@ format (`v2`, encrypted, is deferred).
 Every reader of the key — `cargo xtask key info` / `export`, `cargo xtask
 publish`, `cargo xtask release-log`, `fuzf tool publish` — loads it through
 `load_signing_key`: the `--key-file` path as given (without resolving the fuz
-home), or the default above. It must be a regular file no other user can access,
-opened without following a symlink; a failure is one error carrying the cause,
-with a hint where there is something to do.
+home), or the default above. It must be a regular file owned by you or root that
+no other user can access, opened without following a symlink; a failure is one
+error carrying the cause, with a hint where there is something to do.
 
 ## Signature Format
 

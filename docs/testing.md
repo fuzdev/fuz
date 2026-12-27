@@ -49,11 +49,12 @@ Locally, keep a `pglet` checkout beside this one.
 never on a push: it checks out fuz_app's `main` beside this checkout, builds
 `testing_spine_stub` with `--locked`, and runs fuz_app's
 `test:cross:rust-spine-stub`, `test:cross:parity`, `test:cross:security` and
-`test:cross:timing` against a `postgres:18` service (§ Cross-backend suite); one
-red suite doesn't stop the ones after it. A red run means fuz
-or fuz_app `main` drifted from the other; a change spanning both repos lands
-in fuz_app first. Its summary names the fuz, fuz_app and pglet commits it
-tested. It doesn't clear a release.
+`test:cross:timing`: parity against a `postgres:18` service, each Rust backend
+of the others on a `pglet_server` of its own (§ Cross-backend suite). One red
+suite doesn't stop the ones after it. A red run means fuz or fuz_app `main`
+drifted from the other; a change spanning both repos lands in fuz_app first. Its
+summary names the fuz, fuz_app and pglet commits it tested. It doesn't clear a
+release.
 
 **A fuz or fuz_app release needs `npm run release:check` to pass in the fuz_app
 checkout, before the version bump.** It passes only when `npm run test:cross`,

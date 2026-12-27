@@ -1,9 +1,9 @@
 # Deferred Security
 
-Security work evaluated and deliberately deferred, each with a "revisit when"
-trigger. Not a backlog — most may never be built; it records what the current
-posture does *not* cover. What is built is ./security-model.md,
-./release_log_check.md, and ./crates.md.
+Security work evaluated and not built: deferred with a "revisit when" trigger,
+or marked as planned. Not a backlog — most of what is deferred may never be
+built; it records what the current posture does *not* cover. What is built is
+./security-model.md, ./release_log_check.md, and ./crates.md.
 
 ## Distribution and keys
 
@@ -25,8 +25,8 @@ ships with the host.
 The trusted release keys are the list embedded in each binary; no key above them
 signs or revokes a release key, so with one key embedded, a compromise means
 every install re-bootstraps (./security-model.md § Key Compromise Response).
-**Revisit when** public distribution has users who can't be asked to
-re-bootstrap, or a second key or maintainer exists.
+**Lands before** the first public release, so every install trusts the root from
+the start. Not designed yet.
 
 ### Signing key encryption at rest
 
@@ -76,6 +76,14 @@ already a second-origin check at install. **Revisit when** a first-install
 verification step needs an out-of-band key, or an incident questions the key's
 authenticity.
 
+### Post-quantum signatures
+
+Release and release log head signatures, and the release keys embedded in each
+binary, are Ed25519 alone. TLS key exchange in this workspace's HTTP clients
+already offers the X25519MLKEM768 hybrid first (`fuz_sys::tls`; TLS 1.3 only).
+The signature envelope's `algorithm` and `format` fields leave room for a
+hybrid. Post-quantum signatures are planned, not built.
+
 ### Generic hardening
 
 | Item | Why not now | Revisit when |
@@ -86,7 +94,6 @@ authenticity.
 | HSM signing | protects exfiltration, not an attacker who can invoke signing | multiple maintainers, high-value targets |
 | Threshold / MPC signing | one key, one maintainer; plain N-of-M multisig comes first | a second maintainer joins |
 | Key ceremony, escrow, succession | theater without organizational backing | multiple maintainers, users depending on updates |
-| Post-quantum / hybrid signatures | ed25519 not threatened; PQ libraries maturing (the envelope's `algorithm` / `format` fields leave room) | standards mature, or an ed25519 weakness |
 | TLS / SPKI pinning | complicates rotation; TLS anchors only the first install | user demand, or a CA compromise |
 | Tor / IPFS / BitTorrent distribution | tiny user base, infrastructure cost | adversarial networks or censorship |
 | Canary releases, anomaly detection, storage monitoring | too few users and releases; a public log provides monitoring as a side effect | more users, an automated pipeline, or a public log |

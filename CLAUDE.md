@@ -53,14 +53,16 @@ What that leaves out:
   `uid_drop`, and the `ssh://` suites (./docs/testing.md § CI).
 - **The script suites**, for a change to `fuzi`, `fuz_package`, `fuz_npm`, or
   `fuz_archive`, or to `scripts/install.sh`. CI runs the fuzi gate's glibc leg,
-  the semver table's regeneration, and the install.sh suites, not the musl leg
-  or the resolve gate (./docs/testing.md § CI):
+  the semver table's regeneration, and the install.sh suites, not the musl leg,
+  the resolve gate, or the collation table's regeneration (./docs/testing.md
+  § CI):
 
 ```bash
 scripts/fuzi-gate.sh [--glibc-only | --musl-only]   # acceptance gate (scripts/fuzi-gate/README.md)
 scripts/fuzi-bench.sh [--compare <other-fuzi>]      # perf claims about fuzi come from here, not reasoning; TMPDIR picks the filesystem it measures
 node scripts/fuzi-resolve-gate/run.mjs fill|replay --gate <dir> <project-dir>…   # resolver vs npm over a frozen snapshot (scripts/fuzi-resolve-gate/README.md)
 node scripts/semver-diff/gen.mjs   # after changing it or its inputs: regenerates fuz_npm's node-semver table (scripts/semver-diff/README.md)
+node scripts/collate-diff/gen.mjs  # after changing it, or under a new node or ICU: regenerates fuz_npm's collation table (scripts/collate-diff/README.md)
 # install.sh end-to-end + mutation gate (scripts/install-test/README.md)
 scripts/install-test.sh && scripts/install-test-mutants.sh
 ```
@@ -180,8 +182,8 @@ production path itself or for fixtures another crate's tests share, is a
 `fuz_crypto/test_trust_anchor` (a runtime trusted-key registry),
 `fuz_home/test_home_override` (a `FUZ_HOME` redirect, since
 `unsafe_code = "forbid"` rules out `set_var`),
-`fuz_http/test_router_access` (`GatedRouter::send_for_testing` and
-`into_router_for_testing`, for in-process router tests),
+`fuz_http/test_router_access` (`GatedRouter::send_for_testing`,
+`into_router_for_testing` and `TEST_PEER`, for in-process router tests),
 `fuz_artifact/test_binary_stubs` (minimal executables per target for the
 publish and install suites, kept beside the header parser they invert),
 `fuz_package/test_fixtures` (the engine's `test_support` fixtures, for
