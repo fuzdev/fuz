@@ -255,6 +255,7 @@ mod tests {
             ("~", "/home/u"),
             // an absolute remainder would replace the home in `PathBuf::join`
             ("~//foo", "/home/u/foo"),
+            ("~//", "/home/u"),
             ("~other/facts", "~other/facts"),
             ("/etc/config", "/etc/config"),
             ("relative/repos", "relative/repos"),

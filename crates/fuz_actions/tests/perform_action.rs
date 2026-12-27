@@ -166,24 +166,12 @@ fn protocol_specs_carry_the_transport_marker_the_ts_mount_shape_implies() {
     );
 }
 
-#[tokio::test]
-async fn heartbeat_spec_composes() {
-    // Heartbeat returns the canonical empty object `{}` (mirrors
-    // fuz_app's `object({})` output). This test only checks the
-    // spec composes — the dispatch wrap needs a database this test has no
-    // use for, and heartbeat doesn't touch ctx.db.
+#[test]
+fn heartbeat_spec_composes() {
     let spec = fuz_actions::heartbeat_action_spec();
-    let pending = PostCommitEffects::new(Arc::default());
-    let signal = fuz_realtime::SignalToken::new();
-    let span = tracing::Span::current();
-
-    // Build a dummy `ActionContext` — DB is unused by heartbeat. We
-    // can't easily build a real `ActionDb::Pool` without a pool, so
-    // we lean on the fact that heartbeat doesn't touch `ctx.db`. The
-    // type system prevents us from constructing a tx context, but for
-    // tests we can pretend the variant via `unsafe`. Skip that —
-    // assert the closure shape compiles and registry composition works.
-    let _ = (&spec, &pending, &signal, &span);
+    assert_eq!(spec.method, fuz_actions::HEARTBEAT_METHOD);
+    let registry = ActionRegistry::compile(vec![spec]).unwrap();
+    assert!(registry.get(fuz_actions::HEARTBEAT_METHOD).is_some());
 }
 
 /// State pointing at a **closed** loopback port, so any pool checkout fails
