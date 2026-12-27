@@ -50,7 +50,7 @@ use crate::connection::{CloseReason, Connection, ConnectionReceiver, NotAdmitted
 use crate::connection_registry::ConnectionRegistry;
 use crate::credential_deadline::credential_deadline_reached;
 use crate::notify::ws_notify_for_connection;
-use crate::peer::{DEFAULT_PEER_REQUEST_TIMEOUT, PendingPeerRequests, audit_unmatched_response};
+use crate::peer::{DEFAULT_PEER_REQUEST_TIMEOUT, PendingPeerRequests, log_unmatched_response};
 use crate::ws_close_codes::{
     WS_CLOSE_CONNECTION_LIMIT, WS_CLOSE_CONNECTION_LIMIT_REASON,
     WS_CLOSE_CONNECTION_UNREGISTERED_REASON, WS_CLOSE_CREDENTIAL_EXPIRED_REASON,
@@ -179,7 +179,7 @@ pub const WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE: &str =
 /// names a request still in flight on the same socket.
 ///
 /// The duplicate is not dispatched. The running request keeps the id — its
-/// cancellation entry (see [`PendingRequestSignals`]) and its reply stay its
+/// cancellation entry (see `PendingRequestSignals`) and its reply stay its
 /// own — and the id is free again once that request has been answered. Same
 /// literal as the `fuz_app` twin's `ERROR_DUPLICATE_REQUEST_ID`.
 pub const ERROR_DUPLICATE_REQUEST_ID: &str = "duplicate_request_id";
@@ -1197,7 +1197,7 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 /// - JSON parse-error handling with a wire envelope.
 /// - JSON-RPC classification + delegation to `dispatch`.
 /// - **Per-request cancellation** — each dispatched request gets a child
-///   of the socket token as its `ctx.signal` (see [`PendingRequestSignals`]).
+///   of the socket token as its `ctx.signal` (see `PendingRequestSignals`).
 ///   A `cancel` **notification** (method == [`CANCEL_METHOD`], no `id`) is
 ///   handled **here**, not dispatched: it cancels only the child named by
 ///   its `params.request_id` (a no-op for an unknown / completed id) and
@@ -1224,7 +1224,7 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   dropped.
 /// - **Inbound `Response` demux** — an `{id, result|error}` reply to a
 ///   server-initiated request is routed to `pending` for *this*
-///   connection; a reply whose id isn't pending here is dropped + audited
+///   connection; a reply whose id isn't pending here is dropped + logged
 ///   (never resolves anything — the unsolicited-response invariant).
 /// - 4001 close frame on revocation (sender dropped by
 ///   `ConnectionRegistry::close_connections`), a
@@ -1688,9 +1688,9 @@ async fn run_ws_loop<S, R>(
                         // Resolve it against the pending registry for THIS
                         // connection; an id not pending here (unsolicited,
                         // cross-connection, or already settled) is dropped
-                        // + audited and resolves nothing.
+                        // + logged and resolves nothing.
                         if !pending.resolve(conn_id, &id, outcome) {
-                            audit_unmatched_response(conn_id, &id);
+                            log_unmatched_response(conn_id, &id);
                         }
                     }
                     Classified::Invalid { id, error } => {

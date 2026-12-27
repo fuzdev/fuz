@@ -19,8 +19,7 @@ use fuz_realtime::ConnectionIdentity;
 use fuz_realtime::{
     CloseReason, Connection, ConnectionGuard, ConnectionReceiver, ConnectionRegistry,
     DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT, NotAdmitted, OUTBOUND_FRAME_OVERHEAD_BYTES,
-    PendingConnection, connection_channel, http_no_op_notify, notify_to_string,
-    ws_notify_for_connection,
+    PendingConnection, connection_channel, http_no_op_notify, ws_notify_for_connection,
 };
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
@@ -443,14 +442,6 @@ fn ws_notify_for_connection_delivers_jsonrpc_notification() {
     assert_eq!(v["method"], "evt");
     assert_eq!(v["params"]["x"], 42);
     assert!(v.get("id").is_none(), "notification carries no id");
-}
-
-#[test]
-fn notify_to_string_builds_notification_envelope() {
-    let s = notify_to_string("event", &serde_json::json!({"v": "ok"}));
-    let v: serde_json::Value = serde_json::from_str(&s).unwrap();
-    assert_eq!(v["method"], "event");
-    assert_eq!(v["params"]["v"], "ok");
 }
 
 // -- per-account connection cap ------------------------------------------------

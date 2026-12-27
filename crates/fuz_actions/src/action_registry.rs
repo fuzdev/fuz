@@ -3,7 +3,7 @@
 //! **A runtime registry, not codegen match arms**: specs register as values at
 //! startup and dispatch looks them up by method.
 //!
-//! ## Storage: `HashMap<&'static str, ActionEntry>`
+//! ## Storage: `HashMap<&'static str, Arc<ActionSpec>>`
 //!
 //! `&str` keys are matched on cache-friendly small constants;
 //! `HashMap` (FxHash-able) wins over `Vec<(method, _)>` linear scan
@@ -136,25 +136,6 @@ pub type NoDbActionHandler = Arc<
         + Sync,
 >;
 
-/// One entry in the registry — the spec is stored as-is.
-///
-/// Stored in a `HashMap` keyed by `spec.method`. The `Arc<ActionSpec>`
-/// indirection lets the dispatcher hold a `Arc<ActionSpec>` for the
-/// duration of the handler future without forcing the registry's
-/// `HashMap` to be borrowed across `.await` points.
-#[derive(Clone)]
-pub struct ActionEntry {
-    pub spec: Arc<ActionSpec>,
-}
-
-impl std::fmt::Debug for ActionEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActionEntry")
-            .field("spec", &self.spec)
-            .finish()
-    }
-}
-
 /// Errors raised during [`ActionRegistry::compile`].
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryBuildError {
@@ -213,7 +194,7 @@ pub enum RegistryBuildError {
 /// `&str` and dispatch through the same handler closures.
 #[derive(Clone, Debug)]
 pub struct ActionRegistry {
-    entries: HashMap<&'static str, ActionEntry>,
+    entries: HashMap<&'static str, Arc<ActionSpec>>,
 }
 
 impl ActionRegistry {
@@ -242,7 +223,7 @@ impl ActionRegistry {
     pub fn compile(
         specs: impl IntoIterator<Item = ActionSpec>,
     ) -> Result<Self, RegistryBuildError> {
-        let mut entries: HashMap<&'static str, ActionEntry> = HashMap::new();
+        let mut entries: HashMap<&'static str, Arc<ActionSpec>> = HashMap::new();
         for spec in specs {
             if spec.method.is_empty() {
                 return Err(RegistryBuildError::EmptyMethod);
@@ -275,22 +256,18 @@ impl ActionRegistry {
             if spec.side_effects && spec.auth.needs_actor() && !spec.auth.account_required() {
                 return Err(RegistryBuildError::OptionalIdentityWithSideEffects { method });
             }
-            entries.insert(
-                method,
-                ActionEntry {
-                    spec: Arc::new(spec),
-                },
-            );
+            entries.insert(method, Arc::new(spec));
         }
         Ok(Self { entries })
     }
 
-    /// Look up an entry by wire method name.
+    /// Look up a spec by wire method name.
     ///
-    /// Returns the entry — callers handle the `None` case by emitting
-    /// `method_not_found` per JSON-RPC 2.0 §5.1.
+    /// Callers handle the `None` case by emitting `method_not_found` per
+    /// JSON-RPC 2.0 §5.1. The `Arc` lets the dispatcher hold the spec across
+    /// the handler's `.await` without borrowing the registry.
     #[must_use]
-    pub fn get(&self, method: &str) -> Option<&ActionEntry> {
+    pub fn get(&self, method: &str) -> Option<&Arc<ActionSpec>> {
         self.entries.get(method)
     }
 
@@ -309,11 +286,6 @@ impl ActionRegistry {
     /// Iterate over every registered method.
     pub fn methods(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.entries.keys().copied()
-    }
-
-    /// Iterate over every registered entry (for introspection / tests).
-    pub fn entries(&self) -> impl Iterator<Item = (&'static str, &ActionEntry)> + '_ {
-        self.entries.iter().map(|(k, v)| (*k, v))
     }
 }
 

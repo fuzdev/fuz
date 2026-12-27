@@ -39,9 +39,9 @@
 //!   loop owns the client `cancel` notification, and bounds every write it
 //!   makes ([`WS_WRITE_STALL_TIMEOUT`]): a client that stops reading is
 //!   dropped at the deadline instead of holding the loop.
-//! - [`ws_signals`] — the per-request cancellation hierarchy
-//!   ([`PendingRequestSignals`]): each in-flight request gets a child token a
-//!   `cancel` fires into; the socket token is reserved for teardown.
+//! - Per-request cancellation (`ws_signals`): each in-flight request gets a
+//!   child token a `cancel` fires into; the socket token is reserved for
+//!   teardown.
 //! - [`peer`] — server-initiated requests over an open socket (`peer/ping`),
 //!   with the pending one-shot the read loop drains on close.
 //! - [`SseRegistry`] — the SSE half: open streams, close-on-revoke (reached
@@ -104,7 +104,7 @@ pub mod credential_deadline;
 // === WS endpoint primitive ===
 pub mod ws_close_codes;
 pub mod ws_endpoint;
-pub mod ws_signals;
+mod ws_signals;
 
 // === SSE endpoint primitive ===
 pub mod sse;
@@ -136,7 +136,7 @@ pub use connection_registry::{
     UpgradeHold,
 };
 pub use credential_deadline::CREDENTIAL_DEADLINE_SLEEP_CAP;
-pub use notify::{http_no_op_notify, notify_to_string, ws_notify_for_connection};
+pub use notify::{http_no_op_notify, ws_notify_for_connection};
 pub use outbound_queue::OUTBOUND_FRAME_OVERHEAD_BYTES;
 pub use peer::{
     ActionPeer, ConnectionPeer, DEFAULT_MAX_IN_FLIGHT_PEER_REQUESTS_PER_CONNECTION,
@@ -186,7 +186,6 @@ pub use ws_endpoint::{
     WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE, WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE,
     WS_WRITE_STALL_TIMEOUT, WsDispatchFn, WsLoopOptions, refuse_upgrade, run_ws_connection,
 };
-pub use ws_signals::PendingRequestSignals;
 
 /// Cancellation seam — semantic alias for the realtime vocabulary.
 ///

@@ -7,20 +7,20 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::post;
 use fuz_http::{internal_error_response, internal_error_response_with_source};
-use serde_json::json;
 
 use crate::auth_gate::AuthGate;
 use crate::error::{SignupError, SignupErrorKind};
 use crate::password_hasher::PasswordHashError;
 use crate::rate_limiter::warn_if_limiters_disabled;
-use crate::route_helpers::password_work_busy_response;
+use crate::route_helpers::{
+    account_created_response, password_work_busy_response, set_cookie_header,
+};
 use crate::route_response::rate_limit_exceeded;
 use crate::signup::{SignupInput, SignupOptions, signup_handler};
 use crate::timing::{FailFloor, warn_if_fail_floor_disabled};
@@ -100,42 +100,13 @@ async fn signup_route(
 
     match signup_handler(&state.options, client_ip_str, input).await {
         Ok(success) => {
-            // the cookie was signed inside the signup transaction; a line the
-            // grammar already admitted is visible ASCII, which every
-            // `HeaderValue` holds
-            let response_headers = match axum::http::HeaderValue::try_from(success.set_cookie) {
-                Ok(value) => {
-                    let mut headers = HeaderMap::new();
-                    headers.insert(axum::http::header::SET_COOKIE, value);
-                    headers
-                }
-                Err(e) => {
-                    return internal_error_response_with_source(
-                        "signup: session cookie header",
-                        &e,
-                    );
-                }
-            };
-            // Wire shape matches fuz_app's TS `SignupOutput`:
-            // `{ok, account: {id, username}, actor: {id}}`.
-            // Cross-process integration tests read account.id +
-            // actor.id from this response to identify what signup
-            // created — see fuz_app's `default_cross_process_setup`.
-            (
-                StatusCode::OK,
-                response_headers,
-                Json(json!({
-                    "ok": true,
-                    "account": {
-                        "id": success.account.id.to_string(),
-                        "username": success.account.username,
-                    },
-                    "actor": {
-                        "id": success.actor.id.to_string(),
-                    },
-                })),
-            )
-                .into_response()
+            // the cookie was signed inside the signup transaction
+            let response_headers =
+                match set_cookie_header("signup: session cookie header", Ok(success.set_cookie)) {
+                    Ok(headers) => headers,
+                    Err(refused) => return refused,
+                };
+            account_created_response(response_headers, &success.account, &success.actor)
         }
         Err(SignupError::Classified { kind }) => match kind {
             SignupErrorKind::NoMatchingInvite => {

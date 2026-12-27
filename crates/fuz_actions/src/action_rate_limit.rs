@@ -177,10 +177,10 @@ impl ActionRateLimits {
             if self.methods[..i].iter().any(|b| b.method == method) {
                 return Err(MethodRateLimitError::Duplicate(method));
             }
-            let Some(entry) = registry.get(method) else {
+            let Some(spec) = registry.get(method) else {
                 return Err(MethodRateLimitError::Unmounted(method));
             };
-            match entry.spec.rate_limit {
+            match spec.rate_limit {
                 None => return Err(MethodRateLimitError::NoClass(method)),
                 Some(RateLimitClass::Both) => return Err(MethodRateLimitError::BothClass(method)),
                 Some(RateLimitClass::Ip | RateLimitClass::Account | RateLimitClass::Mutation) => {}

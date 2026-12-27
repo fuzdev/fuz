@@ -313,8 +313,8 @@ pub use role::{
 pub use role_grant_offer_action_specs::{
     AdminOfferAuthorize, OfferCreateAuthorize, OfferCreateAuthorizeInput, OfferGrantorCheck,
     RoleGrantOfferActionSpecs, RoleGrantRevokeLocked, emit_revoke_supersede_audits,
-    emit_scope_teardown_audits, emit_scope_teardown_supersede_audits,
-    queue_revoke_supersede_notifications, role_grant_revoke_apply, role_grant_revoke_lock,
+    emit_scope_teardown_audits, queue_revoke_supersede_notifications, role_grant_revoke_apply,
+    role_grant_revoke_lock,
 };
 pub use role_grant_offer_queries::{
     AcceptOfferInput, AcceptOfferResult, BuiltinOfferRefusal, CreateRoleGrantOfferInput,

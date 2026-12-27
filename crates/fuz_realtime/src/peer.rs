@@ -194,7 +194,7 @@ impl PendingPeerRequests {
     ///
     /// Returns `true` iff `id` parsed through the namespace and matched a
     /// pending entry **on this connection**. A `false` return is the
-    /// security signal the read loop audits: an unsolicited reply, a
+    /// security signal the read loop logs: an unsolicited reply, a
     /// cross-connection id echo, or a late/duplicate reply for an
     /// already-settled id. Sending on the one-shot can't fail meaningfully
     /// — a dropped receiver (already timed out) just discards the value.
@@ -413,14 +413,14 @@ impl Drop for PendingEntryGuard<'_> {
     }
 }
 
-/// Sampled, bounded audit for an inbound response that matched no pending
-/// request on its connection.
+/// Sampled log line for an inbound response that matched no pending request on
+/// its connection. It writes no audit row.
 ///
 /// An unsolicited `{id, result}`, a cross-connection id echo, or a
-/// late/duplicate reply all land here. Auditing **every** rejected frame
-/// would let a flood of junk turn the audit log into the `DoS` target, so
-/// this logs the first few then samples 1-in-N.
-pub fn audit_unmatched_response(conn: ConnectionId, id: &Value) {
+/// late/duplicate reply all land here. Logging **every** rejected frame would
+/// let a flood of junk fill the log, so this logs the first few then samples
+/// 1-in-N.
+pub(crate) fn log_unmatched_response(conn: ConnectionId, id: &Value) {
     static DROPPED: AtomicU64 = AtomicU64::new(0);
     let n = DROPPED.fetch_add(1, Ordering::Relaxed);
     if n < 8 || n.is_multiple_of(256) {

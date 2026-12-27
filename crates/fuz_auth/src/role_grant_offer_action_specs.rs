@@ -915,39 +915,11 @@ pub async fn emit_revoke_supersede_audits(
     .await
 }
 
-/// [`emit_revoke_supersede_audits`] for a scope teardown.
+/// The audit rows of a scope teardown.
 ///
-/// The teardown is
-/// [`crate::role_grant_offer_queries::query_role_grant_revoke_for_scope`]:
-/// `reason` `scope_destroyed`, the destroyed scope as `cause_id`.
-///
-/// # Errors
-///
-/// A [`JsonrpcError`] when an in-transaction audit insert fails.
-pub async fn emit_scope_teardown_supersede_audits(
-    audit: &std::sync::Arc<crate::AuditEmitter>,
-    post_commit: &dyn AuditPostCommit,
-    db: &(impl deadpool_postgres::GenericClient + ?Sized),
-    caller: &RequestActorContext,
-    client_ip: Option<String>,
-    superseded: &[SupersededOffer],
-    scope_id: uuid::Uuid,
-) -> Result<(), JsonrpcError> {
-    emit_supersede_rows(
-        audit,
-        post_commit,
-        db,
-        caller,
-        client_ip,
-        superseded,
-        (crate::role::ROLE_GRANT_SCOPE_DESTROYED_REASON, scope_id),
-    )
-    .await
-}
-
-/// The audit rows of a scope teardown: one `role_grant_revoke` row per grant it
-/// revoked, then [`emit_scope_teardown_supersede_audits`]'s row per offer it
-/// superseded.
+/// One `role_grant_revoke` row per grant it revoked, then one
+/// `role_grant_offer_supersede` row per offer it superseded (`reason`
+/// `scope_destroyed`, the destroyed scope as `cause_id`).
 ///
 /// The teardown is
 /// [`crate::role_grant_offer_queries::query_role_grant_revoke_for_scope`]
@@ -999,14 +971,14 @@ pub async fn emit_scope_teardown_audits(
         )
         .await?;
     }
-    emit_scope_teardown_supersede_audits(
+    emit_supersede_rows(
         audit,
         post_commit,
         db,
         caller,
         client_ip,
         &teardown.superseded_offers,
-        scope_id,
+        (crate::role::ROLE_GRANT_SCOPE_DESTROYED_REASON, scope_id),
     )
     .await
 }

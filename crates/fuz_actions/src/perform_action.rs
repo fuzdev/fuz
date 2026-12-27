@@ -292,10 +292,10 @@ pub(crate) async fn perform_action_with(
     on_settled: &(dyn Fn() + Send + Sync),
 ) -> Result<ActionOutput, JsonrpcError> {
     // 1. Method lookup.
-    let Some(entry) = options.registry.get(input.method) else {
+    let Some(spec) = options.registry.get(input.method) else {
         return Err(method_not_found(input.method));
     };
-    let spec = Arc::clone(&entry.spec);
+    let spec = Arc::clone(spec);
 
     // 2. Pre-authorization 401 — a required-account / required-actor spec needs
     //    a resolved account.

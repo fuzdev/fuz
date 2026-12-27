@@ -199,15 +199,10 @@ impl PendingRequestSignals {
     }
 
     /// Number of in-flight requests currently tracked.
+    #[cfg(test)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.pending.len()
-    }
-
-    /// Whether any request is currently tracked.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
     }
 }
 
@@ -330,11 +325,9 @@ mod tests {
         let id = json!("x");
         let _token = signals.begin(&id).expect("a fresh id begins");
         assert_eq!(signals.len(), 1);
-        assert!(!signals.is_empty());
 
         signals.complete(&id);
         assert_eq!(signals.len(), 0);
-        assert!(signals.is_empty());
         // Completing again (or completing an unknown id) is harmless.
         signals.complete(&id);
         assert_eq!(signals.len(), 0);

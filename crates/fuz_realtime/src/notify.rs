@@ -76,13 +76,3 @@ pub fn ws_notify_for_connection(
         registry.send_to(conn_id, &n);
     }
 }
-
-/// Serialize a notification to wire text via [`fuz_http::notification`]
-/// without sending it.
-///
-/// Re-exported so callers building a notification once and dispatching
-/// it through multiple paths (e.g. broadcast + per-connection) don't
-/// pay the build cost twice.
-pub fn notify_to_string(method: &str, params: &Value) -> String {
-    notification(method, params)
-}

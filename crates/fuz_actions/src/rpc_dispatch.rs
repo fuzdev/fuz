@@ -108,7 +108,7 @@ pub(crate) async fn rpc_dispatch(
     // One registry lookup serves both transport gates below; the method is
     // resolved again inside `perform_action`, which owns the absent-method
     // answer.
-    let spec = dispatch.registry.get(method).map(|entry| &entry.spec);
+    let spec = dispatch.registry.get(method);
 
     // A `ws_only` spec is unreachable over HTTP. Refuse it here, **before**
     // auth, so the wire answer is byte-identical to an unregistered method's

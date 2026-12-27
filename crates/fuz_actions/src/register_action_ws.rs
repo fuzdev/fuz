@@ -59,7 +59,7 @@
 //!   [`fuz_realtime::WS_CLOSE_CREDENTIAL_EXPIRED_REASON`] when the credential
 //!   it upgraded on expires ([`fuz_auth::ResolvedAuth::credential_deadline`],
 //!   handed to the loop as [`fuz_realtime::WsLoopOptions`]).
-//! - Building the per-socket [`WsConnectionState`] +
+//! - Building the per-socket `WsConnectionState` +
 //!   `ws_dispatch_fn`.
 //! - Plumbing through [`fuz_realtime::run_ws_connection`].
 //!

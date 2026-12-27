@@ -2,9 +2,9 @@
 //!
 //! Small mechanical steps the REST handlers (and the non-RPC routes in
 //! other spine crates) share — building the signed session-cookie response
-//! headers and resolving a REST `?acting=` actor. Lifted here so the
-//! handlers don't repeat them and the wire output stays identical across
-//! routes.
+//! headers, answering a created account, and resolving a REST `?acting=`
+//! actor. Lifted here so the handlers don't repeat them and the wire output
+//! stays identical across routes.
 //!
 //! [`require_acting_actor`] is the authorization-phase step every
 //! actor-resolving REST surface runs between its authority gates and its role
@@ -17,6 +17,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
+use crate::account_schema::AccountRow;
 use crate::actor_queries::{ResolveActingActorResult, resolve_acting_actor};
 use crate::actor_schema::ActorRow;
 use crate::audit_emitter::AuditEmitter;
@@ -38,7 +39,7 @@ use crate::session_cookie::{SessionCookieError, format_session_clear_cookie, sig
     clippy::result_large_err,
     reason = "Err is the ready-to-return axum Response — the spine REST handler idiom"
 )]
-fn set_cookie_header(
+pub(crate) fn set_cookie_header(
     context: &str,
     cookie: Result<String, SessionCookieError>,
 ) -> Result<HeaderMap, Response> {
@@ -92,6 +93,34 @@ pub fn clear_session_cookie_header(cookie_name: &str) -> Result<HeaderMap, Respo
         "session cookie could not be cleared",
         format_session_clear_cookie(cookie_name),
     )
+}
+
+/// The `200` of a route that created an account and signed it in, `headers`
+/// carrying its session cookie: `{ok, account: {id, username}, actor: {id}}`,
+/// the shape of `fuz_app`'s `SignupOutput` and `BootstrapOutput`.
+///
+/// The ids are in the answer so a caller learns what it created without a
+/// follow-up `account_verify`; `fuz_app`'s cross-process test setup reads them.
+pub(crate) fn account_created_response(
+    headers: HeaderMap,
+    account: &AccountRow,
+    actor: &ActorRow,
+) -> Response {
+    (
+        StatusCode::OK,
+        headers,
+        Json(serde_json::json!({
+            "ok": true,
+            "account": {
+                "id": account.id.to_string(),
+                "username": account.username,
+            },
+            "actor": {
+                "id": actor.id.to_string(),
+            },
+        })),
+    )
+        .into_response()
 }
 
 /// Resolve the request's acting actor, or return the denial its TS twin emits.

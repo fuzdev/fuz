@@ -6,11 +6,10 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::post;
 use fuz_http::{db_unavailable_response_with_source, internal_error_response_with_source};
 
@@ -19,7 +18,9 @@ use crate::bootstrap::{BootstrapInput, BootstrapOptions, bootstrap_handler};
 use crate::error::{BootstrapError, BootstrapErrorKind};
 use crate::password_hasher::PasswordHashError;
 use crate::rate_limiter::warn_if_limiters_disabled;
-use crate::route_helpers::password_work_busy_response;
+use crate::route_helpers::{
+    account_created_response, password_work_busy_response, set_cookie_header,
+};
 use crate::route_response::rate_limit_exceeded;
 use fuz_http::ClientIp;
 
@@ -88,43 +89,14 @@ async fn bootstrap_route(
 
     match bootstrap_handler(&state.options, client_ip_str, input).await {
         Ok(success) => {
-            // the cookie was signed inside the bootstrap transaction; a line
-            // the grammar already admitted is visible ASCII, which every
-            // `HeaderValue` holds
-            let response_headers = match axum::http::HeaderValue::try_from(success.set_cookie) {
-                Ok(value) => {
-                    let mut headers = HeaderMap::new();
-                    headers.insert(axum::http::header::SET_COOKIE, value);
-                    headers
-                }
-                Err(e) => {
-                    return internal_error_response_with_source(
-                        "bootstrap: session cookie header",
-                        &e,
-                    );
-                }
-            };
-            // Wire shape matches fuz_app's TS `BootstrapOutput`:
-            // `{ok, account: {id, username}, actor: {id}}`. Cross-process
-            // integration tests read account.id + actor.id from this
-            // response to identify what bootstrap created; without
-            // returning them here, callers need a follow-up
-            // `account_verify` round trip to recover the ids.
-            (
-                StatusCode::OK,
-                response_headers,
-                Json(serde_json::json!({
-                    "ok": true,
-                    "account": {
-                        "id": success.account.id.to_string(),
-                        "username": success.account.username,
-                    },
-                    "actor": {
-                        "id": success.actor.id.to_string(),
-                    },
-                })),
-            )
-                .into_response()
+            // the cookie was signed inside the bootstrap transaction
+            let response_headers =
+                match set_cookie_header("bootstrap: session cookie header", Ok(success.set_cookie))
+                {
+                    Ok(headers) => headers,
+                    Err(refused) => return refused,
+                };
+            account_created_response(response_headers, &success.account, &success.actor)
         }
         Err(BootstrapError::Classified { kind }) => match kind {
             BootstrapErrorKind::AlreadyBootstrapped => {

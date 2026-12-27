@@ -32,7 +32,7 @@ use crate::perform_action::{PerformActionInput, PerformActionOptions, perform_ac
 ///
 /// Constructed once per WS upgrade, then handed to
 /// `fuz_realtime::run_ws_connection` as part of the `WsDispatchFn`.
-pub struct WsConnectionState {
+pub(crate) struct WsConnectionState {
     /// The credential the socket upgraded on, passed to every message's
     /// dispatch. The per-message authorization phase resolves the acting actor
     /// from its account + the frame's `acting` input — auth does not bind an
