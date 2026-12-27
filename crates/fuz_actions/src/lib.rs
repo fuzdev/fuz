@@ -158,7 +158,9 @@ pub use peer_ping::{
     PEER_PING_METHOD, PEER_PING_NONCE_MISMATCH_MESSAGE, PEER_TIMEOUT_MESSAGE,
     PEER_TOO_MANY_IN_FLIGHT_MESSAGE, PingRequest, PingResponse, peer_ping_action_spec,
 };
-pub use perform_action::{ActionDispatch, PerformActionInput, perform_action};
+pub use perform_action::{
+    ActionDispatch, PerformActionInput, PerformActionOptions, perform_action,
+};
 pub use post_commit_effects::{PostCommitEffect, PostCommitEffects, PostCommitRevocation};
 pub use protocol::protocol_action_specs;
 pub use register_action_ws::{

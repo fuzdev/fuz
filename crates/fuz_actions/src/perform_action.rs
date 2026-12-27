@@ -232,6 +232,7 @@ impl std::fmt::Debug for ActionDispatch {
 ///
 /// All `Arc`-shared — these are long-lived state pieces composed once
 /// at the consumer's composition root.
+#[derive(Clone)]
 pub struct PerformActionOptions {
     pub pool: Pool,
     pub registry: Arc<ActionRegistry>,
@@ -255,20 +256,6 @@ impl std::fmt::Debug for PerformActionOptions {
         f.debug_struct("PerformActionOptions")
             .field("registry_size", &self.registry.len())
             .finish_non_exhaustive()
-    }
-}
-
-impl Clone for PerformActionOptions {
-    fn clone(&self) -> Self {
-        Self {
-            pool: self.pool.clone(),
-            registry: Arc::clone(&self.registry),
-            audit: Arc::clone(&self.audit),
-            connection_closer: Arc::clone(&self.connection_closer),
-            notification_sender: Arc::clone(&self.notification_sender),
-            peer: Arc::clone(&self.peer),
-            rate_limits: self.rate_limits.clone(),
-        }
     }
 }
 
