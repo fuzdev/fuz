@@ -4,17 +4,20 @@
 //! Rust twin of `fuz_app`'s `auth/self_service_role_actions.ts` +
 //! `auth/self_service_role_action_specs.ts`. One static `request_response`
 //! verb that takes `{role, enabled}` and toggles a global (`scope_id` = NULL)
-//! `role_grant` on the caller for an allowlisted role. Idempotent in both
+//! `role_grant` on the caller for an eligible role. Idempotent in both
 //! directions: re-enabling a held role returns `changed: false`; disabling a
 //! role the caller doesn't hold returns `changed: false`.
 //!
 //! Opt-in surface (not in the standard auth spec set) — mounted via
-//! `fuz_actions::auth_adapter::build_self_service_role_specs`, which threads
-//! the per-deployment eligible-role allowlist into the handler. Mirrors how TS
+//! `fuz_actions::server::AppBackend::self_service_role_specs`. Mirrors how TS
 //! keeps `create_self_service_role_actions` out of `create_standard_rpc_actions`.
-//! Eligibility is a deployment policy (the consumer's allowlist), not a role
-//! gate — so the [`AuthSpec`] is the plain `authenticated()` shape and the
-//! ineligible-role rejection happens in the handler.
+//!
+//! **The registry decides eligibility**: a role is self-service when its
+//! `RoleSpec` declares `GrantPath::SelfService`
+//! ([`RoleRegistry::is_self_service_grantable`]), the TS twin's default. That
+//! is not a gate on a role the caller holds, so the [`AuthSpec`] is the plain
+//! `authenticated()` shape and the handler refuses an ineligible role, 403
+//! [`ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE`].
 //!
 //! **An admin's revoke sticks.** Enabling a role refuses 403
 //! [`ERROR_ROLE_SELF_SERVICE_REVOKED`] while an admin's revoke of the
@@ -38,8 +41,6 @@
 //! [`SelfServiceRoleActionSpecs`] carry the auth axis + method + handler,
 //! lifted into a canonical `fuz_actions::ActionSpec` by the adapter.
 
-use std::collections::HashSet;
-
 use serde_json::Value;
 
 use crate::account_queries::query_account_lock_live;
@@ -51,9 +52,8 @@ use crate::audit_event_type::AuditEventType;
 use crate::auth_action_context::AuthenticatedActionContext;
 use crate::auth_action_entry::AuthActionEntry;
 use crate::credential_type::CredentialGate;
-use crate::name_schema::is_valid_name;
 use crate::params_helpers::parse_role_param;
-use crate::role::{RoleRegistry, RoleRegistryError, is_builtin_role};
+use crate::role::RoleRegistry;
 use crate::role_grant_offer_action_specs::{
     OfferCreateAuthorize, OfferGrantorCheck, emit_supersede_audits,
     queue_revoke_supersede_notifications,
@@ -65,8 +65,9 @@ use fuz_http::{
     method_not_found, reject_unknown_keys, unauthenticated,
 };
 
-/// `data.reason` (403) when the caller asks to self-toggle a role outside the
-/// configured allowlist. Mirrors TS `ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE`.
+/// `data.reason` (403) when the caller asks to self-toggle a role that isn't
+/// [`RoleRegistry::is_self_service_grantable`]. Mirrors TS
+/// `ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE`.
 pub const ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE: &str = "role_not_self_service_eligible";
 
 /// `data.reason` (403) when an admin's revoke still bars self-enabling the role.
@@ -74,31 +75,6 @@ pub const ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE: &str = "role_not_self_service_el
 /// It stands until someone outside the account grants the role again (module
 /// doc). Mirrors TS `ERROR_ROLE_SELF_SERVICE_REVOKED`.
 pub const ERROR_ROLE_SELF_SERVICE_REVOKED: &str = "role_self_service_revoked";
-
-/// Validate a deployment's self-service eligible-role allowlist at
-/// construction.
-///
-/// Refuses a builtin role (`admin` / `keeper`) — self-toggling one would hand
-/// any account instance-wide authority, so no allowlist may name it — and a
-/// name outside the role grammar. The same fail-loud-at-boot shape as
-/// [`RoleRegistry::new`](crate::RoleRegistry::new), reusing its error, since
-/// both refuse a builtin name where only app roles belong.
-///
-/// # Errors
-///
-/// [`RoleRegistryError::BuiltinCollision`] for a builtin role,
-/// [`RoleRegistryError::InvalidName`] for a name outside the grammar.
-pub fn validate_self_service_eligible_roles(roles: &[String]) -> Result<(), RoleRegistryError> {
-    for role in roles {
-        if is_builtin_role(role) {
-            return Err(RoleRegistryError::BuiltinCollision(role.clone()));
-        }
-        if !is_valid_name(role) {
-            return Err(RoleRegistryError::InvalidName(role.clone()));
-        }
-    }
-    Ok(())
-}
 
 /// Auth + dispatch entry for `self_service_role_set`.
 ///
@@ -129,11 +105,9 @@ pub struct SelfServiceRoleActionSpecs;
 impl SelfServiceRoleActionSpecs {
     /// Dispatch a self-service-role action by method name.
     ///
-    /// `eligible` is the per-deployment allowlist of self-service-eligible
-    /// role names; `authorize` and `roles` are the mounting's offer policy and
-    /// role registry, which a disable's revoke re-checks the caller's
-    /// outgoing offers with. All three are threaded in by
-    /// `build_self_service_role_specs`.
+    /// `authorize` and `roles` are the mounting's offer policy and role
+    /// registry. `roles` says which roles are eligible, and a disable's revoke
+    /// re-checks the caller's outgoing offers with both.
     ///
     /// # Errors
     ///
@@ -144,7 +118,6 @@ impl SelfServiceRoleActionSpecs {
         params: &Value,
         ctx: &AuthenticatedActionContext<'_>,
         db: &ActionDb<'_>,
-        eligible: &HashSet<String>,
         authorize: &dyn OfferCreateAuthorize,
         roles: &RoleRegistry,
     ) -> Result<Value, JsonrpcError> {
@@ -156,7 +129,7 @@ impl SelfServiceRoleActionSpecs {
                     db,
                 };
                 action_db_dispatch!(db, client => {
-                    handle_self_service_role_set(params, ctx, client, eligible, &check).await
+                    handle_self_service_role_set(params, ctx, client, &check).await
                 })
             }
             _ => Err(method_not_found(method)),
@@ -185,12 +158,11 @@ async fn handle_self_service_role_set(
     params: &Value,
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
-    eligible: &HashSet<String>,
     check: &OfferGrantorCheck<'_>,
 ) -> Result<Value, JsonrpcError> {
     let (role, enabled) = parse_input(params)?;
 
-    if !eligible.contains(&role) {
+    if !check.roles.is_self_service_grantable(&role) {
         return Err(forbidden(
             "role not eligible for self-service",
             Some(ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE),
@@ -423,25 +395,6 @@ mod tests {
         }
         let parsed = parse_input(&serde_json::json!({"role": "educator", "enabled": true}));
         assert!(matches!(parsed, Ok((role, true)) if role == "educator"));
-    }
-
-    #[test]
-    fn eligible_roles_refuse_builtins_and_bad_names() {
-        let roles = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        assert!(validate_self_service_eligible_roles(&roles(&["educator"])).is_ok());
-        assert!(validate_self_service_eligible_roles(&[]).is_ok());
-        for builtin in ["admin", "keeper"] {
-            assert_eq!(
-                validate_self_service_eligible_roles(&roles(&["educator", builtin])),
-                Err(RoleRegistryError::BuiltinCollision(builtin.to_owned()))
-            );
-        }
-        for bad in ["Educator", "edu__cator"] {
-            assert_eq!(
-                validate_self_service_eligible_roles(&roles(&[bad])),
-                Err(RoleRegistryError::InvalidName(bad.to_owned()))
-            );
-        }
     }
 
     #[test]

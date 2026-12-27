@@ -584,7 +584,6 @@ async fn a_self_service_disable_rechecks_the_scopes_of_the_callers_offers() {
         &json!({"role": GLOBAL_ROLE, "enabled": false}),
         &handler_context(&grantor, &audit),
         &ActionDb::Tx(&tx),
-        &HashSet::from([GLOBAL_ROLE.to_owned()]),
         &AdminOfferAuthorize,
         &roles,
     )

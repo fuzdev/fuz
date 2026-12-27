@@ -237,6 +237,46 @@ impl AppBackend {
         )
     }
 
+    /// The opt-in `actor_lookup` method (batched id → label resolver), which
+    /// [`Self::auth_spec_set`] leaves out.
+    #[must_use]
+    pub fn actor_lookup_specs(&self) -> Vec<ActionSpec> {
+        crate::auth_adapter::build_actor_lookup_specs(
+            Arc::clone(&self.audit_emitter),
+            self.connection_closer(),
+        )
+    }
+
+    /// The opt-in `actor_search` method (prefix search over actor names,
+    /// scope-gated for non-admins), which [`Self::auth_spec_set`] leaves out.
+    #[must_use]
+    pub fn actor_search_specs(&self) -> Vec<ActionSpec> {
+        crate::auth_adapter::build_actor_search_specs(
+            Arc::clone(&self.audit_emitter),
+            self.connection_closer(),
+        )
+    }
+
+    /// The opt-in `self_service_role_set` method, which
+    /// [`Self::auth_spec_set`] leaves out: an account toggles on itself any
+    /// role `roles` declares with [`fuz_auth::GrantPath::SelfService`].
+    ///
+    /// Pass the `authorize` and `roles` that [`Self::auth_spec_set`] took: a
+    /// disable re-checks the caller's outgoing offers with them.
+    #[must_use]
+    pub fn self_service_role_specs(
+        &self,
+        authorize: Arc<dyn OfferCreateAuthorize>,
+        roles: Arc<RoleRegistry>,
+    ) -> Vec<ActionSpec> {
+        crate::auth_adapter::build_self_service_role_specs(
+            Arc::clone(&self.audit_emitter),
+            self.connection_closer(),
+            authorize,
+            roles,
+        )
+    }
+
     /// The dispatcher both transports run through: `registry`, charging
     /// `limits`, through `gate` — what [`crate::create_rpc_router`] takes and
     /// [`Self::ws_route_state`] wraps.
@@ -396,6 +436,35 @@ mod tests {
             .audit_stream_router(backend_without.auth_gate())
             .expect_err("no registry");
         assert!(matches!(error, StartupError::Internal(_)), "{error}");
+    }
+
+    /// Each opt-in family is its one method, absent from the standard set, so
+    /// mounting all four compiles into one registry.
+    #[test]
+    fn the_opt_in_auth_families_mount_beside_the_standard_set() {
+        let backend = backend(false);
+        let authorize: Arc<dyn OfferCreateAuthorize> = Arc::new(fuz_auth::AdminOfferAuthorize);
+        let roles = Arc::new(RoleRegistry::default());
+        let standard = backend.auth_spec_set(Arc::clone(&authorize), Arc::clone(&roles));
+        let opt_in = [
+            ("actor_lookup", backend.actor_lookup_specs()),
+            ("actor_search", backend.actor_search_specs()),
+            (
+                "self_service_role_set",
+                backend.self_service_role_specs(authorize, roles),
+            ),
+        ];
+        let mut specs = standard;
+        for (method, family) in opt_in {
+            let methods: Vec<&str> = family.iter().map(|spec| spec.method).collect();
+            assert_eq!(methods, [method]);
+            assert!(
+                specs.iter().all(|spec| spec.method != method),
+                "{method} is opt-in"
+            );
+            specs.extend(family);
+        }
+        compile_action_registry(specs).expect("the four families compile together");
     }
 
     /// The dispatcher's assembly runs the method-budget check, in every mode:

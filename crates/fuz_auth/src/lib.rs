@@ -333,7 +333,7 @@ pub use route_response::{credential_type_required_response, token_scope_surface_
 pub use scope_kind::{ScopeExists, ScopeKindRegistry, ScopeKindRegistryError, ScopeKindSpec};
 pub use self_service_role_action_specs::{
     ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE, ERROR_ROLE_SELF_SERVICE_REVOKED,
-    SelfServiceRoleActionSpecs, validate_self_service_eligible_roles,
+    SelfServiceRoleActionSpecs,
 };
 pub use session_cookie::{
     HOST_COOKIE_PREFIX, SESSION_AGE_MAX, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME,

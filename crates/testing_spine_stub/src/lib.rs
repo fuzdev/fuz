@@ -811,27 +811,16 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     // separately from the auth spec set (mirrors TS keeping it out of
     // `create_standard_rpc_actions`); off the declared surface, exercised by
     // the dedicated actor-lookup cross suite.
-    specs.extend(fuz_actions::auth_adapter::build_actor_lookup_specs(
-        Arc::clone(&backend.audit_emitter),
-        backend.connection_closer(),
-    ));
+    specs.extend(backend.actor_lookup_specs());
     // `actor_search` — opt-in prefix search, scope-gated for non-admins.
     // Mounted separately like `actor_lookup`; off the declared surface,
     // exercised by the dedicated actor-search cross suite.
-    specs.extend(fuz_actions::auth_adapter::build_actor_search_specs(
-        Arc::clone(&backend.audit_emitter),
-        backend.connection_closer(),
-    ));
-    // `self_service_role_set` — the opt-in toggle over `volunteer`. Mounted
+    specs.extend(backend.actor_search_specs());
+    // `self_service_role_set` — the opt-in toggle over `volunteer`, the one
+    // role the registry above gives the self-service path. Mounted
     // separately like `actor_lookup`; off the declared surface, exercised by
     // the self-service-role cross suite (an admin's revoke sticks).
-    specs.extend(fuz_actions::auth_adapter::build_self_service_role_specs(
-        Arc::clone(&backend.audit_emitter),
-        backend.connection_closer(),
-        vec![SELF_SERVICE_ROLE.to_owned()],
-        offer_authorize,
-        Arc::clone(&role_registry),
-    ));
+    specs.extend(backend.self_service_role_specs(offer_authorize, Arc::clone(&role_registry)));
     // Cell CRUD — the domain layer under cross-backend test. Role-shaped
     // `cell_grant`s validate against the role registry above, as the TS side's
     // `create_all_cell_actions({roles: spine_roles})` does.

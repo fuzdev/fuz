@@ -36,8 +36,6 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use std::collections::HashSet;
-
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::role_grant_offer_action_specs::ERROR_ROLE_GRANT_OFFER_ACTOR_ACCOUNT_MISMATCH;
@@ -69,6 +67,7 @@ fn registry() -> RoleRegistry {
         std::iter::once(ROLE)
             .chain(OTHER_ROLES)
             .map(|name| RoleSpec::new(name, vec![GrantPath::Admin]))
+            .chain([RoleSpec::new(SELF_ROLE, vec![GrantPath::SelfService])])
             .collect(),
     )
     .unwrap()
@@ -129,9 +128,8 @@ async fn toggle(
         &json!({ "role": SELF_ROLE, "enabled": enabled }),
         &ctx,
         &ActionDb::Tx(tx),
-        &HashSet::from([SELF_ROLE.to_owned()]),
         &AdminOfferAuthorize,
-        &RoleRegistry::default(),
+        &registry(),
     )
     .await
 }

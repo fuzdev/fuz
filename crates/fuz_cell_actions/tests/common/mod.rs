@@ -24,8 +24,8 @@ use fuz_actions::room::{
     RoomAuthorize, RoomAuthorizeInput, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
 };
 use fuz_auth::{
-    AdminOfferAuthorize, AuditEmitter, ConnectionCloser, NoopConnectionCloser, RoleRegistry,
-    RoleSpec,
+    AdminOfferAuthorize, AuditEmitter, ConnectionCloser, GrantPath, NoopConnectionCloser,
+    RoleRegistry, RoleSpec,
 };
 use fuz_cell_actions::{CellSpecSetOptions, build_cell_spec_set};
 use fuz_db::ActionDb;
@@ -68,7 +68,11 @@ pub fn spine_specs(
     connections: Arc<ConnectionRegistry>,
 ) -> Vec<ActionSpec> {
     let roles = Arc::new(
-        RoleRegistry::new(vec![RoleSpec::new("cell_editor", vec![])]).expect("the roles build"),
+        RoleRegistry::new(vec![RoleSpec::new(
+            "cell_editor",
+            vec![GrantPath::SelfService],
+        )])
+        .expect("the roles build"),
     );
     let mut specs = fuz_actions::protocol_action_specs();
     specs.extend(build_auth_spec_set(
@@ -89,7 +93,6 @@ pub fn spine_specs(
     specs.extend(build_self_service_role_specs(
         audit,
         closer,
-        vec!["cell_editor".to_owned()],
         Arc::new(AdminOfferAuthorize),
         Arc::clone(&roles),
     ));

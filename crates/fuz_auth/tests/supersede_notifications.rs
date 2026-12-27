@@ -26,13 +26,12 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use fuz_auth::{
-    AdminOfferAuthorize, CollectingAuditPostCommit, CreateRoleGrantOfferInput, NotificationSender,
-    ROLE_ADMIN, RoleGrantOfferActionSpecs, RoleRegistry, SelfServiceRoleActionSpecs,
-    default_expiry_from_now, query_role_grant_offer_create,
+    AdminOfferAuthorize, CollectingAuditPostCommit, CreateRoleGrantOfferInput, GrantPath,
+    NotificationSender, ROLE_ADMIN, RoleGrantOfferActionSpecs, RoleRegistry, RoleSpec,
+    SelfServiceRoleActionSpecs, default_expiry_from_now, query_role_grant_offer_create,
 };
 use fuz_db::ActionDb;
 use fuz_testing::{seed_account_actor, seed_actor};
@@ -307,15 +306,15 @@ async fn a_self_service_disable_tells_both_parties_of_each_offer_it_ends() {
     let audit = build_audit(pool.clone());
     let observed = Observed::new();
     let ctx = ctx_observed(&caller, &audit, &observed.post_commit, &observed.as_sender);
-    let eligible: HashSet<String> = HashSet::from(["teacher".to_owned()]);
+    let roles = RoleRegistry::new(vec![RoleSpec::new("teacher", vec![GrantPath::SelfService])])
+        .expect("valid registry");
     SelfServiceRoleActionSpecs::dispatch(
         "self_service_role_set",
         &json!({ "role": "teacher", "enabled": false }),
         &ctx,
         &ActionDb::Pool(&client),
-        &eligible,
         &AdminOfferAuthorize,
-        &RoleRegistry::default(),
+        &roles,
     )
     .await
     .expect("self-service disable");

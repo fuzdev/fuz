@@ -22,17 +22,18 @@ pub const ROLE_ADMIN: &str = "admin";
 /// A surface through which a role may be conferred.
 ///
 /// Closed enum — the TS `grant_path` open registry has no real consumers, so
-/// the Rust port fixes the set. v1 only
-/// queries [`GrantPath::Admin`]; `SelfService` and `Bootstrap` are carried so
-/// the shape is right when those paths wire in, without an enum churn later.
+/// the Rust port fixes the set. The spine reads [`GrantPath::Admin`]
+/// ([`RoleRegistry::is_admin_grantable`]) and [`GrantPath::SelfService`]
+/// ([`RoleRegistry::is_self_service_grantable`]); `Bootstrap` is declared and
+/// read by nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GrantPath {
     /// Admin-conferrable — via the consent flow (`role_grant_offer_create`)
-    /// and the immediate `role_grant_assign`. The only path v1 enforces.
+    /// and the immediate `role_grant_assign`.
     Admin,
-    /// Holder-togglable via `self_service_role_set`. Carried, not yet read by
-    /// the Rust spine (self-service eligibility is still its own explicit
-    /// `eligible_roles` arg — convergence deferred).
+    /// Holder-togglable via `self_service_role_set`, which refuses a role
+    /// without this path. Declaring it is the whole opt-in: any account may
+    /// then grant itself the role, globally.
     SelfService,
     /// CLI / daemon-token only (keeper). Never web-conferrable.
     Bootstrap,
@@ -179,13 +180,14 @@ pub enum RoleRegistryError {
 /// The app's role vocabulary: the builtins (`keeper`, `admin`) plus any
 /// consumer-defined roles.
 ///
-/// Reads drive **conferral** (admin-only):
+/// Reads drive **conferral**:
 /// [`is_admin_grantable`](RoleRegistry::is_admin_grantable) gates the
 /// offer/revoke paths and `role_grant_assign`;
 /// [`list_admin_grantable`](RoleRegistry::list_admin_grantable) feeds the
-/// `/admin` "+role" UI via `admin_account_find.grantable_roles`. The default registry (builtins only)
-/// admits exactly today's `["admin"]`, so behaviour is byte-identical when a
-/// consumer supplies nothing.
+/// `/admin` "+role" UI via `admin_account_find.grantable_roles`;
+/// [`is_self_service_grantable`](RoleRegistry::is_self_service_grantable)
+/// gates `self_service_role_set`. The default registry (builtins only) admits
+/// `admin` on the admin path and nothing on the self-service one.
 ///
 /// Right-sized Rust twin of TS `create_role_registry`.
 #[derive(Debug, Clone)]
@@ -344,6 +346,17 @@ impl RoleRegistry {
         out
     }
 
+    /// Whether an account may toggle `role` on itself — i.e. its `grant_paths`
+    /// includes [`GrantPath::SelfService`]. The gate of
+    /// `self_service_role_set`. Never `true` of a builtin, which no registry
+    /// can redeclare ([`Self::new`]). Returns `false` for unknown roles.
+    #[must_use]
+    pub fn is_self_service_grantable(&self, role: &str) -> bool {
+        self.specs
+            .get(role)
+            .is_some_and(|spec| spec.grant_paths.contains(&GrantPath::SelfService))
+    }
+
     /// Whether `role` is in the vocabulary — a builtin or a consumer role,
     /// with or without a grant path. The check `cell_grant_create` runs on a
     /// role-shaped principal, so the auth and cell-grant vocabularies are one
@@ -461,6 +474,26 @@ mod tests {
             RoleRegistry::new(vec![role("subscriber", vec![GrantPath::SelfService])]).unwrap();
         assert!(!registry.is_admin_grantable("subscriber"));
         assert_eq!(registry.list_admin_grantable(), vec!["admin".to_owned()]);
+    }
+
+    #[test]
+    fn only_a_role_with_the_self_service_path_is_self_service_grantable() {
+        let registry = RoleRegistry::new(vec![
+            role("subscriber", vec![GrantPath::SelfService]),
+            role("volunteer", vec![GrantPath::Admin, GrantPath::SelfService]),
+            role("reviewer", vec![GrantPath::Admin]),
+            role("cell_editor", vec![]),
+        ])
+        .expect("valid registry");
+        for eligible in ["subscriber", "volunteer"] {
+            assert!(registry.is_self_service_grantable(eligible), "{eligible}");
+        }
+        for ineligible in ["reviewer", "cell_editor", "admin", "keeper", "unregistered"] {
+            assert!(
+                !registry.is_self_service_grantable(ineligible),
+                "{ineligible}"
+            );
+        }
     }
 
     #[test]

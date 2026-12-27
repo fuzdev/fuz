@@ -101,32 +101,6 @@ fn registry_compose_account_and_protocol() {
     assert_eq!(methods, vec!["heartbeat", "peer/ping"]);
 }
 
-/// Build the self-service surface over an unreachable pool — construction
-/// touches no DB, so only the eligible-role guard can decide the outcome.
-fn build_self_service(eligible_roles: &[&str]) -> Vec<ActionSpec> {
-    let pool = fuz_testing::unreachable_pool();
-    fuz_actions::auth_adapter::build_self_service_role_specs(
-        Arc::new(fuz_auth::AuditEmitter::new(pool, Arc::default())),
-        Arc::new(fuz_auth::NoopConnectionCloser),
-        eligible_roles.iter().map(|r| (*r).to_owned()).collect(),
-        Arc::new(fuz_auth::AdminOfferAuthorize),
-        Arc::new(fuz_auth::RoleRegistry::default()),
-    )
-}
-
-#[test]
-fn self_service_specs_build_over_app_roles() {
-    assert_eq!(build_self_service(&["educator"]).len(), 1);
-}
-
-/// A builtin role in the self-service allowlist would let any account toggle
-/// itself instance-wide authority, so construction refuses it loudly at boot.
-#[test]
-#[should_panic(expected = "collides with a builtin role")]
-fn self_service_specs_refuse_a_builtin_eligible_role() {
-    let _ = build_self_service(&["educator", "admin"]);
-}
-
 #[tokio::test]
 async fn post_commit_effects_drain_runs_each_once_concurrently() {
     // Drives the concurrent fan-out used post-commit in

@@ -5,6 +5,8 @@
 //! from handing it back (`role_self_service_revoked`) until an admin grants it
 //! again — keyed by account, read as transitions. An expiry, a self-disable,
 //! and a scoped grant's revoke never stick; a revoker purged since still does.
+//! A role the registry gives no self-service path is refused
+//! (`role_not_self_service_eligible`).
 //!
 //! Twin of `fuz_app`'s `src/test/auth/self_service_role_actions.revoke_sticks.db.test.ts`.
 
@@ -14,13 +16,12 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use std::collections::HashSet;
-
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::{GrantPath, RoleSpec};
 use fuz_auth::{
-    AdminOfferAuthorize, AuditEmitter, ERROR_ROLE_SELF_SERVICE_REVOKED, RoleGrantOfferActionSpecs,
-    RoleRegistry, SelfServiceRoleActionSpecs,
+    AdminOfferAuthorize, AuditEmitter, ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE,
+    ERROR_ROLE_SELF_SERVICE_REVOKED, RoleGrantOfferActionSpecs, RoleRegistry,
+    SelfServiceRoleActionSpecs,
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
@@ -35,11 +36,18 @@ use common::{build_audit, fresh_db, seed_actor_context, seed_admin_actor, seed_r
 /// revoke, assign and offer it.
 const ROLE: &str = "volunteer";
 
+/// Registered, but conferred by an admin alone.
+const ADMIN_ONLY_ROLE: &str = "reviewer";
+
+/// Registered with no grant path.
+const NO_PATH_ROLE: &str = "cell_editor";
+
 fn registry() -> RoleRegistry {
-    RoleRegistry::new(vec![RoleSpec::new(
-        ROLE,
-        vec![GrantPath::Admin, GrantPath::SelfService],
-    )])
+    RoleRegistry::new(vec![
+        RoleSpec::new(ROLE, vec![GrantPath::Admin, GrantPath::SelfService]),
+        RoleSpec::new(ADMIN_ONLY_ROLE, vec![GrantPath::Admin]),
+        RoleSpec::new(NO_PATH_ROLE, vec![]),
+    ])
     .unwrap()
 }
 
@@ -70,10 +78,20 @@ impl Harness {
         }
     }
 
-    /// `self_service_role_set` by `auth` (re-resolved from the database).
+    /// `self_service_role_set` of [`ROLE`] by `auth` ([`Self::toggle_role`]).
     async fn toggle(
         &self,
         auth: &RequestActorContext,
+        enabled: bool,
+    ) -> Result<Value, JsonrpcError> {
+        self.toggle_role(auth, ROLE, enabled).await
+    }
+
+    /// `self_service_role_set` by `auth` (re-resolved from the database).
+    async fn toggle_role(
+        &self,
+        auth: &RequestActorContext,
+        role: &str,
         enabled: bool,
     ) -> Result<Value, JsonrpcError> {
         let auth = resolved(&self.pool, auth.clone()).await;
@@ -81,10 +99,9 @@ impl Harness {
         let ctx = handler_context(&auth, &self.audit);
         SelfServiceRoleActionSpecs::dispatch(
             "self_service_role_set",
-            &json!({ "role": ROLE, "enabled": enabled }),
+            &json!({ "role": role, "enabled": enabled }),
             &ctx,
             &ActionDb::Pool(&client),
-            &HashSet::from([ROLE.to_owned()]),
             &AdminOfferAuthorize,
             &self.roles,
         )
@@ -178,6 +195,53 @@ fn assert_revoked_refusal(result: Result<Value, JsonrpcError>, label: &str) {
         Some(json!({"reason": ERROR_ROLE_SELF_SERVICE_REVOKED})),
         "{label}"
     );
+}
+
+/// The registry decides eligibility: a role without the self-service path is
+/// refused both ways, a builtin and an unregistered name included, and the
+/// refusal writes no grant and no audit row.
+#[tokio::test]
+async fn a_role_without_the_self_service_path_is_refused() {
+    let h = Harness::new().await;
+    let caller = seed_actor_context(&h.pool, "ineligible_caller").await;
+    for role in [
+        ADMIN_ONLY_ROLE,
+        NO_PATH_ROLE,
+        fuz_auth::ROLE_ADMIN,
+        fuz_auth::ROLE_KEEPER,
+        "unregistered",
+    ] {
+        for enabled in [true, false] {
+            let label = format!("{role}, enabled: {enabled}");
+            let error = h
+                .toggle_role(&caller, role, enabled)
+                .await
+                .expect_err(&label);
+            assert_eq!(error.code, JsonrpcErrorCode::Forbidden, "{label}");
+            assert_eq!(
+                error.message, "role not eligible for self-service",
+                "{label}"
+            );
+            assert_eq!(
+                error.data,
+                Some(json!({"reason": ERROR_ROLE_NOT_SELF_SERVICE_ELIGIBLE})),
+                "{label}"
+            );
+        }
+    }
+    h.audit.drain_inflight().await;
+    let client = h.pool.get().await.unwrap();
+    for sql in [
+        "SELECT COUNT(*) FROM role_grant WHERE actor_id = $1",
+        "SELECT COUNT(*) FROM audit_log WHERE actor_id = $1",
+    ] {
+        let rows: i64 = client
+            .query_one(sql, &[&caller.actor.id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rows, 0, "{sql}");
+    }
 }
 
 #[tokio::test]

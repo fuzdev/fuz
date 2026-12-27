@@ -3740,7 +3740,6 @@ async fn a_self_service_disable_of_an_anchor_cascades_nothing() {
         &json!({"role": "participant", "enabled": false}),
         &member_ctx,
         &ActionDb::Pool(&client),
-        &std::collections::HashSet::from(["participant".to_owned()]),
         &AdminOfferAuthorize,
         &roles,
     )

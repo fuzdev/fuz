@@ -24,8 +24,6 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use std::collections::HashSet;
-
 use fuz_auth::request_context::RequestActorContext;
 use fuz_auth::role::ROLE_ADMIN;
 use fuz_auth::{
@@ -45,10 +43,6 @@ use common::{
 /// The self-service-eligible role the caller toggles.
 const ROLE: &str = "race_self_role";
 
-fn eligible() -> HashSet<String> {
-    HashSet::from([ROLE.to_owned()])
-}
-
 /// `self_service_role_set` by `auth`, on `tx`.
 async fn toggle(
     pool: &Pool,
@@ -63,7 +57,6 @@ async fn toggle(
         &json!({ "role": ROLE, "enabled": enabled }),
         &ctx,
         &ActionDb::Tx(tx),
-        &eligible(),
         &AdminOfferAuthorize,
         &role_registry(),
     )

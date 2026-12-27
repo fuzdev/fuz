@@ -653,6 +653,9 @@ rules a change must keep:
   global admin, never self-service); the dispatcher's role gate and every
   builtin-role check read the **global** grant. REST `?acting=` goes through
   `route_helpers::require_acting_actor`.
+- **The role registry decides both grantabilities**: `GrantPath::Admin` for the
+  offer, assign and revoke verbs, `GrantPath::SelfService` for
+  `self_service_role_set`, which takes no eligible list of its own.
 - On the REST routes a failed pool checkout, a timed-out statement, or a deadlock's victim answers `fuz_http`'s flat 503
   `service_unavailable` and any other internal failure its flat 500 — a refused
   success audit row included, since it is written in the request's transaction.

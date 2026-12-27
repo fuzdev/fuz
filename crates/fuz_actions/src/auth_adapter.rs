@@ -47,7 +47,6 @@
 //! its outcome (a success in the request transaction, with its fan-out after
 //! the commit, a failure on the pool).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use fuz_auth::{
@@ -261,68 +260,48 @@ pub fn build_actor_search_specs(
 }
 
 /// Build the canonical [`ActionSpec`] set for `fuz_auth`'s
-/// `self_service_role_set` method (allowlist-gated self role toggle).
+/// `self_service_role_set` method (an account toggles a role on itself).
 ///
 /// **Opt-in** — like [`build_actor_lookup_specs`] / [`build_actor_search_specs`],
 /// deliberately NOT part of [`build_auth_spec_set`] (mirrors TS keeping
 /// `create_self_service_role_actions` out of `create_standard_rpc_actions`).
 ///
-/// `eligible_roles` is the per-deployment allowlist of self-service-eligible
-/// role names (e.g. `["educator"]`) — captured into the handler and
-/// consulted before any mutation; a role outside it is rejected with
-/// `forbidden` (reason `role_not_self_service_eligible`). Unlike the family
-/// builders this can't route through [`AuthActionFamily`] (the enum is `Copy`
-/// and can't carry the allowlist), so it builds its spec directly while reusing
-/// the same context bridge.
-///
 /// `authorize` and `roles` are the mounting's offer policy and role registry
-/// — the ones it hands [`build_auth_spec_set`]: a disable revokes through
-/// `query_revoke_role_grant`, which re-checks the caller's outgoing offers
-/// against the grants it keeps.
+/// — the ones it hands [`build_auth_spec_set`]. `roles` decides eligibility: a
+/// role whose spec doesn't declare [`fuz_auth::GrantPath::SelfService`] is
+/// refused `forbidden` (reason `role_not_self_service_eligible`) before any
+/// mutation, so a registry with none mounts a verb that refuses every role. A
+/// disable revokes through `query_revoke_role_grant`, which re-checks the
+/// caller's outgoing offers against the grants it keeps, with both.
+///
+/// Like [`build_role_grant_offer_specs`] this builds its spec directly rather
+/// than routing through [`AuthActionFamily`] — the `Copy` enum can't carry the
+/// `Arc`s — while reusing the same context bridge.
 ///
 /// `self_service_role_set` carries `rate_limit: Account` (bounds audit-row
 /// churn from role flapping).
-///
-/// # Panics
-///
-/// Panics if `eligible_roles` names a builtin role (`admin` / `keeper`) or a
-/// name outside the role grammar
-/// ([`fuz_auth::validate_self_service_eligible_roles`]) — a boot-time
-/// misconfiguration, refused loudly like the TS
-/// twin's factory-time throw.
 #[must_use]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "takes its `Arc`s by value like its sibling builders; this one only clones them per spec"
 )]
-#[expect(
-    clippy::panic,
-    reason = "boot-time config guard: a builtin self-service role is a misconfig, fail loud"
-)]
 pub fn build_self_service_role_specs(
     audit: Arc<AuditEmitter>,
     connection_closer: Arc<dyn ConnectionCloser>,
-    eligible_roles: Vec<String>,
     authorize: Arc<dyn OfferCreateAuthorize>,
     roles: Arc<RoleRegistry>,
 ) -> Vec<ActionSpec> {
-    if let Err(error) = fuz_auth::validate_self_service_eligible_roles(&eligible_roles) {
-        panic!("build_self_service_role_specs: invalid eligible_roles: {error}");
-    }
-    let eligible: Arc<HashSet<String>> = Arc::new(eligible_roles.into_iter().collect());
     SELF_SERVICE_ROLE_ACTION_ENTRIES
         .iter()
         .map(|entry| {
             let method = entry.method;
             let audit = Arc::clone(&audit);
             let connection_closer = Arc::clone(&connection_closer);
-            let eligible = Arc::clone(&eligible);
             let authorize = Arc::clone(&authorize);
             let roles = Arc::clone(&roles);
             let handler = action_handler(move |params, ctx| {
                 let audit = Arc::clone(&audit);
                 let connection_closer = Arc::clone(&connection_closer);
-                let eligible = Arc::clone(&eligible);
                 let authorize = Arc::clone(&authorize);
                 let roles = Arc::clone(&roles);
                 Box::pin(async move {
@@ -333,7 +312,6 @@ pub fn build_self_service_role_specs(
                         &params,
                         &inner_ctx,
                         &db,
-                        &eligible,
                         authorize.as_ref(),
                         &roles,
                     )
@@ -636,7 +614,6 @@ mod tests {
         specs.extend(build_self_service_role_specs(
             audit(),
             closer(),
-            Vec::new(),
             Arc::new(AdminOfferAuthorize),
             Arc::new(RoleRegistry::default()),
         ));
