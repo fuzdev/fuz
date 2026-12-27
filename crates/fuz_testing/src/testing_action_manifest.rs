@@ -84,9 +84,9 @@ fn manifest_entry(
         "account": auth_axis_name(auth.account),
         "actor": auth_axis_name(auth.actor),
         "roles": sorted_strings(auth.roles.unwrap_or(&[]).iter().copied()),
-        // `CredentialGate::Any` flattens to `[]` — the same wire shape the
-        // old `credential_types: None` produced, so the cross-backend parity
-        // diff against fuz_app's optional `credential_types` is unchanged.
+        // `CredentialGate::Any` flattens to `[]`, as an absent
+        // `credential_types` does in fuz_app's entry, so the cross-backend
+        // parity diff reads the two as equal.
         "credential_types": sorted_strings(
             auth.credentials.allowed().iter().map(|c| c.name()),
         ),

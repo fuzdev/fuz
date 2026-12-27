@@ -128,8 +128,7 @@ async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
 
 /// A cell grant by a granter purged after its request was authorized is
 /// written, its `granted_by` naming the purged actor: the stamp carries no
-/// foreign key, so the insert no longer fails on it (`23503` with one). Twin
-/// of the TS case.
+/// foreign key for the insert to fail on (`23503`). Twin of the TS case.
 #[tokio::test]
 async fn a_cell_grant_by_a_purged_granter_is_written() {
     let pool = fresh_db().await;

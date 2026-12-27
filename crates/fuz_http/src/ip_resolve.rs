@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn forwarded_for_reads_bytes_as_latin1() {
-        // A non-ASCII byte no longer drops the header: it lands in its own
+        // A non-ASCII byte doesn't drop the header: it lands in its own
         // entry, which fails strict validation — left of the untrusted entry
         // the walk returns, so it is never reached.
         let headers = headers_with(&[b"\xe9vil, 203.0.113.6"]);

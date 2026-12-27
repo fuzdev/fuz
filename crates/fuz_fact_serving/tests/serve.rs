@@ -801,9 +801,8 @@ async fn bare_fact_no_credentials_is_401() {
     let uri = format!("/api/facts/{}", hash.to_prefixed());
     let response = get(router, &uri, None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    // The flat body the TS `require_auth` middleware returns. This route used
-    // to answer a bare status with no body at all, and every case on both
-    // spines asserted only the code — so nothing saw it.
+    // The flat body the TS `require_auth` middleware returns, which the status
+    // alone doesn't show.
     assert_eq!(
         response_json(response).await.1["error"],
         "authentication_required"

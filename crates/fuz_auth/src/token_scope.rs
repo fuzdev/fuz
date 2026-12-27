@@ -696,10 +696,10 @@ mod tests {
     }
 
     /// The cap counts UTF-8 bytes of the compact JSON, at mint and at read:
-    /// a two-byte document at the cap is far under it in UTF-16 code units, the
-    /// twin's old unit, and one byte past it is refused both ways. The same
-    /// document as Postgres prints it, spaced, is past the cap and still read,
-    /// whatever order the twin wrote its methods in.
+    /// a document of two-byte characters at the cap is far under it in UTF-16
+    /// code units, and one byte past it is refused both ways. The same document
+    /// as Postgres prints it, spaced, is past the cap and still read, whatever
+    /// order the twin wrote its methods in.
     #[test]
     fn the_cap_counts_compact_utf8_bytes() {
         let at_cap = methods_at_bytes(MAX_TOKEN_SCOPE_BYTES, &"\u{00E9}".repeat(40));

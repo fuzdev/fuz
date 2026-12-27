@@ -1,8 +1,8 @@
 //! `peer/ping` protocol action — the first consumer of `ActionPeer`.
 //!
 //! The server→client complement to the client→server [`crate::heartbeat`]
-//! (`initiator: both` — both directions exist, this module adds the new
-//! one). A client invokes `peer/ping`; the handler turns around and
+//! (`initiator: both` on the twin — the client sends one to ask, the server
+//! sends one back). A client invokes `peer/ping`; the handler turns around and
 //! **initiates** a `peer/ping` request back to that same socket via
 //! [`NoDbActionContext::peer`], awaits the client's echo, **validates
 //! it against [`PingResponse`]**, and returns the validated shape. That one
@@ -21,8 +21,8 @@
 //! Rust spine registers both on one shared registry and marks `heartbeat`
 //! `ws_only`, so only `peer/ping` is HTTP-reachable on either). Its
 //! wire-shape parity is proven by the behavioral
-//! `describe_peer_ping_ws_tests` cross-backend suite, not the manifest
-//! gate.
+//! `describe_peer_ping_ws_cross_tests` cross-backend suite, not the
+//! manifest gate.
 //!
 //! ## Not a capability
 //!

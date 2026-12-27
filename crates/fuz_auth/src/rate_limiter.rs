@@ -161,9 +161,9 @@ pub const IN_FLIGHT_RETRY_AFTER_SECONDS: u64 = 1;
 /// Result of a [`RateLimiter::check`] call.
 ///
 /// Enum rather than `{ allowed: bool, retry_after: u64 }` so the
-/// retry-after value is only present when meaningful — under the
-/// previous struct shape `retry_after` was zero on the allowed path,
-/// which let callers accidentally read it as if it carried information.
+/// retry-after value is only present when meaningful: a struct would carry
+/// one on the allowed path too, for a caller to read as if it meant
+/// something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateLimitResult {
     /// The request is under the cap.

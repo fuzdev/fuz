@@ -923,9 +923,11 @@ async fn deny_account_not_found(
     not_found("account", Some(ERROR_ACCOUNT_NOT_FOUND))
 }
 
-/// Emit the account-grain identity-snapshot audit row for an account
-/// lifecycle transition (`account_delete` / `account_purge` /
-/// `account_undelete`).
+/// Emit the one identity-snapshot audit row of an account lifecycle
+/// transition (`account_delete` / `account_purge` / `account_undelete`).
+///
+/// The row names the acting admin's actor and account, and the account the
+/// transition moved as its target.
 ///
 /// The snapshot is what makes the row self-describing after the fact: the
 /// `audit_log` identity columns carry no FK, so a purged account's id

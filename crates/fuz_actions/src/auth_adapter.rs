@@ -341,10 +341,10 @@ pub fn build_self_service_role_specs(
 /// check, or a custom impl for scope-aware authorization.
 ///
 /// `roles` is the app's [`RoleRegistry`] (the role vocabulary + grantability),
-/// forwarded to the admin + role-grant-offer surfaces so grantability reads the
-/// registry rather than a hardcode. Pass `Arc::new(RoleRegistry::default())`
-/// for the builtins-only registry (byte-identical to the prior `["admin"]`
-/// behaviour), or a consumer registry that declares app roles.
+/// forwarded to the admin + role-grant-offer surfaces, which read grantability
+/// from it. Pass `Arc::new(RoleRegistry::default())` for the builtins-only
+/// registry, where `admin` is the one admin-grantable role, or a consumer
+/// registry that declares app roles.
 #[must_use]
 pub fn build_auth_spec_set(
     audit: Arc<AuditEmitter>,
@@ -456,9 +456,8 @@ fn build_family_specs(
 }
 
 /// Build one [`ActionSpec`] for a single entry in an account-grain action
-/// family ([`AuthActionFamily`]). The closure captures the family enum (one
-/// byte) and matches at dispatch time — much simpler than the prior trait +
-/// `Pin<Box<dyn Future>>` shape, with one fewer allocation per request.
+/// family ([`AuthActionFamily`]). The closure captures the family enum and
+/// matches on it at dispatch time.
 fn build_authenticated_action_spec(
     family: AuthActionFamily,
     entry: &'static AuthActionEntry,

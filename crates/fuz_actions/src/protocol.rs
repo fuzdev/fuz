@@ -31,7 +31,7 @@ use crate::peer_ping::peer_ping_action_spec;
 /// reachable on both transports) and so is **excluded
 /// from the cross-impl action-manifest** by the
 /// `protocol_action_specs`-method filter — its parity is the behavioral
-/// `describe_peer_ping_ws_tests` suite, not the manifest gate.
+/// `describe_peer_ping_ws_cross_tests` suite, not the manifest gate.
 ///
 /// `cancel` is not here: it is a notification the WS read loop owns, never
 /// a dispatched method (see [`fuz_realtime::CANCEL_METHOD`]).

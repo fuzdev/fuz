@@ -13,7 +13,7 @@
 //! [`RealtimeCloser`](crate::RealtimeCloser), not through this listener.
 //!
 //! That pipeline is the one `fuz_db_admin` and `fuz_fact_serving`'s bare route
-//! already ran, down to the shared pieces:
+//! run, down to the shared pieces:
 //! [`assert_known_query_keys`] + [`parse_acting_query`] for the `?acting=`
 //! query the twin declares (`object({acting})`), and
 //! [`require_acting_actor`] for the authorization phase. A multi-actor admin
@@ -25,7 +25,7 @@
 //! frame come from the spine primitive, and denials return the canonical
 //! flat-REST error bodies ([`fuz_http::authentication_required_response`] /
 //! [`fuz_http::insufficient_permissions_response`]) so the cross-backend SSE
-//! suite (`describe_cross_process_sse_tests`) sees one contract on every
+//! suite (`describe_sse_round_trip_cross_tests`) sees one contract on every
 //! backend.
 //!
 //! ## Admission

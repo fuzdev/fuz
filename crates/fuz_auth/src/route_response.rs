@@ -166,8 +166,7 @@ mod tests {
 
     /// The REST 403's `required_credential_types` is derived from the gate the
     /// caller checked, so `/password` and `/logout` cannot advertise a channel
-    /// set different from the one they enforce — the failure mode the old
-    /// hardcoded `&["session"]` literal made possible.
+    /// set different from the one they enforce, as a literal list could.
     #[tokio::test]
     async fn body_names_the_gate_it_denies_on() {
         let response = credential_type_required_response(CredentialGate::SESSION_ONLY);

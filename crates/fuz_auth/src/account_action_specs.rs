@@ -848,8 +848,8 @@ mod tests {
     }
 
     /// The mint decodes `scope` strictly, as the twin's `TokenScopeInput`
-    /// does: each of these used to mint a token (a `full` one, for every
-    /// `full`-kinded case), and each is now refused.
+    /// does. A lenient decode would mint a `full` token for every
+    /// `full`-kinded case here.
     #[test]
     fn token_scope_param_refuses_what_the_twin_refuses() {
         let refused = [

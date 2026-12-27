@@ -767,7 +767,7 @@ async fn audit_find_by_cell_pages_by_seq_before_without_gaps() {
     );
 }
 
-/// A flood of newer rows naming the cell no longer hides the older ones: the
+/// A flood of newer rows naming the cell doesn't hide the older ones: the
 /// first page fills with the flood, and the cursor still reaches every row
 /// written before it.
 #[tokio::test]

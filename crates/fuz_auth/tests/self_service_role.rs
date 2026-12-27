@@ -382,7 +382,7 @@ async fn a_held_role_answers_unchanged_despite_an_older_admin_revoke() {
     assert_changed(h.toggle(&caller, true).await, true, true, "enable");
     let grant = h.active_grant(caller.actor.id).await.unwrap();
     h.admin_revoke(&admin, caller.actor.id, grant).await;
-    // held by a grant written before this rule, as a seed would
+    // held by a grant written straight to the table, past the rule, as a seed's is
     seed_role_grant_direct(&h.pool, caller.actor.id, ROLE, Some(caller.actor.id)).await;
     assert_changed(h.toggle(&caller, true).await, true, false, "the held no-op");
 }

@@ -21,8 +21,12 @@ pub const ROLE_ADMIN: &str = "admin";
 
 /// A surface through which a role may be conferred.
 ///
-/// Closed enum — the TS `grant_path` open registry has no real consumers, so
-/// the Rust port fixes the set. The spine reads [`GrantPath::Admin`]
+/// A closed set, as `fuz_app`'s is: a TS `RoleSpec.grant_paths` holds only
+/// `BuiltinGrantPath`s (`auth/grant_path_schema.ts`), and
+/// `create_role_registry` throws on any other. That set has one path this enum
+/// lacks, `system` (granted by server code), which gates nothing there.
+///
+/// The spine reads [`GrantPath::Admin`]
 /// ([`RoleRegistry::is_admin_grantable`]) and [`GrantPath::SelfService`]
 /// ([`RoleRegistry::is_self_service_grantable`]); `Bootstrap` is declared and
 /// read by nothing.
@@ -35,7 +39,8 @@ pub enum GrantPath {
     /// without this path. Declaring it is the whole opt-in: any account may
     /// then grant itself the role, globally.
     SelfService,
-    /// CLI / daemon-token only (keeper). Never web-conferrable.
+    /// Granted by the one-time bootstrap flow (keeper). No admin or
+    /// self-service verb confers a role whose only path this is.
     Bootstrap,
 }
 
@@ -322,9 +327,8 @@ impl RoleRegistry {
     }
 
     /// Whether `role` may be conferred admin-side — i.e. its `grant_paths`
-    /// includes [`GrantPath::Admin`]. Registry-driven replacement for the old
-    /// admin-grantable hardcode; the default registry admits exactly `admin`.
-    /// Returns `false` for unknown roles.
+    /// includes [`GrantPath::Admin`]. The default registry admits exactly
+    /// `admin`. Returns `false` for unknown roles.
     #[must_use]
     pub fn is_admin_grantable(&self, role: &str) -> bool {
         self.specs
