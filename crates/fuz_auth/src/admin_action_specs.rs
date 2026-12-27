@@ -371,7 +371,7 @@ impl AdminActionSpecs {
                 handle_audit_log_role_grant_history(&params, db).await
             }
             "invite_create" => handle_invite_create(&params, ctx, db).await,
-            "invite_find" => handle_invite_find(params, ctx, db).await,
+            "invite_find" => handle_invite_find(params, db).await,
             "invite_delete" => handle_invite_delete(&params, ctx, db).await,
             "account_delete" => handle_account_delete(&params, ctx, db).await,
             "account_purge" => handle_account_purge(&params, ctx, db).await,
@@ -712,7 +712,6 @@ async fn handle_invite_create(
 
 async fn handle_invite_find(
     params: Value,
-    ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
 ) -> Result<Value, JsonrpcError> {
     reject_unknown_keys(&params, keys::FIND_PAGE)?;
@@ -722,8 +721,6 @@ async fn handle_invite_find(
         INVITE_FIND_LIMIT_DEFAULT,
         INVITE_FIND_LIMIT_MAX,
     )?;
-    // No audit emit: read-only `side_effects: false` (matches TS).
-    let _ = ctx;
     let invites = query_invite_find_all_with_usernames(db, page.limit, page.after.as_ref())
         .await
         .map_err(|e| internal_error_with_source("invite_find query failed", &e))?;
