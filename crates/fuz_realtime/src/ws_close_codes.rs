@@ -4,7 +4,7 @@
 //! leaves 4000–4999 to applications), all shared with
 //! `fuz_app/src/lib/actions/transports.ts`: `WS_CLOSE_SESSION_REVOKED` — so
 //! the frontend `FrontendWebsocketClient` can mark the connection as
-//! permanently revoked and skip reconnection — `WS_CLOSE_CONNECTION_LIMIT`,
+//! revoked and not reconnect on its own — `WS_CLOSE_CONNECTION_LIMIT`,
 //! `WS_CLOSE_OUTBOUND_OVERFLOW`, and `WS_CLOSE_PERMISSION_REVOKED`;
 //! 4002 is that module's client-side heartbeat timeout, which a server never
 //! sends, and 4003 ([`WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT`]) its server-side
@@ -39,8 +39,8 @@
 /// ([`UpgradeRefusal::Revoked`](crate::UpgradeRefusal::Revoked)) — the same
 /// outcome, reached a moment earlier.
 ///
-/// One generic code for every revocation outcome. The client enters a
-/// permanent `revoked` state and skips the reconnect loop. Granularity
+/// One generic code for every revocation outcome. The client enters its
+/// `revoked` state and stays closed until its `connect()` is called. Granularity
 /// at the close-frame level is intentionally not exposed: a malicious
 /// peer could harvest the distinction (e.g. "this token was revoked but
 /// the account isn't dead yet") to map account/token relationships.
