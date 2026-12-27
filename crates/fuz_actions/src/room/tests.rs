@@ -191,10 +191,11 @@ fn the_inputs_are_strict() {
 
     // a bad room id is refused at the parse, as the generic invalid params
     for bad in [String::new(), "has space".to_owned(), "x".repeat(129)] {
+        let case = format!("{bad:?}");
         for error in [
-            parse_id(json!({"room_id": bad})).expect_err(&bad),
-            parse_join(json!({"room_id": bad})).expect_err(&bad),
-            parse_send(json!({"room_id": bad, "to": null, "payload": "p"})).expect_err(&bad),
+            parse_id(json!({"room_id": bad})).expect_err(&case),
+            parse_join(json!({"room_id": bad})).expect_err(&case),
+            parse_send(json!({"room_id": bad, "to": null, "payload": "p"})).expect_err(&case),
         ] {
             assert_invalid_input_params(&error, None);
         }

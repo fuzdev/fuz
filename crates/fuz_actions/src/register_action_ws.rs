@@ -726,9 +726,10 @@ async fn ws_handler(
         // admit: register pending → re-check the credential → admit (module
         // doc, "Admission: the revocation race").
         // The handshake has already answered 101, so a refusal is a close
-        // frame — 4001 for a credential revoked mid-upgrade, 4006 for a gating
-        // role revoked mid-upgrade, 1011 when the re-check itself failed, 1001
-        // once the server is shutting down — and the loop never starts.
+        // frame — 4001 for a credential revoked or an acting actor deleted
+        // mid-upgrade, 4006 for a gating role revoked mid-upgrade, 1011 when
+        // the re-check itself failed, 1001 once the server is shutting down —
+        // and the loop never starts.
         let (notify_tx, notify_rx) = connection_channel(outbound_queue_bytes);
         let (conn, _guard) = match admit_upgrade(
             &route.connection_registry,

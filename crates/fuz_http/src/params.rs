@@ -897,8 +897,8 @@ mod tests {
     use crate::{JsonrpcError, JsonrpcErrorCode};
     use serde_json::{Value, json};
 
-    /// The bound is inclusive, counted in UTF-16 code units, and its refusal
-    /// names the field and the bound.
+    /// The bound is inclusive, counted in UTF-16 code units, and its refusal is
+    /// the generic one, naming neither the field nor the bound.
     #[test]
     fn a_text_bound_is_inclusive_and_counts_utf16_units() {
         const MAX: usize = 7;

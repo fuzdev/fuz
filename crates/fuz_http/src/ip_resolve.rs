@@ -1,8 +1,7 @@
 //! `X-Forwarded-For` resolution + `ClientIp` extension + axum middleware.
 //!
-//! Split from the monolithic proxy lift so the resolution algorithm
-//! (pure, easy to fuzz) is testable without booting axum, while the
-//! middleware shape (axum-aware) lives in one focused file.
+//! The resolution algorithm is pure, so it is testable without booting
+//! axum; the middleware is the axum-aware half.
 //!
 //! ## Discrete state
 //!

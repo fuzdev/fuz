@@ -1902,10 +1902,11 @@ asks for no upgrade is the path's unrouted 404
 A revocation either preceded registration (the re-read sees it) or followed it
 (and found the pending entry), so the socket is refused before any loop runs:
 4001 for the credential or the acting actor, 4006 for a role, 1011 when the
-re-read failed, 1001 when shutdown closed or preceded registration. A refused
-request never closes another socket. Per-message dispatch re-authorizes the
-actor, not the session or token, so admission is where a revoked credential is
-caught.
+re-read failed, 1001 when shutdown closed or preceded registration. A deleted
+acting actor is caught by the re-read alone, since its delete closes no
+connection. A refused request never closes another socket. Per-message dispatch
+re-authorizes the actor, not the session or token, so admission is where a
+revoked credential is caught.
 
 ### Non-RPC gate pipeline
 

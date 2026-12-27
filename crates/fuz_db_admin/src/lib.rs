@@ -619,7 +619,9 @@ async fn handle_table_detail(
     // The gate's origin check next — a foreign page is refused before its table
     // name is checked or its query read, as the TS twin's origin middleware
     // refuses it ahead of the route. Only the path extractor's own refusal (an
-    // escape that doesn't decode) comes before it.
+    // escape that doesn't decode) comes before this check; in a composed
+    // server the stack's `origin_layer`, unless the route's group is carved
+    // out of it, runs ahead of the extractor too.
     let origin = state.gate.check_origin(&headers)?;
     Ok(no_store_answer(
         read_table_detail(
@@ -869,7 +871,9 @@ async fn handle_row_delete(
     // The gate's origin check next — a foreign page is refused before its table
     // name is checked or its query read, as the TS twin's origin middleware
     // refuses it ahead of the route. Only the path extractor's own refusal (an
-    // escape that doesn't decode) comes before it.
+    // escape that doesn't decode) comes before this check; in a composed
+    // server the stack's `origin_layer`, unless the route's group is carved
+    // out of it, runs ahead of the extractor too.
     let origin = state.gate.check_origin(&headers)?;
     // Params then query shape before auth — the TS pipeline's phase order.
     // `acting` is validated, then resolved by the gate, which admits on that

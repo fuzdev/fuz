@@ -1799,7 +1799,7 @@ async fn handle_role_grant_revoke(
 #[derive(Debug)]
 pub struct RoleGrantRevokeLocked {
     actor_id: uuid::Uuid,
-    active: UnrevokedRoleGrantForActor,
+    role_grant_row: UnrevokedRoleGrantForActor,
     dependent_roles: Vec<String>,
 }
 
@@ -1836,15 +1836,16 @@ pub async fn role_grant_revoke_lock(
     // IDOR guard + role lookup + actor → account JOIN. Single SELECT
     // resolves the role-grant's account_id for the audit envelope's
     // `target_account_id` and the post-tx socket-close fan-out target.
-    let active = query_role_grant_find_unrevoked_role_for_actor(db, role_grant_id, actor_id)
-        .await
-        .map_err(|e| {
-            internal_error_with_source("role_grant_find_unrevoked_role_for_actor failed", &e)
-        })?;
-    let Some(active) = active else {
+    let role_grant_row =
+        query_role_grant_find_unrevoked_role_for_actor(db, role_grant_id, actor_id)
+            .await
+            .map_err(|e| {
+                internal_error_with_source("role_grant_find_unrevoked_role_for_actor failed", &e)
+            })?;
+    let Some(role_grant_row) = role_grant_row else {
         return Err(not_found("role_grant", Some(ERROR_ROLE_GRANT_NOT_FOUND)));
     };
-    let target_account_id = active.account_id;
+    let target_account_id = role_grant_row.account_id;
     let target_actor_id = actor_id;
 
     // Admin-grantability gate — refuses a role whose `grant_paths` lacks
@@ -1862,16 +1863,16 @@ pub async fn role_grant_revoke_lock(
                 .ip(ctx.client_ip.clone())
                 .metadata(role_grant_audit_metadata(
                     RoleGrantAuditGrant {
-                        role: &active.role,
+                        role: &role_grant_row.role,
                         role_grant_id: Some(role_grant_id),
-                        scope_kind: active.scope_kind.as_deref(),
-                        scope_id: active.scope_id,
+                        scope_kind: role_grant_row.scope_kind.as_deref(),
+                        scope_id: role_grant_row.scope_id,
                     },
                     &[],
                 )),
         )
     };
-    if !roles.is_admin_grantable(&active.role) {
+    if !roles.is_admin_grantable(&role_grant_row.role) {
         emit_revoke_failure().await?;
         return Err(forbidden(
             "role not web-grantable",
@@ -1897,7 +1898,7 @@ pub async fn role_grant_revoke_lock(
     // active at the first count is among the rows it locked; one undeleted in
     // between is taken out of id order, and a deadlock against another guard
     // rolls one of the two back (answered 503).
-    if active.role == ROLE_ADMIN && active.scope_id.is_none() {
+    if role_grant_row.role == ROLE_ADMIN && role_grant_row.scope_id.is_none() {
         if query_account_has_global_role(db, &target_account_id, ROLE_KEEPER)
             .await
             .map_err(|e| internal_error_with_source("keeper role check failed", &e))?
@@ -1939,8 +1940,8 @@ pub async fn role_grant_revoke_lock(
     // first, under the revokee's account row, so the cascade never locks
     // offers batch by batch (a scope teardown locking offers at one of the
     // dependents' scopes would meet it in the opposite order).
-    let dependent_roles = if active.scope_id.is_none() {
-        roles.list_roles_revoked_with(&active.role)
+    let dependent_roles = if role_grant_row.scope_id.is_none() {
+        roles.list_roles_revoked_with(&role_grant_row.role)
     } else {
         Vec::new()
     };
@@ -1951,7 +1952,7 @@ pub async fn role_grant_revoke_lock(
         query_role_grant_offer_lock_for_revoke_cascade(
             db,
             &actor_id,
-            &active.role,
+            &role_grant_row.role,
             &dependent_roles,
         )
         .await
@@ -1960,7 +1961,7 @@ pub async fn role_grant_revoke_lock(
 
     Ok(RoleGrantRevokeLocked {
         actor_id,
-        active,
+        role_grant_row,
         dependent_roles,
     })
 }
@@ -1987,13 +1988,13 @@ pub async fn role_grant_revoke_apply(
 ) -> Result<(), JsonrpcError> {
     let RoleGrantRevokeLocked {
         actor_id,
-        active,
+        role_grant_row,
         dependent_roles,
     } = locked;
-    let (target_actor_id, role_grant_id) = (*actor_id, active.id);
+    let (target_actor_id, role_grant_id) = (*actor_id, role_grant_row.id);
     let admin_actor_id = ctx.auth.actor.id;
     let admin_account_id = ctx.auth.account.id;
-    let target_account_id = active.account_id;
+    let target_account_id = role_grant_row.account_id;
 
     // The revoke ends the revokee's incoming siblings and every offer its actor
     // made that fails the re-check, taking the revokee's account row and then

@@ -10,12 +10,12 @@
 //! ## Strict-IP validation
 //!
 //! Rust's `std::net::IpAddr::from_str` is materially stricter than the
-//! JS helpers `fuz_app`'s TS port defends against — it already rejects
+//! JS helpers `fuz_app`'s TS twin defends against — it already rejects
 //! bracketed forms (`[::1]:8080`), embedded whitespace (`::1\n`,
 //! `::1 `), colon-injection (`attacker:controlled`), and IPv4-with-port
 //! (`203.0.113.1:8080`). The two-layer guard inside
 //! [`crate::ip_canonical::validate_ip_strict`] is therefore mostly
-//! redundant on Rust, but kept verbatim with the TS port so the
+//! redundant on Rust, but kept, as on the TS twin, so the
 //! rate-limit-key poisoning hole stays closed even if a future
 //! refactor swaps the parser.
 
@@ -67,7 +67,7 @@ pub fn parse_proxy_entry(entry: &str) -> Result<ParsedProxy, ProxyParseError> {
     // negative before not-an-integer. The `.parse::<i32>()` already
     // rejects `8.5`, but reparsing the canonical form back to the
     // original input catches inputs like `08` whose canonical form
-    // differs from the source — same posture as the TS port. The
+    // differs from the source — same posture as the TS twin. The
     // `i32` intermediate is so negative inputs surface as
     // `PrefixNegative` rather than `PrefixNaN` (a `u8` parse would
     // collapse both into a single "not a number" diagnostic).

@@ -8,10 +8,9 @@ use std::sync::Arc;
 
 use crate::credentials::signed_session_cookie_value;
 use fuz_actions::{ActionSpec, action_handler};
-use fuz_auth::account_queries::{CreateAccountInput, query_create_account};
+use fuz_auth::account_queries::{CreateAccountInput, query_create_account_with_actor};
 use fuz_auth::actor_queries::{
-    CreateRoleGrantInput, query_create_actor, query_create_actor_with_clock_timestamp,
-    query_create_role_grant,
+    CreateRoleGrantInput, query_create_actor_with_clock_timestamp, query_create_role_grant,
 };
 use fuz_auth::api_token::generate_api_token;
 use fuz_auth::api_token_queries::query_create_api_token;
@@ -104,8 +103,8 @@ pub struct TestingResetOptions {
     /// stripped from the returned value, so the harness threads the cookie
     /// into its jar under the same name the live server reads.
     pub session_cookie_name: &'static str,
-    /// Domain-state reset callback. `None` for binaries with no
-    /// in-memory domain state.
+    /// Domain-state reset callback. `None` for a binary with no domain
+    /// state to reset, in memory or in the database.
     pub reset_state: Option<ResetStateFn>,
 }
 
@@ -483,7 +482,7 @@ where
         .map_err(|e| internal_error_with_source("hash_password", &e))?;
 
     let username = username.to_lowercase();
-    let account = query_create_account(
+    let (account, actor) = query_create_account_with_actor(
         db,
         CreateAccountInput {
             username: &username,
@@ -492,10 +491,7 @@ where
         },
     )
     .await
-    .map_err(|e| internal_error_with_source("query_create_account", &e))?;
-    let actor = query_create_actor(db, &account.id, &username)
-        .await
-        .map_err(|e| internal_error_with_source("query_create_actor", &e))?;
+    .map_err(|e| internal_error_with_source("query_create_account_with_actor", &e))?;
 
     for role in roles {
         query_create_role_grant(db, CreateRoleGrantInput::new(actor.id, role, None))

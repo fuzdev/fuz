@@ -145,6 +145,7 @@ mod tests {
             let e = parse_strict_params::<StrictInput>(params.clone()).unwrap_err();
             assert_eq!(e.code, JsonrpcErrorCode::InvalidParams, "params: {params}");
             assert_eq!(e.message, crate::INVALID_PARAMS_MESSAGE, "params: {params}");
+            assert!(e.data.is_none(), "params: {params}");
         }
     }
 
@@ -181,6 +182,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code, JsonrpcErrorCode::InvalidParams);
         assert_eq!(e.message, crate::INVALID_PARAMS_MESSAGE);
+        assert!(e.data.is_none());
     }
 
     #[test]
@@ -188,7 +190,11 @@ mod tests {
         // The positional-array guard and `deny_unknown_fields` are inherited.
         let e = parse_strict_params::<StrictInput>(serde_json::json!([1])).unwrap_err();
         assert_eq!(e.code, JsonrpcErrorCode::InvalidParams);
+        assert_eq!(e.message, crate::INVALID_PARAMS_MESSAGE);
+        assert!(e.data.is_none());
         let e = parse_strict_params::<StrictInput>(serde_json::json!({"nope": 1})).unwrap_err();
         assert_eq!(e.code, JsonrpcErrorCode::InvalidParams);
+        assert_eq!(e.message, crate::INVALID_PARAMS_MESSAGE);
+        assert!(e.data.is_none());
     }
 }

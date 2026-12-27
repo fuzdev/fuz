@@ -182,10 +182,9 @@ mod tests {
 
     #[test]
     fn normalize_ipv4_mapped_collapse_is_order_safe() {
-        // The dot-bearing input strips early; the no-dot variant has
-        // to canonicalize to the dotted form (Rust's `Ipv6Addr`
-        // Display emits IPv4-mapped notation) before stripping. Both
-        // must produce the same plain-v4 string.
+        // Both spellings parse to one address, whose canonical form is
+        // the dotted IPv4-mapped one (`Ipv6Addr`'s Display), so the
+        // strip leaves the same plain IPv4 string for each.
         assert_eq!(normalize_ip("::ffff:0:0"), "0.0.0.0");
         assert_eq!(normalize_ip("::ffff:0.0.0.0"), "0.0.0.0");
         assert_eq!(normalize_ip("::ffff:7f00:1"), "127.0.0.1");
