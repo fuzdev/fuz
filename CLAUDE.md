@@ -82,7 +82,12 @@ scripts/install-test.sh && scripts/install-test-mutants.sh
   or storage keys: ./docs/release_format.md
 - **`--storage` or a backend**: ./docs/storage_backends.md
 - **Signing or the release keys**: ./docs/signing.md
-- **What a design protects against**: ./docs/security-model.md
+- **What fuz distribution protects against**: ./docs/security-model.md
+- **A gate, a limit, a credential, a row lock, or cell access in the spine**:
+  fuz_app's
+  [docs/security.md](https://github.com/fuzdev/fuz_app/blob/main/docs/security.md),
+  which covers both spines
+- **Adding a spine action**: ./docs/crates.md § Adding an action
 - **The release log**: ./docs/release_log_check.md for the check `fuz` makes,
   ./docs/release_log.md for the writers
 - **Publishing or pruning a release**: ./docs/release_workflow.md

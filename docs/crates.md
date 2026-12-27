@@ -392,7 +392,8 @@ consumer `zzz_server`.
 The Rust twin of fuz_app's `db/`, `auth/`, `http/`, `realtime/`, `actions/`,
 `server/`, cell and fact layers. Wire literals, close codes, DDL, and error
 bodies match the TS twin; read it before settling a shape (../CLAUDE.md § Values
-and policy).
+and policy). The security reference for both twins is fuz_app's
+`docs/security.md`.
 
 ### `fuz_db`
 
@@ -883,8 +884,9 @@ Bootstrap, the same on both spines:
 - **The token is burned before the commit.** `BootstrapTokenStore::burn_token`
   is a required burn, the last step inside the bootstrap transaction: the
   lock, the account and grants, the session (`create_capped_session`), the
-  signed cookie, then the burn (`fuz_sys::secure_file::burn_secure_file` —
-  unlink the entry, a missing one counted as burned, fsync the parent). The
+  signed cookie, the success audit row, then the burn
+  (`fuz_sys::secure_file::burn_secure_file` — unlink the entry, a missing one
+  counted as burned, fsync the parent). The
   token's read asks for a single hard link, at boot (`is_bootstrap_available`)
   and on a request (`FileBootstrapTokenStore::read_token`) alike, so a token
   file with a second link is refused as unreadable — no other secure read
@@ -893,9 +895,9 @@ Bootstrap, the same on both spines:
   with the attempt charged and audited and the window left open; a commit
   that fails after the burn logs that the token is gone. No session or cookie
   exists for a bootstrap that didn't commit.
-- **The write runs on a task of its own**, which the handler awaits, so a client
-  that disconnects can't split the burn from the commit (the process exiting
-  between the two still can, as on the twin).
+- **On this spine the write runs on a task of its own**, which the handler
+  awaits, so a client that disconnects can't split the burn from the commit
+  (the process exiting between the two still can, as on the twin).
 - **A per-IP limiter** (`BootstrapOptions::bootstrap_ip_rate_limiter`, on
   under `Enforced`, off under `DisabledForTesting`): a refusal is charged, a
   success and the lock race loser are not, and an exhausted budget answers
@@ -938,6 +940,10 @@ callback `fuz_actions` supplies.
   rule, are its "The publish fence".
 - Both registries are composed of the crate-private building blocks in `hub`.
   Their verbs are in `fuz_actions::room` and `fuz_actions::presence`.
+- `ActionPeer::request` (`peer`) sends a request to the connection it is given and
+  awaits the reply. On a WebSocket it checks that the connection is registered and
+  admitted, and no auth: a caller whose request needs an account, a role, or a
+  credential type checks that first. Over HTTP it answers `NoTransport`.
 
 ### `fuz_actions`
 
@@ -1015,6 +1021,7 @@ keep:
   `FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, and `FUZ_TURN_TTL_SECONDS`, beside
   `BaseServerEnv`; the rules are the `ice` module's doc.
 - WS upgrade admission: § Spine cross-crate rules.
+- Adding an action: § Spine cross-crate rules.
 
 ### `fuz_cell` / `fuz_cell_actions`
 
@@ -1050,7 +1057,8 @@ more than `visibility`, a field write on the cell, an item write under it),
 each under the cell's row lock. A `CellCreateAuthorize` allows or denies a
 create (and every cell a clone writes) from the kind, the parent's kind and
 the governing root. A `CellGrantCreateAuthorize` narrows a
-manager's `cell_grant_create` after the spine's own gates; a
+manager's `cell_grant_create`, asked after the manage check and the role or
+live-actor check, and before the check that the principal isn't the owner; a
 `CellGrantRevokeAuthorize` widens `cell_grant_revoke` to a scope's steward,
 asked only for a non-manager, non-grantee caller revoking a role-shaped grant
 with a scope (a refusal keeps the 404 mask; an allowed revoke audits
@@ -1743,6 +1751,58 @@ has none: it takes a credential of any type. `fuz_db_admin` and the bare route
 take the last two together through `require_acting_role`; the audit stream
 resolves through `require_acting_actor` and reads the role with its actor and
 account still active.
+
+### Adding an action
+
+The Rust half of an action that both spines serve. The TS half's steps are
+fuz_app's `src/lib/actions/CLAUDE.md` §Adding an action,
+`src/lib/auth/CLAUDE.md` §RPC action surfaces, and what
+`src/lib/testing/CLAUDE.md` lists under "A new spine RPC method owes".
+
+1. **Declare it, with its handler.** The method name, auth, input shape, side
+   effects, rate class, and id access match the TS spec's.
+   - In a `fuz_auth` family: a row in its `*_ACTION_ENTRIES` table and an arm in
+     its dispatcher. `auth_adapter` builds the `ActionSpec` from the row.
+   - A cell, room, or presence verb: an `ActionSpec` in its module's
+     `build_*_spec_set`.
+2. **Wire a new `fuz_auth` family**: its table in `AUTH_ACTION_ENTRY_REGISTRIES`,
+   a builder in `auth_adapter`, and that builder in the module's
+   `every_built_spec` test helper. An account-grain family is a variant of
+   `AuthActionFamily` with arms in `dispatch_account_grain`; an actor-bound one
+   builds its specs directly, as `build_admin_specs` does. A standard family
+   joins `build_auth_spec_set`. An opt-in one takes a method on `AppBackend`
+   (`server/route_states.rs`), and is added by hand to `testing_spine_stub` and
+   to `spine_specs` in `fuz_cell_actions`'s `tests/common`.
+3. **Declare a new audit event**: `audit_event_type`'s module doc, "Adding an
+   event".
+4. **List a `fuz_auth` method's credential gate** in `action_auth`'s tests: a
+   mutation open to any credential in
+   `any_credential_mutations_are_the_expected_set`, a gated method in
+   `gated_methods_are_the_expected_set`.
+5. **Pass the censuses** that `fuz_cell_actions`'s tests run over `spine_specs`.
+   Their tables are in `fuz_testing`:
+   - `SPINE_RATE_LIMIT_EXEMPTIONS`: a reason, for a method with no rate class
+     that has side effects or is callable without an account.
+   - `SPINE_FIND_PAGING`: how a method that lists rows pages. The census asks for
+     it only when the name ends in `_find`.
+   - `SPINE_ID_SEEDERS`: a seeder, for a method with a masked id field
+     (`id_seeding`'s module doc says which are), unless it is served over
+     WebSocket only.
+   - `SPINE_POOL_CENSUS_INPUTS`: params, for a method that answers `{}` with
+     `invalid_params`.
+
+   The first two tables hold the same entries as fuz_app's. The id-access census
+   has no table: a `delegated` field joins the list in its own test,
+   `the_spine_delegates_only_the_known_fields`.
+6. **Compare the twins**, from a fuz_app checkout, where an RPC method takes a
+   row in `src/test/cross_backend/spine_method_coverage.ts`:
+   - `npm run test:cross:rust-spine-stub` compares the methods the stub registers
+     with the TS specs (`frontend_specs.cross.test.ts`).
+   - `npm run test:cross:parity`, on PostgreSQL, compares the two running spines
+     (`action_manifest_parity.cross.test.ts`).
+
+   Those two tests compare what step 1 declares. What a handler answers is held by
+   the stub run's other suites, where one covers the method.
 
 ## Error rendering
 
