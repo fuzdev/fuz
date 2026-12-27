@@ -131,13 +131,13 @@ pub use jsonrpc::{
 };
 pub use jsonrpc_error::{
     BASE_JSONRPC_ERROR_CODES, ConsumerErrorCode, DB_UNAVAILABLE_MESSAGE,
-    INBOUND_BUDGET_EXHAUSTED_MESSAGE, INVALID_PARAMS_MESSAGE, JsonrpcError, JsonrpcErrorCode,
-    UnknownJsonrpcErrorCode, conflict, consumer_error, db_unavailable, db_unavailable_with_source,
-    error_code_to_http_status, forbidden, inbound_budget_exhausted, internal_error,
-    internal_error_with_source, invalid_input_params, invalid_params, invalid_request,
-    is_unavailable_in_chain, method_not_found, not_found, parse_error, queue_overflow,
-    rate_limited, request_cancelled, service_unavailable, timeout, unauthenticated,
-    validation_error,
+    INBOUND_BUDGET_EXHAUSTED_MESSAGE, INTERNAL_ERROR_MESSAGE, INVALID_PARAMS_MESSAGE, JsonrpcError,
+    JsonrpcErrorCode, UnknownJsonrpcErrorCode, conflict, consumer_error, db_unavailable,
+    db_unavailable_with_source, error_code_to_http_status, forbidden, inbound_budget_exhausted,
+    internal_error, internal_error_with_public_message, internal_error_with_source,
+    invalid_input_params, invalid_params, invalid_request, is_unavailable_in_chain,
+    method_not_found, not_found, parse_error, queue_overflow, rate_limited, request_cancelled,
+    service_unavailable, timeout, unauthenticated, validation_error,
 };
 pub use lifecycle::{
     CancellationToken, DEFAULT_DRAIN_TIMEOUT, HEADER_READ_TIMEOUT, SHUTDOWN_CLOSE_TIMEOUT,

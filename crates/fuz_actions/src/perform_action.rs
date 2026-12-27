@@ -687,8 +687,9 @@ async fn dispatch_in_tx<'a>(
 
 /// Map a failed [`fuz_db::commit_checked`] to the action's wire error.
 ///
-/// Every failure answers the same opaque `internal_error`. A failed probe
-/// means the action did not commit; a failed `COMMIT`
+/// Every failure answers like any other unexpected one:
+/// [`fuz_http::INTERNAL_ERROR_MESSAGE`], or the 503 of an unavailable
+/// database. A failed probe means the action did not commit; a failed `COMMIT`
 /// ([`fuz_db::DbError::CommitFailed`]) means it may have — refused, or its
 /// answer lost. An aborted transaction is logged at `error` with the method:
 /// the handler returned `Ok` after one of its statements failed, having
@@ -696,7 +697,7 @@ async fn dispatch_in_tx<'a>(
 /// than an operational failure.
 #[cold]
 fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
-    const DETAIL: &str = "db tx commit failed";
+    const CONTEXT: &str = "db tx commit failed";
     match error {
         fuz_db::DbError::TransactionAborted(source) => {
             tracing::error!(
@@ -705,12 +706,12 @@ fn commit_failure(method: &str, error: &fuz_db::DbError) -> JsonrpcError {
                 "action handler returned Ok over an aborted transaction — it swallowed a failed \
                  statement; rolled back, post-commit effects discarded"
             );
-            fuz_http::internal_error(DETAIL)
+            fuz_http::internal_error(fuz_http::INTERNAL_ERROR_MESSAGE)
         }
         fuz_db::DbError::Postgres(source) | fuz_db::DbError::CommitFailed(source) => {
-            internal_error_with_source(DETAIL, source)
+            internal_error_with_source(CONTEXT, source)
         }
-        other => internal_error_with_source(DETAIL, other),
+        other => internal_error_with_source(CONTEXT, other),
     }
 }
 
@@ -932,7 +933,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_commit_step_runs_the_revocations_and_drops_the_effects() {
-        let error = fuz_http::internal_error("db tx commit failed");
+        let error = fuz_http::internal_error(fuz_http::INTERNAL_ERROR_MESSAGE);
         let (closes, evictions, broadcasts) = settle(Settled::CommitFailed(error)).await;
         assert_eq!(
             closes,

@@ -90,7 +90,7 @@ async fn a_timed_out_statement_is_the_503_from_an_action_and_the_route_helpers()
     .await
     .expect_err("no such table");
     assert_eq!(error.code, JsonrpcErrorCode::InternalError);
-    assert_eq!(error.message, "write failed");
+    assert_eq!(error.message, "internal server error");
 
     let client = pool.get().await.unwrap();
     for (sql, status) in [

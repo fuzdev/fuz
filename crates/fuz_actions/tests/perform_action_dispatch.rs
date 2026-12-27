@@ -498,8 +498,8 @@ async fn swallowed_statement_error_fails_the_action_and_discards_effects() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error.code, fuz_http::JsonrpcErrorCode::InternalError);
     assert_eq!(
-        error.message, "db tx commit failed",
-        "the same opaque answer as any failed commit"
+        error.message, "internal server error",
+        "the same answer as any unexpected failure"
     );
     assert!(
         !h.effect_fired.load(Ordering::SeqCst),
@@ -511,6 +511,53 @@ async fn swallowed_statement_error_fails_the_action_and_discards_effects() {
         0,
         "in-tx audit row rolled back"
     );
+}
+
+/// A handler's labelled internal error reaches the client as the fixed text on
+/// both dispatch paths: neither the label nor the cause's text is sent.
+#[tokio::test]
+async fn a_labelled_internal_error_answers_the_fixed_message() {
+    let pool = DB.open().await;
+    let failing = || -> ActionHandler {
+        Arc::new(|_params, ctx| {
+            Box::pin(async move {
+                ctx.db
+                    .execute("SELECT 1 FROM absent_table", &[])
+                    .await
+                    .map_err(|e| {
+                        fuz_http::internal_error_with_source("absent_table read failed", &e)
+                    })?;
+                Ok(json!({ "ok": true }))
+            })
+        })
+    };
+    let options = dispatch_options(
+        &pool,
+        vec![
+            ActionSpec::with_side_effects(
+                "fails_in_tx",
+                AuthSpec::public(),
+                InputShape::Object,
+                failing(),
+            ),
+            ActionSpec::read_only(
+                "fails_pooled",
+                AuthSpec::public(),
+                InputShape::Object,
+                failing(),
+            ),
+        ],
+    );
+    for method in ["fails_in_tx", "fails_pooled"] {
+        let error = run(&options, method, json!({}), None, None)
+            .await
+            .expect_err("no such table");
+        assert_eq!(
+            serde_json::to_value(&error).expect("render"),
+            json!({"code": -32603, "message": "internal server error"}),
+            "{method}"
+        );
+    }
 }
 
 /// A commit whose probe fails was never sent, so nothing landed: a queued
@@ -1731,6 +1778,10 @@ async fn a_failed_commit_step_still_runs_the_revocation_closes() {
     .await;
 
     assert_status(&result, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        result.as_ref().expect_err("the commit was refused").message,
+        "internal server error"
+    );
     assert_eq!(
         closer.closed(),
         [ConnectionCloseTarget::Account(user.id)],

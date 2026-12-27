@@ -577,9 +577,13 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   `db_unavailable_with_source`, and their flat-REST twins
   `internal_error_response_with_source` / `db_unavailable_response_with_source`,
   log at `error` the error's `format_error_chain` (plus a `sqlstate` field,
-  `fuz_db::sqlstate_in_chain`, when a driver error carries one) and answer the
-  opaque body, or the 503's for a failed checkout, a timed-out statement, or a
-  deadlock's victim (`is_unavailable_in_chain`). A `tokio_postgres::Error` or
+  `fuz_db::sqlstate_in_chain`, when a driver error carries one) and answer a
+  fixed text (`INTERNAL_ERROR_MESSAGE` over JSON-RPC, `internal_error` over
+  REST), or the 503's for a failed checkout, a timed-out statement, or a
+  deadlock's victim (`is_unavailable_in_chain`). The label a caller passes is
+  for the log and never reaches the client. `internal_error_with_public_message`
+  logs the same and sends the message it is given, for a text meant for a
+  person. A `tokio_postgres::Error` or
   `fuz_db::DbError` prints only its kind, so a direct log of one uses
   `error = ?e`.
 - **`BaseServerEnv`** — the env every spine server reads the same way, twin of

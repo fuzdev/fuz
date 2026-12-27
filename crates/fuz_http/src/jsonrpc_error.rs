@@ -9,7 +9,7 @@
 //! ## Wire shape (stable)
 //!
 //! ```json
-//! {"code": -32603, "message": "internal error", "data": "..."}
+//! {"code": -32603, "message": "internal server error", "data": "..."}
 //! ```
 //!
 //! `data` is omitted from the wire when `None` (serde's
@@ -419,6 +419,8 @@ pub(crate) fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, Json
         .map_err(|e| invalid_input_params(&format!("params do not deserialize: {e}"), None))
 }
 
+/// Build an `internal_error` JSON-RPC error whose message is `detail`, sent to
+/// the client as it is. Logs nothing.
 #[cold]
 #[must_use]
 pub fn internal_error(detail: &str) -> JsonrpcError {
@@ -429,18 +431,24 @@ pub fn internal_error(detail: &str) -> JsonrpcError {
     }
 }
 
-/// Build an `internal_error` AND log the source error's cause chain at `error`
-/// level — every caller is a server fault the client can't fix, as the TS
-/// twin logs an unhandled handler error with `log.error`.
+/// The message an unexpected failure answers: what `fuz_app` sends in
+/// production for a throw it doesn't recognize.
+pub const INTERNAL_ERROR_MESSAGE: &str = "internal server error";
+
+/// Log an internal failure's cause chain at `error` and build the
+/// `internal_error` that answers it.
 ///
-/// Used at handler boundaries that map a `tokio_postgres::Error` /
-/// `serde_json::Error` etc. into the client-facing `-32603` envelope.
-/// Logging the underlying cause keeps operators able to debug "X
-/// failed" from logs while clients see only the opaque message. The log
-/// carries [`fuz_sys::cli::format_error_chain`], not the error's `Display`:
-/// a `tokio_postgres::Error` (and `fuz_db::DbError`) prints only its kind,
-/// and Postgres's message, DETAIL, and HINT are reachable only through
-/// `source()`. The chain's text omits the SQLSTATE, so the first
+/// The client gets [`INTERNAL_ERROR_MESSAGE`] and no `data`. `context` names
+/// the failed step for the log, as a field, and never reaches the wire;
+/// neither does the error's text. A caller whose text is meant for the client
+/// uses [`internal_error_with_public_message`]. The level is `error` because
+/// every caller is a server fault the client can't fix, as the TS twin logs an
+/// unhandled handler error with `log.error`.
+///
+/// The log carries [`fuz_sys::cli::format_error_chain`], not the error's
+/// `Display`: a `tokio_postgres::Error` (and `fuz_db::DbError`) prints only
+/// its kind, and Postgres's message, DETAIL, and HINT are reachable only
+/// through `source()`. The chain's text omits the SQLSTATE, so the first
 /// `tokio_postgres::Error` link's code, when present, is logged as its own
 /// `sqlstate` field ([`fuz_db::sqlstate_in_chain`]). A caller with no error
 /// value logs on its own and uses [`internal_error`].
@@ -454,22 +462,45 @@ pub fn internal_error(detail: &str) -> JsonrpcError {
 #[cold]
 #[must_use]
 pub fn internal_error_with_source(
-    detail: &str,
+    context: &str,
     error: &(dyn std::error::Error + 'static),
 ) -> JsonrpcError {
-    tracing::error!(
-        error = %fuz_sys::cli::format_error_chain(error),
-        sqlstate = fuz_db::sqlstate_in_chain(error),
-        "{detail}"
-    );
+    log_internal_error(context, error);
     if is_unavailable_in_chain(error) {
         return db_unavailable();
     }
-    JsonrpcError {
-        code: JsonrpcErrorCode::InternalError,
-        message: detail.to_owned(),
-        data: None,
+    internal_error(INTERNAL_ERROR_MESSAGE)
+}
+
+/// [`internal_error_with_source`] for a failure whose text is meant for a
+/// person: `message` is sent to the client as it is.
+///
+/// The error's cause chain is only logged, with `message` as the `context`
+/// field, so what `message` says of the error is what the client learns of it.
+/// The database being unavailable ([`is_unavailable_in_chain`]) answers
+/// [`db_unavailable`] here too, without `message`.
+#[cold]
+#[must_use]
+pub fn internal_error_with_public_message(
+    message: &str,
+    error: &(dyn std::error::Error + 'static),
+) -> JsonrpcError {
+    log_internal_error(message, error);
+    if is_unavailable_in_chain(error) {
+        return db_unavailable();
     }
+    internal_error(message)
+}
+
+/// The `error` line the two helpers above share, with the fields of
+/// [`crate::internal_error_response_with_source`]'s.
+fn log_internal_error(context: &str, error: &(dyn std::error::Error + 'static)) {
+    tracing::error!(
+        error = %fuz_sys::cli::format_error_chain(error),
+        sqlstate = fuz_db::sqlstate_in_chain(error),
+        context,
+        "JSON-RPC internal error"
+    );
 }
 
 /// Whether a failure's chain says the database was unavailable.
@@ -753,7 +784,7 @@ mod tests {
     fn with_source_helpers_log_the_cause_chain() {
         let error = OpaqueDbError(ServerMessage);
         let log = fuz_testing::LogCapture::start();
-        let _ = internal_error_with_source("rpc step failed", &error);
+        let _ = internal_error_with_source("rpc step", &error);
         let _ = db_unavailable_with_source("rpc checkout failed", &error);
         let _ = crate::internal_error_response_with_source("rest step", &error);
         let _ = crate::db_unavailable_response_with_source("rest checkout", &error);
@@ -770,7 +801,8 @@ mod tests {
             // no driver error in the chain, so no `sqlstate` field
             assert_eq!(event.field("sqlstate"), None, "{event:#?}");
         }
-        assert_eq!(events[0].message, "rpc step failed", "{events:#?}");
+        assert_eq!(events[0].message, "JSON-RPC internal error");
+        assert_eq!(events[0].field("context"), Some("rpc step"), "{events:#?}");
         assert_eq!(events[1].message, "rpc checkout failed", "{events:#?}");
         assert_eq!(events[2].message, "REST handler internal error");
         assert_eq!(events[2].field("context"), Some("rest step"), "{events:#?}");
@@ -780,6 +812,60 @@ mod tests {
             Some("rest checkout"),
             "{events:#?}"
         );
+    }
+
+    #[test]
+    fn internal_error_with_source_answers_the_fixed_message_not_its_label() {
+        let e = internal_error_with_source(
+            "account_username_key lookup",
+            &OpaqueDbError(ServerMessage),
+        );
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"code": -32603, "message": "internal server error"})
+        );
+    }
+
+    #[test]
+    fn internal_error_with_public_message_answers_its_message_and_logs_the_cause() {
+        let log = fuz_testing::LogCapture::start();
+        let e = internal_error_with_public_message(
+            "failed to open the project",
+            &OpaqueDbError(ServerMessage),
+        );
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"code": -32603, "message": "failed to open the project"})
+        );
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::ERROR);
+        assert_eq!(events[0].message, "JSON-RPC internal error");
+        assert_eq!(
+            events[0].field("context"),
+            Some("failed to open the project"),
+            "{events:#?}"
+        );
+        assert!(
+            events[0]
+                .field("error")
+                .is_some_and(|error| error.contains("account_username_key")),
+            "{events:#?}"
+        );
+    }
+
+    /// An unavailable database is the 503 from both helpers, whatever the
+    /// caller's text.
+    #[test]
+    fn with_source_helpers_answer_an_unavailable_database_alike() {
+        let error = db_unavailable();
+        for answer in [
+            internal_error_with_source("audit emit", &error),
+            internal_error_with_public_message("failed to open the project", &error),
+        ] {
+            assert_eq!(answer.code, JsonrpcErrorCode::ServiceUnavailable);
+            assert_eq!(answer.message, DB_UNAVAILABLE_MESSAGE);
+        }
     }
 
     #[test]
