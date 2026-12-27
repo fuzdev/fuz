@@ -32,7 +32,7 @@ use crate::perform_action::{PerformActionInput, PerformActionOptions, perform_ac
 ///
 /// Constructed once per WS upgrade, then handed to
 /// `fuz_realtime::run_ws_connection` as part of the `WsDispatchFn`.
-pub(crate) struct WsConnectionState {
+pub struct WsConnectionState {
     /// The credential the socket upgraded on, passed to every message's
     /// dispatch. The per-message authorization phase resolves the acting actor
     /// from its account + the frame's `acting` input — auth does not bind an
@@ -74,7 +74,7 @@ impl std::fmt::Debug for WsConnectionState {
 /// Returns `None` only on serialization failure (essentially impossible
 /// for in-shape inputs); errors are serialized into the envelope.
 #[must_use]
-pub(crate) fn ws_dispatch_fn(
+pub fn ws_dispatch_fn(
     options: PerformActionOptions,
     state: Arc<WsConnectionState>,
 ) -> WsDispatchFn {

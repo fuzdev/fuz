@@ -122,7 +122,7 @@ pub mod rpc_router;
 
 // === WS binding ===
 pub mod register_action_ws;
-pub mod ws_dispatch;
+mod ws_dispatch;
 
 // === rooms and presence sets over the WS registry ===
 mod hub_flow;
