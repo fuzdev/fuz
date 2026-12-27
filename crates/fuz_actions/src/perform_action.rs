@@ -305,8 +305,8 @@ pub(crate) async fn perform_action_with(
 
     // 3. Authorization phase — resolve the acting actor on a pooled client, or
     //    nothing at all for a public or account-grain call. The
-    //    `acting` selector is read from the raw params (pre typed-input
-    //    codegen) only when the spec declares an actor axis.
+    //    `acting` selector is read from the raw params, ahead of the handler's
+    //    own decode, only when the spec declares an actor axis.
     let acting = read_acting(&spec.auth, &input.params);
     let account = input.auth.map(|a| &a.account);
     let resolved = match authorization_phase_no_db(account, &spec.auth) {

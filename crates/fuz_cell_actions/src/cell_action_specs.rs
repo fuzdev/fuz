@@ -658,9 +658,9 @@ fn map_cell_path_write_error(err: CellError, path_write: bool) -> JsonrpcError {
 }
 
 /// Reject a `path` write outside `[1, CELL_PATH_LENGTH_MAX]` characters
-/// (mirrors the TS `CellPath` brand). The wire structs are duck-typed
-/// (no schema layer on the Rust spine), so length is
-/// enforced here in the handler. The count is UTF-16 code units, which is
+/// (mirrors the TS `CellPath` brand). The input structs decode a path as a
+/// plain `String`, so the handler enforces the length through this. The count
+/// is UTF-16 code units, which is
 /// what `String.length` — and so the brand's `bounded_string` — measures, so
 /// an astral-plane character costs two on both spines.
 fn validate_cell_path(path: &str) -> Result<(), JsonrpcError> {

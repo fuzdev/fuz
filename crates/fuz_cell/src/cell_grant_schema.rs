@@ -5,9 +5,9 @@
 //! on one cell. Owner is implicit on `cell.created_by` and never appears
 //! as a grant. Mirrors the TS `cell_grant_action_specs.ts` wire shapes.
 //!
-//! Wire inputs are duck-typed (`serde_json::Value` → local `Deserialize`),
-//! matching the rest of the crate. `CellGrantRow` serializes directly to
-//! the `CellGrantJson` wire shape (same 8 keys as the TS reference).
+//! Wire inputs are strict `Deserialize` structs, as [`crate::cell_schema`]
+//! describes. `CellGrantRow` serializes directly to the `CellGrantJson` wire
+//! shape (same 8 keys as the TS reference).
 
 use fuz_db::find_page::{FindPageCursorGrammar, FindPageIdKind};
 use serde::{Deserialize, Serialize};

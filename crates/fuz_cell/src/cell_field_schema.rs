@@ -5,9 +5,9 @@
 //! name)` is unique: re-setting a name overwrites its target. Mirrors the
 //! TS `cell_field_action_specs.ts` wire shapes.
 //!
-//! Wire inputs are duck-typed (`serde_json::Value` → local `Deserialize`),
-//! matching the rest of the crate. `CellFieldRow` serializes directly to
-//! the `CellFieldJson` wire shape (same 4 keys as the TS reference).
+//! Wire inputs are strict `Deserialize` structs, as [`crate::cell_schema`]
+//! describes. `CellFieldRow` serializes directly to the `CellFieldJson` wire
+//! shape (same 4 keys as the TS reference).
 
 use fuz_db::find_page::{FindPageCursorGrammar, FindPageIdKind, FindPageNaturalKind};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use uuid::Uuid;
 /// Field-name length cap (mirrors the TS `CELL_FIELD_NAME_REGEX` brand
 /// `^[a-z][a-z0-9_]{0,63}$`).
 ///
-/// The wire is duck-typed (no schema layer on the spine), so the handler
+/// The input structs decode a name as a plain `String`, so the handler
 /// enforces the grammar via [`is_valid_field_name`].
 pub const CELL_FIELD_NAME_LENGTH_MAX: usize = 64;
 

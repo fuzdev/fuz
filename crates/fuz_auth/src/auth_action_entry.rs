@@ -20,7 +20,7 @@ use crate::id_access::IdAccessDecls;
 ///
 /// Fields mirror TS `RequestResponseActionSpec`'s required attributes
 /// (the wire-shape input/output schemas live alongside in the TS
-/// spec; in Rust they're erased post-codegen, so the entry carries
+/// spec; here each handler decodes its own input, so the entry carries
 /// only the dispatch-time metadata).
 #[derive(Debug, Clone, Copy)]
 pub struct AuthActionEntry {

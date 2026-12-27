@@ -8,9 +8,9 @@
 //! `item_id` at multiple positions (JSON-array-shaped — ordered multiset).
 //! Mirrors the TS `cell_item_action_specs.ts` wire shapes.
 //!
-//! Wire inputs are duck-typed (`serde_json::Value` → local `Deserialize`),
-//! matching the rest of the crate. `CellItemRow` serializes directly to the
-//! `CellItemJson` wire shape (same 4 keys as the TS reference).
+//! Wire inputs are strict `Deserialize` structs, as [`crate::cell_schema`]
+//! describes. `CellItemRow` serializes directly to the `CellItemJson` wire
+//! shape (same 4 keys as the TS reference).
 
 use fuz_db::find_page::{FindPageCursorGrammar, FindPageIdKind, FindPageNaturalKind};
 use fuz_sys::fractional_index::FRACTIONAL_INDEX_LENGTH_MAX;
@@ -22,9 +22,10 @@ use uuid::Uuid;
 /// (`^[0-9A-Za-z]+$`, 1-`FRACTIONAL_INDEX_LENGTH_MAX` chars).
 ///
 /// The cap comes from `fuz_sys::fractional_index`, so this wire check and the
-/// generator that produces positions can't drift apart. The wire is duck-typed
-/// (no schema layer on the spine), so the handler enforces the grammar here. The
-/// no-trailing-`'0'` invariant lives client-side, not on the wire.
+/// generator that produces positions can't drift apart. The input structs
+/// decode a position as a plain `String`, so the handler enforces the grammar
+/// through this. The no-trailing-`'0'` invariant lives client-side, not on the
+/// wire.
 #[must_use]
 pub fn is_valid_position(position: &str) -> bool {
     !position.is_empty()

@@ -254,9 +254,11 @@ impl AuthSpec {
     /// violated invariant's message on failure.
     ///
     /// Mirrors `fuz_app`'s `assert_route_auth_invariants`. Invariant 2 (the
-    /// `actor != None ⟺ input declares acting` biconditional) needs typed-input
-    /// introspection the Rust spine lacks pre-codegen, so it stays deferred —
-    /// the dispatcher reads `acting` from raw params instead.
+    /// `actor != None ⟺ input declares acting` biconditional) isn't among them:
+    /// an `AuthSpec` says nothing of the input. `fuz_actions`'
+    /// `ActionRegistry::compile` refuses its void half, a void input beside an
+    /// actor axis, and each method's own input holds the rest, admitting
+    /// `acting` only when its spec has the axis.
     ///
     /// # Errors
     ///

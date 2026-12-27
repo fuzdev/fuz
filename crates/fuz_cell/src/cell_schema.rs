@@ -9,10 +9,13 @@
 //! which answers the `CellJson` shape (the same keys as the TS reference
 //! backend's) with the caller's level applied.
 //!
-//! Wire inputs are duck-typed: a local `Deserialize` struct per verb
-//! parsed from `serde_json::Value`. Typed codegen lands later; the wire
-//! contract is the TS `cell_action_specs.ts` schemas. The content a write
-//! carries decodes as [`CellData`], the twin of the TS `CellData` schema.
+//! Wire inputs are hand-written `Deserialize` structs, one per verb, each
+//! denying unknown fields; the `fuz_cell_actions` handlers read them through
+//! `fuz_http::parse_strict_params`, which refuses a `null` too, except on the
+//! keys the TS schema declares nullable. The wire contract is the TS
+//! `cell_action_specs.ts` schemas, and `fuz_app`'s cross-backend suites run
+//! the same cases against both. The content a write carries decodes as
+//! [`CellData`], the twin of the TS `CellData` schema.
 
 use fuz_db::find_page::{FindPageCursorGrammar, FindPageDirection, FindPageIdKind};
 use serde::{Deserialize, Serialize};
