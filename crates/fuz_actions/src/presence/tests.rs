@@ -636,6 +636,7 @@ async fn a_repeat_fence_in_one_request_is_refused_until_the_first_drops() {
     super::queue_presence_evict(&effects, &registry, fences_only(vec![a.clone()]))
         .await
         .unwrap();
+    let log = fuz_testing::LogCapture::start();
     let refused = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         super::queue_presence_evict(&effects, &registry, fences_only(vec![b.clone(), a.clone()])),
@@ -644,6 +645,12 @@ async fn a_repeat_fence_in_one_request_is_refused_until_the_first_drops() {
     .expect("refused, not waiting on itself")
     .unwrap_err();
     assert_eq!(refused.code, JsonrpcErrorCode::InternalError);
+    assert_eq!(refused.message, fuz_http::INTERNAL_ERROR_MESSAGE);
+    assert_eq!(refused.data, None);
+    let events = log.events();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert_eq!(events[0].level, tracing::Level::ERROR);
+    assert_eq!(events[0].field("set_id"), Some(a.to_string().as_str()));
     assert_eq!(effects.len(), 1, "nothing more queued");
     // `b` wasn't fenced: the refusal acquired nothing
     assert_eq!(

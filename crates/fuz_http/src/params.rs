@@ -40,17 +40,17 @@ use serde_json::Value;
 use crate::jsonrpc_error::{JsonrpcError, internal_error_with_source, invalid_input_params};
 
 /// Serialize an action-spec result into a JSON-RPC `Value`, mapping a
-/// serialization failure to `internal_error` with the source attached.
+/// serialization failure to `internal_error` with its cause logged.
 ///
 /// Every action-spec handler ends by encoding its typed result struct
 /// the same way; this collapses that tail (`serde_json::to_value(..)
-/// .map_err(..)`) so the error message + source wrapping stay identical
-/// across handlers.
+/// .map_err(..)`) so the answer and the log line are the same across
+/// handlers.
 ///
 /// # Errors
 ///
-/// `internal_error` (with the `serde_json::Error` as source) when the
-/// value can't be serialized.
+/// [`internal_error_with_source`]'s answer when the value can't be
+/// serialized. The `serde_json::Error` is only logged.
 pub fn serialize_result<T: serde::Serialize>(value: T) -> Result<Value, JsonrpcError> {
     serde_json::to_value(value).map_err(|e| internal_error_with_source("serialization failed", &e))
 }

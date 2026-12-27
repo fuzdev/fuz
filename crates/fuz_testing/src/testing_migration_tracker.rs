@@ -4,7 +4,7 @@
 
 use fuz_actions::{ActionSpec, action_handler};
 use fuz_db::ActionDb;
-use fuz_http::{InputShape, internal_error, internal_error_with_source};
+use fuz_http::{InputShape, internal_error_with_context, internal_error_with_source};
 use serde_json::{Value, json};
 
 /// Build the `_testing_migration_tracker` action spec.
@@ -48,7 +48,7 @@ pub fn create_testing_migration_tracker_action_spec() -> ActionSpec {
                     .await
                     .map_err(|e| internal_error_with_source("_testing_migration_tracker", &e))?,
                 ActionDb::Tx(_) => {
-                    return Err(internal_error(
+                    return Err(internal_error_with_context(
                         "_testing_migration_tracker requires a read-only pooled client",
                     ));
                 }

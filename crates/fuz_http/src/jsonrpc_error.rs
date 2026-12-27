@@ -301,8 +301,7 @@ impl ConsumerErrorCode {
 // `data: None` by default — validation issues describe the input schema,
 // which can leak to unauthenticated callers; `fuz_app`'s TS sends them in
 // `invalid_params.data` in development only. Rust ships `None` and lets the
-// caller opt in via the explicit variants when the data is safe to disclose
-// (e.g. internal_error with a debug string).
+// caller opt in via the explicit variants when the data is safe to disclose.
 
 #[cold]
 #[must_use]
@@ -421,6 +420,9 @@ pub(crate) fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, Json
 
 /// Build an `internal_error` JSON-RPC error whose message is `detail`, sent to
 /// the client as it is. Logs nothing.
+///
+/// A fault whose text is an internal label uses [`internal_error_with_context`],
+/// or [`internal_error_with_source`] when there is an error to log.
 #[cold]
 #[must_use]
 pub fn internal_error(detail: &str) -> JsonrpcError {
@@ -451,7 +453,7 @@ pub const INTERNAL_ERROR_MESSAGE: &str = "internal server error";
 /// through `source()`. The chain's text omits the SQLSTATE, so the first
 /// `tokio_postgres::Error` link's code, when present, is logged as its own
 /// `sqlstate` field ([`fuz_db::sqlstate_in_chain`]). A caller with no error
-/// value logs on its own and uses [`internal_error`].
+/// value uses [`internal_error_with_context`].
 ///
 /// The database being unavailable ([`is_unavailable_in_chain`]) is logged the
 /// same and answers [`db_unavailable`].
@@ -469,6 +471,20 @@ pub fn internal_error_with_source(
     if is_unavailable_in_chain(error) {
         return db_unavailable();
     }
+    internal_error(INTERNAL_ERROR_MESSAGE)
+}
+
+/// [`internal_error_with_source`] for a fault with no error value, such as a
+/// broken invariant.
+///
+/// The client gets [`INTERNAL_ERROR_MESSAGE`] and no `data`. `context` names
+/// the fault in the `error` line, as a field, and never reaches the wire. A
+/// caller with more fields to log writes its own `error` line and answers
+/// [`internal_error`] with [`INTERNAL_ERROR_MESSAGE`].
+#[cold]
+#[must_use]
+pub fn internal_error_with_context(context: &str) -> JsonrpcError {
+    tracing::error!(context, "JSON-RPC internal error");
     internal_error(INTERNAL_ERROR_MESSAGE)
 }
 
@@ -492,7 +508,8 @@ pub fn internal_error_with_public_message(
     internal_error(message)
 }
 
-/// The `error` line the two helpers above share, with the fields of
+/// The `error` line [`internal_error_with_source`] and
+/// [`internal_error_with_public_message`] share, with the fields of
 /// [`crate::internal_error_response_with_source`]'s.
 fn log_internal_error(context: &str, error: &(dyn std::error::Error + 'static)) {
     tracing::error!(
@@ -824,6 +841,28 @@ mod tests {
             serde_json::to_value(&e).unwrap(),
             serde_json::json!({"code": -32603, "message": "internal server error"})
         );
+    }
+
+    #[test]
+    fn internal_error_with_context_logs_its_label_and_answers_the_fixed_message() {
+        let log = fuz_testing::LogCapture::start();
+        let e = internal_error_with_context("unreachable: a step ran twice");
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"code": -32603, "message": "internal server error"})
+        );
+        // the line `internal_error_with_source` logs, without the error's fields
+        let _ = internal_error_with_source("rpc step", &OpaqueDbError(ServerMessage));
+        let events = log.events();
+        assert_eq!(events.len(), 2, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::ERROR);
+        assert_eq!(events[0].message, "JSON-RPC internal error");
+        assert_eq!(
+            events[0].fields,
+            [("context", "unreachable: a step ran twice".to_owned())]
+        );
+        assert_eq!(events[0].target, events[1].target);
+        assert_eq!(events[0].message, events[1].message);
     }
 
     #[test]

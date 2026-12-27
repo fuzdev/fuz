@@ -5,7 +5,9 @@
 use fuz_actions::{ActionSpec, action_handler};
 use fuz_db::ActionDb;
 use fuz_db::{SchemaSnapshot, query_schema_snapshot};
-use fuz_http::{InputShape, internal_error, internal_error_with_source, invalid_input_params};
+use fuz_http::{
+    InputShape, internal_error_with_context, internal_error_with_source, invalid_input_params,
+};
 use serde_json::{Map, Value, json};
 
 /// Declared input keys — the exact key set of the TS twin's
@@ -67,7 +69,7 @@ pub fn create_testing_schema_snapshot_action_spec() -> ActionSpec {
                     .await
                     .map_err(|e| internal_error_with_source("_testing_schema_snapshot", &e))?,
                 ActionDb::Tx(_) => {
-                    return Err(internal_error(
+                    return Err(internal_error_with_context(
                         "_testing_schema_snapshot requires a read-only pooled client",
                     ));
                 }

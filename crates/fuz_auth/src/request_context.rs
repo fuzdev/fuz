@@ -151,10 +151,10 @@ impl<'a> ResolvedAuthContext<'a> {
     ///
     /// # Errors
     ///
-    /// `internal_error` when no actor is resolved.
+    /// `internal_error` when no actor is resolved, logged at `error`.
     pub fn require_actor(self) -> Result<&'a RequestActorContext, JsonrpcError> {
         self.actor().ok_or_else(|| {
-            fuz_http::internal_error(
+            fuz_http::internal_error_with_context(
                 "unreachable: an actor-bound action ran without an acting actor",
             )
         })
@@ -507,5 +507,30 @@ fn no_actors_error() -> JsonrpcError {
         code: JsonrpcErrorCode::InternalError,
         message: "no_actors_on_account".to_owned(),
         data: Some(json!({"reason": "no_actors_on_account"})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wiring bug is named in the log and not to the client.
+    #[test]
+    fn require_actor_without_an_actor_logs_its_label_and_answers_the_fixed_message() {
+        let log = fuz_testing::LogCapture::start();
+        let error = ResolvedAuthContext::Anonymous
+            .require_actor()
+            .expect_err("no actor is resolved");
+        assert_eq!(error.code, JsonrpcErrorCode::InternalError);
+        assert_eq!(error.message, fuz_http::INTERNAL_ERROR_MESSAGE);
+        assert_eq!(error.data, None);
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::ERROR);
+        assert_eq!(
+            events[0].field("context"),
+            Some("unreachable: an actor-bound action ran without an acting actor"),
+            "{events:#?}"
+        );
     }
 }

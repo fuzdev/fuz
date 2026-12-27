@@ -252,7 +252,7 @@ pub async fn queue_presence_evict(
             set_id = %held,
             "queue_presence_evict: this request already fences the set; one fence per set per request"
         );
-        fuz_http::internal_error("presence eviction refused")
+        fuz_http::internal_error(fuz_http::INTERNAL_ERROR_MESSAGE)
     })?;
     let mut fences = Vec::with_capacity(set_ids.len());
     for set_id in &set_ids {
