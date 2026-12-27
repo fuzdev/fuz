@@ -25,8 +25,7 @@ fn parse_shorten_params(params: &Value) -> Result<(uuid::Uuid, i32), JsonrpcErro
     let account_id = params
         .get("account_id")
         .and_then(Value::as_str)
-        .filter(|s| fuz_http::is_valid_uuid(s))
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .and_then(fuz_http::parse_wire_uuid)
         .ok_or_else(|| invalid_input_params("account_id must be a valid UUID", None))?;
     let seconds = params
         .get("seconds")

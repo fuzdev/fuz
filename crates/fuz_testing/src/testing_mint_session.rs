@@ -37,9 +37,7 @@ fn parse_mint_session_params(params: &Value) -> Result<(uuid::Uuid, f64), Jsonrp
         .get("account_id")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid_input_params("account_id (string) is required", None))?;
-    let account_id = Some(account_id_str)
-        .filter(|s| fuz_http::is_valid_uuid(s))
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    let account_id = fuz_http::parse_wire_uuid(account_id_str)
         .ok_or_else(|| invalid_input_params("account_id must be a valid UUID", None))?;
     let expires_in_seconds = params
         .get("expires_in_seconds")

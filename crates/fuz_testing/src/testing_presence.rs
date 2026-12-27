@@ -262,8 +262,7 @@ fn parse_publish(params: &Value) -> Result<PublishInput<'_>, JsonrpcError> {
                 .iter()
                 .map(|item| {
                     item.as_str()
-                        .filter(|raw| fuz_http::is_valid_uuid(raw))
-                        .and_then(|raw| Uuid::parse_str(raw).ok())
+                        .and_then(fuz_http::parse_wire_uuid)
                         .ok_or_else(|| invalid_input_params("actor_ids: not a uuid", None))
                 })
                 .collect::<Result<HashSet<Uuid>, JsonrpcError>>()?,

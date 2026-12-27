@@ -115,8 +115,7 @@ fn parse_ids(params: &Value) -> Result<Vec<uuid::Uuid>, JsonrpcError> {
     arr.iter()
         .map(|v| {
             v.as_str()
-                .filter(|s| fuz_http::is_valid_uuid(s))
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .and_then(fuz_http::parse_wire_uuid)
                 .ok_or_else(|| invalid_input_params("'ids' contains an invalid uuid", None))
         })
         .collect()
@@ -152,5 +151,19 @@ mod tests {
 
         let ids = parse_ids(&json!({"ids": [ACTOR]})).expect("the declared shape must parse");
         assert_eq!(ids.len(), 1);
+    }
+
+    /// Spellings of a uuid `Uuid::parse_str` alone would take, and the twin's
+    /// `Uuid` refuses.
+    #[test]
+    fn actor_lookup_refuses_an_id_outside_the_wire_grammar() {
+        for id in [
+            ACTOR.replace('-', ""),
+            format!("{{{ACTOR}}}"),
+            "11111111-1111-1111-1111-111111111111".to_owned(),
+        ] {
+            let error = parse_ids(&json!({"ids": [ACTOR, id]})).expect_err(&id);
+            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{id}");
+        }
     }
 }

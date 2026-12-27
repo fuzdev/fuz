@@ -160,8 +160,9 @@ pub use params::{
     deserialize_optional_wire_uuid, deserialize_optional_wire_uuid_vec, deserialize_wire_int,
     deserialize_wire_uuid, deserialize_wire_uuid_vec, is_valid_uuid, parse_optional_bool_param,
     parse_optional_enum_param, parse_optional_i64_param, parse_optional_str_param,
-    parse_optional_uuid_param, parse_str_param, parse_uuid_param, reject_null_keys,
-    reject_unknown_keys, require_text_len, require_void_params, scan_json_value, serialize_result,
+    parse_optional_uuid_param, parse_str_param, parse_uuid_param, parse_wire_uuid,
+    reject_null_keys, reject_unknown_keys, require_text_len, require_void_params, scan_json_value,
+    serialize_result,
 };
 pub use parsed_proxy::{ParsedProxy, ProxyParseError};
 pub use proxy::{is_trusted_ip, parse_proxy_entry, parse_proxy_list};

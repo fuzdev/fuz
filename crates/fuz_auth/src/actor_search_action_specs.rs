@@ -156,8 +156,7 @@ fn parse_search_input(params: &Value) -> Result<SearchInput, JsonrpcError> {
             arr.iter()
                 .map(|v| {
                     v.as_str()
-                        .filter(|s| fuz_http::is_valid_uuid(s))
-                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                        .and_then(fuz_http::parse_wire_uuid)
                         .ok_or_else(|| {
                             invalid_input_params("'scope_ids' contains an invalid uuid", None)
                         })
@@ -259,6 +258,21 @@ mod tests {
         assert_eq!(error.code, JsonrpcErrorCode::InvalidParams);
         assert_eq!(error.message, fuz_http::INVALID_PARAMS_MESSAGE);
         assert_eq!(error.data, None);
+    }
+
+    /// Spellings of a uuid `Uuid::parse_str` alone would take, and the twin's
+    /// `Uuid` refuses.
+    #[test]
+    fn actor_search_refuses_a_scope_id_outside_the_wire_grammar() {
+        for id in [
+            SCOPE.replace('-', ""),
+            format!("{{{SCOPE}}}"),
+            "11111111-1111-1111-1111-111111111111".to_owned(),
+        ] {
+            let error = parse_search_input(&json!({"query": "ab", "scope_ids": [SCOPE, id]}))
+                .expect_err(&id);
+            assert_eq!(error.code, JsonrpcErrorCode::InvalidParams, "{id}");
+        }
     }
 
     #[test]

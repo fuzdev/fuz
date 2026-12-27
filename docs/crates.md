@@ -561,8 +561,9 @@ decoding that doesn't fingerprint the backend, and `/ready`.
     `serialize_result`);
   - the `InputShape` every `ActionSpec` declares, with its void rule
     (`require_void_params`);
-  - the wire UUID grammar (`is_valid_uuid`, and the `deserialize_*wire_uuid*`
-    serde adapters that put it in front of `Uuid`'s permissive parser);
+  - the wire UUID grammar (`is_valid_uuid`), with the readers that put it in
+    front of `Uuid`'s permissive parser: `parse_wire_uuid` for a string, and
+    the `deserialize_*wire_uuid*` serde adapters;
   - the `deserialize_*wire_int` adapters, which read a typed integer as
     `pipe(number, integer)` does (any integral spelling, within the safe-integer
     range);

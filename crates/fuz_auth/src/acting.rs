@@ -65,12 +65,9 @@ pub fn parse_acting_selector(raw: Option<&str>) -> Result<Option<Uuid>, ActingSe
     let Some(raw) = raw else {
         return Ok(None);
     };
-    if !fuz_http::is_valid_uuid(raw) {
-        return Err(ActingSelectorParseError);
-    }
-    Uuid::parse_str(raw)
+    fuz_http::parse_wire_uuid(raw)
         .map(Some)
-        .map_err(|_| ActingSelectorParseError)
+        .ok_or(ActingSelectorParseError)
 }
 
 /// Parse an optional `?acting=` selector value, mapping a malformed value to

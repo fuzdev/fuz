@@ -196,7 +196,7 @@ use fuz_crypto::ContentHash;
 use fuz_fact::{fact_disk_join, parse_file_fact_url, query_get_fact, query_get_fact_meta};
 use fuz_http::{
     ClientIp, RouteParams, assert_known_query_keys, invalid_query_params_response,
-    invalid_route_params_response, is_valid_uuid, query_first, read_query_pairs,
+    invalid_route_params_response, parse_wire_uuid, query_first, read_query_pairs,
 };
 use uuid::Uuid;
 
@@ -283,10 +283,7 @@ async fn cell_fact_handler(
     // checkout either way. The body is the same flat 400 the twin's
     // `spec.params` validation emits, so a consumer can put these routes on
     // the round-trip-validated surface and have both backends answer alike.
-    if !is_valid_uuid(&cell_id_str) {
-        return invalid_route_params_response();
-    }
-    let Ok(cell_id) = Uuid::parse_str(&cell_id_str) else {
+    let Some(cell_id) = parse_wire_uuid(&cell_id_str) else {
         return invalid_route_params_response();
     };
     let Ok(hash) = ContentHash::parse_fact_hash(&hash_str) else {

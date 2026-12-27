@@ -13,8 +13,9 @@
 //! void rule ([`require_void_params`]) from.
 //!
 //! [`is_valid_uuid`] is the wire grammar every UUID the spine decodes from a
-//! request passes; the `deserialize_*wire_uuid*` adapters put it in front of
-//! serde's permissive `Uuid` parser for typed inputs.
+//! request passes; [`parse_wire_uuid`] reads a string under it, and the
+//! `deserialize_*wire_uuid*` adapters put it in front of serde's permissive
+//! `Uuid` parser for typed inputs.
 //!
 //! [`deserialize_wire_int`], [`deserialize_optional_wire_int`] and
 //! [`deserialize_nullish_wire_int`] read a typed
@@ -240,7 +241,7 @@ pub fn require_text_len(value: &str, max: usize, field: &str) -> Result<(), Json
 /// spines refuse the same synthetic input with the same error.
 ///
 /// `Uuid::parse_str` is **not** a substitute — it is the permissive parser
-/// this guards. Call this first at every ingress, then parse.
+/// this guards. An ingress that keeps the id reads it with [`parse_wire_uuid`].
 ///
 /// A consumer outside this workspace carries the same grammar in a spine-free
 /// crate that cannot depend on this one. The two are **behaviorally**
@@ -297,9 +298,11 @@ pub fn parse_uuid_param(params: &Value, name: &'static str) -> Result<uuid::Uuid
 /// Parse one wire UUID string under the strict [`is_valid_uuid`]
 /// grammar. `None` when the grammar refuses it.
 ///
-/// The single choke point the param helpers share, so no decoder can run the
-/// permissive parser without the grammar in front of it.
-fn parse_wire_uuid(raw: &str) -> Option<uuid::Uuid> {
+/// What a request's id is read with, whatever carried it: the permissive
+/// `Uuid::parse_str` alone takes spellings the TS twin refuses. The param
+/// helpers and the `deserialize_*wire_uuid*` adapters read through it too.
+#[must_use]
+pub fn parse_wire_uuid(raw: &str) -> Option<uuid::Uuid> {
     if !is_valid_uuid(raw) {
         return None;
     }
@@ -888,7 +891,7 @@ mod tests {
         deserialize_optional_wire_uuid_vec, deserialize_wire_uuid, deserialize_wire_uuid_vec,
         is_valid_uuid, parse_optional_bool_param, parse_optional_enum_param,
         parse_optional_i64_param, parse_optional_str_param, parse_optional_uuid_param,
-        parse_uuid_param, reject_null_keys, reject_unknown_keys, require_text_len,
+        parse_uuid_param, parse_wire_uuid, reject_null_keys, reject_unknown_keys, require_text_len,
         require_void_params, scan_json_value,
     };
     use crate::{JsonrpcError, JsonrpcErrorCode};
@@ -1571,6 +1574,8 @@ mod tests {
             ))
             .unwrap_or_else(|e| panic!("{raw} must deserialize: {e}"));
             assert_eq!(typed.to_string(), canonical, "{raw}");
+            let bare = parse_wire_uuid(raw).unwrap_or_else(|| panic!("{raw} must parse"));
+            assert_eq!(bare.to_string(), canonical, "{raw}");
         }
         assert_eq!(
             parse_uuid_param(
@@ -1602,11 +1607,14 @@ mod tests {
     fn uuid_rejects_non_hyphenated_forms() {
         // `Uuid::parse_str` (and Postgres) accept all of these; the wire
         // grammar does not — the TS spine never did.
-        assert!(!is_valid_uuid("3f8a1c2e12344abc9def0123456789ab"));
-        assert!(!is_valid_uuid("{3f8a1c2e-1234-4abc-9def-0123456789ab}"));
-        assert!(!is_valid_uuid(
-            "urn:uuid:3f8a1c2e-1234-4abc-9def-0123456789ab"
-        ));
+        for raw in [
+            "3f8a1c2e12344abc9def0123456789ab",
+            "{3f8a1c2e-1234-4abc-9def-0123456789ab}",
+            "urn:uuid:3f8a1c2e-1234-4abc-9def-0123456789ab",
+        ] {
+            assert!(!is_valid_uuid(raw), "{raw}");
+            assert_eq!(parse_wire_uuid(raw), None, "{raw}");
+        }
         assert!(!is_valid_uuid("not-a-uuid"));
         assert!(!is_valid_uuid(""));
     }

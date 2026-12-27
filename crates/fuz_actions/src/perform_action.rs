@@ -540,8 +540,7 @@ fn read_acting(spec: &AuthSpec, params: &Value) -> Option<Uuid> {
     params
         .get("acting")
         .and_then(Value::as_str)
-        .filter(|s| fuz_http::is_valid_uuid(s))
-        .and_then(|s| Uuid::parse_str(s).ok())
+        .and_then(fuz_http::parse_wire_uuid)
 }
 
 /// A handler that takes an [`ActionContext`], so one the dispatcher gives a
