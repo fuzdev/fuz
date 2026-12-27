@@ -150,7 +150,7 @@ fn retry_after_header(error: &JsonrpcError) -> Option<axum::http::HeaderValue> {
 /// through `serde_json::to_value` first — one serialization, one site
 /// of failure handling. Serialization failure is essentially impossible
 /// for in-shape inputs (`serde_json::Value` rejects NaN/Inf, struct
-/// derives can't fail), but the warn-and-empty path keeps that contract
+/// derives can't fail), but the log-and-empty path keeps that contract
 /// honest: a future shape slip surfaces in logs instead of silently
 /// emitting an empty WS frame.
 #[must_use]
@@ -163,7 +163,7 @@ pub fn notification<T: ?Sized + Serialize>(method: &str, params: &T) -> String {
     match serde_json::to_string(&n) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(
+            tracing::error!(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 method,
                 "failed to serialize JSON-RPC notification"
@@ -180,7 +180,7 @@ pub fn notification<T: ?Sized + Serialize>(method: &str, params: &T) -> String {
 /// correlation key the client echoes on its reply, which the WS read loop
 /// demuxes back to the awaiting caller (see `Classified::Response`). Like
 /// [`notification`], serialization failure is essentially impossible for
-/// in-shape inputs; the warn-and-empty path keeps the contract honest
+/// in-shape inputs; the log-and-empty path keeps the contract honest
 /// rather than emitting a malformed frame silently.
 #[must_use]
 pub fn request_frame(method: &str, params: &Value, id: &Value) -> String {
@@ -200,7 +200,7 @@ pub fn request_frame(method: &str, params: &Value, id: &Value) -> String {
     match serde_json::to_string(&r) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(
+            tracing::error!(
                 error = %fuz_sys::cli::format_error_chain(&e),
                 method,
                 "failed to serialize JSON-RPC request frame"
@@ -453,6 +453,32 @@ fn parse_inbound_error(error: Option<Value>) -> JsonrpcError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A params type a serializer refuses, standing in for a shape slip.
+    struct Unserializable;
+
+    impl Serialize for Unserializable {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("no such shape"))
+        }
+    }
+
+    /// The client can't fix a frame the server couldn't write, so the lost
+    /// notification is an `error` line and an empty string, never a frame.
+    #[test]
+    fn a_notification_that_does_not_serialize_logs_an_error() {
+        let log = fuz_testing::LogCapture::start();
+        assert_eq!(notification("probe_changed", &Unserializable), "");
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::ERROR);
+        assert_eq!(
+            events[0].message,
+            "failed to serialize JSON-RPC notification"
+        );
+        assert_eq!(events[0].field("method"), Some("probe_changed"));
+        assert_eq!(events[0].field("error"), Some("no such shape"));
+    }
 
     fn retry_after_of(error: JsonrpcError) -> Option<String> {
         jsonrpc_error_http_response(json!(1), error)

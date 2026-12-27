@@ -227,8 +227,8 @@ pub async fn query_api_token_touch(
 /// Spawn a fire-and-forget [`query_api_token_touch`] on `background_writes`.
 ///
 /// The request path never blocks on the `last_used_at` / `last_used_ip` write,
-/// and a pool/query failure is logged (not propagated). The write is tracked
-/// like an audit failure row: a server's shutdown drain and the
+/// and a pool/query failure is logged at `error` (not propagated). The write is
+/// tracked like an audit failure row: a server's shutdown drain and the
 /// `_testing_drain_effects` barrier await it
 /// ([`BackgroundWrites::drain`]), so pass the server's tracker
 /// (`fuz_actions::server::AppBackend`'s); a tracker nothing drains loses the
@@ -255,7 +255,7 @@ pub fn spawn_api_token_touch(
             Err(e) => Err(fuz_sys::cli::format_error_chain(&e)),
         };
         if let Err(error) = result {
-            tracing::warn!(%error, "api token touch failed");
+            tracing::error!(%error, "api token touch failed");
         }
     })
 }

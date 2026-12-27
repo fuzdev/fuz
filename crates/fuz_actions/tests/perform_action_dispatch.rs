@@ -2240,7 +2240,7 @@ async fn a_failed_action_logs_inside_a_span_naming_it() {
                 name: "action",
                 fields,
             };
-            assert_eq!(errors[0].spans, [span.clone()], "{method}");
+            assert_eq!(errors[0].spans, std::slice::from_ref(&span), "{method}");
             let by_context = log.at(tracing::Level::INFO);
             assert_eq!(by_context.len(), 1, "{method}: {by_context:#?}");
             assert_eq!(by_context[0].spans, [span], "{method}: `ctx.log`");

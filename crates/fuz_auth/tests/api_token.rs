@@ -22,13 +22,14 @@
 
 use crate::common;
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use fuz_auth::{
     AccountActionContext, AccountActionSpecs, AccountRow, RequestContext,
     api_token_queries::{
         query_api_token_enforce_limit, query_api_token_find_for_account, query_create_api_token,
-        query_validate_api_token,
+        query_validate_api_token, spawn_api_token_touch,
     },
     generate_api_token,
     token_scope::{MAX_TOKEN_SCOPE_BYTES, TokenScope, TokenScopeDocument},
@@ -623,4 +624,23 @@ async fn mint_measures_the_scope_cap_in_utf8_bytes() {
             fuz_auth::account_action_specs::ERROR_TOKEN_SCOPE_INVALID
         ))
     );
+}
+
+/// A use that couldn't be recorded is a server fault, which the caller, whose
+/// request went on, can't fix or see: one `error` line.
+#[tokio::test]
+async fn a_failed_touch_logs_an_error() {
+    let log = fuz_testing::LogCapture::start();
+    spawn_api_token_touch(
+        &Arc::default(),
+        &fuz_testing::unreachable_pool(),
+        "tok_untouched",
+        "203.0.113.7",
+    )
+    .await
+    .unwrap();
+    let events = log.events();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert_eq!(events[0].level, tracing::Level::ERROR);
+    assert_eq!(events[0].message, "api token touch failed");
 }
