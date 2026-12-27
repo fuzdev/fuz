@@ -193,11 +193,12 @@ impl PendingPeerRequests {
     /// Resolve a pending request for `conn` from an inbound response.
     ///
     /// Returns `true` iff `id` parsed through the namespace and matched a
-    /// pending entry **on this connection**. A `false` return is the
-    /// security signal the read loop logs: an unsolicited reply, a
-    /// cross-connection id echo, or a late/duplicate reply for an
-    /// already-settled id. Sending on the one-shot can't fail meaningfully
-    /// — a dropped receiver (already timed out) just discards the value.
+    /// pending entry **on this connection**. On `false` the read loop drops
+    /// the frame and writes a sampled warn line (`log_unmatched_response`),
+    /// no audit row: an unsolicited reply, a cross-connection id echo, or a
+    /// late or duplicate reply for a settled id. Sending on the one-shot
+    /// can't fail meaningfully — a dropped receiver (already timed out) just
+    /// discards the value.
     #[must_use]
     pub fn resolve(
         &self,
