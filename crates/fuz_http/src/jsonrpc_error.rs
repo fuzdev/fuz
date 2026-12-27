@@ -677,6 +677,9 @@ pub fn inbound_budget_exhausted() -> JsonrpcError {
 /// Log a failed pool checkout's cause chain (and `sqlstate`, when present)
 /// at `error` and answer [`db_unavailable`] — the request-surface twin of
 /// [`internal_error_with_source`] for the checkout phase.
+///
+/// `context` names the failed step in the `error` line, as a field, and never
+/// reaches the wire.
 #[cold]
 #[must_use]
 pub fn db_unavailable_with_source(
@@ -686,7 +689,8 @@ pub fn db_unavailable_with_source(
     tracing::error!(
         error = %fuz_sys::cli::format_error_chain(error),
         sqlstate = fuz_db::sqlstate_in_chain(error),
-        "{context}"
+        context,
+        "JSON-RPC pool checkout failed"
     );
     db_unavailable()
 }
@@ -821,7 +825,12 @@ mod tests {
         }
         assert_eq!(events[0].message, "JSON-RPC internal error");
         assert_eq!(events[0].field("context"), Some("rpc step"), "{events:#?}");
-        assert_eq!(events[1].message, "rpc checkout failed", "{events:#?}");
+        assert_eq!(events[1].message, "JSON-RPC pool checkout failed");
+        assert_eq!(
+            events[1].field("context"),
+            Some("rpc checkout failed"),
+            "{events:#?}"
+        );
         assert_eq!(events[2].message, "REST handler internal error");
         assert_eq!(events[2].field("context"), Some("rest step"), "{events:#?}");
         assert_eq!(events[3].message, "REST handler pool checkout failed");
