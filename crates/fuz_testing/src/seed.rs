@@ -38,9 +38,9 @@ use uuid::Uuid;
 ///
 /// ### Actor `name` mirrors the account `username`
 ///
-/// [`seed_account_actor`] uses one `username` argument for both rows — the
-/// convention all five copies shared. Suites that need a divergent actor name
-/// (a second persona on the same account) use [`seed_extra_actor`].
+/// [`seed_account_actor`] uses one `username` argument for both rows. Suites
+/// that need a divergent actor name (a second persona on the same account) use
+/// [`seed_extra_actor`].
 ///
 /// # Panics
 ///

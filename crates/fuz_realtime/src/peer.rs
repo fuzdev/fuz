@@ -300,9 +300,8 @@ impl ActionPeer for NoopActionPeer {
 /// A process-shared [`NoopActionPeer`] as `Arc<dyn ActionPeer>`.
 ///
 /// The HTTP RPC path clones this into each request's dispatch options
-/// (a refcount bump, no allocation) rather than minting a fresh `Arc`
-/// per request — keeping the WS-less path's overhead at zero, in the
-/// spirit of the borrowed-notify reshape.
+/// (a refcount bump) rather than minting a fresh `Arc` per request, so the
+/// WS-less path allocates nothing for it.
 #[must_use]
 pub fn noop_action_peer() -> Arc<dyn ActionPeer> {
     static NOOP: std::sync::LazyLock<Arc<NoopActionPeer>> =

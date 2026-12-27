@@ -162,15 +162,13 @@ pub struct TestingResetOptions {
 /// Mirrors `fuz_app`'s `testing/cross_backend/testing_reset_actions.ts`.
 /// Both spines run against a freshly bootstrapped keeper per test.
 ///
-/// **No free-form runtime bypass.** Earlier drafts considered a separate
-/// `_testing_seed_role_grant` action for arbitrary direct grants; that
-/// was rejected because a runtime bypass would let tests skip the
-/// production consent flow's side-effects (audit emit, WS fan-out) and
-/// silently mask bugs in those paths. The bypass that does exist —
-/// `extra_accounts` — is framed as bootstrap-time seeding, the same
-/// shape `bootstrap_handler` itself uses to grant the initial
-/// `KEEPER` + `ADMIN` pair. Tests that want a role on a *post-bootstrap*
-/// account route through `role_grant_offer_create` +
+/// **No free-form runtime bypass.** There is no action for arbitrary direct
+/// grants: a runtime bypass would let tests skip the production consent
+/// flow's side-effects (audit emit, WS fan-out) and mask bugs in those
+/// paths. The bypass that does exist — `extra_accounts` — is framed as
+/// bootstrap-time seeding, the same shape `bootstrap_handler` itself uses to
+/// grant the initial `KEEPER` + `ADMIN` pair. Tests that want a role on a
+/// *post-bootstrap* account route through `role_grant_offer_create` +
 /// `role_grant_offer_accept` (the production path).
 ///
 /// Production safety: this spec lives in `fuz_testing`, which

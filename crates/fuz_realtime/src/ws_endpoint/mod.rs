@@ -518,8 +518,7 @@ const WS_CLOSE_WRITE_TIMEOUT: Duration = SHUTDOWN_CLOSE_TIMEOUT;
 /// The revoking request closes its own connection from its post-commit drain,
 /// so its response can still be finishing that drain when the loop sees the
 /// close. Short: the drain's remaining work (the audit fan-out) is quick, and a
-/// response that misses the wait is dropped, the client seeing the close alone
-/// — the behaviour before replies were owed.
+/// response that misses the wait is dropped, the client seeing the close alone.
 const SELF_CLOSE_REPLY_WAIT: Duration = Duration::from_millis(500);
 
 // The wait sits inside the close bound, so an owed reply and the close frame
