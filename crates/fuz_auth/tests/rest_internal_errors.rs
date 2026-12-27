@@ -1941,6 +1941,27 @@ async fn answers_past_the_credential_read_keep_their_shape() {
         StatusCode::BAD_REQUEST,
         r#"{"error":"invalid_request_body"}"#,
     );
+    // …a new password outside its bounds, which changes nothing
+    let before = Credentials::read(&pool, account_id).await;
+    for new_password in ["short".to_owned(), "x".repeat(301)] {
+        let reply = send(
+            account_routes(pool.clone()),
+            "POST",
+            "/password",
+            &[(header::COOKIE, cookie.as_str())],
+            Some(&json!({
+                "current_password": "the-current-password",
+                "new_password": new_password,
+            })),
+        )
+        .await;
+        assert_json(
+            &reply,
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"invalid_request_body"}"#,
+        );
+        assert_eq!(Credentials::read(&pool, account_id).await, before);
+    }
     // …and a body that is not an object, refused past the credential read
     for body in NON_OBJECT_BODIES {
         let reply = post_raw(

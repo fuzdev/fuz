@@ -159,23 +159,16 @@ async fn password_inner(
     // The twin's `PasswordChangeInput` bounds both fields — `current_password`
     // as `PasswordProvided` (1..=300), `new_password` as `Password`
     // (12..=300) — and counts UTF-16 code units, so `password_length` is what
-    // makes the same value pass or fail on both spines. Bounding
+    // makes the same value pass or fail on both spines, and either one out of
+    // bounds answers the twin's flat `invalid_request_body`. Bounding
     // `current_password` also keeps an oversized submission out of the Argon2
     // verify below.
     let current_len = password_length(&input.current_password);
-    if !(PASSWORD_PROVIDED_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&current_len) {
-        return Err(fuz_http::invalid_request_body_response());
-    }
     let new_len = password_length(&input.new_password);
-    if !(PASSWORD_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&new_len) {
-        // TODO: the twin flattens every body-schema failure to
-        // `invalid_request_body`; this bespoke reason is the one place the two
-        // spellings differ on this route. Converge it with the `/signup` and
-        // `/login` body reasons in one pass rather than one field at a time.
-        return Err(fuz_http::rest_error_response(
-            StatusCode::BAD_REQUEST,
-            "new password must be at least 12 characters",
-        ));
+    if !(PASSWORD_PROVIDED_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&current_len)
+        || !(PASSWORD_LENGTH_MIN..=PASSWORD_LENGTH_MAX).contains(&new_len)
+    {
+        return Err(fuz_http::invalid_request_body_response());
     }
 
     let account_id = resolved.account.id;
