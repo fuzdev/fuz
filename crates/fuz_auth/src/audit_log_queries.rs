@@ -197,11 +197,9 @@ fn decode_with_usernames_row(row: &tokio_postgres::Row) -> AuditLogEventWithUser
 /// Find audit-log rows with LEFT-JOINed usernames, newest first.
 /// Mirrors `fuz_app`'s `query_audit_log_find_with_usernames`.
 ///
-/// 6-way LEFT JOIN through `actor` (for events with `actor_id` set)
-/// falling back to the direct `account` JOIN for
-/// events whose principal has no actor binding. Under the v1 1:1
-/// account:actor binding both branches resolve to the same username;
-/// the chain is forensic future-proofing for N:1 multi-actor.
+/// An actor id resolves through its actor's account. The direct
+/// `account_id` / `target_account_id` JOIN covers a row with no actor id,
+/// such as a login or a session revoke.
 ///
 /// `account_id` filter matches both `al.account_id` and
 /// `al.target_account_id` — "events for this account" wants both
