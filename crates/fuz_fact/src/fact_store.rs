@@ -292,8 +292,8 @@ impl PgFactStore {
     }
 
     /// Insert the `fact` row, then — in the same transaction — its declared
-    /// refs (fresh insert only) and the holder row (every put, a dedup hit
-    /// included). Shared by `put` and `put_stream`.
+    /// refs (fresh insert only) and, when the put names a holder, the holder
+    /// row (a dedup hit included). Shared by `put` and `put_stream`.
     async fn insert_row(
         &self,
         input: &PutFactInput<'_>,
