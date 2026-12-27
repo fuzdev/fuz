@@ -10,9 +10,10 @@
 //! backend's) with the caller's level applied.
 //!
 //! Wire inputs are hand-written `Deserialize` structs, one per verb, each
-//! denying unknown fields; the `fuz_cell_actions` handlers read them through
-//! `fuz_http::parse_strict_params`, which refuses a `null` too, except on the
-//! keys the TS schema declares nullable. The wire contract is the TS
+//! denying unknown fields. The `fuz_cell_actions` handlers read them through
+//! `fuz_http::parse_strict_params`, which refuses a `null` on any key too, or
+//! `fuz_http::parse_strict_params_allowing_null`, which exempts the keys the TS
+//! schema declares nullable. The wire contract is the TS
 //! `cell_action_specs.ts` schemas, and `fuz_app`'s cross-backend suites run
 //! the same cases against both. The content a write carries decodes as
 //! [`CellData`], the twin of the TS `CellData` schema.

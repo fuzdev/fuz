@@ -36,8 +36,9 @@ pub enum GrantPath {
     /// and the immediate `role_grant_assign`.
     Admin,
     /// Holder-togglable via `self_service_role_set`, which refuses a role
-    /// without this path. Declaring it is the whole opt-in: any account may
-    /// then grant itself the role, globally.
+    /// without this path. On a server that mounts that verb, declaring it is
+    /// the whole opt-in: any account may grant itself the role, globally,
+    /// unless an admin's revoke of it stands.
     SelfService,
     /// Granted by the one-time bootstrap flow (keeper). No admin or
     /// self-service verb confers a role whose only path this is.

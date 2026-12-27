@@ -472,7 +472,7 @@ pub async fn apply_authorization_phase<C: GenericClient + ?Sized>(
         }
         ResolveActingActorResult::ActorNotOnAccount => Err(actor_not_on_account_error()),
         ResolveActingActorResult::NoActors => {
-            // the line `require_acting_actor` logs on the REST routes
+            // `require_acting_actor` logs the same for the REST routes and the WS upgrade
             tracing::error!(account_id = %account.id, "account has no active actors");
             Err(no_actors_error())
         }

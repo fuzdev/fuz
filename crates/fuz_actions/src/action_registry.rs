@@ -55,7 +55,7 @@
 //! - **The object half of invariant 2** (an actor axis if and only if the
 //!   input declares `acting`): an [`InputShape::Object`] spec says nothing of
 //!   its fields, so compile can't see it. Each handler's own input holds it: a
-//!   key list or struct that admits `acting` only for a spec with an actor
+//!   key list or struct that admits `acting` exactly when the spec has an actor
 //!   axis. `fuz_auth`'s unit tests check key lists against their specs' axes;
 //!   the cross-backend manifest compares each method's axes and [`InputShape`]
 //!   with the TS spec's, not its fields.
@@ -64,6 +64,8 @@
 //! - **A void output** can't either: a handler that succeeds answers a JSON
 //!   value.
 //! - **`auth.required_scope`** isn't a field of `AuthSpec`.
+//! - **An `input` or `output` that isn't a schema** has no counterpart: a spec
+//!   here holds an [`InputShape`] and no output declaration.
 //!
 //! ## No trait abstraction
 //!

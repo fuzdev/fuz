@@ -40,9 +40,6 @@ use subtle::ConstantTimeEq;
 use crate::error::HashError;
 
 /// Buffer size for the buffered-file / reader hashing loop (64 KiB).
-///
-/// Matches the chunk size every prior hand-rolled loop used
-/// (`fuz_artifact`, `fuz_release::tarball`, `fact_store`).
 const HASH_BUFFER_SIZE: usize = 64 * 1024;
 
 /// A content-hash algorithm.

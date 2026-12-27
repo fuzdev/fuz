@@ -1,13 +1,13 @@
 //! `peer/ping` protocol action — the first consumer of `ActionPeer`.
 //!
-//! The server→client complement to the client→server [`crate::heartbeat`]
-//! (`initiator: both` on the twin — the client sends one to ask, the server
-//! sends one back). A client invokes `peer/ping`; the handler turns around and
-//! **initiates** a `peer/ping` request back to that same socket via
-//! [`NoDbActionContext::peer`], awaits the client's echo, **validates
-//! it against [`PingResponse`]**, and returns the validated shape. That one
-//! round-trip exercises the whole mechanism with zero placeholders — the
-//! `Classified::Response` demux, the per-`(conn, id)` pending registry,
+//! The server→client complement to the client→server [`crate::heartbeat`].
+//! The twin's `peer/ping` spec is `initiator: both`: the client sends one to
+//! ask, and the server sends one back. A client invokes `peer/ping`; the
+//! handler turns around and **initiates** a `peer/ping` request back to that
+//! same socket via [`NoDbActionContext::peer`], awaits the client's echo,
+//! **validates it against [`PingResponse`]**, and returns the validated shape.
+//! That one round-trip exercises the whole mechanism with zero placeholders —
+//! the `Classified::Response` demux, the per-`(conn, id)` pending registry,
 //! the async `&dyn ActionPeer`, response validation, and every
 //! [`PeerError`] variant — so the abstraction has no stubbed parts waiting
 //! for a "real" consumer.

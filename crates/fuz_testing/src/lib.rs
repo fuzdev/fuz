@@ -272,11 +272,12 @@
 //! every find method a backend mounts (a name ending in `_find`, the
 //! `_testing_` backdoors skipped) to a paging table naming its shape
 //! ([`FindPagingShape`]): `cursor`, the keyset page shape of
-//! `fuz_db::find_page` that a growing find converts to; `offset`, `capped`,
-//! and `unbounded`, to convert; `natural_key`, a keyset on the find's own
-//! monotonic key carried as a plain input; or `bounded` by construction. Every shape but `cursor` gives
-//! its reason, and a `cursor` entry names its cursor tags, no tag shared by two
-//! finds. A consumer passes its own entries and inherits
+//! `fuz_db::find_page` that a growing find converts to; `offset` and
+//! `unbounded`, to convert; `capped`, to convert unless a narrower query
+//! reaches the rest; `natural_key`, a keyset on the find's own monotonic key
+//! carried as a plain input; or `bounded` by construction. Every shape but
+//! `cursor` gives its reason, and a `cursor` entry names its cursor tags, no
+//! tag shared by two finds. A consumer passes its own entries and inherits
 //! [`SPINE_FIND_PAGING`], loosely (an inherited entry its server doesn't mount
 //! is not stale), and an own entry repeating an inherited one is refused. It
 //! reads method names only: a list named otherwise, such as a `_history`, is

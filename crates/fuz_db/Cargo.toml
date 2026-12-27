@@ -18,8 +18,8 @@ serde.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
-# The fresh database each DB test opens; a dev-dependency cycle (`fuz_testing`
-# depends on this crate), which Cargo allows for integration tests.
+# The fresh database each DB test opens and the log capture; a dev-dependency
+# cycle (`fuz_testing` depends on this crate), which Cargo allows for tests.
 fuz_testing.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

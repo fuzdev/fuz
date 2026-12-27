@@ -450,7 +450,7 @@ pub fn fuz_content(version: &str) -> Vec<u8> {
 }
 
 /// An executable for the host target holding `payload`: bytes a publish's
-/// platform check accepts where a test used to publish placeholder text.
+/// platform check accepts.
 pub fn host_binary(payload: &[u8]) -> Vec<u8> {
     fuz_artifact::platform::test_stubs::host(payload)
 }

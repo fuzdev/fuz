@@ -12,10 +12,10 @@
 //! row fans to the open streams; revocations close them through the consumer's
 //! [`RealtimeCloser`](crate::RealtimeCloser), not through this listener.
 //!
-//! That pipeline is the one `fuz_db_admin` and `fuz_fact_serving`'s bare route
-//! run, down to the shared pieces:
-//! [`assert_known_query_keys`] + [`parse_acting_query`] for the `?acting=`
-//! query the twin declares (`object({acting})`), and
+//! That pipeline is the one `fuz_db_admin` runs, and `fuz_fact_serving`'s bare
+//! route runs it without the credential-channel gate. All three share the
+//! pieces: [`assert_known_query_keys`] + [`parse_acting_query`] for the
+//! `?acting=` query the twin declares (`object({acting})`), and
 //! [`require_acting_actor`] for the authorization phase. A multi-actor admin
 //! therefore **picks a persona** here rather than being refused, and the role
 //! check reads that persona's grants.

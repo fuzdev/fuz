@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn platform_axes_read_a_string_an_array_or_null() {
         // npm leaves a package's string-form `os` as a string in the lock; it
-        // must parse (it used to fail the whole lockfile as invalid JSON).
+        // must parse.
         let raw = lockfile(json!({
             "lockfileVersion": 3,
             "packages": {

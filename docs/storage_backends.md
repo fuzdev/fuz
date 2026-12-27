@@ -72,10 +72,10 @@ URI, anything else a path; a leading `~` expands against `fuz_sys::home_dir`
 
 ## Per-backend notes
 
-**`FileStorage`** — `tokio::fs`, atomic temp + rename writes. Naming a store
-never creates it (§ Who creates a local store); a root held by a non-directory
-is refused (`LocalRootNotDir`). `list` reads one directory; a missing directory
-prefix lists empty.
+**`FileStorage`** — `tokio::fs`, atomic temp + rename writes; a failed upload
+unlinks its temp. Naming a store never creates it (§ Who creates a local
+store); a root held by a non-directory is refused (`LocalRootNotDir`). `list`
+reads one directory; a missing directory prefix lists empty.
 
 **`ForgeStorage`** — the forge is a dumb byte store; reads are auth-gated too
 (no anonymous download from a forge).

@@ -89,9 +89,8 @@ pub struct RestartResult {
 
 /// Which sidecar(s) a control action (start / stop / restart / status) targets.
 ///
-/// Replaces the prior magic-`"all"` `Option<String>` request field: `All` is
-/// the single spelling of "every sidecar", and no id is reserved — a sidecar
-/// literally named `"all"` is `One("all")`, distinct from `All`.
+/// `All` is the single spelling of "every sidecar", and no id is reserved: a
+/// sidecar literally named `"all"` is `One("all")`, distinct from `All`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SidecarTarget {
     /// Every registered sidecar.

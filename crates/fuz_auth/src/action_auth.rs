@@ -258,7 +258,7 @@ impl AuthSpec {
     /// an `AuthSpec` says nothing of the input. `fuz_actions`'
     /// `ActionRegistry::compile` refuses its void half, a void input beside an
     /// actor axis, and each method's own input holds the rest, admitting
-    /// `acting` only when its spec has the axis.
+    /// `acting` exactly when its spec has the axis.
     ///
     /// # Errors
     ///

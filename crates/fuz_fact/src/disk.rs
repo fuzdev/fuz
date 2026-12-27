@@ -48,9 +48,10 @@ const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Age after which an orphaned `.tmp/*` file is swept by [`sweep_orphan_temps`].
 ///
-/// Temps live only for one in-flight upload; anything older is from a crashed
-/// upload (mid-stream / commit failures unlink their own temp — see
-/// `SpillFile`). A `SIGKILL` mid-stream is the one path that leaks one.
+/// Temps live only for one in-flight upload; anything older is from an upload
+/// that never finished. A put that fails unlinks its own temp (see
+/// `SpillFile`); a process crash or a put whose future is dropped, by a request
+/// deadline say, leaves one.
 pub const ORPHAN_TEMP_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// Interval for the periodic orphan-temp sweep on a long-running server.
@@ -343,8 +344,8 @@ pub(crate) async fn stream_to_storage(
 /// A randomly-named file under `<facts_dir>/.tmp` that the streaming put writes
 /// through, then [`SpillFile::commit`]s into `<shard>/<rest>` once the final
 /// hash is known. [`SpillFile::discard`] removes the temp on abort; `commit`
-/// removes it on a failed commit. A process crash mid-stream is the one path
-/// that leaks a temp — reaped by [`sweep_orphan_temps`].
+/// removes it on a failed commit. A process crash, or dropping the put's
+/// future, leaves the temp for [`sweep_orphan_temps`].
 #[derive(Debug)]
 struct SpillFile {
     tmp_path: PathBuf,
@@ -417,9 +418,9 @@ impl SpillFile {
 /// than `max_age`, returning the count removed.
 ///
 /// Best-effort and non-fatal: a missing `.tmp` dir or unreadable entry is
-/// skipped (the sweep must never take the server down). The normal upload
-/// paths clean up their own temp; this reaps only the leftovers from a process
-/// crash mid-stream. A consumer runs it on startup and periodically through
+/// skipped (the sweep must never take the server down). A put that fails
+/// removes its own temp; this reaps what a process crash or a dropped put left.
+/// A consumer runs it on startup and periodically through
 /// [`spawn_orphan_temp_sweeper`].
 pub async fn sweep_orphan_temps(facts_dir: &Path, max_age: Duration) -> usize {
     let tmp_dir = facts_dir.join(FACT_TMP_DIRNAME);

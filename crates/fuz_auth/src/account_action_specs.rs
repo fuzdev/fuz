@@ -212,7 +212,7 @@ struct AccountTokenCreateResult {
     id: String,
     name: String,
     /// ISO 8601 expiry, or `null` for an eternal token. Mirrors the TS
-    /// `TokenCreateOutput.expires_at` (strict output — the field must be
+    /// `AccountTokenCreateOutput.expires_at` (strict output — the field must be
     /// present-as-null, never omitted).
     expires_at: Option<String>,
 }

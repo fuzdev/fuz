@@ -27,11 +27,11 @@ use crate::server::{AppBackend, StartupError};
 /// the factory closes over `fuz_testing` types in the test binary's process
 /// only, keeping the `cargo xtask check-release` dep-graph audit green.
 ///
-/// The factory receives the server's own [`AppBackend`], whose keyring,
-/// password hasher, daemon-token state, cookie name and write tracker
-/// (`fuz_testing::testing_standard_specs` reads each) are the live server's
-/// instances, as the TS twin's `create_testing_actions` takes the whole deps
-/// bundle. An error refuses the boot, as a registry compile failure does.
+/// The factory receives the server's own [`AppBackend`], as the TS twin's
+/// `create_testing_actions` takes the whole deps bundle. Its keyring, password
+/// hasher, daemon-token state, cookie name and write tracker, which
+/// `fuz_testing::testing_standard_specs` reads, are the live server's
+/// instances. An error refuses the boot, as a registry compile failure does.
 pub type ExtraActionSpecsFactory<App> =
     Box<dyn FnOnce(Arc<App>, &AppBackend) -> Result<Vec<ActionSpec>, StartupError> + Send>;
 

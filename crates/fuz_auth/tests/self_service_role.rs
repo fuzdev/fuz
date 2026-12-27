@@ -8,7 +8,8 @@
 //! A role the registry gives no self-service path is refused
 //! (`role_not_self_service_eligible`).
 //!
-//! Twin of `fuz_app`'s `src/test/auth/self_service_role_actions.revoke_sticks.db.test.ts`.
+//! Twin of `fuz_app`'s `src/test/auth/self_service_role_actions.revoke_sticks.db.test.ts`,
+//! and for the refused role of `src/test/auth/self_service_role_actions.db.test.ts`.
 
 #![expect(
     clippy::unwrap_used,

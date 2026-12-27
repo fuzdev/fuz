@@ -633,9 +633,9 @@ fn cell_mutation_metadata(row: &CellRow) -> Value {
     Value::Object(map)
 }
 
-/// Map a [`CellError`] to a JSON-RPC error: an opaque internal error, logged
-/// with its cause. A write that can set `cell.path` maps through
-/// [`map_cell_path_write_error`].
+/// Map a [`CellError`] to a JSON-RPC error, logged with its cause: an opaque
+/// internal error, or `db_unavailable` for a timed-out or deadlocked statement.
+/// A write that can set `cell.path` maps through [`map_cell_path_write_error`].
 pub(crate) fn map_cell_error(err: CellError) -> JsonrpcError {
     match err {
         CellError::Db(e) => fuz_http::internal_error_with_source("cell query failed", &e),

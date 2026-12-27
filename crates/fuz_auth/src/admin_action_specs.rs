@@ -1796,12 +1796,13 @@ mod tests {
     }
 
     /// Every method's declared key list, paired with the dispatch name whose
-    /// handler runs it. The three `acting`-only reads are absent: their shape
-    /// is `ActingOnlyInput`, covered by the three tests above.
+    /// handler runs it. `app_settings_get` is absent: its shape is
+    /// `ActingOnlyInput`, covered by the three tests below.
     const KEY_TABLE: &[(&str, &[&str])] = &[
         ("admin_session_revoke_all", keys::ADMIN_REVOKE_ALL),
         ("admin_token_revoke_all", keys::ADMIN_REVOKE_ALL),
         ("admin_account_find", keys::ADMIN_ACCOUNT_FIND),
+        ("admin_session_find", keys::FIND_PAGE),
         ("audit_log_find", keys::AUDIT_LOG_FIND),
         (
             "audit_log_role_grant_history",
@@ -1809,6 +1810,7 @@ mod tests {
         ),
         ("invite_create", keys::INVITE_CREATE),
         ("invite_delete", keys::INVITE_DELETE),
+        ("invite_find", keys::FIND_PAGE),
         ("account_delete", keys::ACCOUNT_DELETE),
         ("account_purge", keys::ACCOUNT_PURGE),
         ("account_undelete", keys::ACCOUNT_UNDELETE),

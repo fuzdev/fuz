@@ -99,8 +99,8 @@ audit_event_types! {
     SessionRevoke => "session_revoke",
     /// Account-grain self-service revoke-all-sessions. Admin-grain
     /// cross-account revoke reuses this same `event_type` and carries the
-    /// admin's `actor_id` and a `target_account_id`, which the self-service row
-    /// leaves null.
+    /// admin's `actor_id`, and a `target_account_id` when it found the account;
+    /// the self-service row leaves both null.
     SessionRevokeAll => "session_revoke_all",
     /// API token created via session-only self-service.
     TokenCreate => "token_create",

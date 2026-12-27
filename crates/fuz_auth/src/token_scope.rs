@@ -729,8 +729,8 @@ mod tests {
         ));
     }
 
-    /// An ASCII document under the cap whose spaced text is past it reads, as
-    /// it did not when the cap measured the text Postgres printed.
+    /// An ASCII document under the cap whose spaced text is past it still reads:
+    /// the cap measures the compact JSON, not the text Postgres prints.
     #[test]
     fn a_compact_document_under_the_cap_reads_from_its_spaced_text() {
         let methods = methods_at_bytes(MAX_TOKEN_SCOPE_BYTES - 50, "m");

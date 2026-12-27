@@ -49,11 +49,11 @@
 //!
 //! ## Orphan-temp sweep
 //!
-//! The streaming disk CAS leaves a `.tmp/*` orphan only on a `SIGKILL`
-//! mid-stream (every other abort path unlinks its own temp).
-//! [`sweep_orphan_temps`] is the reaper and [`spawn_orphan_temp_sweeper`] its
-//! schedule — a sweep at startup, then one per
-//! [`ORPHAN_TEMP_SWEEP_INTERVAL`], until the shutdown token is cancelled. A
+//! The streaming disk CAS leaves a `.tmp/*` orphan when the process dies
+//! mid-put or the put's future is dropped (a put that fails unlinks its own
+//! temp). [`sweep_orphan_temps`] is the reaper and
+//! [`spawn_orphan_temp_sweeper`] its schedule — a sweep at startup, then one
+//! per [`ORPHAN_TEMP_SWEEP_INTERVAL`], until the shutdown token is cancelled. A
 //! library has no startup of its own, so **every long-running consumer of the
 //! disk CAS** (a `PgFactStore` built `with_disk_root`) spawns the sweeper
 //! over that root beside its server and joins it on shutdown.

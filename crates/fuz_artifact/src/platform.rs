@@ -927,7 +927,7 @@ pub mod test_stubs {
     }
 
     /// An executable for the host ([`host_target`]), then `payload`: what a
-    /// test publishes or installs where it used to write placeholder bytes.
+    /// test publishes or installs, since a publish checks the platform.
     #[must_use]
     pub fn host(payload: &[u8]) -> Vec<u8> {
         for_target(host_target(), payload)
