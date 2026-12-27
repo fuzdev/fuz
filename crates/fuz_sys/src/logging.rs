@@ -31,11 +31,11 @@ const RUST_LOG_EXCERPT_MAX: usize = 200;
 /// Initialize a non-blocking stdout `tracing` subscriber.
 ///
 /// Reads the filter from `RUST_LOG`, and uses `default_filter`
-/// (e.g. `"info,zzz_server=info"`) when it is unset or empty, or when it doesn't
-/// parse, which one stderr line says, naming the value. A misspelled level alone
-/// (`RUST_LOG=inof`) does parse, as the name of a target. Formatted events go
-/// through a background writer thread so logging never blocks the async
-/// runtime.
+/// (e.g. `"info,zzz_server=info"`) when it is unset, empty, or holds no
+/// directive (`RUST_LOG=,`), or when it doesn't parse, which one stderr line
+/// says, naming the value. A misspelled level alone (`RUST_LOG=inof`) does
+/// parse, as the name of a target. Formatted events go through a background
+/// writer thread so logging never blocks the async runtime.
 ///
 /// Idempotent-friendly: uses `try_init`, so a second call (e.g. across
 /// repeated test-harness setups in one process) is a silent no-op rather
@@ -67,14 +67,19 @@ pub fn init_non_blocking_stdout(default_filter: &str) -> WorkerGuard {
 }
 
 /// The filter `rust_log`, the value of `RUST_LOG`, asks for: `default_filter`
-/// when it is unset or empty, and when it doesn't parse, with a line saying so.
+/// when it is unset, empty, or holds no directive, and when it doesn't parse,
+/// with a line saying so.
 fn choose_filter(rust_log: Option<&OsStr>, default_filter: &str) -> (EnvFilter, Option<String>) {
-    // an empty value parses, to a filter that enables nothing
-    let Some(rust_log) = rust_log.filter(|value| !value.is_empty()) else {
+    let Some(rust_log) = rust_log else {
         return (EnvFilter::new(default_filter), None);
     };
     let error = match rust_log.to_str() {
         Some(value) => match EnvFilter::builder().parse(value) {
+            // an empty value, or one of only commas, parses to a filter with no
+            // directive, which enables nothing
+            Ok(filter) if filter.to_string().is_empty() => {
+                return (EnvFilter::new(default_filter), None);
+            }
             Ok(filter) => return (filter, None),
             Err(error) => escape_message(&error.to_string()),
         },
@@ -101,10 +106,10 @@ mod tests {
     }
 
     /// An empty filter would log nothing, errors included, so a blank line in
-    /// an env file must not become one.
+    /// an env file, or a value of only separators, must not become one.
     #[test]
     fn an_unset_or_empty_rust_log_takes_the_default_silently() {
-        for rust_log in [None, Some(&b""[..])] {
+        for rust_log in [None, Some(&b""[..]), Some(b","), Some(b",,")] {
             let (filter, warning) = choose(rust_log);
             assert_eq!(filter, "app=debug,info", "{rust_log:?}");
             assert_eq!(warning, None, "{rust_log:?}");
