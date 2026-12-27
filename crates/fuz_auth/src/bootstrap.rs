@@ -28,9 +28,9 @@ use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq;
 
-use crate::account_queries::{CreateAccountInput, query_create_account};
+use crate::account_queries::{CreateAccountInput, query_create_account_with_actor};
 use crate::account_schema::AccountRow;
-use crate::actor_queries::{CreateRoleGrantInput, query_create_actor, query_create_role_grant};
+use crate::actor_queries::{CreateRoleGrantInput, query_create_role_grant};
 use crate::actor_schema::ActorRow;
 use crate::audit_emitter::{
     AuditEmitter, AuditLogInput, CollectingAuditPostCommit, emit_failure_row, route_audit_emit,
@@ -521,7 +521,7 @@ async fn bootstrap_write(
         });
     }
 
-    let account = query_create_account(
+    let (account, actor) = query_create_account_with_actor(
         &tx,
         CreateAccountInput {
             username: &canonical_username,
@@ -530,11 +530,10 @@ async fn bootstrap_write(
         },
     )
     .await?;
-    let actor = query_create_actor(&tx, &account.id, &canonical_username).await?;
     query_create_role_grant(&tx, CreateRoleGrantInput::new(actor.id, ROLE_KEEPER, None)).await?;
     query_create_role_grant(&tx, CreateRoleGrantInput::new(actor.id, ROLE_ADMIN, None)).await?;
 
-    // The account was created three statements above, so the cap evicts
+    // The account was created in this transaction, so the cap evicts
     // nothing. Routed through the shared minter anyway: the cap is a property
     // of session creation, not of the login route.
     let session_token = create_capped_session(&tx, &account.id)
