@@ -1,21 +1,13 @@
 //! IP literal canonicalization + strict validation.
 //!
-//! Split out of the monolithic `proxy.rs` lift so the canonicalization
-//! contract (RFC 5952 IPv6 + IPv4-mapped collapse) can be tested in
-//! isolation from the trusted-proxy matcher.
-//!
-//! ## RFC 5952 IPv6 canonicalization (deliberate parity inversion)
+//! ## RFC 5952 IPv6 canonicalization
 //!
 //! Rust's `Ipv6Addr` Display emits RFC 5952 canonical form (lowercase
-//! hex, longest-zero-run compressed, IPv4-mapped dotted notation). The
-//! port routes every input through `IpAddr::from_str` then re-emits via
-//! `to_string()` so `::1`, `::01`, `::0001`, and
-//! `0:0:0:0:0:0:0:1` collapse to one bucket key.
-//!
-//! `fuz_app`'s `http/ip_canonical.ts` mirrors this. `fuz_app`'s
-//! `http/proxy.ts::normalize_ip` delegates to that `canonicalize_ip`
-//! helper, so the equivalent-forms-collapse contract holds on both
-//! surfaces.
+//! hex, longest-zero-run compressed, IPv4-mapped dotted notation).
+//! [`normalize_ip`] parses every input through `IpAddr::from_str` and
+//! re-emits what parsed with `to_string()`, so `::1`, `::01`, `::0001`, and
+//! `0:0:0:0:0:0:0:1` are one bucket key. Its twin is `canonicalize_ip` in
+//! `fuz_app`'s `http/ip_canonical.ts`.
 //!
 //! ## Rate-limit keys
 //!
@@ -53,9 +45,9 @@ pub enum IpFamily {
 /// 3. On a successful parse only, strip `::ffff:` when the suffix
 ///    contains `.` — IPv4-mapped IPv6 collapses to plain IPv4 so it
 ///    matches v4-trusted-proxy entries and rate-limit keys consistently.
-///    The strip moves AFTER canonicalization because Rust's `Ipv6Addr`
-///    Display emits the dotted IPv4-mapped form; without the reordering,
-///    `::ffff:0:0` (no dot) and `::ffff:0.0.0.0` (dotted) would diverge.
+///    The strip runs on the canonical form because `Ipv6Addr`'s Display
+///    emits the dotted IPv4-mapped form: `::ffff:0:0` (no dot) and
+///    `::ffff:0.0.0.0` (dotted) both come out as `0.0.0.0`.
 ///
 /// Idempotent. Safe on non-IP strings — `normalize_ip("unknown")`
 /// returns `"unknown"` (the canonicalize step is conditional on a
@@ -87,8 +79,8 @@ pub fn normalize_ip(ip: &str) -> String {
 ///    cheap rejection on the hot path before allocator-touching parse.
 /// 2. Round-trip through `IpAddr::from_str`.
 ///
-/// On Rust, layer 2 alone catches every shape `fuz_app`'s TS port adds
-/// layer 1 to handle (Rust's parser is stricter than JS's). The
+/// On Rust, layer 2 alone catches every shape the TS twin needs layer 1
+/// to handle (Rust's parser is stricter than the one it uses). The
 /// char-set filter is kept anyway as defense-in-depth + documented
 /// intent.
 #[must_use]
