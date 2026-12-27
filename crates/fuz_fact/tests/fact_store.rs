@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 use common::{fresh_db, fresh_postgres_db, held_put, insert_cell_ref, system_put};
 use fuz_crypto::ContentHash;
 use fuz_fact::{
-    FactContent, FactError, FactReferenceColumn, FactStore, PgFactStore, PutOptions,
+    FactContent, FactError, FactReferenceColumn, FactStore, OrphanFact, PgFactStore, PutOptions,
     fact_disk_path, mint_fact_file_url, query_orphan_facts_delete, query_orphan_facts_find,
-    write_fact_atomic,
+    unlink_deleted_fact_files, write_fact_atomic,
 };
-use fuz_testing::{execute_sql, seed_actor};
+use fuz_testing::{LogCapture, execute_sql, seed_actor};
 
 #[tokio::test]
 async fn put_embedded_then_get_round_trips() {
@@ -794,6 +794,180 @@ async fn get_external_without_facts_dir_is_none() {
         store.open(&hash).await,
         Err(FactError::Internal(_))
     ));
+}
+
+// -- unlinking a sweep's files --
+//
+// The sweep deletes rows in a transaction and `unlink_deleted_fact_files`
+// removes their files once it has committed.
+
+/// Sweep every orphan in a transaction of its own and commit it.
+async fn sweep_all(pool: &fuz_db::Pool) -> Vec<OrphanFact> {
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let swept = query_orphan_facts_delete(&tx, &[], "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    fuz_db::commit_checked(tx).await.unwrap();
+    swept
+}
+
+#[tokio::test]
+async fn a_swept_facts_file_is_unlinked() {
+    let pool = fresh_db().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let dir = facts_dir.path().to_path_buf();
+    let store = disk_store(pool.clone(), &dir);
+    let on_disk = store.put(DISK_BODY, system_put()).await.unwrap();
+    let embedded = store.put(b"small", system_put()).await.unwrap();
+    let kept = store
+        .put(b"a body a cell names", system_put())
+        .await
+        .unwrap();
+    insert_cell_ref(&pool, &kept.to_prefixed(), false).await;
+
+    let swept = sweep_all(&pool).await;
+    let mut hashes = vec![on_disk.to_prefixed(), embedded.to_prefixed()];
+    hashes.sort();
+    assert_eq!(
+        swept.iter().map(|f| f.hash.clone()).collect::<Vec<_>>(),
+        hashes
+    );
+    assert!(
+        cas_path(&dir, &on_disk).is_file(),
+        "the sweep unlinks nothing"
+    );
+
+    // spawned over owned values, as a caller that defers it past a commit does
+    let unlinked = tokio::spawn({
+        let (pool, dir) = (pool.clone(), dir.clone());
+        async move {
+            let client = pool.get().await.unwrap();
+            unlink_deleted_fact_files(&client, &dir, &swept).await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(unlinked, 1, "the embedded fact has no file");
+    assert!(!cas_path(&dir, &on_disk).exists());
+    assert!(cas_path(&dir, &kept).is_file());
+}
+
+#[tokio::test]
+async fn a_swept_fact_put_again_keeps_its_file() {
+    let pool = fresh_db().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let dir = facts_dir.path();
+    let store = disk_store(pool.clone(), dir);
+    let put_again = store.put(DISK_BODY, system_put()).await.unwrap();
+    let gone = store.put(b"a body put once", system_put()).await.unwrap();
+    let swept = sweep_all(&pool).await;
+    assert_eq!(swept.len(), 2);
+
+    // the same bytes put between the sweep's commit and the unlinks
+    store.put(DISK_BODY, system_put()).await.unwrap();
+
+    let client = pool.get().await.unwrap();
+    assert_eq!(unlink_deleted_fact_files(&client, dir, &swept).await, 1);
+    assert_eq!(
+        store.get(&put_again).await.unwrap().as_deref(),
+        Some(DISK_BODY),
+        "the file is the second put's"
+    );
+    assert!(!cas_path(dir, &gone).exists());
+}
+
+#[tokio::test]
+async fn a_missing_file_stops_no_other_unlink() {
+    let pool = fresh_db().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let dir = facts_dir.path();
+    let store = disk_store(pool.clone(), dir);
+    for body in [
+        &b"the first body"[..],
+        b"the second body",
+        b"the third body",
+    ] {
+        store.put(body, system_put()).await.unwrap();
+    }
+    let swept = sweep_all(&pool).await;
+    let paths: Vec<PathBuf> = swept
+        .iter()
+        .map(|f| cas_path(dir, &ContentHash::parse_fact_hash(&f.hash).unwrap()))
+        .collect();
+    assert_eq!(paths.len(), 3);
+    // the first in the sweep's order can't be unlinked, the second is gone
+    std::fs::remove_file(&paths[0]).unwrap();
+    std::fs::create_dir(&paths[0]).unwrap();
+    std::fs::remove_file(&paths[1]).unwrap();
+
+    let client = pool.get().await.unwrap();
+    assert_eq!(unlink_deleted_fact_files(&client, dir, &swept).await, 1);
+    assert!(!paths[2].exists());
+    // running it again finds nothing left to remove
+    assert_eq!(unlink_deleted_fact_files(&client, dir, &swept).await, 0);
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_facts_unlinks_nothing() {
+    let pool = fresh_db().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let dir = facts_dir.path();
+    let store = disk_store(pool.clone(), dir);
+    let hash = store.put(DISK_BODY, system_put()).await.unwrap();
+    let swept = sweep_all(&pool).await;
+
+    // an aborted transaction refuses the read
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.execute("SELECT no_such_column FROM fact", &[])
+        .await
+        .unwrap_err();
+    let log = LogCapture::start();
+    assert_eq!(unlink_deleted_fact_files(&tx, dir, &swept).await, 0);
+    assert_eq!(log.at(tracing::Level::WARN).len(), 1, "{:#?}", log.events());
+    drop(log);
+    assert!(cas_path(dir, &hash).is_file());
+
+    tx.rollback().await.unwrap();
+    assert_eq!(unlink_deleted_fact_files(&client, dir, &swept).await, 1);
+}
+
+#[tokio::test]
+async fn a_swept_url_that_is_not_its_own_facts_file_unlinks_nothing() {
+    let pool = fresh_db().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let dir = facts_dir.path();
+    let store = disk_store(pool.clone(), dir);
+    let live = store.put(DISK_BODY, system_put()).await.unwrap();
+    insert_cell_ref(&pool, &live.to_prefixed(), false).await;
+    let outside = dir.join("outside");
+    std::fs::write(&outside, b"not a fact").unwrap();
+
+    let live_url = mint_fact_file_url(&live).unwrap();
+    let names_live = ContentHash::blake3(b"a row naming the live fact's file");
+    seed_external_row(&pool, &names_live, &live_url, 1).await;
+    let names_outside = ContentHash::blake3(b"a row naming a file outside the layout");
+    seed_external_row(&pool, &names_outside, "file:ab/../outside", 1).await;
+
+    let swept = sweep_all(&pool).await;
+    assert_eq!(swept.len(), 2);
+    let client = pool.get().await.unwrap();
+    let log = LogCapture::start();
+    assert_eq!(unlink_deleted_fact_files(&client, dir, &swept).await, 0);
+    assert!(cas_path(dir, &live).is_file());
+    assert!(outside.is_file());
+
+    // one report each, naming neither the row's URL nor a hash
+    assert_eq!(log.at(tracing::Level::ERROR).len(), 1);
+    assert_eq!(log.at(tracing::Level::WARN).len(), 1);
+    for event in log.events() {
+        let line = event.to_string();
+        for text in [&names_live, &names_outside, &live].map(ContentHash::to_hex) {
+            assert!(!line.contains(&text[2..]), "{line}");
+        }
+        assert!(!line.contains("outside"), "{line}");
+    }
 }
 
 // -- holders --

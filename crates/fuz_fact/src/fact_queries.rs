@@ -6,14 +6,21 @@
 //! (`ON CONFLICT DO NOTHING`). Higher-level lifecycle (verify-on-read,
 //! embedded-vs-disk routing, the streaming CAS) lives in
 //! [`crate::fact_store`]; these are deliberately mechanical.
+//! [`unlink_deleted_fact_files`] is the one function here that touches the
+//! disk, and it has no TS twin.
 //!
 //! Hashes bind as their `blake3:<hex>` prefixed string; callers hold a
 //! [`fuz_crypto::ContentHash`] and the functions stringify internally.
+
+use std::collections::HashSet;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use deadpool_postgres::GenericClient;
 use fuz_crypto::ContentHash;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
+use crate::disk::{fact_disk_join, parse_fact_file_url};
 use crate::error::FactError;
 
 /// The `fact` table's columns.
@@ -475,7 +482,7 @@ const ORPHAN_FACT_NOT_RECENTLY_HELD: &str = "NOT EXISTS ( \
 const ORPHAN_FACT_SAMPLE_COLUMNS: [&str; 4] = ["hash", "size", "created_at", "external_url"];
 
 /// The [`OrphanFact`] column list — what the orphan sweep's `DELETE` returns
-/// for the caller to unlink. A subset of [`FACT_COLUMNS`], held to it by the
+/// for [`unlink_deleted_fact_files`]. A subset of [`FACT_COLUMNS`], held to it by the
 /// unit test.
 const ORPHAN_FACT_COLUMNS: [&str; 3] = ["hash", "size", "external_url"];
 
@@ -562,9 +569,9 @@ pub async fn query_orphan_facts_find<C: GenericClient + ?Sized>(
 ///
 /// `references` are the app's own typed references to facts, as for
 /// [`query_orphan_facts_find`]; pass the same set to both, or the preview and
-/// the sweep disagree. The admin sweep's one query, run on the caller's
-/// transaction. The caller
-/// unlinks each returned row's disk file once that transaction commits.
+/// the sweep disagree. Run on the caller's transaction. Once that commits, the
+/// caller passes the returned rows to [`unlink_deleted_fact_files`], which
+/// removes their disk files.
 ///
 /// `older_than` is required: bulk delete is always operator-scoped to a time
 /// window (a "delete all" sweep passes a far-future cutoff, not a skip). It
@@ -680,10 +687,173 @@ pub async fn query_orphan_facts_delete<C: GenericClient + ?Sized>(
     Ok(deleted)
 }
 
+/// Unlink the disk files of the facts [`query_orphan_facts_delete`] deleted,
+/// returning how many it removed.
+///
+/// Call it once the sweep's transaction has committed, on a client outside
+/// that transaction: before the commit, a rollback would restore a row whose
+/// file is gone. It runs one query and never fails its caller: a file it
+/// can't remove is logged and left on disk, where no row names it. `facts_dir`
+/// is the disk root the store was built with
+/// ([`crate::PgFactStore::with_disk_root`]).
+///
+/// It leaves alone:
+///
+/// - an embedded fact, whose bytes went with its row
+/// - a hash that has a `fact` row again, since the same bytes were put after
+///   the delete and the file is that put's; when the read that checks this
+///   fails, it unlinks nothing
+/// - an `external_url` that isn't the `file:<shard>/<rest>` address of the
+///   row's own hash, the check every reader makes
+///   ([`crate::ParsedFactUrl::addresses`])
+/// - a file already gone, which is not a failure
+///
+/// The unlinks run on a blocking task, so dropping this future once they have
+/// started doesn't cut them short.
+///
+/// One window stays open. A put writes its file before its row, so the same
+/// bytes put again can lose their file when it lands before the unlink and
+/// their row commits after the check. A later put of those bytes writes the
+/// file back.
+///
+/// Hashes are logged at `debug` alone, and an `external_url` never, since the
+/// column is free text.
+pub async fn unlink_deleted_fact_files<C: GenericClient + ?Sized>(
+    client: &C,
+    facts_dir: &Path,
+    facts: &[OrphanFact],
+) -> usize {
+    let mut files: Vec<DeletedFactFile> = facts
+        .iter()
+        .filter_map(|fact| deleted_fact_file(facts_dir, fact))
+        .collect();
+    if files.is_empty() {
+        return 0;
+    }
+    // read last, so the window between the check and the unlinks is short
+    let hashes: Vec<&str> = files.iter().map(|file| file.hash.as_str()).collect();
+    let put_again: HashSet<String> = match client
+        .query(
+            "SELECT hash FROM fact WHERE hash = ANY($1::text[])",
+            &[&hashes],
+        )
+        .await
+    {
+        Ok(rows) => rows.iter().map(|row| row.get(0)).collect(),
+        Err(e) => {
+            // any of them may be back, so unlink none
+            tracing::warn!(
+                files = files.len(),
+                error = %fuz_sys::cli::format_error_chain(&e),
+                "reading which deleted facts were put again failed; unlinking none of their files"
+            );
+            return 0;
+        }
+    };
+    files.retain(|file| !put_again.contains(&file.hash));
+    tokio::task::spawn_blocking(move || unlink_fact_files(&files))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(
+                error = %fuz_sys::cli::format_error_chain(&e),
+                "unlinking deleted facts' files stopped early"
+            );
+            0
+        })
+}
+
+/// The disk file of a deleted fact.
+#[derive(Debug)]
+struct DeletedFactFile {
+    /// The fact's stored hash.
+    hash: String,
+    path: PathBuf,
+}
+
+/// The file `fact`'s `external_url` names under `facts_dir`, when it is the
+/// canonical address of the fact's own hash; `None` for an embedded fact, and,
+/// logged, for any other URL.
+fn deleted_fact_file(facts_dir: &Path, fact: &OrphanFact) -> Option<DeletedFactFile> {
+    let external_url = fact.external_url.as_deref()?;
+    let Ok(hash) = ContentHash::parse_fact_hash(&fact.hash) else {
+        tracing::warn!("a deleted fact's hash is not a fact hash; not unlinking its file");
+        return None;
+    };
+    let Some(parsed) = parse_fact_file_url(external_url) else {
+        tracing::debug!(hash = fact.hash, "a deleted fact's file was not unlinked");
+        tracing::warn!(
+            "a deleted fact's external_url is not a file:<shard>/<rest> URL; not unlinking its file"
+        );
+        return None;
+    };
+    if !parsed.addresses(&hash) {
+        // a row naming another fact's file is injection or corruption
+        tracing::debug!(hash = fact.hash, "a deleted fact's file was not unlinked");
+        tracing::error!(
+            "a deleted fact's external_url addresses another fact's file; not unlinking"
+        );
+        return None;
+    }
+    Some(DeletedFactFile {
+        hash: fact.hash.clone(),
+        path: fact_disk_join(facts_dir, &parsed),
+    })
+}
+
+/// Remove `files`, returning how many went. One already gone is skipped, and
+/// any other failure is logged and doesn't stop the rest.
+fn unlink_fact_files(files: &[DeletedFactFile]) -> usize {
+    let mut removed = 0;
+    for file in files {
+        match std::fs::remove_file(&file.path) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::debug!(hash = file.hash, "a deleted fact's file was not unlinked");
+                tracing::warn!(
+                    error = %fuz_sys::cli::format_error_chain(&e),
+                    "unlinking a deleted fact's file failed"
+                );
+            }
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use fuz_db::{iso8601_timestamp_column, omit_columns};
+    use fuz_testing::LogCapture;
+
+    /// A file already gone logs nothing; a path that can't be unlinked is
+    /// reported without its hash or its path.
+    #[test]
+    fn unlinking_reports_a_failure_and_not_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |bytes: &[u8]| {
+            let hash = ContentHash::blake3(bytes);
+            DeletedFactFile {
+                hash: hash.to_prefixed(),
+                path: dir.path().join(hash.to_hex()),
+            }
+        };
+        let missing = file(b"missing");
+        let log = LogCapture::start();
+        assert_eq!(unlink_fact_files(&[missing]), 0);
+        assert_eq!(log.events(), []);
+
+        let directory = file(b"a directory");
+        std::fs::create_dir(&directory.path).unwrap();
+        let hex = ContentHash::blake3(b"a directory").to_hex();
+        let present = file(b"present");
+        std::fs::write(&present.path, b"present").unwrap();
+        assert_eq!(unlink_fact_files(&[directory, present]), 1);
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::WARN);
+        assert!(!events[0].to_string().contains(&hex), "{events:#?}");
+    }
 
     #[test]
     fn row_column_lists_pin_to_their_derivations() {

@@ -40,6 +40,13 @@
 //! URL names the row's own hash ([`ParsedFactUrl::addresses`]) before it
 //! touches the file.
 //!
+//! ## Orphan-fact sweep
+//!
+//! [`query_orphan_facts_delete`] deletes, on the caller's transaction, the
+//! `fact` rows nothing references. Once that commits, the caller passes the
+//! rows it returned to [`unlink_deleted_fact_files`], which removes their disk
+//! files, except where the same bytes were put again since.
+//!
 //! ## Orphan-temp sweep
 //!
 //! The streaming disk CAS leaves a `.tmp/*` orphan only on a `SIGKILL`
@@ -73,7 +80,7 @@ pub use fact_queries::{
     OrphanFactSample, OrphanFactsFindResult, PutFactInput, query_delete_fact,
     query_fact_lock_key_share, query_get_fact, query_get_fact_meta, query_get_fact_refs,
     query_has_fact, query_orphan_facts_delete, query_orphan_facts_find, query_put_fact,
-    query_put_fact_refs,
+    query_put_fact_refs, unlink_deleted_fact_files,
 };
 pub use fact_store::{FactContent, FactMeta, FactStore, PgFactStore, PutOptions, PutStreamOutcome};
 pub use migrations::{

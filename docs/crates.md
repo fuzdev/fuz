@@ -1146,6 +1146,10 @@ The orphan queries count a fact as referenced by a live cell's `refs` or by a
 row of any `FactReferenceColumn` the caller passes (an app's typed reference:
 a foreign key to `fact(hash)`, indexed; identifiers refused unless valid,
 and the fact store's own tables refused).
+`query_orphan_facts_delete` deletes rows only: once its transaction commits, the
+caller passes the rows it returned to `unlink_deleted_fact_files`, which removes
+their disk files and skips a hash put again since. Unlink through it, never by
+hand.
 
 - **A fact id is `blake3:` + 64 lowercase hex**, the TS `FactHashSchema`
   grammar. Every ingress (a route segment, an RPC param, a cell field naming a
