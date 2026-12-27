@@ -970,6 +970,61 @@ async fn a_swept_url_that_is_not_its_own_facts_file_unlinks_nothing() {
     }
 }
 
+/// A row whose hash is no fact hash names no file, whatever its URL says: it is
+/// refused before any query, and one beside it is still unlinked.
+#[tokio::test]
+async fn a_swept_hash_that_is_not_a_fact_hash_unlinks_nothing() {
+    let pool = fresh_db().await;
+    let facts_dir = tempfile::tempdir().unwrap();
+    let dir = facts_dir.path();
+    let store = disk_store(pool.clone(), dir);
+    let live = store.put(DISK_BODY, system_put()).await.unwrap();
+    let hex = live.to_hex();
+    let malformed: Vec<OrphanFact> = [
+        format!("sha256:{hex}"),
+        format!("blake3:{}", hex.to_ascii_uppercase()),
+        hex.clone(),
+    ]
+    .into_iter()
+    .map(|hash| OrphanFact {
+        hash,
+        size: 1,
+        external_url: mint_file_fact_url(&live),
+    })
+    .collect();
+
+    // an aborted transaction refuses a query, and that refusal logs a line
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.execute("SELECT no_such_column FROM fact", &[])
+        .await
+        .unwrap_err();
+    let log = LogCapture::start();
+    assert_eq!(unlink_deleted_fact_files(&tx, dir, &malformed).await, 0);
+    let events = log.events();
+    drop(log);
+    tx.rollback().await.unwrap();
+    assert!(cas_path(dir, &live).is_file());
+
+    // one report each, naming neither the row's URL nor its hash
+    assert_eq!(events.len(), malformed.len(), "{events:#?}");
+    for event in &events {
+        assert_eq!(event.level, tracing::Level::WARN);
+        assert_eq!(
+            event.message,
+            "a deleted fact's hash is not a fact hash; not unlinking its file"
+        );
+        assert!(event.fields.is_empty(), "{event}");
+    }
+
+    let gone = store.put(b"a body swept", system_put()).await.unwrap();
+    insert_cell_ref(&pool, &live.to_prefixed(), false).await;
+    let batch = [malformed, sweep_all(&pool).await].concat();
+    assert_eq!(unlink_deleted_fact_files(&client, dir, &batch).await, 1);
+    assert!(!cas_path(dir, &gone).exists());
+    assert!(cas_path(dir, &live).is_file());
+}
+
 // -- holders --
 //
 // Every put that names a holder records `(actor, hash)` in `fact_holder` — a
