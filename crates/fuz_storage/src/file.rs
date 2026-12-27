@@ -127,23 +127,10 @@ impl Storage for FileStorage {
         // other's temp.
         let temp_path = temp_sibling(&dest);
 
-        // Write to temp file
-        tokio::fs::write(&temp_path, data)
+        let written = tokio::fs::write(&temp_path, data)
             .await
-            .map_err(|e| StorageError::UploadFailed {
-                backend: StorageBackendKind::File,
-                message: format!("write failed: {e}"),
-            })?;
-
-        // Atomic rename
-        tokio::fs::rename(&temp_path, &dest)
-            .await
-            .map_err(|e| StorageError::UploadFailed {
-                backend: StorageBackendKind::File,
-                message: format!("rename failed: {e}"),
-            })?;
-
-        Ok(())
+            .map_err(|e| upload_failed("write", &e));
+        commit_temp(&temp_path, &dest, written).await
     }
 
     async fn download(&self, path: &str) -> Result<Vec<u8>, StorageError> {
@@ -227,19 +214,11 @@ impl Storage for FileStorage {
         // mirrors `upload`'s atomicity without buffering the whole file. The
         // random suffix avoids concurrent same-key temp collisions.
         let temp_path = temp_sibling(&dest);
-        tokio::fs::copy(src, &temp_path)
+        let copied = tokio::fs::copy(src, &temp_path)
             .await
-            .map_err(|e| StorageError::UploadFailed {
-                backend: StorageBackendKind::File,
-                message: format!("copy failed: {e}"),
-            })?;
-        tokio::fs::rename(&temp_path, &dest)
-            .await
-            .map_err(|e| StorageError::UploadFailed {
-                backend: StorageBackendKind::File,
-                message: format!("rename failed: {e}"),
-            })?;
-        Ok(())
+            .map(drop)
+            .map_err(|e| upload_failed("copy", &e));
+        commit_temp(&temp_path, &dest, copied).await
     }
 
     async fn download_to_file(&self, path: &str, dest: &Path) -> Result<u64, StorageError> {
@@ -381,6 +360,35 @@ fn temp_sibling(dest: &Path) -> PathBuf {
         .file_name()
         .map_or_default(|s| s.to_string_lossy().into_owned());
     dest.with_file_name(format!("{file_name}.{}.tmp", random_hex_suffix()))
+}
+
+/// Rename the temp that `written` reports on into `dest`.
+///
+/// When the write or the rename failed, removes the temp before answering that
+/// error: a disk that filled gets its space back. The removal is best-effort.
+async fn commit_temp(
+    temp_path: &Path,
+    dest: &Path,
+    written: Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    let outcome = match written {
+        Ok(()) => tokio::fs::rename(temp_path, dest)
+            .await
+            .map_err(|e| upload_failed("rename", &e)),
+        Err(e) => Err(e),
+    };
+    if outcome.is_err() {
+        let _ = tokio::fs::remove_file(temp_path).await;
+    }
+    outcome
+}
+
+/// An upload's failure, naming the step that failed.
+fn upload_failed(step: &str, error: &std::io::Error) -> StorageError {
+    StorageError::UploadFailed {
+        backend: StorageBackendKind::File,
+        message: format!("{step} failed: {error}"),
+    }
 }
 
 #[cfg(test)]
@@ -954,5 +962,114 @@ mod tests {
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
         assert!(!leftover_temp);
+    }
+
+    /// The names in `dir`, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// An upload whose rename fails removes its temp: a directory at the key
+    /// is what a file can't be renamed over.
+    #[tokio::test]
+    async fn a_failed_rename_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::write(&src, b"payload").unwrap();
+        let root = dir.path().join("store");
+        std::fs::create_dir_all(root.join("taken")).unwrap();
+        let storage = FileStorage::new(&root).unwrap();
+
+        for (method, result) in [
+            ("upload", storage.upload("taken", b"payload").await),
+            ("upload_file", storage.upload_file("taken", &src).await),
+        ] {
+            assert!(
+                matches!(&result, Err(StorageError::UploadFailed { message, .. })
+                    if message.starts_with("rename failed: ")),
+                "{method}: {result:?}"
+            );
+        }
+        assert_eq!(names_in(&root), ["taken"]);
+    }
+
+    /// Names the directory the size-limited child writes to.
+    const SIZE_LIMITED_CHILD_DIR_ENV: &str = "FUZ_STORAGE_TEST_SIZE_LIMITED_CHILD_DIR";
+
+    /// Printed by the child once its assertions hold.
+    const SIZE_LIMITED_CHILD_PASSED: &str = "size-limited-child: both uploads refused";
+
+    /// An upload that stops partway publishes nothing and gives back the space
+    /// its temp took.
+    ///
+    /// The kernel cuts a write short at the process's file size limit, as a
+    /// disk that fills does. The limit is inherited, so the parent re-runs this
+    /// test binary under a shell that sets it, ignoring `SIGXFSZ` so the write
+    /// answers an error in place of killing the child.
+    #[test]
+    fn an_upload_cut_short_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        // twice the limit, so the child can read it but not copy it
+        std::fs::write(dir.path().join("src"), vec![2u8; 128 * 1024]).unwrap();
+        // POSIX `ulimit -f` counts 512-byte units: 64 KiB
+        let output = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 128 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "file::tests::the_size_limited_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SIZE_LIMITED_CHILD_DIR_ENV, dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed ({:?}):\n{stdout}\n{stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains(SIZE_LIMITED_CHILD_PASSED),
+            "{stdout}\n{stderr}"
+        );
+    }
+
+    /// The child: a buffered and a copied upload, each twice the size limit. A
+    /// no-op outside the parent's re-run.
+    #[tokio::test]
+    async fn the_size_limited_child() {
+        let Some(dir) = std::env::var_os(SIZE_LIMITED_CHILD_DIR_ENV).map(PathBuf::from) else {
+            return;
+        };
+        let root = dir.join("store");
+        let storage = FileStorage::new(&root).unwrap();
+        for (method, failed, result) in [
+            (
+                "upload",
+                "write failed: ",
+                storage.upload("big", &vec![1u8; 128 * 1024]).await,
+            ),
+            (
+                "upload_file",
+                "copy failed: ",
+                storage.upload_file("big", &dir.join("src")).await,
+            ),
+        ] {
+            assert!(
+                matches!(&result, Err(StorageError::UploadFailed { message, .. })
+                    if message.starts_with(failed)),
+                "{method}: {result:?}"
+            );
+        }
+        assert_eq!(names_in(&root), [""; 0]);
+        println!("{SIZE_LIMITED_CHILD_PASSED}");
     }
 }
