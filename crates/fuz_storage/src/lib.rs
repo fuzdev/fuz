@@ -650,7 +650,7 @@ pub(crate) mod tests {
         let absolute = dir.path().join("missing");
         // Absolute, `file://`, and `~`-relative: none exists, none is created.
         let home_relative = format!("~/.fuz-storage-test-{}", fuz_sys::rand::random_hex_suffix());
-        let expanded = fuz_sys::expand_tilde(&home_relative);
+        let expanded = fuz_sys::expand_tilde_checked(&home_relative, fuz_sys::home_dir).unwrap();
         assert!(!expanded.exists());
         // A relative path resolves against the working directory, which is
         // this crate's source directory under `cargo test`.

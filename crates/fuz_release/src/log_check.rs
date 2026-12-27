@@ -1717,7 +1717,8 @@ mod tests {
         }
         assert!(!absolute.exists());
         assert!(!Path::new(&relative).exists());
-        assert!(!fuz_sys::expand_tilde(&home_relative).exists());
+        let expanded = fuz_sys::expand_tilde_checked(&home_relative, fuz_sys::home_dir).unwrap();
+        assert!(!expanded.exists());
     }
 
     /// A witness that accepts the connection and never answers is unreachable

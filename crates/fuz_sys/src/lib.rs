@@ -34,9 +34,7 @@ mod time;
 #[cfg(feature = "tls")]
 pub mod tls;
 
-pub use path::{
-    HomeDirError, collapse_tilde, expand_tilde, expand_tilde_checked, home_dir, strip_home,
-};
+pub use path::{HomeDirError, collapse_tilde, expand_tilde_checked, home_dir, strip_home};
 pub use pid::{ProcessGroup, Signal, is_pid_alive, send_signal};
 pub use time::{is_rfc3339_utc_seconds, rfc3339_now};
 

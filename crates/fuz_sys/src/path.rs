@@ -83,9 +83,8 @@ fn resolve_home_dir(
 /// Expand a leading `~` against the home directory, refusing when that home is
 /// unusable: `~/rest` → `<home>/rest`, bare `~` → `<home>`.
 ///
-/// The fallible form, for a path fuz is about to read or create: an unusable
-/// home is an error rather than the literal `~/rest`, which would resolve
-/// under the process cwd. `home_dir` is consulted only for a `~` or `~/…`
+/// An unusable home is an error rather than the literal `~/rest`, which would
+/// resolve under the process cwd. `home_dir` is consulted only for a `~` or `~/…`
 /// path — any other path (`/abs`, `rel`, `~user/x`, an embedded `foo/~/bar`)
 /// is returned unchanged without it. Production passes [`home_dir`]; tests
 /// inject one.
@@ -112,33 +111,16 @@ pub fn expand_tilde_checked(
     })
 }
 
-/// Expand a leading `~` to the home directory: `~/rest` → `$HOME/rest`, bare
-/// `~` → `$HOME`.
-///
-/// The infallible form of [`expand_tilde_checked`] over [`home_dir`]: a home it
-/// refuses (empty, relative, or not found) leaves the path unchanged — a
-/// literal `~/rest`, which resolves under the process cwd. The twin of
-/// `fuz_app`'s `expand_tilde` (the spine env's `FUZ_BOOTSTRAP_TOKEN_PATH`
-/// reads through both), which has the same literal-when-no-home rule; a path
-/// fuz reads or creates takes [`expand_tilde_checked`] instead.
-/// Only a leading `~` component is expanded (an embedded `foo/~/bar` is left
-/// alone).
-#[must_use]
-pub fn expand_tilde(path: &str) -> PathBuf {
-    expand_tilde_checked(path, home_dir).unwrap_or_else(|_| PathBuf::from(path))
-}
-
 /// Collapse a leading home directory to `~`: `$HOME/rest` → `~/rest`.
 ///
-/// The display-side inverse of [`expand_tilde`] — that resolves a `~`-prefixed
+/// The display-side inverse of [`expand_tilde_checked`] — that resolves a `~`-prefixed
 /// string into a real path, this shortens a real path back into the `~/…` form
 /// users recognize. The result is a rendered `String` for CLI output, not a
 /// path to reopen.
 ///
 /// The path is returned verbatim (`Path::display`) when [`home_dir`] refuses
 /// the home, or when the path does not lie under it. The home itself renders
-/// as `~/`, the trailing separator of an empty remainder. Both directions read
-/// the home through [`home_dir`], so they agree on what counts as one.
+/// as `~/`, the trailing separator of an empty remainder.
 #[must_use]
 pub fn collapse_tilde(path: &Path) -> String {
     render_tilde(path, home_dir().ok().as_deref())
@@ -175,16 +157,6 @@ pub fn strip_home<'a>(path: &'a Path, home: Option<&Path>) -> Option<&'a Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn expand_tilde_leaves_non_tilde_paths() {
-        assert_eq!(
-            expand_tilde("/var/releases"),
-            PathBuf::from("/var/releases")
-        );
-        assert_eq!(expand_tilde("./releases"), PathBuf::from("./releases"));
-        assert_eq!(expand_tilde("releases"), PathBuf::from("releases"));
-    }
 
     /// Every row of [`home_dir`]'s rule, with `$HOME` and the password
     /// database injected. The empty row is the one `std::env::home_dir`
@@ -270,16 +242,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn expand_tilde_expands_leading_tilde_against_home_dir() {
-        // Skipped when the test process has no usable home, where the
-        // expansion is (correctly) not performed.
-        if let Ok(home) = home_dir() {
-            assert_eq!(expand_tilde("~/foo/bar"), home.join("foo/bar"));
-            assert_eq!(expand_tilde("~"), home);
-        }
-    }
-
     /// Every shape the TS twins pin (`fuz_app`'s `expand_tilde`, which the
     /// spine env's `FUZ_BOOTSTRAP_TOKEN_PATH` reads through, and `fuz_forge`'s
     /// `resolve_tilde`), with the home injected.
@@ -292,6 +254,7 @@ mod tests {
             ("~other/facts", "~other/facts"),
             ("/etc/config", "/etc/config"),
             ("relative/repos", "relative/repos"),
+            ("./repos", "./repos"),
         ] {
             assert_eq!(
                 expand_tilde_checked(path, home),

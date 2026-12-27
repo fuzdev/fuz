@@ -40,9 +40,11 @@
 //!   ephemeral one.
 //! - `DATABASE_URL` and `FUZ_BOOTSTRAP_TOKEN_PATH` blank are refused, not read
 //!   as unset: a blank database URL would boot the server boot-only.
-//! - `~` in `FUZ_BOOTSTRAP_TOKEN_PATH` expands through
-//!   [`fuz_sys::expand_tilde`], the one home lookup (the TS twin's
-//!   `expand_tilde`, by the same rule).
+//! - A leading `~` in `FUZ_BOOTSTRAP_TOKEN_PATH` expands through
+//!   [`fuz_sys::expand_tilde_checked`] over [`fuz_sys::home_dir`]. When it
+//!   meets a home that is unusable (empty, relative, or not found) the read
+//!   fails naming the var, never leaving a literal `~` to resolve under the
+//!   cwd. The TS twin's `expand_tilde` has the same rule, over `HOME` alone.
 //! - `FUZ_DB_CHECKOUT_TIMEOUT_MS` (default 5000) bounds the pool checkouts a
 //!   request makes, and `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` (default 30000)
 //!   the checkout behind each of the audit emitter's pool writes, which no
@@ -188,7 +190,8 @@ pub struct BaseServerEnv {
     pub allow_origin_wildcards: bool,
     /// `FUZ_TRUSTED_PROXIES` — required, empty only by `,`.
     pub trusted_proxies: Vec<ParsedProxy>,
-    /// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded; a blank value is refused.
+    /// `FUZ_BOOTSTRAP_TOKEN_PATH`, `~` expanded; a blank value is refused, and
+    /// so is a `~` with no usable home.
     pub bootstrap_token_path: Option<PathBuf>,
     /// `FUZ_DB_CHECKOUT_TIMEOUT_MS` — the bound on the pool checkouts a
     /// request makes; [`fuz_db::DEFAULT_CHECKOUT_TIMEOUT`] when unset. Audit
@@ -228,9 +231,11 @@ impl BaseServerEnv {
     /// `FUZ_ALLOWED_ORIGINS`, a `FUZ_ALLOW_ORIGIN_WILDCARDS` other than `true`
     /// or `false`, an absent or malformed `FUZ_TRUSTED_PROXIES`, a `PORT` that is
     /// not a port in `1..=65535`, a checkout timeout that is not a whole number of milliseconds
-    /// in `1..=600000`, or a blank (empty or whitespace) `DATABASE_URL` or
+    /// in `1..=600000`, a blank (empty or whitespace) `DATABASE_URL` or
     /// `FUZ_BOOTSTRAP_TOKEN_PATH` — set but blank is a templating slip, which
-    /// read as unset would boot without a database.
+    /// read as unset would boot without a database — or a
+    /// `FUZ_BOOTSTRAP_TOKEN_PATH` whose leading `~` meets an unusable home
+    /// directory.
     pub fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Result<Self, ServerEnvError> {
         let port = get("PORT")
             .map(|value| parse_port_var("PORT", &value))
@@ -336,11 +341,27 @@ pub fn parse_port_var(var: &str, value: &str) -> Result<u16, ServerEnvError> {
 ///
 /// # Errors
 ///
-/// [`ServerEnvError`] naming the var for a blank value.
+/// [`ServerEnvError`] naming the var for a blank value, or for a leading `~`
+/// when the home directory is unusable.
 pub fn parse_bootstrap_token_path(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<PathBuf>, ServerEnvError> {
-    Ok(non_blank(get, "FUZ_BOOTSTRAP_TOKEN_PATH")?.map(|path| fuz_sys::expand_tilde(&path)))
+    parse_bootstrap_token_path_with(get, fuz_sys::home_dir)
+}
+
+/// The core of [`parse_bootstrap_token_path`], with the home-directory lookup
+/// injected.
+fn parse_bootstrap_token_path_with(
+    get: &impl Fn(&str) -> Option<String>,
+    home_dir: impl FnOnce() -> Result<PathBuf, fuz_sys::HomeDirError>,
+) -> Result<Option<PathBuf>, ServerEnvError> {
+    let var = "FUZ_BOOTSTRAP_TOKEN_PATH";
+    non_blank(get, var)?
+        .map(|path| {
+            fuz_sys::expand_tilde_checked(&path, home_dir)
+                .map_err(|reason| ServerEnvError(format!("{var}: cannot expand `~`: {reason}")))
+        })
+        .transpose()
 }
 
 /// An optional var's value, refusing a blank one rather than reading it as
@@ -703,10 +724,44 @@ mod tests {
         assert!(unset.bootstrap_token_path.is_none());
     }
 
+    /// A `~` token path with an unusable home refuses the boot naming the var,
+    /// never a literal `~` in the cwd; any other path is read without
+    /// consulting the home.
+    #[test]
+    fn a_tilde_bootstrap_token_path_needs_a_usable_home() {
+        use fuz_sys::HomeDirError;
+
+        let get = |path: &'static str| {
+            move |key: &str| (key == "FUZ_BOOTSTRAP_TOKEN_PATH").then(|| path.to_owned())
+        };
+        for path in ["~/.app/token", "~"] {
+            assert_eq!(
+                parse_bootstrap_token_path_with(&get(path), || Err(HomeDirError::Empty)),
+                Err(ServerEnvError(
+                    "FUZ_BOOTSTRAP_TOKEN_PATH: cannot expand `~`: \
+                     the home directory (HOME) is empty"
+                        .to_owned()
+                )),
+                "{path}"
+            );
+        }
+        let unreachable = || -> Result<PathBuf, HomeDirError> {
+            panic!("home consulted for a path with no leading `~`")
+        };
+        assert_eq!(
+            parse_bootstrap_token_path_with(&get("/abs/token"), unreachable),
+            Ok(Some(PathBuf::from("/abs/token")))
+        );
+        assert_eq!(
+            parse_bootstrap_token_path_with(&|_: &str| None, unreachable),
+            Ok(None)
+        );
+    }
+
     #[test]
     fn the_bootstrap_token_path_expands_a_leading_tilde() {
         let Ok(home) = fuz_sys::home_dir() else {
-            return; // no usable home: the path stays verbatim
+            return; // no usable home: the read refuses instead
         };
         assert_eq!(
             env(&[("FUZ_BOOTSTRAP_TOKEN_PATH", "~/bt")]).bootstrap_token_path,
