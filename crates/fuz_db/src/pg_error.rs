@@ -1,68 +1,31 @@
-//! `tokio_postgres::Error` classification and SQLSTATE extraction.
+//! Predicates over a database error's SQLSTATE, and the code itself for logs.
 //!
-//! Maps raw driver errors into a coarse [`PgErrorKind`] enum the spine
-//! can match against. Twin of `fuz_app`'s `db/pg_error.ts`, widened to
-//! the SQLSTATE checks the spine needs.
-//!
-//! SQLSTATE codes used here:
-//! - `23505` — unique constraint violation
-//! - `23503` — foreign key constraint violation
-//! - `23001` — restrict violation (`PostgreSQL` 18+ raises this instead of
-//!   `23503` for `ON DELETE RESTRICT` constraints; PG ≤17 raises `23503`)
-//! - `23502` — not-null constraint violation
-//! - `23514` — check constraint violation
-//! - `40001` — serialization failure
-//! - `40P01` — deadlock detected
-//! - `22P02` — invalid text representation
-//! - `22003` — numeric value out of range
-//! - `57014` — query canceled (`statement_timeout`, or a cancel request)
-//! - `55P03` — lock not available (`lock_timeout`, or `NOWAIT`)
-//! - `22021` — character not in repertoire (e.g. a NUL byte in a text
-//!   parameter, rejected by the server encoding)
+//! One predicate per class a caller acts on; a class with a single reader is
+//! matched there on `tokio_postgres::Error::code()`. Twin of `fuz_app`'s
+//! `db/pg_error.ts`.
 
 use tokio_postgres::error::SqlState;
-
-/// Classification of the common `PostgreSQL` error states the spine
-/// cares about. Coarse on purpose — call sites that need finer detail
-/// match on the raw `tokio_postgres::Error::code()` themselves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PgErrorKind {
-    /// 23505 — unique constraint violation.
-    UniqueViolation,
-    /// 23503 — foreign key constraint violation.
-    ForeignKeyViolation,
-    /// 23001 — restrict violation. `PostgreSQL` 18+ raises this instead of
-    /// 23503 for `ON DELETE RESTRICT` constraints (PG ≤17 raises 23503
-    /// for both), so a referencing-row refusal must match either kind.
-    RestrictViolation,
-    /// 23502 — not-null constraint violation.
-    NotNullViolation,
-    /// 23514 — check constraint violation.
-    CheckViolation,
-    /// 40001 — serialization failure (retryable).
-    SerializationFailure,
-    /// 40P01 — deadlock detected (retryable).
-    DeadlockDetected,
-    /// 22P02 — invalid text representation (a text-format parameter or
-    /// literal the target type's input function rejects).
-    InvalidTextRepresentation,
-    /// 22003 — numeric value out of range (parses, but overflows the
-    /// target numeric type).
-    NumericValueOutOfRange,
-    /// 22021 — character not in repertoire: a parameter byte sequence the
-    /// server encoding rejects (the reachable case is a NUL byte in a text
-    /// parameter — no stored value can ever contain one).
-    CharacterNotInRepertoire,
-    /// Anything else, including non-database errors (connection
-    /// failures, decode errors).
-    Other,
-}
 
 /// Return `true` if the error is a unique constraint violation
 /// (SQLSTATE 23505).
 #[must_use]
 pub fn is_pg_unique_violation(error: &tokio_postgres::Error) -> bool {
     error.code() == Some(&SqlState::UNIQUE_VIOLATION)
+}
+
+/// Whether the error is a refusal by a foreign key, such as deleting a row
+/// others reference.
+///
+/// SQLSTATE 23503 (`foreign_key_violation`) or 23001 (`restrict_violation`).
+/// Both are matched because which one an `ON DELETE RESTRICT` raises depends on
+/// the server: 23001 from `PostgreSQL` 18 on, 23503 before. Twin of the TS
+/// `is_pg_foreign_key_violation`.
+#[must_use]
+pub fn is_pg_foreign_key_violation(error: &tokio_postgres::Error) -> bool {
+    matches!(
+        error.code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION | &SqlState::RESTRICT_VIOLATION)
+    )
 }
 
 /// The SQLSTATE code of the first driver error in `error`'s chain that has one.
@@ -124,32 +87,6 @@ pub fn is_db_unavailable_in_chain(error: &(dyn std::error::Error + 'static)) -> 
         || is_db_deadlock_in_chain(error)
         || std::iter::successors(Some(error), |link| link.source())
             .any(<dyn std::error::Error>::is::<deadpool_postgres::PoolError>)
-}
-
-/// Classify a `tokio_postgres::Error` into a coarse [`PgErrorKind`].
-#[must_use]
-pub fn classify_pg_error(error: &tokio_postgres::Error) -> PgErrorKind {
-    match error.code() {
-        Some(code) if *code == SqlState::UNIQUE_VIOLATION => PgErrorKind::UniqueViolation,
-        Some(code) if *code == SqlState::FOREIGN_KEY_VIOLATION => PgErrorKind::ForeignKeyViolation,
-        Some(code) if *code == SqlState::RESTRICT_VIOLATION => PgErrorKind::RestrictViolation,
-        Some(code) if *code == SqlState::NOT_NULL_VIOLATION => PgErrorKind::NotNullViolation,
-        Some(code) if *code == SqlState::CHECK_VIOLATION => PgErrorKind::CheckViolation,
-        Some(code) if *code == SqlState::T_R_SERIALIZATION_FAILURE => {
-            PgErrorKind::SerializationFailure
-        }
-        Some(code) if *code == SqlState::T_R_DEADLOCK_DETECTED => PgErrorKind::DeadlockDetected,
-        Some(code) if *code == SqlState::INVALID_TEXT_REPRESENTATION => {
-            PgErrorKind::InvalidTextRepresentation
-        }
-        Some(code) if *code == SqlState::NUMERIC_VALUE_OUT_OF_RANGE => {
-            PgErrorKind::NumericValueOutOfRange
-        }
-        Some(code) if *code == SqlState::CHARACTER_NOT_IN_REPERTOIRE => {
-            PgErrorKind::CharacterNotInRepertoire
-        }
-        _ => PgErrorKind::Other,
-    }
 }
 
 #[cfg(test)]

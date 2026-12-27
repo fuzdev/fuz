@@ -50,8 +50,8 @@ pub use migration_schema::{
     Migration, MigrationNamespace, MigrationResult, RESERVED_NAMESPACES, migration_checksum,
 };
 pub use pg_error::{
-    PgErrorKind, classify_pg_error, is_db_deadlock_in_chain, is_db_timeout_in_chain,
-    is_db_unavailable_in_chain, is_pg_unique_violation, sqlstate_in_chain,
+    is_db_deadlock_in_chain, is_db_timeout_in_chain, is_db_unavailable_in_chain,
+    is_pg_foreign_key_violation, is_pg_unique_violation, sqlstate_in_chain,
 };
 pub use pg_param::UntypedTextParam;
 pub use pool::{

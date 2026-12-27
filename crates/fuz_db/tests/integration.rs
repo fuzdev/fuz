@@ -15,12 +15,11 @@
 use std::collections::BTreeMap;
 
 use fuz_db::{
-    ChecksumMismatch, DbError, Divergence, Migration, MigrationError, MigrationNamespace,
-    PgErrorKind, Pool, RESERVED_NAMESPACES, assert_migration_namespaces,
-    assert_valid_sql_identifier, baseline, check_schema_drift, classify_pg_error, commit_checked,
-    format_db_status, is_pg_unique_violation, migration_checksum, query_db_status,
-    query_opt_prepared, query_ready_columns, query_schema_snapshot, run_migrations,
-    sqlstate_in_chain,
+    ChecksumMismatch, DbError, Divergence, Migration, MigrationError, MigrationNamespace, Pool,
+    RESERVED_NAMESPACES, assert_migration_namespaces, assert_valid_sql_identifier, baseline,
+    check_schema_drift, commit_checked, format_db_status, is_pg_foreign_key_violation,
+    is_pg_unique_violation, migration_checksum, query_db_status, query_opt_prepared,
+    query_ready_columns, query_schema_snapshot, run_migrations, sqlstate_in_chain,
 };
 use fuz_testing::{LogCapture, TestEngine, TestingDbOptions, execute_sql, query_scalar};
 
@@ -236,7 +235,7 @@ async fn commit_checked_reports_a_commit_time_constraint_failure() {
     let Err(DbError::CommitFailed(source)) = result else {
         panic!("expected a COMMIT-time failure, got {result:?}");
     };
-    assert_eq!(classify_pg_error(&source), PgErrorKind::ForeignKeyViolation);
+    assert!(is_pg_foreign_key_violation(&source), "{source:?}");
 
     let count: i64 = query_scalar(&pool, "SELECT COUNT(*) FROM tx_deferred_child", &[]).await;
     assert_eq!(count, 0, "the failed commit left nothing behind");
@@ -742,7 +741,7 @@ async fn pg_error_classification_unique_violation() {
         .unwrap_err();
 
     assert!(is_pg_unique_violation(&err));
-    assert_eq!(classify_pg_error(&err), PgErrorKind::UniqueViolation);
+    assert!(!is_pg_foreign_key_violation(&err));
     // the code is found behind a wrapper's `source()` too
     assert_eq!(sqlstate_in_chain(&err), Some("23505"));
     assert_eq!(sqlstate_in_chain(&DbError::Postgres(err)), Some("23505"));
@@ -774,7 +773,7 @@ async fn pg_error_classification_foreign_key_violation() {
         .unwrap_err();
 
     assert!(!is_pg_unique_violation(&err));
-    assert_eq!(classify_pg_error(&err), PgErrorKind::ForeignKeyViolation);
+    assert!(is_pg_foreign_key_violation(&err), "{err:?}");
 
     drop(client);
 }
@@ -805,18 +804,9 @@ async fn pg_error_classification_restrict_violation() {
         .await
         .unwrap_err();
 
-    // PG 18+ raises 23001 restrict_violation for `ON DELETE RESTRICT`;
-    // PG ≤17 raises 23503 foreign_key_violation for the same refusal — a
-    // caller refusing a referencing-row delete must accept either kind, so
-    // this pins the classification without pinning the server version.
-    let kind = classify_pg_error(&err);
-    assert!(
-        matches!(
-            kind,
-            PgErrorKind::RestrictViolation | PgErrorKind::ForeignKeyViolation
-        ),
-        "RESTRICT delete refusal must classify as a referencing-row violation, got {kind:?}",
-    );
+    // the refusal's code depends on the server version (23001 from PG 18 on,
+    // 23503 before), so this pins the predicate and not the code
+    assert!(is_pg_foreign_key_violation(&err), "{err:?}");
 
     drop(client);
 }

@@ -68,7 +68,7 @@ use fuz_auth::{
     CredentialGate, OriginChecked, RequestActorContext, parse_acting_query, route_audit_emit,
 };
 use fuz_db::{
-    PgErrorKind, UntypedTextParam, classify_pg_error, commit_checked, is_valid_sql_identifier,
+    UntypedTextParam, commit_checked, is_pg_foreign_key_violation, is_valid_sql_identifier,
 };
 use fuz_http::{
     ClientIp, RouteParams, assert_known_query_keys, invalid_query_params_response,
@@ -1101,23 +1101,10 @@ async fn perform_row_delete(
         Err(e) if is_uncoercible_id_error(&e) => {
             Err(rest_error_response(StatusCode::NOT_FOUND, "row_not_found"))
         }
-        // 23503 foreign_key_violation / 23001 restrict_violation — the same
-        // referencing-row refusal. Which one depends on the constraint: `ON
-        // DELETE RESTRICT` raises 23001 on PG 18 (23503 on ≤17), and `NO
-        // ACTION` — the default, when the constraint names no action — raises
-        // 23503 on every version. The TS twin's in-memory engines (PGlite,
-        // pglet) raise the same codes as PG 18.
-        Err(e)
-            if matches!(
-                classify_pg_error(&e),
-                PgErrorKind::ForeignKeyViolation | PgErrorKind::RestrictViolation
-            ) =>
-        {
-            Err(rest_error_response(
-                StatusCode::CONFLICT,
-                "foreign_key_violation",
-            ))
-        }
+        Err(e) if is_pg_foreign_key_violation(&e) => Err(rest_error_response(
+            StatusCode::CONFLICT,
+            "foreign_key_violation",
+        )),
         Err(e) => Err(internal_error_response_with_source("db.delete exec", &e)),
     }
 }
@@ -1134,13 +1121,15 @@ async fn perform_row_delete(
 // TODO: other codes answer 500, such as bad `bytea` hex (22023)
 fn is_uncoercible_id_error(error: &tokio_postgres::Error) -> bool {
     matches!(
-        classify_pg_error(error),
-        PgErrorKind::InvalidTextRepresentation
-            | PgErrorKind::NumericValueOutOfRange
-            | PgErrorKind::CharacterNotInRepertoire
-    ) || error.code().is_some_and(|code| {
-        *code == SqlState::INVALID_DATETIME_FORMAT || *code == SqlState::DATETIME_FIELD_OVERFLOW
-    })
+        error.code(),
+        Some(
+            &SqlState::INVALID_TEXT_REPRESENTATION
+                | &SqlState::NUMERIC_VALUE_OUT_OF_RANGE
+                | &SqlState::INVALID_DATETIME_FORMAT
+                | &SqlState::DATETIME_FIELD_OVERFLOW
+                | &SqlState::CHARACTER_NOT_IN_REPERTOIRE
+        )
+    )
 }
 
 /// Whether a `public`-schema table exists. `Err` is a logged 500. Generic

@@ -66,9 +66,8 @@ use futures::future::BoxFuture;
 use fuz_actions::ActionSpec;
 use fuz_actions::server::AppBackend;
 use fuz_auth::{CredentialType, IdAccess, ROLE_ADMIN, ROLE_KEEPER, ResolvedAuth};
-use fuz_db::Pool;
+use fuz_db::{Pool, is_pg_foreign_key_violation};
 use serde_json::{Value, json};
-use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::pool_census::{CensusRig, CensusedCall};
@@ -751,15 +750,7 @@ impl ScratchTables {
                     .await
                 {
                     Ok(_) => {}
-                    // `ON DELETE RESTRICT` has a code of its own from PostgreSQL 18 on
-                    Err(e)
-                        if matches!(
-                            e.code(),
-                            Some(&SqlState::FOREIGN_KEY_VIOLATION | &SqlState::RESTRICT_VIOLATION)
-                        ) =>
-                    {
-                        blocked.push(table);
-                    }
+                    Err(e) if is_pg_foreign_key_violation(&e) => blocked.push(table),
                     Err(e) => panic!("id seeding: clear {table}: {e:?}"),
                 }
             }

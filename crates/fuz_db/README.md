@@ -65,8 +65,9 @@ The crate root exports the pool (`Pool`, `PoolClient`, `create_pool`),
 `Migration` / `MigrationNamespace` / `MigrationResult`, `migration_checksum`,
 `RESERVED_NAMESPACES`, `assert_migration_namespaces`), a request's database
 handle (`ActionDb` and its `action_db_*!` macros), `CommitWatch`,
-`query_opt_prepared`, SQL-identifier validation, SQLSTATE classification
-(`PgErrorKind`, `classify_pg_error`), `UntypedTextParam`, schema readiness /
+`query_opt_prepared`, SQL-identifier validation, SQLSTATE predicates
+(`is_pg_unique_violation`, `is_pg_foreign_key_violation`, and the
+`is_db_*_in_chain` family), `UntypedTextParam`, schema readiness /
 snapshot / status queries, the column-projection drift guard, and `DbError`.
 Keyset paging is the `find_page` module, and the `db-status` CLI is
 `status::run_db_status_cli`. Item docs: `cargo doc -p fuz_db`.
