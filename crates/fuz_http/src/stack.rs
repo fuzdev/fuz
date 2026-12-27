@@ -154,7 +154,7 @@ pub enum BodyCap {
 /// Whether a [`RouteGroup`] is behind the origin check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OriginScope {
-    /// Behind [`origin_layer`] — the default for every group.
+    /// Behind the origin check — the default for every group.
     Checked,
     /// Out of the origin check, for the stated reason. Made with
     /// [`RouteGroup::origin_carve_out`].
@@ -216,10 +216,13 @@ impl RouteGroup {
         self
     }
 
-    /// Mount [`simple_request_layer`] in this group, refusing a `POST` a
-    /// browser could send cross-origin without a preflight (a form or
-    /// multipart body). For a group whose routes take only JSON; a group with
-    /// a form or multipart upload leaves it off.
+    /// Refuse, with `415`, a `POST` in this group that a browser could send
+    /// cross-origin without a preflight
+    /// ([`crate::is_cors_simple_content_type`]).
+    ///
+    /// For a group whose `POST` bodies are never forms or plain text. One with
+    /// a form or `multipart/form-data` upload leaves it off, and gives that
+    /// route its own CSRF defense.
     #[must_use]
     pub const fn refuse_simple_requests(mut self) -> Self {
         self.refuse_simple_requests = true;
@@ -273,13 +276,14 @@ pub struct StackOptions {
     /// against. Empty is the conservative setting, not a disabled one: every
     /// peer is untrusted, so the TCP peer is the client IP.
     pub trusted_proxies: Arc<Vec<ParsedProxy>>,
-    /// Mount [`host_layer`] in every group — the DNS-rebinding gate (see
+    /// Mount the host gate in every group — the DNS-rebinding gate (see
     /// [`crate::host`]). On by default; a server reached by names its
     /// allowlist doesn't hold (and that accepts the rebinding exposure)
     /// clears it.
     pub host_gate: bool,
-    /// Wrap the router in [`request_tracing_layer`] — one access-log line per
-    /// request. Off for a server whose request volume would drown its log.
+    /// Log one access-log line per request, whatever answers it
+    /// ([`crate::tracing_layer`]). Off for a server whose request volume would
+    /// drown its log.
     pub request_tracing: bool,
     /// Clear a dead cookie on the response ([`crate::cookie_clear`]): mounted
     /// in every group behind the origin check, inside that check, the fallback

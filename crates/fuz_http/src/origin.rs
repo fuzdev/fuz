@@ -84,7 +84,7 @@ const ENTRY_EXCERPT_MAX: usize = 200;
 ///
 /// `403` + the flat `{"error": "forbidden_origin"}` REST body matching
 /// `fuz_app`'s `REST_FORBIDDEN_ORIGIN`. The single source of the rejection across
-/// every origin-checking site: the [`origin_layer`] middleware plus the
+/// every origin-checking site: the stack's `origin_layer` plus the
 /// per-handler checks every spine entry point makes through `fuz_auth`'s gate.
 #[must_use]
 pub fn forbidden_origin_response() -> Response {
@@ -652,7 +652,7 @@ impl AllowedOrigins {
 /// [`StackOptions::allowed_origins`](crate::StackOptions::allowed_origins); a
 /// group leaves it only through
 /// [`RouteGroup::origin_carve_out`](crate::RouteGroup::origin_carve_out).
-pub async fn origin_layer(
+pub(crate) async fn origin_layer(
     State(allowed): State<AllowedOrigins>,
     req: Request,
     next: Next,

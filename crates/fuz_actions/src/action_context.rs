@@ -28,7 +28,7 @@
 //! - `post_commit_effects` — non-DB side-channels (audit listener fan-out,
 //!   WS broadcasts). Drained post-commit by [`fn@crate::perform_action`].
 //!   In-tx audit emits queue on it through [`fuz_auth::AuditPostCommit`].
-//! - `client_ip` — resolved client IP from `fuz_http::client_ip_middleware`.
+//! - `client_ip` — resolved client IP, the request's `fuz_http::ClientIp`.
 //!   Plumbed onto every `AuditLogInput.ip` emit site.
 //! - `log` — borrowed `&tracing::Span` so handlers can attach fields
 //!   without owning a span clone. The dispatchers (`rpc_dispatch.rs`,
@@ -94,7 +94,7 @@ pub struct ActionContext<'a> {
     /// Handlers targeting the originating socket (e.g. streaming
     /// completion) check this to detect transport.
     pub connection_id: Option<fuz_realtime::ConnectionId>,
-    /// Resolved client IP from `fuz_http::client_ip_middleware`.
+    /// Resolved client IP, the request's `fuz_http::ClientIp`.
     pub client_ip: Option<String>,
     /// Request-scoped tracing span. Handlers attach fields via
     /// `ctx.log.record(...)`.

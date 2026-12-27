@@ -12,9 +12,9 @@
 //! The session cookie's `SameSite=Strict` doesn't close this on its own:
 //! same-site ignores the port, so a page on `http://localhost:8000` is
 //! same-site with a daemon on `http://localhost:4460` and its requests carry
-//! the cookie. The [`crate::origin_layer`] allowlist refuses such a page unless
-//! a wildcard (`http://localhost:*`) admits it; this gate refuses it whatever
-//! the allowlist says.
+//! the cookie. The origin allowlist refuses such a page unless a wildcard
+//! (`http://localhost:*`) admits it; this gate refuses it whatever the
+//! allowlist says.
 //!
 //! JSON endpoints therefore require `application/json`
 //! ([`is_json_content_type`]), and endpoints that take other bodies require a
@@ -30,8 +30,9 @@
 //! Mirrors `fuz_app`'s `http/simple_request.ts`, which has the same two
 //! predicates. There the route pipeline applies them to every `POST` route —
 //! JSON unless the route is `raw_body`, then just not safelisted; here each
-//! spine JSON handler checks [`is_json_content_type`], and consumers mount
-//! [`simple_request_layer`] over routes with other bodies.
+//! spine JSON handler checks [`is_json_content_type`], and a server puts
+//! [`RouteGroup::refuse_simple_requests`](crate::RouteGroup::refuse_simple_requests)
+//! on a group whose routes take other bodies.
 
 use axum::Json;
 use axum::extract::Request;
@@ -89,10 +90,9 @@ pub fn is_json_content_type(headers: &HeaderMap) -> bool {
 /// axum middleware refusing `POST`s a browser could send cross-origin without
 /// a preflight ([`is_cors_simple_content_type`]) with `415`.
 ///
-/// For routers whose `POST` bodies are never forms or plain text. Don't mount
-/// it over a route that takes a `multipart/form-data` upload; give that route
-/// its own CSRF defense.
-pub async fn simple_request_layer(req: Request, next: Next) -> Response {
+/// [`crate::compose_stack`] mounts it in a group that asks for it
+/// ([`RouteGroup::refuse_simple_requests`](crate::RouteGroup::refuse_simple_requests)).
+pub(crate) async fn simple_request_layer(req: Request, next: Next) -> Response {
     if req.method() == Method::POST && is_cors_simple_content_type(req.headers()) {
         return unsupported_content_type_response();
     }

@@ -1,15 +1,10 @@
 //! axum service-level proxy + origin tests.
 //!
-//! Exercises [`fuz_http::client_ip_middleware`] and
-//! [`fuz_http::origin_layer`] through a real `axum::Router` so the
-//! middleware composition (state, `ConnectInfo` plumbing, layer order)
-//! is covered end-to-end. The unit tests in each module cover the
-//! pure-function surface; this file covers the wiring.
-
-#![expect(
-    clippy::expect_used,
-    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
-)]
+//! Exercises [`client_ip_middleware`] and [`origin_layer`] through a real
+//! `axum::Router` so the middleware composition (state, `ConnectInfo`
+//! plumbing) is covered end-to-end. The unit tests in each module cover the
+//! pure-function surface, and `stack`'s the layers in their order; this file
+//! covers the wiring of each layer alone.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -23,7 +18,9 @@ use axum::routing::get;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-use fuz_http::{AllowedOrigins, ClientIp, client_ip_middleware, origin_layer, parse_proxy_list};
+use crate::ip_resolve::{ClientIp, client_ip_middleware};
+use crate::origin::{AllowedOrigins, origin_layer};
+use crate::proxy::parse_proxy_list;
 
 async fn echo_client_ip(Extension(client_ip): Extension<ClientIp>) -> String {
     client_ip.0
@@ -171,9 +168,9 @@ async fn client_ip_walks_every_xff_line() {
 
 #[tokio::test]
 async fn client_ip_non_ascii_xff_still_resolves() {
-    // A non-ASCII byte used to drop the whole header, keying the request on
-    // the proxy; read as Latin-1 it is one malformed entry, left of the
-    // untrusted entry the walk returns.
+    // A non-ASCII byte doesn't drop the whole header, which would key the
+    // request on the proxy: read as Latin-1 it is one malformed entry, left of
+    // the untrusted entry the walk returns.
     let app = build_proxy_app("127.0.0.1");
     let mut req = Request::builder()
         .uri("/ip")

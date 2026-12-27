@@ -3,9 +3,9 @@
 //!
 //! In a rebinding attack, a page on an attacker's domain re-resolves that
 //! domain to `127.0.0.1` and talks to the local server **same-origin**: its
-//! GETs carry no `Origin` header, so the [`crate::origin_layer`] allowlist
-//! doesn't apply. The `Host` header gives it away — the browser sets it from
-//! the URL, so it names the attacker's domain, never `localhost`.
+//! GETs carry no `Origin` header, so the origin allowlist doesn't apply. The
+//! `Host` header gives it away — the browser sets it from the URL, so it names
+//! the attacker's domain, never `localhost`.
 //!
 //! A host is allowed when its name is loopback (`localhost`, `127.0.0.0/8`,
 //! `[::1]`), at any port — a rebinding page can't put one of those in `Host`
@@ -181,7 +181,7 @@ impl RefusalWarnings {
 /// The host gate's state: the allowlist it reads, the env var that carries
 /// it (named in the refusal warning), and the warning's rate limit.
 #[derive(Debug, Clone)]
-pub struct HostGate {
+pub(crate) struct HostGate {
     allowed: AllowedOrigins,
     allowed_origins_var: &'static str,
     warnings: Arc<RefusalWarnings>,
@@ -190,7 +190,7 @@ pub struct HostGate {
 impl HostGate {
     /// A gate over `allowed`, its refusal warning naming `allowed_origins_var`.
     #[must_use]
-    pub fn new(allowed: AllowedOrigins, allowed_origins_var: &'static str) -> Self {
+    pub(crate) fn new(allowed: AllowedOrigins, allowed_origins_var: &'static str) -> Self {
         Self {
             allowed,
             allowed_origins_var,
@@ -229,7 +229,7 @@ pub fn format_host_refusal_warning(
 /// over [`StackOptions::allowed_origins`](crate::StackOptions::allowed_origins)
 /// (the allowlist the origin check reads), unless
 /// [`StackOptions::host_gate`](crate::StackOptions::host_gate) is cleared.
-pub async fn host_layer(State(gate): State<HostGate>, req: Request, next: Next) -> Response {
+pub(crate) async fn host_layer(State(gate): State<HostGate>, req: Request, next: Next) -> Response {
     if !gate.allowed.allows_request_host(req.headers()) {
         if let Some(held_back) = gate.warnings.note(Instant::now()) {
             let host = req

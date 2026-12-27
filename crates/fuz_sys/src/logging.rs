@@ -12,8 +12,8 @@
 //! — a test harness's piped, undrained socket; a stalled `journald` — a
 //! full stdout buffer blocks the writing worker mid-lock, and every other
 //! tokio worker that logs parks behind it. On an async server that starves
-//! the whole runtime: even lock-free routes like `/health` (which
-//! `fuz_http::request_tracing_layer` logs) hang. Routing events through
+//! the whole runtime: even lock-free routes like `/health` hang, because
+//! `fuz_http` logs a line per request. Routing events through
 //! `tracing_appender::non_blocking` — a background writer thread draining a
 //! bounded, lossy channel — means logging can never block the runtime; it
 //! drops lines under sustained overload instead.

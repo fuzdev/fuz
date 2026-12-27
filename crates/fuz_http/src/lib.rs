@@ -104,13 +104,17 @@ pub mod tracing_layer;
 pub mod cookie_clear;
 pub mod stack;
 
+// === the gate layers driven one at a time, which only this crate can name ===
+#[cfg(test)]
+mod proxy_integration;
+
 // -- Public API re-exports ---------------------------------------------------
 
 pub use body_limit::{DEFAULT_BODY_LIMIT_BYTES, read_content_length};
 pub use cookie_clear::CookieClearHook;
 pub use host::{
-    ERROR_FORBIDDEN_HOST, HOST_REFUSAL_WARN_INTERVAL, HostGate, forbidden_host_response,
-    format_host_refusal_warning, host_layer, is_loopback_host,
+    ERROR_FORBIDDEN_HOST, HOST_REFUSAL_WARN_INTERVAL, forbidden_host_response,
+    format_host_refusal_warning, is_loopback_host,
 };
 pub use inbound_budget::{
     INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN, INBOUND_BYTES_BUDGET_PER_PROCESS, InboundBytesBudget,
@@ -118,9 +122,7 @@ pub use inbound_budget::{
     inbound_charge_max,
 };
 pub use ip_canonical::{IpFamily, normalize_ip, rate_limit_ip_key, validate_ip_strict};
-pub use ip_resolve::{
-    ClientIp, UNRESOLVED_CLIENT_IP, client_ip_middleware, forwarded_for_value, resolve_client_ip,
-};
+pub use ip_resolve::{ClientIp, UNRESOLVED_CLIENT_IP, forwarded_for_value, resolve_client_ip};
 pub use js_whitespace::trim_js_whitespace;
 pub use json_body::{SAFE_INTEGER_MAX, decode_json_text, parse_json_body};
 pub use json_scan::{MAX_JSON_TOKENS, count_json_tokens};
@@ -148,7 +150,7 @@ pub use lifecycle::{
 pub use origin::{
     ALLOWED_ORIGINS_SEPARATOR, AllowedOrigins, AllowedOriginsError, AllowedOriginsErrors,
     ERROR_FORBIDDEN_ORIGIN, HostWildcard, OriginPattern, OriginPatternError, OriginWildcard,
-    forbidden_origin_response, origin_layer,
+    forbidden_origin_response,
 };
 pub use origin_wildcard::{
     ALLOW_ORIGIN_WILDCARDS_VAR, OriginWildcardOptions, admit_origin_wildcards,
@@ -192,10 +194,9 @@ pub use server_env::{
 };
 pub use simple_request::{
     ERROR_UNSUPPORTED_CONTENT_TYPE, is_cors_simple_content_type, is_json_content_type,
-    simple_request_layer, unsupported_content_type_response,
+    unsupported_content_type_response,
 };
 #[cfg(any(test, feature = "test_router_access"))]
 pub use stack::TEST_PEER;
 pub use stack::{BodyCap, GatedRouter, OriginScope, RouteGroup, StackOptions, compose_stack};
 pub use strict_params::{parse_strict_params, parse_strict_params_allowing_null};
-pub use tracing_layer::request_tracing_layer;

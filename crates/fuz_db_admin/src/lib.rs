@@ -29,11 +29,10 @@
 //! [`DbAdminRouteState::non_deletable_tables`]) and for any table whose
 //! primary key is not exactly one column. Every successful row delete writes a
 //! `db_admin_row_delete` audit row in its transaction (the acting actor and
-//! its account, metadata `{table, pk_column, id}`, the resolved client IP
-//! when the consumer mounts `client_ip_middleware`) through
-//! [`DbAdminRouteState::audit`], so a refused row deletes nothing. Last
-//! before its commit, the delete locks the acting
-//! actor's role snapshot — every grant the role gate read, of every role —
+//! its account, metadata `{table, pk_column, id}`, the request's resolved
+//! client IP) through [`DbAdminRouteState::audit`], so a refused row deletes
+//! nothing. Last before its commit, the delete locks the acting actor's role
+//! snapshot — every grant the role gate read, of every role —
 //! `FOR SHARE` and refuses 403 `role_revoked` when one was revoked since — the
 //! twin of the dispatchers' role snapshot reconfirm.
 //!

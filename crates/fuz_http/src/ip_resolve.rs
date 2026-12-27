@@ -33,8 +33,8 @@ use crate::ip_canonical::{normalize_ip, validate_ip_strict};
 use crate::parsed_proxy::ParsedProxy;
 use crate::proxy::is_trusted_ip;
 
-/// Resolved client IP, stored in `request.extensions()` by
-/// [`client_ip_middleware`].
+/// Resolved client IP, stored in `request.extensions()` by the stack's
+/// `client_ip_middleware`.
 ///
 /// Handlers read it via the `Extension` extractor — as
 /// `Option<Extension<ClientIp>>` where the router may run without the
@@ -65,7 +65,7 @@ impl ClientIp {
 
 /// Bucket key standing in for a client IP that did not resolve.
 ///
-/// [`client_ip_middleware`] always produces an address, so this is reached
+/// `client_ip_middleware` always produces an address, so this is reached
 /// only where the middleware is not mounted — a bare router, an in-process
 /// test harness, a transport that carries no peer. The twin has the same hole
 /// and fills it the same way: `fuz_app`'s `get_client_ip` reads
@@ -162,7 +162,7 @@ pub fn forwarded_for_value(headers: &HeaderMap) -> Option<String> {
 /// Always populates `ClientIp` — when `trusted_proxies` is empty
 /// every connection looks untrusted, so the value is the normalized
 /// TCP peer IP (matching the direct-bind posture).
-pub async fn client_ip_middleware(
+pub(crate) async fn client_ip_middleware(
     State(proxies): State<Arc<Vec<ParsedProxy>>>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     mut req: Request,

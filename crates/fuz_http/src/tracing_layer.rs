@@ -1,8 +1,8 @@
 //! Request tracing — thin wrapper over `tower_http::trace::TraceLayer`.
 //!
-//! Provides a single named factory so every consumer's wiring picks up
-//! the same tracing posture: one access-log line per request at `info`,
-//! carrying method + uri + status + latency.
+//! One factory, so every composed router has the same tracing posture: one
+//! access-log line per request at `info`, carrying method + uri + status +
+//! latency.
 //!
 //! ## Level posture
 //!
@@ -30,6 +30,10 @@
 //! [`crate::compose_stack`] wraps the whole router in it, outermost, when
 //! [`StackOptions::request_tracing`](crate::StackOptions::request_tracing) is
 //! set (the [`StackOptions::without_backend`](crate::StackOptions::without_backend) default).
+//! The stack offers this shape or none: a consumer that wants finer control
+//! (per-route levels, body capture) turns the option off and layers its own
+//! `TraceLayer` on its route groups' routers — inside the gates there, so it
+//! does not see their refusals.
 
 use tower_http::trace::HttpMakeClassifier;
 use tower_http::trace::{
@@ -47,14 +51,8 @@ use tracing::Level;
 /// processing request" event sits at `debug` — enable it with
 /// `RUST_LOG=tower_http=debug` when tracing a request's full lifecycle —
 /// and a failed response's line (a 5xx) at `warn` (§ Level posture).
-///
-/// The stack offers this shape or none: a consumer that wants finer
-/// control (per-route levels, body capture) turns
-/// [`StackOptions::request_tracing`](crate::StackOptions::request_tracing)
-/// off and layers its own `TraceLayer` on its route groups' routers —
-/// inside the gates there, so it does not see their refusals.
 #[must_use]
-pub fn request_tracing_layer() -> TraceLayer<
+pub(crate) fn request_tracing_layer() -> TraceLayer<
     HttpMakeClassifier,
     DefaultMakeSpan,
     DefaultOnRequest,

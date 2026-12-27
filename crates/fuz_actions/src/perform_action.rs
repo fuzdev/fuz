@@ -120,7 +120,7 @@ pub struct PerformActionInput<'a> {
     /// bind an actor), the post-authorization gates read its type and scope,
     /// and the handler's [`ActionContext`] its type and session hash.
     pub auth: Option<&'a ResolvedAuth>,
-    /// Resolved client IP from `fuz_http::client_ip_middleware`.
+    /// Resolved client IP, the request's `fuz_http::ClientIp`.
     pub client_ip: Option<String>,
     /// `Some(id)` on WS, `None` on HTTP.
     pub connection_id: Option<fuz_realtime::ConnectionId>,
