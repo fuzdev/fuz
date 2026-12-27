@@ -1314,6 +1314,23 @@ mod tests {
         );
     }
 
+    /// With no trusted proxy the header is never believed, so a caller can't
+    /// mint a fresh per-IP bucket by writing one.
+    #[tokio::test]
+    async fn an_empty_proxy_set_ignores_a_forged_forwarded_for() {
+        let options = base_options();
+        let mut req = Request::get("/ip")
+            .header("x-forwarded-for", "198.51.100.9")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([10, 1, 2, 3], 4000))));
+        assert_eq!(
+            send(app(&options), req).await,
+            (StatusCode::OK, "10.1.2.3".to_owned())
+        );
+    }
+
     #[tokio::test]
     async fn the_default_body_limit_follows_the_cap() {
         // a cap above axum's 2 MiB default holds a buffering extractor to the
