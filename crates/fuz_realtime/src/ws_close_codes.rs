@@ -35,9 +35,8 @@
 /// socket was open ([`WS_CLOSE_CREDENTIAL_EXPIRED_REASON`]).
 ///
 /// Also the close for an upgrade refused at admission because its credential
-/// was revoked while the upgrade was in flight
-/// ([`UpgradeRefusal::Revoked`](crate::UpgradeRefusal::Revoked)) — the same
-/// outcome, reached a moment earlier.
+/// was revoked, or its acting actor deleted, while the upgrade was in flight
+/// ([`UpgradeRefusal::Revoked`](crate::UpgradeRefusal::Revoked)).
 ///
 /// One generic code for every revocation outcome. The client enters its
 /// `revoked` state and stays closed until its `connect()` is called. Granularity

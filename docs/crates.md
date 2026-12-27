@@ -1819,7 +1819,7 @@ Wire twins of fuz_app's (`fuz_realtime::ws_close_codes`):
 | 1001 | `WS_CLOSE_GOING_AWAY` | server shutdown, or a registration it closed or preceded |
 | 1009 | `WS_CLOSE_MESSAGE_TOO_BIG` | inbound message over the cap |
 | 1011 | `WS_CLOSE_INTERNAL_ERROR` | the admission re-check itself failed (fail closed), or a live connection was removed from the registry without a close (`WS_CLOSE_CONNECTION_UNREGISTERED_REASON`) |
-| 4001 | `WS_CLOSE_SESSION_REVOKED` | credential revoked, or expired (`WS_CLOSE_CREDENTIAL_EXPIRED_REASON`) |
+| 4001 | `WS_CLOSE_SESSION_REVOKED` | credential revoked or expired (`WS_CLOSE_CREDENTIAL_EXPIRED_REASON`), or the acting actor deleted during the upgrade |
 | 4003 | `WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT` | client silent past the receive timeout |
 | 4004 | `WS_CLOSE_CONNECTION_LIMIT` | superseded by the per-account cap (its credential is still good) |
 | 4005 | `WS_CLOSE_OUTBOUND_OVERFLOW` | outbound queue over its byte budget |
@@ -1896,15 +1896,16 @@ asks for no upgrade is the path's unrouted 404
 (`fuz_actions::server::unmatched_route_response`). Then:
 
 1. register pending;
-2. re-read the credential and roles;
+2. re-read the credential, the acting actor, and the roles;
 3. admit, where the per-account cap evicts.
 
 A revocation either preceded registration (the re-read sees it) or followed it
 (and found the pending entry), so the socket is refused before any loop runs:
-4001 for the credential, 4006 for a role, 1011 when the re-read failed, 1001
-when shutdown closed or preceded registration. A refused request never closes
-another socket. Per-message dispatch re-authorizes the actor, not the session
-or token, so admission is where a revoked credential is caught.
+4001 for the credential or the acting actor, 4006 for a role, 1011 when the
+re-read failed, 1001 when shutdown closed or preceded registration. A refused
+request never closes another socket. Per-message dispatch re-authorizes the
+actor, not the session or token, so admission is where a revoked credential is
+caught.
 
 ### Non-RPC gate pipeline
 

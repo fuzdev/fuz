@@ -834,7 +834,8 @@ fn going_away_close_frame() -> CloseFrame {
 pub enum UpgradeRefusal {
     /// The credential no longer authenticates — its session or token was
     /// revoked, expired, or its account deleted while the upgrade was in
-    /// flight, or a revocation closed the pending registration. Closes with
+    /// flight — or the acting actor was soft-deleted meanwhile, or a
+    /// revocation closed the pending registration. Closes with
     /// [`WS_CLOSE_SESSION_REVOKED`], the frame a socket revoked a moment
     /// later would get.
     Revoked,
