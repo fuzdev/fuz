@@ -1619,6 +1619,11 @@ pub struct RevokeRoleGrantResult {
 /// the trait method's doc has why that converges), and the two supersedes then
 /// write only rows the transaction holds. Mirrors TS `query_revoke_role_grant`.
 ///
+/// `revoked_by` is the revoking actor. Pass it for an admin's revoke of a
+/// global role: a revoke stamped `None` reads as an expiry and doesn't stop the
+/// holder from taking the role back by self-service
+/// ([`crate::actor_queries::query_account_global_role_revoke_stands`]).
+///
 /// Returns `None` when the grant is missing, already revoked, or
 /// belongs to a different actor — the caller raises `NotFound` either
 /// way (avoids disclosing whether the id exists).
