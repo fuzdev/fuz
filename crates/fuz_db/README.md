@@ -68,9 +68,12 @@ handle (`ActionDb` and its `action_db_*!` macros), `CommitWatch`,
 `query_opt_prepared`, SQL-identifier validation, SQLSTATE predicates
 (`is_pg_unique_violation`, `is_pg_foreign_key_violation`, and the
 `is_db_*_in_chain` family), `UntypedTextParam`, schema readiness /
-snapshot / status queries, the column-projection drift guard, and `DbError`.
-Keyset paging is the `find_page` module, and the `db-status` CLI is
-`status::run_db_status_cli`. Item docs: `cargo doc -p fuz_db`.
+snapshot / status queries, the column-projection drift guard, the helpers that
+render and decode a `*_COLUMNS` projection (`col!` for a compile-time column
+index, `qualify_columns`, `omit_columns`, and the `iso8601_timestamp_*`
+renderers), `escape_like_pattern`, and `DbError`. Keyset paging is the
+`find_page` module, and the `db-status` CLI is `status::run_db_status_cli`.
+Item docs: `cargo doc -p fuz_db`.
 
 ## Testing
 
