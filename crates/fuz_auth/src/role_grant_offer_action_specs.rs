@@ -840,14 +840,16 @@ pub(crate) async fn emit_supersede_audits(
     reason: &'static str,
     cause_id: uuid::Uuid,
 ) -> Result<(), JsonrpcError> {
-    for entry in superseded {
-        ctx.audit_emit(
-            db,
-            supersede_audit_input(ctx.auth, ctx.client_ip.clone(), entry, reason, cause_id),
-        )
-        .await?;
-    }
-    Ok(())
+    emit_supersede_rows(
+        ctx.audit,
+        ctx.post_commit,
+        db,
+        ctx.auth,
+        ctx.client_ip.clone(),
+        superseded,
+        (reason, cause_id),
+    )
+    .await
 }
 
 /// The one `role_grant_offer_supersede` row shape: the caller acts, the
