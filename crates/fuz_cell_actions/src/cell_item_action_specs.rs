@@ -112,7 +112,7 @@ pub(crate) fn map_item_write_error(err: CellError) -> JsonrpcError {
     {
         return position_taken();
     }
-    map_cell_error(err, false)
+    map_cell_error(err)
 }
 
 /// Serialize an item row to its `CellItemJson` wire value.
@@ -197,7 +197,7 @@ async fn handle_item_remove<C: GenericClient + ?Sized>(
     lock_editable_cell(client, auth, input.list_id).await?;
     let removed = query_cell_item_remove(client, input.list_id, &input.position)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     // Only a remove that removed an item changed the list's content.
     if let Some(row) = &removed {
         bump_cell_revision(client, input.list_id).await?;
@@ -269,7 +269,7 @@ async fn handle_item_find<C: GenericClient + ?Sized>(
             after.as_ref().map(|a| a.key.as_str()),
         )
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
         let rows = rows
             .into_iter()
             .map(|row| {
@@ -293,7 +293,7 @@ async fn handle_item_find<C: GenericClient + ?Sized>(
             .cell;
         let rows = query_cell_item_find_for_item(client, &caller, item.id, fetch, after.as_ref())
             .await
-            .map_err(|e| map_cell_error(e, false))?;
+            .map_err(map_cell_error)?;
         let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Position)
             .map_err(|e| fuz_http::internal_error_with_source("cell_item_find page", &e))?;
         let far_ends: Vec<Uuid> = page.rows.iter().map(|i| i.list_id).collect();

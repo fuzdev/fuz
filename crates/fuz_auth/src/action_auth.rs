@@ -504,13 +504,19 @@ mod tests {
         // while reading like a gate. Refused at registry compile so it fails
         // at startup, not in production traffic.
         let spec = AuthSpec::authenticated(CredentialGate::Only(&[]));
-        assert!(spec.validate().is_err());
+        assert_eq!(
+            spec.validate(),
+            Err("auth.credentials = Only(&[]) admits no credential — use CredentialGate::Any"),
+        );
     }
 
     #[test]
     fn validate_invariant_5_rejects_an_empty_role_allowlist() {
         let spec = AuthSpec::authenticated_gated(CredentialGate::Any, &[]);
-        assert!(spec.validate().is_err());
+        assert_eq!(
+            spec.validate(),
+            Err("auth.roles = Some(&[]) admits nobody — use None for no role gate"),
+        );
     }
 
     // --- CredentialGate semantics ---
@@ -555,7 +561,12 @@ mod tests {
             roles: Some(ADMIN),
             credentials: CredentialGate::Any,
         };
-        assert!(spec.validate().is_err());
+        assert_eq!(
+            spec.validate(),
+            Err(
+                "auth.roles requires auth.actor = Required (role checks read the resolved actor's role_grants)"
+            ),
+        );
     }
 
     #[test]
@@ -566,7 +577,12 @@ mod tests {
             roles: None,
             credentials: CredentialGate::Any,
         };
-        assert!(spec.validate().is_err());
+        assert_eq!(
+            spec.validate(),
+            Err(
+                "auth.account = None with auth.actor != None is unsupported (no accountless actors in v1)"
+            ),
+        );
     }
 
     #[test]
@@ -577,14 +593,20 @@ mod tests {
             roles: Some(ADMIN),
             credentials: CredentialGate::Any,
         };
-        assert!(roled.validate().is_err());
+        assert_eq!(
+            roled.validate(),
+            Err("unrestricted auth (account = None, actor = None) cannot declare roles"),
+        );
         let cred_gated = AuthSpec {
             account: AuthAxis::None,
             actor: AuthAxis::None,
             roles: None,
             credentials: CredentialGate::Only(&[CredentialType::Session]),
         };
-        assert!(cred_gated.validate().is_err());
+        assert_eq!(
+            cred_gated.validate(),
+            Err("unrestricted auth (account = None, actor = None) cannot declare credential_types"),
+        );
     }
 
     // --- pre-authorization 401 ---

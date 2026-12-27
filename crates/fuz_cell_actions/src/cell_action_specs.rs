@@ -354,7 +354,7 @@ async fn require_cell_access<C: deadpool_postgres::GenericClient + ?Sized>(
 ) -> Result<CellForCaller, JsonrpcError> {
     let read = query_cell_for_caller(client, auth, cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     match read {
         Some(read) if admits(read.access) => Ok(read),
         _ => Err(cell_not_found()),
@@ -456,17 +456,17 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
 ) -> Result<CellForCaller, JsonrpcError> {
     let gate = query_cell_access_for_caller(client, Some(auth), cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     if !gate.is_some_and(CellAccess::edits) {
         return Err(cell_not_found());
     }
     let cell = query_cell_lock_for_write(client, cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?
+        .map_err(map_cell_error)?
         .ok_or_else(cell_not_found)?;
     let access = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     match access {
         Some(access) if access.edits() => Ok(CellForCaller { cell, access }),
         _ => Err(cell_not_found()),
@@ -496,7 +496,7 @@ pub(crate) async fn require_link_end_viewable<C: deadpool_postgres::GenericClien
 ) -> Result<(), JsonrpcError> {
     let access = query_cell_access_for_caller(client, Some(auth), cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     match access {
         Some(access) if access != CellAccess::None => Ok(()),
         _ => Err(cell_not_found()),
@@ -536,13 +536,13 @@ pub(crate) async fn lock_cell_for_grant_change<C: deadpool_postgres::GenericClie
 ) -> Result<Option<CellLockedForGrant>, JsonrpcError> {
     let Some(cell) = query_cell_lock_for_grant(client, cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?
+        .map_err(map_cell_error)?
     else {
         return Ok(None);
     };
     let access = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     Ok(access.map(|access| CellLockedForGrant {
         id: cell.id,
         created_by: cell.created_by,
@@ -560,7 +560,7 @@ pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Si
 ) -> Result<i32, JsonrpcError> {
     query_cell_bump_revision(client, cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?
+        .map_err(map_cell_error)?
         .ok_or_else(cell_not_found)
 }
 
@@ -633,18 +633,27 @@ fn cell_mutation_metadata(row: &CellRow) -> Value {
     Value::Object(map)
 }
 
-/// Map a [`CellError`] to a JSON-RPC error. On a path-bearing write, a
-/// unique violation is the `idx_cell_path_unique` collision → `conflict`
-/// (409); everything else is an opaque internal error.
-pub(crate) fn map_cell_error(err: CellError, path_write: bool) -> JsonrpcError {
+/// Map a [`CellError`] to a JSON-RPC error: an opaque internal error, logged
+/// with its cause. A write that can set `cell.path` maps through
+/// [`map_cell_path_write_error`].
+pub(crate) fn map_cell_error(err: CellError) -> JsonrpcError {
     match err {
-        CellError::Db(e) if path_write && is_pg_unique_violation(&e) => {
-            fuz_http::conflict("cell.path is already taken", Some(ERROR_CELL_PATH_TAKEN))
-        }
         CellError::Db(e) => fuz_http::internal_error_with_source("cell query failed", &e),
         decode @ (CellError::Decode(_) | CellError::DecodeJson { .. }) => {
             fuz_http::internal_error_with_source("cell row decode failed", &decode)
         }
+    }
+}
+
+/// [`map_cell_error`] for a write that can set `cell.path`. When this call sets
+/// one (`path_write`), a unique violation is the `idx_cell_path_unique`
+/// collision → `conflict` (409).
+fn map_cell_path_write_error(err: CellError, path_write: bool) -> JsonrpcError {
+    match err {
+        CellError::Db(e) if path_write && is_pg_unique_violation(&e) => {
+            fuz_http::conflict("cell.path is already taken", Some(ERROR_CELL_PATH_TAKEN))
+        }
+        err => map_cell_error(err),
     }
 }
 
@@ -752,7 +761,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
         if rid != parent.id {
             query_cell_get(client, rid)
                 .await
-                .map_err(|e| map_cell_error(e, false))?
+                .map_err(map_cell_error)?
                 .ok_or_else(cell_not_found)?;
         }
         (Some(rid), parent.kind)
@@ -792,7 +801,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
         Some(auth.actor.id),
     )
     .await
-    .map_err(|e| map_cell_error(e, path_write))?;
+    .map_err(|e| map_cell_path_write_error(e, path_write))?;
     emit_cell_audit(
         ctx,
         client,
@@ -824,7 +833,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     } else if let Some(path) = &input.path {
         query_cell_id_by_path(client, path)
             .await
-            .map_err(|e| map_cell_error(e, false))?
+            .map_err(map_cell_error)?
     } else {
         return Err(fuz_http::invalid_params(
             "cell_get requires id or path",
@@ -837,7 +846,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
     let read = match id {
         Some(id) => query_cell_for_caller(client, auth, id)
             .await
-            .map_err(|e| map_cell_error(e, false))?,
+            .map_err(map_cell_error)?,
         None => None,
     };
     let Some(read) = read.filter(|read| read.access != CellAccess::None) else {
@@ -863,7 +872,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         None,
     )
     .await
-    .map_err(|e| map_cell_error(e, false))?;
+    .map_err(map_cell_error)?;
     let raw_items = query_cell_item_find_for_list(
         client,
         &caller,
@@ -872,7 +881,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         None,
     )
     .await
-    .map_err(|e| map_cell_error(e, false))?;
+    .map_err(map_cell_error)?;
     let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap_or(usize::MAX);
     let fields_truncated = raw_fields.len() > cap;
     let items_truncated = raw_items.len() > cap;
@@ -964,7 +973,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
         Some(Some(auth.actor.id)),
     )
     .await
-    .map_err(|e| map_cell_error(e, path_value_write))?;
+    .map_err(|e| map_cell_path_write_error(e, path_value_write))?;
     let Some(updated) = updated else {
         // The row is locked since `lock_editable_cell`, so no delete lands
         // first; the 404 mask if one ever does.
@@ -995,7 +1004,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     // refused caller holds no lock; the read above locks no row.
     query_scope_lock_exclusive(client, input.cell_id)
         .await
-        .map_err(|e| map_cell_error(e.into(), false))?;
+        .map_err(|e| map_cell_error(e.into()))?;
     // Then the cell's row, before the teardown's grant rows: a content write
     // holds the row and then share-locks its role grants before its commit,
     // so a teardown that took those grants first would wait on the row and
@@ -1004,7 +1013,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     // another deleter.
     let locked = query_cell_lock_for_write(client, input.cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?
+        .map_err(map_cell_error)?
         .ok_or_else(cell_not_found)?;
     // A cell of a registered scope kind's cell kind is a scope: its delete is
     // the scope's teardown, every unrevoked grant at it revoked and every
@@ -1019,13 +1028,13 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
                 Some(ROLE_GRANT_SCOPE_DESTROYED_REASON),
             )
             .await
-            .map_err(|e| map_cell_error(e.into(), false))?,
+            .map_err(|e| map_cell_error(e.into()))?,
         ),
         _ => None,
     };
     let deleted = query_cell_delete(client, input.cell_id, Some(auth.actor.id))
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     if !deleted {
         // The row is locked above, so no other delete lands first; the 404
         // mask if one ever does.
@@ -1092,7 +1101,7 @@ pub(crate) async fn far_end_cells<C: deadpool_postgres::GenericClient + ?Sized>(
     };
     let rows = query_cell_find(client, &params)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let mut cells = Vec::with_capacity(rows.len());
     for id in &distinct {
         if let Some(row) = rows.iter().find(|r| r.cell.id == *id) {
@@ -1308,7 +1317,7 @@ async fn handle_find<C: deadpool_postgres::GenericClient + ?Sized>(
     };
     let rows = query_cell_find(client, &params)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let page = to_find_page(
         rows.into_iter()
             .map(|row| ((row.cell, row.access), row.position))
@@ -1336,7 +1345,7 @@ async fn handle_find<C: deadpool_postgres::GenericClient + ?Sized>(
         let cell_ids: Vec<Uuid> = page.rows.iter().map(|(cell, _)| cell.id).collect();
         let grant_rows = query_cell_grants_for_caller_in_cells(client, &cell_ids, &params.caller)
             .await
-            .map_err(|e| map_cell_error(e, false))?;
+            .map_err(map_cell_error)?;
         let mut cell_grants = serde_json::Map::new();
         for g in &grant_rows {
             let entry = cell_grants
@@ -1436,7 +1445,7 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
         Some(auth.actor.id),
     )
     .await
-    .map_err(|e| map_cell_error(e, false))
+    .map_err(map_cell_error)
 }
 
 /// The refusal of a clone past its bounds.
@@ -1480,7 +1489,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
         None,
     )
     .await
-    .map_err(|e| map_cell_error(e, false))?;
+    .map_err(map_cell_error)?;
     let source_items = query_cell_item_find_for_list(
         client,
         &caller,
@@ -1489,14 +1498,14 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
         None,
     )
     .await
-    .map_err(|e| map_cell_error(e, false))?;
+    .map_err(map_cell_error)?;
     let cap = usize::try_from(CELL_RELATIONS_BUNDLE_LIMIT).unwrap_or(usize::MAX);
     if source_fields.len() > cap || source_items.len() > cap {
         return Err(cell_clone_too_large());
     }
     let root_bytes = query_cell_data_bytes(client, &merge_clone_data(&source.data, patch))
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     if root_bytes > CELL_CLONE_DATA_BYTES_MAX {
         return Err(cell_clone_too_large());
     }
@@ -1513,7 +1522,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
             CELL_CLONE_DATA_BYTES_MAX - root_bytes,
         )
         .await
-        .map_err(|e| map_cell_error(e, false))?
+        .map_err(map_cell_error)?
         .ok_or_else(cell_clone_too_large)?
         .into_iter()
         .map(|c| (c.id, c))
@@ -1533,7 +1542,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     for f in &source_fields {
         query_cell_field_set(client, cloned_root.id, &f.name, f.target_id)
             .await
-            .map_err(|e| map_cell_error(e, false))?;
+            .map_err(map_cell_error)?;
     }
 
     // Items: deep clones each item cell and re-attaches it at the source
@@ -1561,7 +1570,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
         };
         query_cell_item_insert(client, cloned_root.id, &item.position, item_id)
             .await
-            .map_err(|e| map_cell_error(e, false))?;
+            .map_err(map_cell_error)?;
     }
 
     // Clone audit envelope (richer than the standard cell-mutation one):

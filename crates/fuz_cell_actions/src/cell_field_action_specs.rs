@@ -111,7 +111,7 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
         json!({ "source_id": input.source_id, "name": input.name, "target_id": input.target_id });
     let row = query_cell_field_set(client, input.source_id, &input.name, input.target_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     bump_cell_revision(client, input.source_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellFieldSet, metadata).await?;
     Ok(json!({ "field": field_to_value(&row)? }))
@@ -127,7 +127,7 @@ async fn handle_field_remove<C: GenericClient + ?Sized>(
     lock_editable_cell(client, auth, input.source_id).await?;
     let removed = query_cell_field_remove(client, input.source_id, &input.name)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     // Only a remove that removed a field changed the source's content.
     if let Some(row) = &removed {
         bump_cell_revision(client, input.source_id).await?;
@@ -199,7 +199,7 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
             after.as_ref().map(|a| a.key.as_str()),
         )
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
         let rows = rows
             .into_iter()
             .map(|row| {
@@ -224,7 +224,7 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
         let rows =
             query_cell_field_find_for_target(client, &caller, target.id, fetch, after.as_ref())
                 .await
-                .map_err(|e| map_cell_error(e, false))?;
+                .map_err(map_cell_error)?;
         let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Name)
             .map_err(|e| fuz_http::internal_error_with_source("cell_field_find page", &e))?;
         let far_ends: Vec<Uuid> = page.rows.iter().map(|f| f.source_id).collect();

@@ -338,7 +338,7 @@ async fn handle_grant_create<C: GenericClient + ?Sized>(
         Some(auth.actor.id),
     )
     .await
-    .map_err(|e| map_cell_error(e, false))?;
+    .map_err(map_cell_error)?;
     emit_cell_audit(
         ctx,
         client,
@@ -386,7 +386,7 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     let grant = query_cell_grant_get(client, input.grant_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let Some(grant) = grant else {
         return Err(grant_not_found());
     };
@@ -395,7 +395,7 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     // refused revokes holding the cell's row would starve its writes.
     let read = query_cell_for_caller(client, Some(auth), grant.cell_id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let Some(CellForCaller {
         cell: read_cell,
         access,
@@ -434,7 +434,7 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     let expected_level = is_steward.then_some(grant.level);
     let deleted = query_cell_grant_delete(client, grant.id, expected_level)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let Some(deleted) = deleted else {
         // Raced with another closer, or (a steward's) with a level change.
         // 404 covers the gap.
@@ -446,7 +446,7 @@ async fn handle_grant_revoke<C: GenericClient + ?Sized>(
     // is uniform shape — the view rule decides.
     let after = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let still_admitted = after.is_some_and(|after| after != CellAccess::None);
     // Stamp `self: true` on a self-revoke (leave-shared-cell) and
     // `steward: true` on a scope steward's, so the audit trail distinguishes
@@ -500,7 +500,7 @@ async fn handle_grant_find<C: GenericClient + ?Sized>(
     // one past the page, to learn whether a next one exists
     let rows = query_cell_grant_find_for_cell(client, cell.id, Some(limit + 1), after.as_ref())
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let page = to_find_page(
         rows,
         usize::try_from(limit).unwrap_or(0),

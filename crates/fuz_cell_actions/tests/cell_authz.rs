@@ -1050,6 +1050,33 @@ async fn the_cell_admin_bypass_requires_a_global_admin() {
     );
 }
 
+/// A `path` another cell holds is a 409 on a create and an update alike, and
+/// neither writes.
+#[tokio::test]
+async fn a_taken_path_is_a_conflict() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (admin, admin_actor) = seed(&pool, "admin").await;
+    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
+    let other = seed_cell(&pool, "note", CellVisibility::Private, admin_actor).await;
+    let create = json!({"kind": "note", "data": {}, "path": "/taken"});
+    assert_rpc_ok(run(&options, "cell_create", create.clone(), &admin).await);
+    let before = count_cells(&pool).await;
+
+    let update = json!({"cell_id": other, "path": "/taken"});
+    for (method, params) in [("cell_create", create), ("cell_update", update)] {
+        let result = run(&options, method, params, &admin).await;
+        assert_eq!(
+            refusal(&result),
+            (409, "cell_path_taken".to_owned()),
+            "{method}"
+        );
+    }
+    assert_eq!(count_cells(&pool).await, before, "a refused create wrote");
+    let got = assert_rpc_ok(run(&options, "cell_get", json!({"id": other}), &admin).await);
+    assert_eq!(got["cell"]["path"], Value::Null, "a refused update wrote");
+}
+
 /// A malformed `path` is `invalid_params` to anyone, ahead of the admin-only
 /// refusal, on a create as on an update: the TS twin's schema refuses it
 /// before its handler runs.

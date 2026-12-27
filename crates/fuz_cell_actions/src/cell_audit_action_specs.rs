@@ -70,7 +70,7 @@ async fn handle_audit_find<C: GenericClient + ?Sized>(
     let limit = input.limit.unwrap_or(CELL_AUDIT_FIND_LIMIT_DEFAULT);
     let rows = query_audit_log_find_by_cell(client, cell.id, input.seq_before, limit)
         .await
-        .map_err(|e| map_cell_error(e, false))?;
+        .map_err(map_cell_error)?;
     let events = rows
         .iter()
         .map(serde_json::to_value)
