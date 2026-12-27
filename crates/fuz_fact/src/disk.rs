@@ -151,8 +151,16 @@ pub fn fact_disk_join(facts_dir: &Path, parsed: &ParsedFileFactUrl) -> PathBuf {
 /// — a non-retryable "server out of space" a consumer answers `507`, not a
 /// generic `500`. ENOSPC can surface at the write *or* at the
 /// `sync_all`/`rename`, so every disk-write boundary maps through here.
+///
+/// Logs the full disk at `error` with its cause: [`FactError::StorageFull`]
+/// carries no io error, so a handler that answers it has nothing to log.
+/// [`FactError::Io`] keeps its cause, and logging it is the caller's.
 pub(crate) fn io_to_fact_err(e: std::io::Error) -> FactError {
     if e.kind() == ErrorKind::StorageFull {
+        tracing::error!(
+            error = %fuz_sys::cli::format_error_chain(&e),
+            "fact storage is full"
+        );
         FactError::StorageFull
     } else {
         FactError::Io(e)
@@ -473,6 +481,8 @@ pub fn spawn_orphan_temp_sweeper(
 
 #[cfg(test)]
 mod tests {
+    use fuz_testing::LogCapture;
+
     use super::*;
 
     fn tempfile_root() -> PathBuf {
@@ -492,12 +502,51 @@ mod tests {
         std::fs::read_dir(p).map_or(0, Iterator::count)
     }
 
+    /// A full disk is its own error, logged once with the cause: the variant
+    /// carries no io error, so the log is the one place it is named. Any other
+    /// io error stays the caller's to log.
     #[test]
-    fn io_to_fact_err_distinguishes_disk_full() {
-        let full = io_to_fact_err(std::io::Error::from(ErrorKind::StorageFull));
-        assert!(matches!(full, FactError::StorageFull));
+    fn io_to_fact_err_distinguishes_and_logs_disk_full() {
+        let log = LogCapture::start();
         let other = io_to_fact_err(std::io::Error::from(ErrorKind::PermissionDenied));
         assert!(matches!(other, FactError::Io(_)));
+        assert_eq!(log.events(), []);
+        let full = io_to_fact_err(std::io::Error::from(ErrorKind::StorageFull));
+        assert!(matches!(full, FactError::StorageFull));
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::ERROR);
+        assert_eq!(events[0].message, "fact storage is full");
+        assert_eq!(
+            events[0].field("error"),
+            Some("no storage space"),
+            "{events:#?}"
+        );
+    }
+
+    /// A spill whose disk fills logs one line, at the write that reports it:
+    /// `/dev/full` answers every write ENOSPC.
+    #[tokio::test]
+    async fn a_spill_onto_a_full_disk_logs_once() {
+        let file = tokio::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .await
+            .unwrap();
+        let mut spill = SpillFile {
+            tmp_path: PathBuf::from("/dev/null/no_such_temp"),
+            file,
+        };
+        let log = LogCapture::start();
+        // the file's write runs behind the call, so the next one reports it
+        spill.write(b"first").await.unwrap();
+        let error = spill.write(b"second").await.unwrap_err();
+        assert!(matches!(error, FactError::StorageFull), "{error:?}");
+        spill.discard().await;
+        let events = log.events();
+        assert_eq!(events.len(), 1, "{events:#?}");
+        assert_eq!(events[0].level, tracing::Level::ERROR);
+        assert_eq!(events[0].message, "fact storage is full");
     }
 
     #[test]

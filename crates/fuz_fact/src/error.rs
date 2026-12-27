@@ -21,7 +21,9 @@ pub enum FactError {
     /// A disk I/O operation failed (not disk-full — see `StorageFull`).
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// The volume is out of space (ENOSPC). Non-retryable.
+    /// The volume is out of space (ENOSPC). Non-retryable. The store logs it at
+    /// `error` with the io error, so a handler that answers it doesn't log it
+    /// again.
     #[error("storage full")]
     StorageFull,
     /// Bytes exceeded the embedded threshold with no disk root configured, or a
