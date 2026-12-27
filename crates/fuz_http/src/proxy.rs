@@ -31,15 +31,19 @@ use crate::parsed_proxy::{ParsedProxy, ProxyParseError};
 ///
 /// Accepts plain IPs (`127.0.0.1`, `::1`) and CIDR notation
 /// (`10.0.0.0/8`, `fe80::/10`). Plain IPs are normalized (lowercase,
-/// `::ffff:` stripped on IPv4-mapped IPv6) and validated. CIDR prefixes
-/// are validated against family bounds and the network address must be
-/// network-aligned (host bits zero) — a non-aligned entry like
-/// `10.0.0.5/8` is almost certainly a config mistake and refusing it
-/// surfaces the error at startup instead of producing surprising match
-/// results at runtime. A `/0` prefix is refused for either family
-/// ([`ProxyParseError::PrefixZero`]): it trusts every client as a proxy, so
-/// the client's own `X-Forwarded-For` would choose the IP every per-IP limiter
-/// keys on.
+/// `::ffff:` stripped on IPv4-mapped IPv6) and validated.
+///
+/// Anything else is refused, and so are three kinds of range:
+///
+/// - one with host bits set (`10.0.0.5/8`,
+///   [`ProxyParseError::HostBitsSet`]), almost certainly a config mistake
+/// - one written as IPv4-mapped IPv6 (`::ffff:10.0.0.0/104`,
+///   [`ProxyParseError::PrefixV4OutOfRange`], or
+///   [`ProxyParseError::HostBitsSet`] for a prefix of 1 to 32): write it as
+///   IPv4
+/// - a `/0` of either family ([`ProxyParseError::PrefixZero`]). It trusts every
+///   client as a proxy, so the client's own `X-Forwarded-For` would choose the
+///   IP every per-IP limiter keys on
 ///
 /// # Errors
 ///
@@ -89,6 +93,12 @@ pub fn parse_proxy_entry(entry: &str) -> Result<ParsedProxy, ProxyParseError> {
         IpFamily::V4 => {
             if prefix > 32 {
                 return Err(ProxyParseError::PrefixV4OutOfRange(entry.to_owned()));
+            }
+            // A network written as IPv4-mapped IPv6 is read as the IPv6 prefix
+            // it is written with, the twin's rule: under a prefix of 1 to 32
+            // the mapped `ffff` group is always host bits.
+            if network_str.contains(':') {
+                return Err(ProxyParseError::HostBitsSet(entry.to_owned()));
             }
             // Safe: prefix ∈ [1, 32] after the checks above.
             #[expect(
@@ -342,6 +352,43 @@ mod tests {
         assert!(matches!(
             parse_proxy_entry("hello/0"),
             Err(ProxyParseError::InvalidCidr(_))
+        ));
+    }
+
+    #[test]
+    fn parse_refuses_an_ipv4_mapped_range() {
+        for entry in ["::ffff:10.0.0.0/104", "::ffff:0:0/96", "::FFFF:a00:1/128"] {
+            let err = parse_proxy_entry(entry).unwrap_err();
+            assert!(
+                matches!(&err, ProxyParseError::PrefixV4OutOfRange(e) if e == entry),
+                "{entry}: {err:?}"
+            );
+        }
+        // read as the IPv6 prefix it is written with, not as `10.0.0.0/8`
+        for entry in [
+            "::ffff:10.0.0.0/8",
+            "::ffff:10.0.0.0/32",
+            "::ffff:a00:0/8",
+            "::ffff:0.0.0.0/1",
+        ] {
+            let parsed = parse_proxy_entry(entry);
+            assert!(
+                matches!(&parsed, Err(ProxyParseError::HostBitsSet(e)) if e == entry),
+                "{entry}: {parsed:?}"
+            );
+        }
+        // the range written as IPv4, and a mapped address with no prefix, parse
+        assert!(matches!(
+            parse_proxy_entry("10.0.0.0/8"),
+            Ok(ParsedProxy::Cidr {
+                prefix: 8,
+                family: IpFamily::V4,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_proxy_entry("::ffff:127.0.0.1"),
+            Ok(ParsedProxy::Ip(IpAddr::V4(_)))
         ));
     }
 
