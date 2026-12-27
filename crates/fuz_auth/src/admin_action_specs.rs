@@ -301,8 +301,10 @@ pub static ADMIN_ACTION_ENTRIES: &[AuthActionEntry] = &[
         rate_limit: Some(RateLimitClass::Account),
         id_access: &[("account_id", IdAccess::Admin(IdAccessAdminGate::Role))],
     },
-    // App settings: read (no rate_limit, matches TS `app_settings_get_action_spec`)
-    // + update (account-rate-limited mutation).
+    // App settings: read + update (account-rate-limited mutation). The read
+    // declares no rate_limit, as on the TS twin: it reads one row behind the
+    // admin role, and the rate census asks a class only of a write or an
+    // anonymous call. The admin listings carry one to bound scraping.
     AuthActionEntry {
         method: "app_settings_get",
         auth: AuthSpec::authenticated_gated(CredentialGate::Any, ADMIN_ROLES),
