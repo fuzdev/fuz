@@ -439,9 +439,10 @@ pub struct CreateCappedApiTokenOptions<'a> {
     pub scope_json: &'a str,
     /// `None` for a token that never expires.
     pub expires_at: Option<std::time::SystemTime>,
-    /// The most tokens the account keeps, the minted one included
-    /// ([`DEFAULT_MAX_TOKENS`](crate::account_action_specs::DEFAULT_MAX_TOKENS)).
-    /// `None` evicts nothing.
+    /// The most tokens the account keeps, the minted one included. The caller
+    /// chooses it, with no default applied: `account_token_create` passes
+    /// [`DEFAULT_MAX_TOKENS`](crate::account_action_specs::DEFAULT_MAX_TOKENS).
+    /// `None` evicts nothing, so the mint is uncapped.
     pub max_tokens: Option<i64>,
 }
 

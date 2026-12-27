@@ -84,14 +84,12 @@ fn decode_session_find_row(row: &tokio_postgres::Row) -> SessionFindRow {
 /// Per-account concurrent-session cap enforced at every session-creation
 /// site. Matches `fuz_app`'s `DEFAULT_MAX_SESSIONS`.
 ///
-/// A `const`, not a field on `AccountRouteState`, for the same reason
-/// [`crate::account_action_specs::DEFAULT_MAX_TOKENS`] is one: the struct has
-/// no `Default`, so a new field is a breaking change across every exhaustive
-/// literal in every consumer workspace, and no consumer overrides the TS
-/// twin's value. The TS side keeps the knob (`max_sessions`, `null` =
-/// unlimited) because its option struct is partial; both spines ship 5, so
-/// the observable behavior converges. Retuning is a one-line edit here plus
-/// the TS default.
+/// [`create_capped_session`] applies it itself and takes no cap, so every
+/// session it creates is capped. A token's cap is the caller's instead:
+/// [`crate::CreateCappedApiTokenOptions::max_tokens`] is an `Option`, whose
+/// `None` evicts nothing. The TS twin takes the session cap as an option too
+/// (`max_sessions`, `null` = unlimited), with the same default: retune the two
+/// together.
 ///
 /// 5 is adopted from the TS twin rather than re-derived: it already carries a
 /// test matrix and doc claims, and it clears the multi-device stressor that
