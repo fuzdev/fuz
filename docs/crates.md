@@ -1308,7 +1308,8 @@ modules are private and its API is the crate root, one path per item
   what the two mount (`fuz_app`'s `RUST_STANDARD_TESTING_BACKDOOR_METHODS` is
   its twin); and `testing_server_start`, what its `main` does between its
   command line and its `run_app`: `db-status`, the line naming the test hasher,
-  the daemon token. `testing_spine_stub` mounts the kit too. `projection_tables`
+  the daemon token, whose directory it answers beside the state for a server
+  that keeps the run's other files there. `testing_spine_stub` mounts the kit too. `projection_tables`
   is a server's own tables for that reset, read off the `ColumnProjections` its
   columns guard holds to the live schema. A test that boots a server's router
   reads its env from `testing_server_vars` and takes its backend options from

@@ -19,7 +19,7 @@
 //!     specs.push(my_own_testing_spec()); // what only this server mounts
 //!     Ok(specs)
 //! });
-//! let daemon_token_state =
+//! let (daemon_token_state, _dir) =
 //!     fuz_testing::testing_server_start(NAME, invocation, &migrations, TOKEN_DIR_ENV).await?;
 //! run_app(RunAppOptions {
 //!     spine: fuz_testing::testing_spine_run_options(daemon_token_state, TESTING_DEFAULT_ADDR),
@@ -29,7 +29,7 @@
 //! ```
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -243,8 +243,14 @@ pub fn testing_action_manifest_factory() -> FinalActionSpecsFactory {
 pub async fn require_daemon_token_from_env(
     var: &str,
 ) -> Result<SharedDaemonTokenState, StartupError> {
+    require_daemon_token(&daemon_token_dir_required(var)?).await
+}
+
+/// The directory `var` names for the daemon token, as
+/// [`require_daemon_token_from_env`] refuses an unset or unusable one.
+fn daemon_token_dir_required(var: &str) -> Result<PathBuf, StartupError> {
     match crate::daemon_token::daemon_token_dir_from_env(var) {
-        Ok(Some(dir)) => require_daemon_token(&dir).await,
+        Ok(Some(dir)) => Ok(dir),
         Ok(None) => Err(StartupError::Config(format!(
             "{var} is required (the daemon-token credential _testing_reset authenticates as \
              keeper with)"
@@ -279,8 +285,11 @@ pub async fn require_daemon_token(dir: &Path) -> Result<SharedDaemonTokenState, 
 /// For `db-status`, it prints the report over `migrations` and ends there. To
 /// serve, it says on stderr that `name` is starting on the test hasher,
 /// whatever the log filter, and mints the daemon token under the directory
-/// `daemon_token_dir_env` names ([`require_daemon_token_from_env`]), which it
-/// answers for [`testing_spine_run_options`].
+/// `daemon_token_dir_env` names, as [`require_daemon_token_from_env`] does.
+///
+/// It answers the token's state, for [`testing_spine_run_options`], and that
+/// directory, `~` expanded: the run's own, so a server that keeps other files
+/// for the run puts them under it rather than read the variable again.
 ///
 /// `name` is the binary's, as its usage prints it. `invocation` is what
 /// `fuz_actions::server::server_invocation` answered; a `main` installs its log
@@ -295,14 +304,15 @@ pub async fn testing_server_start(
     invocation: ServerInvocation,
     migrations: &[fuz_db::MigrationNamespace],
     daemon_token_dir_env: &str,
-) -> Result<SharedDaemonTokenState, ExitCode> {
+) -> Result<(SharedDaemonTokenState, PathBuf), ExitCode> {
     if invocation == ServerInvocation::DbStatus {
         return Err(fuz_db::status::run_db_status_cli(migrations).await);
     }
     eprintln!("{name} starting (test-mode argon2 active)");
-    require_daemon_token_from_env(daemon_token_dir_env)
-        .await
-        .map_err(|e| fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()))
+    let report = |e: StartupError| fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code());
+    let dir = daemon_token_dir_required(daemon_token_dir_env).map_err(report)?;
+    let state = require_daemon_token(&dir).await.map_err(report)?;
+    Ok((state, dir))
 }
 
 /// A `_testing_reset` domain callback that empties `tables` in one
@@ -343,7 +353,7 @@ pub struct TestAppBackendOptions<'a> {
     pub rate_limiters: fuz_auth::RateLimiterMode,
     /// The bootstrap token file, for a test of the bootstrap surface; `None`
     /// mounts none.
-    pub bootstrap_token_path: Option<std::path::PathBuf>,
+    pub bootstrap_token_path: Option<PathBuf>,
     /// The pool's client cap: the spine's fixed size by default, one for the
     /// pool census ([`crate::check_pool_census`]). A test knob only: a server's
     /// pool size is fixed, not configured.
@@ -477,6 +487,57 @@ mod tests {
                 .contains("FUZ_TESTING_UNSET_DAEMON_TOKEN_DIR_FOR_TEST is required"),
             "{error}"
         );
+    }
+
+    /// The token dir's variable, which only the re-run of
+    /// [`the_start_child`] has set.
+    const START_CHILD_DIR_ENV: &str = "FUZ_TESTING_START_CHILD_DAEMON_TOKEN_DIR";
+
+    /// Printed by the child once its assertions hold.
+    const START_CHILD_PASSED: &str = "start-child: the dir is the token's";
+
+    /// The answered directory is the one the token went under, `~` expanded.
+    /// The variables are read from the environment, which a test can't set in
+    /// its own process, so the parent re-runs this test binary with them set.
+    #[test]
+    fn the_start_answers_the_token_dir_it_resolved() {
+        let home = crate::TestDir::new("testing_server_start");
+        let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([
+                "--exact",
+                "testing_server::tests::the_start_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HOME", home.path())
+            .env(START_CHILD_DIR_ENV, "~/tokens")
+            .output()
+            .expect("the child runs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains(START_CHILD_PASSED), "{stdout}\n{stderr}");
+        assert!(home.path().join("tokens/run/daemon_token").is_file());
+    }
+
+    /// The child half: a no-op outside the parent's re-run.
+    #[tokio::test]
+    async fn the_start_child() {
+        if std::env::var_os(START_CHILD_DIR_ENV).is_none() {
+            return;
+        }
+        let (state, dir) = testing_server_start(
+            "testing_start_child",
+            ServerInvocation::Start,
+            &[],
+            START_CHILD_DIR_ENV,
+        )
+        .await
+        .expect("started");
+        let home = std::env::var_os("HOME").map(PathBuf::from).expect("HOME");
+        assert_eq!(dir, home.join("tokens"));
+        assert_eq!(state.read().token_path, dir.join("run/daemon_token"));
+        println!("{START_CHILD_PASSED}");
     }
 
     const TEST_SPEC: AppBackendSpec = AppBackendSpec {
