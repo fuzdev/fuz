@@ -59,7 +59,8 @@ use crate::params_helpers::{
 use crate::rate_limiter::RateLimiter;
 use crate::role::{ROLE_ADMIN, ROLE_KEEPER, RoleRegistry};
 use crate::role_grant_offer_action_specs::{
-    SupersedeAudience, SupersedeCause, emit_supersede_audits, queue_supersede_notifications,
+    SUPERSEDE_REASON_ACCOUNT_DELETED, SupersedeAudience, SupersedeCause, emit_supersede_audits,
+    queue_supersede_notifications,
 };
 use crate::role_grant_offer_queries::{
     query_role_grant_offer_lock_for_account_removal, query_role_grant_offer_supersede_incoming,
@@ -993,11 +994,6 @@ async fn emit_actor_lifecycle_audits<'a>(
     }
     Ok(())
 }
-
-/// The `role_grant_offer_supersede` reason when an account's removal ends a
-/// pending offer it made or one made to it; the audit row's `cause_id` is the
-/// removed account.
-const SUPERSEDE_REASON_ACCOUNT_DELETED: &str = "account_deleted";
 
 /// Lock every pending offer the removal supersedes, both directions, in one
 /// id-ordered statement before either supersede writes — the order every

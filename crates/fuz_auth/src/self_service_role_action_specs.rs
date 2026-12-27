@@ -57,8 +57,8 @@ use crate::credential_type::CredentialGate;
 use crate::params_helpers::parse_role_param;
 use crate::role::RoleRegistry;
 use crate::role_grant_offer_action_specs::{
-    OfferCreateAuthorize, OfferGrantorCheck, emit_supersede_audits,
-    queue_revoke_supersede_notifications,
+    OfferCreateAuthorize, OfferGrantorCheck, SUPERSEDE_REASON_ROLE_GRANT_REVOKED,
+    emit_supersede_audits, queue_revoke_supersede_notifications,
 };
 use crate::role_grant_offer_queries::{RoleGrantOfferError, query_revoke_role_grant};
 use fuz_db::{ActionDb, action_db_dispatch};
@@ -332,7 +332,7 @@ async fn handle_self_service_role_set(
         ctx,
         db,
         &result.superseded_offers,
-        "role_grant_revoked",
+        SUPERSEDE_REASON_ROLE_GRANT_REVOKED,
         result.id,
     )
     .await?;

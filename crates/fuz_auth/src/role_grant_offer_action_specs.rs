@@ -86,6 +86,17 @@ pub const ROLE_GRANT_OFFER_DECLINED_METHOD: &str = "role_grant_offer_declined";
 pub const ROLE_GRANT_OFFER_SUPERSEDE_METHOD: &str = "role_grant_offer_supersede";
 pub const ROLE_GRANT_REVOKED_METHOD: &str = "role_grant_revoked";
 
+/// The `role_grant_offer_supersede` reason when a grant's revoke ends a pending
+/// offer; the audit row's `cause_id` is the revoked grant.
+pub(crate) const SUPERSEDE_REASON_ROLE_GRANT_REVOKED: &str = "role_grant_revoked";
+/// The `role_grant_offer_supersede` reason when an accept ends the accepted
+/// offer's pending siblings; the audit row's `cause_id` is the accepted offer.
+pub(crate) const SUPERSEDE_REASON_SIBLING_ACCEPTED: &str = "sibling_accepted";
+/// The `role_grant_offer_supersede` reason when an account's removal ends a
+/// pending offer it made or one made to it; the audit row's `cause_id` is the
+/// removed account.
+pub(crate) const SUPERSEDE_REASON_ACCOUNT_DELETED: &str = "account_deleted";
+
 /// Max length of the free-text `message` on `role_grant_offer_create` and of
 /// the `reason` on `role_grant_offer_decline`. Mirrors the TS
 /// `ROLE_GRANT_OFFER_MESSAGE_LENGTH_MAX`.
@@ -710,7 +721,7 @@ pub fn queue_revoke_supersede_notifications(
         post_commit,
         notification_sender,
         superseded,
-        "role_grant_revoked",
+        SUPERSEDE_REASON_ROLE_GRANT_REVOKED,
         SupersedeAudience {
             grantor: revoked_grant,
             recipient: revoked_grant,
@@ -907,7 +918,7 @@ pub async fn emit_revoke_supersede_audits(
         caller,
         client_ip,
         superseded,
-        ("role_grant_revoked", revoked_grant_id),
+        (SUPERSEDE_REASON_ROLE_GRANT_REVOKED, revoked_grant_id),
     )
     .await
 }
@@ -1538,7 +1549,7 @@ async fn emit_accept_audits(
         ctx,
         db,
         &result.superseded_offers,
-        "sibling_accepted",
+        SUPERSEDE_REASON_SIBLING_ACCEPTED,
         result.offer.id,
     )
     .await?;
@@ -1560,7 +1571,7 @@ async fn emit_accept_audits(
     queue_supersede_notifications(
         ctx,
         &result.superseded_offers,
-        "sibling_accepted",
+        SUPERSEDE_REASON_SIBLING_ACCEPTED,
         SupersedeAudience {
             grantor: Some(SupersedeCause::Id(result.offer.id)),
             recipient: None,
@@ -2124,7 +2135,7 @@ async fn emit_revoke_audits(
         ctx,
         db,
         &result.superseded_offers,
-        "role_grant_revoked",
+        SUPERSEDE_REASON_ROLE_GRANT_REVOKED,
         result.id,
     )
     .await?;
