@@ -374,9 +374,10 @@ published):
 - [fuz_forge](https://github.com/fuzdev/fuz_forge) — `fuz_forge_server`
   (`fuzfd`) mounts the spine incl. cells and facts, plus `fuz_storage` and
   `fuz_db_admin` (its sole consumer); the `fuzf` client publishes with
-  `fuz_release` / `fuz_sign` / `fuz_storage`. It runs both twins (the TS
-  reference server and the Rust production one) — the canonical
-  cross-backend consumer.
+  `fuz_release` / `fuz_sign` / `fuz_storage` / `fuz_artifact`, over `fuz_sys`,
+  `fuz_crypto` and `fuz_http`; both crates take `fuz_home` as a dev-dep. It
+  runs both twins (the TS reference server and the Rust production one) — the
+  canonical cross-backend consumer.
 - Other app servers on the spine mount `fuz_actions`, `fuz_auth`, `fuz_db`,
   `fuz_http`, `fuz_sys` (most also `fuz_realtime`; for cells and facts,
   `fuz_cell`, `fuz_cell_actions`, `fuz_crypto`, `fuz_fact`, `fuz_fact_serving`).
