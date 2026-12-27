@@ -1910,8 +1910,9 @@ mod tests {
         assert!(parsed.email.is_none());
     }
 
-    /// The three `acting`-only admin reads take an absent `params` (the
-    /// `with_default_fn` half) and a well-formed selector, and nothing else.
+    /// The `acting`-only input (`app_settings_get`) takes an absent `params`
+    /// (the `with_default_fn` half) and a well-formed selector, and nothing
+    /// else.
     #[test]
     fn the_acting_only_input_takes_the_default_and_the_selector() {
         for params in [Value::Null, json!({}), json!({"acting": ACTOR})] {

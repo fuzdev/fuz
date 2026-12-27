@@ -438,8 +438,8 @@ doesn't compile. Twin of fuz_app's `prepared_sql`.
 `find_page` is keyset paging, for the `*_find` verbs that page by cursor: the
 server-minted cursor and its grammar, the SQL that reads the rows after it, and
 the `{rows, next_cursor}` page. Twin of fuz_app's `db/find_page.ts`. How each
-spine find pages is `fuz_testing`'s `SPINE_FIND_PAGING`.
-Which layer builds the page depends on who reads the find:
+spine find pages is `fuz_testing`'s `SPINE_FIND_PAGING`. Which layer builds the
+page depends on who reads the find:
 
 - A find that only its paged verb reads takes the page's `limit`, reads one row
   past it and returns the page from the query (`query_session_find_all_active`,
