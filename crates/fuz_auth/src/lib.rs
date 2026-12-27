@@ -178,7 +178,7 @@ pub mod error;
 
 // -- Public API re-exports ---------------------------------------------------
 
-pub use account_action_specs::AccountActionSpecs;
+pub use account_action_specs::{AccountActionSpecs, DEFAULT_MAX_TOKENS};
 pub use account_login::{
     DEFAULT_LOGIN_FAIL_FLOOR_MS, DEFAULT_LOGIN_FAIL_JITTER_MS, LoginInput, login_handler,
 };
