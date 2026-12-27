@@ -412,7 +412,8 @@ pub fn authorization_phase_no_db<'a>(
 ///     account-grain fallback (`Optional`).
 ///   - `acting` names a foreign actor → `actor_not_on_account` 400.
 ///   - zero actors → `no_actors_on_account` 500 on a live account (signup
-///     invariant violation), the 401 `unauthenticated` on a removed one.
+///     invariant violation, logged at `error` with its `account_id`), the 401
+///     `unauthenticated` on a removed one.
 ///
 /// The credential-resolved `account` is reused for the built context, and the
 /// acting actor is the row [`resolve_acting_actor`] read — neither is read a
@@ -470,7 +471,11 @@ pub async fn apply_authorization_phase<C: GenericClient + ?Sized>(
             }
         }
         ResolveActingActorResult::ActorNotOnAccount => Err(actor_not_on_account_error()),
-        ResolveActingActorResult::NoActors => Err(no_actors_error()),
+        ResolveActingActorResult::NoActors => {
+            // the line `require_acting_actor` logs on the REST routes
+            tracing::error!(account_id = %account.id, "account has no active actors");
+            Err(no_actors_error())
+        }
         // removed since the credential was read: the dead credential's 401
         ResolveActingActorResult::AccountRemoved => Err(fuz_http::unauthenticated()),
     }

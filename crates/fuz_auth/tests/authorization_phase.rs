@@ -18,7 +18,7 @@ use fuz_auth::{
     apply_authorization_phase,
 };
 use fuz_http::JsonrpcErrorCode;
-use fuz_testing::{account_handler_context, seed_account_actor};
+use fuz_testing::{LogCapture, account_handler_context, seed_account_actor};
 use serde_json::json;
 
 use crate::common;
@@ -109,7 +109,7 @@ async fn an_actor_grain_phase_on_a_removed_account_answers_the_dead_credentials_
 }
 
 /// A live account with no active actor is still the 500 — the signup
-/// invariant broken, not a removed account.
+/// invariant broken, not a removed account — and the log names the account.
 #[tokio::test]
 async fn a_live_account_with_no_actor_is_still_the_500() {
     let pool = fresh_db().await;
@@ -124,6 +124,7 @@ async fn a_live_account_with_no_actor_is_still_the_500() {
             .await
             .unwrap()
     );
+    let log = LogCapture::start();
     let error = apply_authorization_phase(
         &client,
         Some(&account),
@@ -134,6 +135,18 @@ async fn a_live_account_with_no_actor_is_still_the_500() {
     .expect_err("no actor to resolve");
     assert_eq!(error.code, JsonrpcErrorCode::InternalError);
     assert_eq!(error.message, "no_actors_on_account");
+    assert_eq!(
+        error.data,
+        Some(json!({ "reason": "no_actors_on_account" }))
+    );
+    let errors = log.at(tracing::Level::ERROR);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].message, "account has no active actors");
+    assert_eq!(
+        errors[0].field("account_id"),
+        Some(account_id.to_string().as_str()),
+        "{errors:#?}"
+    );
 }
 
 /// `account_verify` on an account purged after its credential was read
