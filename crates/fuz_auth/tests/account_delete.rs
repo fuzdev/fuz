@@ -170,6 +170,21 @@ async fn account_undelete_reactivates_and_audits() {
     );
     let actor_events = audit_rows_for_target(&pool, "actor_undelete", account_id).await;
     assert_eq!(actor_events.len(), 1, "one actor_undelete row");
+
+    // The row names the acting admin, not the account it reactivated.
+    let row = client
+        .query_one(
+            "SELECT actor_id, account_id FROM audit_log
+             WHERE event_type = 'account_undelete' AND outcome = 'success'",
+            &[],
+        )
+        .await
+        .expect("the account_undelete row");
+    assert_eq!(
+        (row.get(0), row.get(1)),
+        (Some(auth.actor.id), Some(auth.account.id)),
+        "the admin's actor and account"
+    );
 }
 
 #[tokio::test]
@@ -191,6 +206,30 @@ async fn account_undelete_missing_or_active_404() {
     .await
     .expect_err("undelete of a non-deleted account must 404");
     assert_eq!(err.code, JsonrpcErrorCode::NotFound);
+
+    audit.drain_inflight().await;
+    let rows: Vec<[Option<String>; 4]> = client
+        .query(
+            "SELECT actor_id::text, account_id::text, metadata->>'reason',
+                    metadata->>'attempted_account_id'
+             FROM audit_log WHERE event_type = 'account_undelete' AND outcome = 'failure'",
+            &[],
+        )
+        .await
+        .expect("audit rows")
+        .iter()
+        .map(|row| [row.get(0), row.get(1), row.get(2), row.get(3)])
+        .collect();
+    assert_eq!(
+        rows,
+        vec![[
+            Some(auth.actor.id.to_string()),
+            Some(auth.account.id.to_string()),
+            Some(ERROR_ACCOUNT_NOT_FOUND.to_owned()),
+            Some(account_id.to_string()),
+        ]],
+        "one failure row, naming the admin"
+    );
 }
 
 #[tokio::test]
