@@ -189,7 +189,7 @@ pub use rest_error::{
 };
 pub use server_env::{
     ALLOWED_ORIGINS_VAR, BaseServerEnv, DB_AUDIT_CHECKOUT_TIMEOUT_VAR, DB_CHECKOUT_TIMEOUT_MAX_MS,
-    DB_CHECKOUT_TIMEOUT_VAR, EnvLookup, ServerEnvError, TRUSTED_PROXIES_VAR,
+    DB_CHECKOUT_TIMEOUT_VAR, EnvLookup, ServerEnvError, TRUSTED_PROXIES_VAR, env_value_excerpt,
     parse_bootstrap_token_path, parse_checkout_timeout, parse_port_var,
 };
 pub use simple_request::{

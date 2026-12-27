@@ -384,7 +384,16 @@ const ENV_VALUE_EXCERPT_MAX: usize = 40;
 
 /// A malformed env value for an error: quoted, escaped, and cut short, since
 /// anything may have been pasted into it. Not for a secret.
-pub(crate) fn env_value_excerpt(value: &str) -> String {
+///
+/// Public for a server that reads vars of its own.
+///
+/// ```
+/// use fuz_http::env_value_excerpt;
+/// assert_eq!(env_value_excerpt("5\n"), r#""5\n""#);
+/// assert!(env_value_excerpt(&"9".repeat(100)).ends_with(r#"9...""#));
+/// ```
+#[must_use]
+pub fn env_value_excerpt(value: &str) -> String {
     quoted(&truncate(value, ENV_VALUE_EXCERPT_MAX))
 }
 
