@@ -22,16 +22,16 @@
 //!    [`AuditEventType::ALL`] entry.
 //! 2. Give it a scope in [`AuditEventType::revocation_scope`], whose match has
 //!    no wildcard, so the crate doesn't compile until it has one.
-//! 3. Add the TS-literal pair in `wire_strings_match_ts_audit_emitter_literals`,
-//!    whose `ALL`-driven assert fails until it exists.
+//! 3. Add the TS-literal pair in `wire_strings_match_ts_literals`, whose
+//!    `ALL`-driven assert fails until it exists.
 
 use crate::name_schema::NAME_LENGTH_MAX;
 
 /// Declares [`AuditEventType`] together with its wire strings and the
 /// complete [`AuditEventType::ALL`] listing — one declaration, three
-/// artifacts, so none can drift from the others. The hand-maintained test
-/// lists this replaces are exactly how a variant once went missing from two
-/// of them: nothing forced a new variant into a list the compiler never saw.
+/// artifacts, so none can drift from the others. A list kept by hand beside
+/// the enum is one the compiler never sees, so a new variant can be missing
+/// from it.
 macro_rules! audit_event_types {
     ( $( $(#[$meta:meta])* $variant:ident => $wire:literal, )+ ) => {
         /// Closed set of audit event types the spine emits.
@@ -592,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_strings_match_ts_audit_emitter_literals() {
+    fn wire_strings_match_ts_literals() {
         // Pins every variant's wire string against the TS literal in
         // `fuz_app`'s `AUDIT_EVENT_TYPES` and `cell_audit_events`. The
         // `audit_log.event_type` TEXT column is the cross-impl wire
