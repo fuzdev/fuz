@@ -552,7 +552,7 @@ pub fn unauthenticated() -> JsonrpcError {
     JsonrpcError {
         code: JsonrpcErrorCode::Unauthenticated,
         message: "unauthenticated".to_owned(),
-        data: Some(serde_json::json!({ "reason": "authentication_required" })),
+        data: Some(serde_json::json!({ "reason": crate::ERROR_AUTHENTICATION_REQUIRED })),
     }
 }
 
