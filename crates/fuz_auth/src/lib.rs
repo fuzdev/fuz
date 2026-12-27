@@ -7,12 +7,16 @@
 //!
 //! ## Consumer pattern
 //!
-//! Consumers compose the auth subsystem from concrete and `dyn`-trait
-//! capabilities — assembled into per-call [`SignupOptions`] /
-//! [`BootstrapOptions`] structs at the wiring site. Hot-path seams
-//! (keyring, rate limiter, daemon token) stay concrete; cold-path
-//! seams (password hasher, audit listeners, connection closer) take
-//! `Arc<dyn Trait>`.
+//! A server mounts this crate through `fuz_actions::server`. Its `AppBackend`
+//! builds the front door ([`AuthGate`]), the route states — signup's and
+//! bootstrap's, with their [`SignupOptions`] and [`BootstrapOptions`],
+//! included — and the auth action specs, all from the one backend the boot
+//! made. A server that differs on one route replaces that field of the
+//! `AuthRestRoutes` it gets.
+//!
+//! Hot-path seams (keyring, rate limiter, daemon token) are concrete;
+//! cold-path seams (password hasher, audit listeners, connection closer) are
+//! `Arc<dyn …>`.
 //!
 //! ## Migration namespace
 //!

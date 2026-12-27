@@ -11,20 +11,19 @@
 //! (e.g. a serving facade gating on the one read) depends on `fuz_cell`
 //! alone; a consumer mounting the verb surface adds `fuz_cell_actions`.
 //!
-//! Consumers mount the layer exactly as they mount `fuz_auth`:
+//! A server mounts the layer through `fuz_actions::server`, as it does
+//! `fuz_auth`:
 //!
 //! ```ignore
 //! use std::sync::Arc;
-//! use fuz_db::run_migrations;
+//! use fuz_actions::server::assemble_action_registry;
 //!
-//! // FK order: auth (creates `actor`) precedes cell and fact. The fact chain
-//! // carries `fact_holder`, which ref admission reads; without it every new
-//! // fact ref a non-admin writes is refused.
-//! run_migrations(
-//!     &pool,
-//!     &[fuz_auth::AUTH_MIGRATIONS, fuz_cell::CELL_MIGRATIONS, fuz_fact::FACT_MIGRATIONS],
-//! )
-//! .await?;
+//! // The boot (`create_app_backend`) runs the migrations the server lists on
+//! // `AppBackendSpec::migration_namespaces`, in FK order: auth (creates
+//! // `actor`) first, then `fuz_cell::CELL_MIGRATIONS` and
+//! // `fuz_fact::FACT_MIGRATIONS`. The fact chain carries `fact_holder`, which
+//! // ref admission reads; without it every new fact ref a non-admin writes is
+//! // refused.
 //!
 //! // One role registry — the auth surface's, which role-shaped
 //! // `cell_grant`s validate against too.
@@ -37,7 +36,15 @@
 //! specs.extend(fuz_cell_actions::build_cell_spec_set(
 //!     fuz_cell_actions::CellSpecSetOptions::new(roles, None),
 //! ));
-//! let registry = fuz_actions::ActionRegistry::compile(specs)?;
+//! // `app` is the server's own state. The two factories are its test binary's;
+//! // production passes `None` for both.
+//! let registry = assemble_action_registry(
+//!     specs,
+//!     &backend,
+//!     || Arc::clone(&app),
+//!     extra_action_specs_factory,
+//!     final_action_specs_factory,
+//! )?;
 //! ```
 //!
 //! ## Current scope
