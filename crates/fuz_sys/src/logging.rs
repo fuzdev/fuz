@@ -31,8 +31,8 @@ const RUST_LOG_EXCERPT_MAX: usize = 200;
 /// Initialize a non-blocking stdout `tracing` subscriber.
 ///
 /// Reads the filter from `RUST_LOG`, and uses `default_filter`
-/// (e.g. `"info,zzz_server=info"`) when it is unset, or when it doesn't parse,
-/// which one stderr line says, naming the value. A misspelled level alone
+/// (e.g. `"info,zzz_server=info"`) when it is unset or empty, or when it doesn't
+/// parse, which one stderr line says, naming the value. A misspelled level alone
 /// (`RUST_LOG=inof`) does parse, as the name of a target. Formatted events go
 /// through a background writer thread so logging never blocks the async
 /// runtime.
@@ -67,9 +67,10 @@ pub fn init_non_blocking_stdout(default_filter: &str) -> WorkerGuard {
 }
 
 /// The filter `rust_log`, the value of `RUST_LOG`, asks for: `default_filter`
-/// when it is unset, and when it doesn't parse, with a line saying so.
+/// when it is unset or empty, and when it doesn't parse, with a line saying so.
 fn choose_filter(rust_log: Option<&OsStr>, default_filter: &str) -> (EnvFilter, Option<String>) {
-    let Some(rust_log) = rust_log else {
+    // an empty value parses, to a filter that enables nothing
+    let Some(rust_log) = rust_log.filter(|value| !value.is_empty()) else {
         return (EnvFilter::new(default_filter), None);
     };
     let error = match rust_log.to_str() {
@@ -99,18 +100,20 @@ mod tests {
         (filter.to_string(), warning)
     }
 
+    /// An empty filter would log nothing, errors included, so a blank line in
+    /// an env file must not become one.
     #[test]
-    fn an_unset_rust_log_takes_the_default_silently() {
-        let (filter, warning) = choose(None);
-        assert_eq!(filter, "app=debug,info");
-        assert_eq!(warning, None);
+    fn an_unset_or_empty_rust_log_takes_the_default_silently() {
+        for rust_log in [None, Some(&b""[..])] {
+            let (filter, warning) = choose(rust_log);
+            assert_eq!(filter, "app=debug,info", "{rust_log:?}");
+            assert_eq!(warning, None, "{rust_log:?}");
+        }
     }
 
     #[test]
     fn a_rust_log_that_parses_is_the_filter() {
         assert_eq!(choose(Some(b"warn")), ("warn".to_owned(), None));
-        // set and empty is a filter of its own, not the default
-        assert_eq!(choose(Some(b"")), (String::new(), None));
     }
 
     #[test]
