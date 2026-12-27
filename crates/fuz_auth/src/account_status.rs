@@ -106,19 +106,7 @@ async fn answer_status(
     // rule 3 in its anonymous-admitting disposition: a narrowed token is the
     // anonymous caller here, never a refusal
     let Some(r) = resolved.filter(|r| r.scope().admits_non_rpc_surface()) else {
-        let bootstrap = if state.bootstrap_available.load(Ordering::Relaxed) {
-            Some(true)
-        } else {
-            None
-        };
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(StatusUnauthenticated {
-                error: fuz_http::ERROR_AUTHENTICATION_REQUIRED,
-                bootstrap_available: bootstrap,
-            }),
-        )
-            .into_response();
+        return fail_anonymous(state);
     };
 
     let account_id = r.account.id;
@@ -145,19 +133,7 @@ async fn answer_status(
             // The account was removed between auth resolution and this
             // fetch. Surface as 401 (matches the unauthenticated body), as the
             // twin answers an account its own read no longer finds.
-            let bootstrap = if state.bootstrap_available.load(Ordering::Relaxed) {
-                Some(true)
-            } else {
-                None
-            };
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(StatusUnauthenticated {
-                    error: fuz_http::ERROR_AUTHENTICATION_REQUIRED,
-                    bootstrap_available: bootstrap,
-                }),
-            )
-                .into_response();
+            return fail_anonymous(state);
         }
         Err(e) => {
             return internal_error_response_with_source("status: account summary query failed", &e);
@@ -220,6 +196,24 @@ async fn answer_status(
         role_grants,
     })
     .into_response()
+}
+
+/// The anonymous caller's `401`: `authentication_required`, with
+/// `bootstrap_available: true` while the bootstrap window is open and no such
+/// key once it isn't. Twin of the `fail_anonymous` in the TS status route.
+fn fail_anonymous(state: &AccountRouteState) -> Response {
+    let bootstrap_available = state
+        .bootstrap_available
+        .load(Ordering::Relaxed)
+        .then_some(true);
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(StatusUnauthenticated {
+            error: fuz_http::ERROR_AUTHENTICATION_REQUIRED,
+            bootstrap_available,
+        }),
+    )
+        .into_response()
 }
 
 /// Resolve the status persona, mapping every structured non-resolution
