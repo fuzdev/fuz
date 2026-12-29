@@ -216,7 +216,8 @@ impl TryFrom<OriginWire> for DumpOrigin {
 #[serde(rename_all = "snake_case")]
 pub enum DumpFormat {
     /// Run as written.
-    Javascript,
+    #[serde(rename = "javascript")]
+    Js,
     /// Stripped of its types.
     Typescript,
     /// A JSON module, its one export the `default` its text parses to.
