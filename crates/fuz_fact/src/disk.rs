@@ -11,6 +11,9 @@
 //! `fact` row after the bytes land. The byte path is therefore testable without
 //! a live Postgres.
 //!
+//! A server settles its facts dir before it serves: [`create_facts_dir`] makes
+//! the dir and checks that it can be written, [`probe_facts_dir`] only checks.
+//!
 //! ## fsync posture
 //!
 //! Both write paths ([`write_fact_atomic`] and `SpillFile::commit`) flush and
@@ -167,6 +170,89 @@ pub(crate) fn io_to_fact_err(e: std::io::Error) -> FactError {
     } else {
         FactError::Io(e)
     }
+}
+
+/// Make the facts dir at `facts_dir` when it isn't there, parents included, then
+/// check that the store can write in it ([`probe_facts_dir`]).
+///
+/// For a server's boot, so that a dir the store can't use fails there and not
+/// at the first put over the embedded threshold. `mode` is the mode of each
+/// directory made here, less the umask: `0o700` keeps the facts to the server's
+/// user, and `0o777` leaves it to the umask. A dir that exists, or a link to
+/// one, is used as it is, its mode included.
+///
+/// # Errors
+///
+/// The [`std::io::Error`] of a dir that can't be made, or
+/// [`probe_facts_dir`]'s.
+pub async fn create_facts_dir(facts_dir: &Path, mode: u32) -> std::io::Result<()> {
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(true).mode(mode);
+    builder.create(facts_dir).await?;
+    probe_facts_dir(facts_dir).await
+}
+
+/// Check that the store can write in the facts dir at `facts_dir`, by writing
+/// and removing a one-byte file where every write starts, under
+/// [`FACT_TMP_DIRNAME`].
+///
+/// It makes that subdirectory when it's missing, as the first write would, but
+/// never the facts dir. The file's name is random, so servers that share the
+/// dir can check it at once, and one that a crash leaves behind is an orphaned
+/// temp like any other, [`sweep_orphan_temps`]'s to remove.
+///
+/// A disk with no room, or a quota that is used up, passes, logged at `error`:
+/// the store still serves what it holds, and a put that needs the disk fails
+/// until there is room.
+///
+/// # Errors
+///
+/// The [`std::io::Error`] that a write would meet, its message led by
+/// [`FACT_TMP_DIRNAME`]. Its kind is [`ErrorKind::NotFound`] when there is no
+/// facts dir.
+pub async fn probe_facts_dir(facts_dir: &Path) -> std::io::Result<()> {
+    let probed = write_probe(&facts_dir.join(FACT_TMP_DIRNAME)).await;
+    probe_outcome(probed)
+}
+
+/// Write and remove a file in `tmp_dir`, which is made when it's missing and its
+/// parent isn't.
+async fn write_probe(tmp_dir: &Path) -> std::io::Result<()> {
+    if let Err(e) = tokio::fs::create_dir(tmp_dir).await {
+        // a link to a directory counts, as it does for a write
+        let exists = tokio::fs::metadata(tmp_dir).await.is_ok_and(|m| m.is_dir());
+        if !exists {
+            return Err(e);
+        }
+    }
+    let path = tmp_dir.join(format!("{}.tmp", fuz_sys::rand::random_hex(16)));
+    // `create_new` follows no link at the name
+    let mut file = tokio::fs::File::create_new(&path).await?;
+    // a full disk still makes an empty file, so the probe holds a byte
+    let written = async {
+        file.write_all(b"\n").await?;
+        finish_temp(file).await
+    }
+    .await;
+    let removed = tokio::fs::remove_file(&path).await;
+    written.and(removed)
+}
+
+/// [`probe_facts_dir`]'s answer: a volume with no room is logged and passes,
+/// and any other error says where it was met.
+fn probe_outcome(probed: std::io::Result<()>) -> std::io::Result<()> {
+    let Err(e) = probed else { return Ok(()) };
+    if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+        tracing::error!(
+            error = %fuz_sys::cli::format_error_chain(&e),
+            "fact storage is full"
+        );
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        e.kind(),
+        format!("{FACT_TMP_DIRNAME}: {e}"),
+    ))
 }
 
 /// Flush, fsync and close a written temp, so the rename that follows publishes
@@ -491,7 +577,9 @@ pub fn spawn_orphan_temp_sweeper(
 
 #[cfg(test)]
 mod tests {
-    use fuz_testing::LogCapture;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use fuz_testing::{LogCapture, TestDir};
 
     use super::*;
 
@@ -510,6 +598,130 @@ mod tests {
 
     fn count_dir(p: &Path) -> usize {
         std::fs::read_dir(p).map_or(0, Iterator::count)
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Each directory made gets the caller's mode, and one that is there keeps
+    /// its own. The check leaves only `.tmp` behind.
+    #[tokio::test]
+    async fn create_facts_dir_makes_the_root_and_leaves_one_that_exists() {
+        let scratch = TestDir::new("fuz_fact_create_facts_dir");
+        let root = scratch.path().join("data/facts");
+        create_facts_dir(&root, 0o700).await.unwrap();
+        assert_eq!(mode_of(&root), 0o700);
+        assert_eq!(mode_of(&scratch.path().join("data")), 0o700);
+        assert_eq!(count_dir(&root), 1);
+        assert_eq!(count_dir(&root.join(FACT_TMP_DIRNAME)), 0);
+
+        set_mode(&root, 0o750);
+        create_facts_dir(&root, 0o700).await.unwrap();
+        assert_eq!(mode_of(&root), 0o750);
+    }
+
+    /// A missing facts dir is `NotFound` and stays missing, so a server can
+    /// leave it to the first write.
+    #[tokio::test]
+    async fn probe_facts_dir_reports_a_missing_root_and_makes_none() {
+        let scratch = TestDir::new("fuz_fact_probe_missing");
+        let root = scratch.path().join("facts");
+        let error = probe_facts_dir(&root).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+        assert!(!root.exists());
+    }
+
+    /// The check refuses what a write couldn't use, naming `.tmp`, and passes
+    /// what it could: a read-only root whose `.tmp` is there and writable, and
+    /// a `.tmp` that links to a directory.
+    #[tokio::test]
+    async fn probe_facts_dir_answers_as_a_write_would() {
+        let scratch = TestDir::new("fuz_fact_probe_answers");
+        let root = |name: &str| {
+            let root = scratch.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            root
+        };
+        let elsewhere = root("elsewhere");
+
+        let read_only = root("read_only");
+        set_mode(&read_only, 0o555);
+        let read_only_tmp = root("read_only_tmp");
+        std::fs::create_dir(read_only_tmp.join(FACT_TMP_DIRNAME)).unwrap();
+        set_mode(&read_only_tmp.join(FACT_TMP_DIRNAME), 0o555);
+        let file_tmp = root("file_tmp");
+        std::fs::write(file_tmp.join(FACT_TMP_DIRNAME), "").unwrap();
+        let dangling_tmp = root("dangling_tmp");
+        symlink(
+            scratch.path().join("absent"),
+            dangling_tmp.join(FACT_TMP_DIRNAME),
+        )
+        .unwrap();
+        for (root, kind) in [
+            (&read_only, ErrorKind::PermissionDenied),
+            (&read_only_tmp, ErrorKind::PermissionDenied),
+            (&file_tmp, ErrorKind::AlreadyExists),
+            (&dangling_tmp, ErrorKind::AlreadyExists),
+        ] {
+            let error = probe_facts_dir(root).await.unwrap_err();
+            assert_eq!(error.kind(), kind, "{}: {error}", root.display());
+            assert!(error.to_string().starts_with(".tmp: "), "{error}");
+            let written = write_fact_atomic(root, &ContentHash::blake3(b"x"), b"x").await;
+            assert!(written.is_err(), "{}: a write fails too", root.display());
+        }
+        assert!(!scratch.path().join("absent").exists());
+
+        let writable_tmp = root("writable_tmp");
+        std::fs::create_dir(writable_tmp.join(FACT_TMP_DIRNAME)).unwrap();
+        set_mode(&writable_tmp, 0o555);
+        let linked_tmp = root("linked_tmp");
+        symlink(&elsewhere, linked_tmp.join(FACT_TMP_DIRNAME)).unwrap();
+        for root in [&writable_tmp, &linked_tmp] {
+            probe_facts_dir(root).await.unwrap();
+        }
+        assert_eq!(count_dir(&elsewhere), 0);
+    }
+
+    /// Servers that share a facts dir check it at once, over what a crash left
+    /// in it, which stays for the sweep.
+    #[tokio::test]
+    async fn checks_run_at_once_and_over_a_crash_leftover() {
+        let scratch = TestDir::new("fuz_fact_probe_shared");
+        let root = scratch.path().join("facts");
+        let tmp = root.join(FACT_TMP_DIRNAME);
+        let checks = (0..16).map(|_| create_facts_dir(&root, 0o700));
+        for checked in futures::future::join_all(checks).await {
+            checked.unwrap();
+        }
+        assert_eq!(count_dir(&tmp), 0);
+
+        std::fs::write(tmp.join("0123456789abcdef.tmp"), "").unwrap();
+        create_facts_dir(&root, 0o700).await.unwrap();
+        assert_eq!(count_dir(&tmp), 1);
+    }
+
+    /// No room on the volume passes the check and is logged, since the store
+    /// still reads; any other error is returned with its kind.
+    #[test]
+    fn probe_outcome_passes_a_full_volume() {
+        for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            let log = LogCapture::start();
+            probe_outcome(Err(std::io::Error::from(kind))).unwrap();
+            let events = log.events();
+            assert_eq!(events.len(), 1, "{events:#?}");
+            assert_eq!(events[0].level, tracing::Level::ERROR);
+            assert_eq!(events[0].message, "fact storage is full");
+        }
+        let log = LogCapture::start();
+        let error =
+            probe_outcome(Err(std::io::Error::from(ErrorKind::ReadOnlyFilesystem))).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ReadOnlyFilesystem);
+        assert_eq!(log.events(), []);
     }
 
     /// A full disk is its own error, logged once with the cause: the variant

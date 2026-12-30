@@ -40,6 +40,14 @@
 //! URL names the row's own hash ([`ParsedFileFactUrl::addresses`]) before it
 //! touches the file.
 //!
+//! ## The facts dir at boot
+//!
+//! A server settles its disk root before it serves, so that a root the store
+//! can't write to fails the boot and not an upload: [`create_facts_dir`] makes
+//! it and checks it, and [`probe_facts_dir`] checks one the server leaves to the
+//! first write to make. Each returns the I/O error, which the server maps into
+//! its own startup error with the path and the variable that names it.
+//!
 //! ## Orphan-fact sweep
 //!
 //! [`query_orphan_facts_delete`] deletes, on the caller's transaction, the
@@ -67,9 +75,9 @@ pub mod migrations;
 
 pub use disk::{
     FACT_EMBEDDED_THRESHOLD_DEFAULT, FACT_TMP_DIRNAME, ORPHAN_TEMP_MAX_AGE,
-    ORPHAN_TEMP_SWEEP_INTERVAL, ParsedFileFactUrl, fact_disk_join, fact_disk_path,
-    mint_file_fact_url, parse_file_fact_url, spawn_orphan_temp_sweeper, sweep_orphan_temps,
-    write_fact_atomic,
+    ORPHAN_TEMP_SWEEP_INTERVAL, ParsedFileFactUrl, create_facts_dir, fact_disk_join,
+    fact_disk_path, mint_file_fact_url, parse_file_fact_url, probe_facts_dir,
+    spawn_orphan_temp_sweeper, sweep_orphan_temps, write_fact_atomic,
 };
 pub use error::FactError;
 pub use fact_holder_queries::{

@@ -1125,9 +1125,12 @@ cell, or auth** (`fuz_fact` ⊥ `{axum, fuz_http, fuz_cell, fuz_auth,
 fuz_actions}` **(audited)**), so it serves nothing itself.
 Embedded `bytea` or disk CAS, verify-on-read, a `fact_holder` row on every put
 that names a holder (a system put names none). Its migrations run after
-`fuz_auth`'s (`fact_holder` references `actor`). Every long-running disk-CAS
-consumer spawns `spawn_orphan_temp_sweeper` beside its server and joins it on
-shutdown.
+`fuz_auth`'s (`fact_holder` references `actor`). A server with a disk root
+checks at boot that it can be written: `create_facts_dir` makes it too, and
+`probe_facts_dir` leaves a missing one to the first write. The server maps
+either's I/O error to `StartupError::Config`, naming the path and the variable
+that sets it, if one does. Every long-running disk-CAS consumer spawns
+`spawn_orphan_temp_sweeper` beside its server and joins it on shutdown.
 The orphan queries count a fact as referenced by a cell's `refs`, a deleted
 cell's included, or by a row of any `FactReferenceColumn` the caller passes (an
 app's typed reference: a foreign key to `fact(hash)`, indexed; identifiers
