@@ -13,6 +13,7 @@ mod acting_role;
 mod actor_search;
 mod admin_audit_actor;
 mod admin_finds;
+mod admin_removal_races;
 mod api_token;
 mod api_token_capped;
 mod audit_drain;

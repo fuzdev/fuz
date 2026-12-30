@@ -720,10 +720,11 @@ pub async fn query_role_grant_find_unrevoked_for_actor_roles(
     Ok(rows.iter().map(decode_role_grant_row).collect())
 }
 
-/// Count **active** accounts (`deleted_at IS NULL`) holding an active
-/// global (`scope_id IS NULL`) role grant for `role`, counting only grants on
-/// **active actors** (`act.deleted_at IS NULL`) — and lock what it counted.
+/// Lock the account row of every active account holding `role` globally, then
+/// count those accounts.
 ///
+/// Active is a live account (`deleted_at IS NULL`) with an active global
+/// (`scope_id IS NULL`) grant on a live actor (`act.deleted_at IS NULL`).
 /// Mirrors `fuz_app`'s `query_count_active_accounts_with_global_role_locked`.
 /// Used by the last-admin guards — on `account_delete` / `account_purge` and on
 /// `role_grant_revoke` of an `admin` grant: soft-delete revokes neither a
@@ -733,24 +734,29 @@ pub async fn query_role_grant_find_unrevoked_for_actor_roles(
 /// longer counts (otherwise the guard could fail-open and let the last *usable*
 /// admin be removed).
 ///
-/// **Locks** every counted `role_grant`, `actor`, and `account` row
-/// `FOR NO KEY UPDATE` until the caller's transaction ends. That conflicts with
-/// another guard, so two guards racing to remove the last two admins serialize:
-/// the second waits for the first to commit, re-reads the rows it changed, and
-/// no longer counts the one removed. It conflicts with every write that lowers
-/// the count — a revoke's or a soft delete's `UPDATE` of a counted row, a
-/// purge's `DELETE` — and with the locks a credential mint, an offer, an invite
-/// and an offer accept (its recipient's row and its grantor's,
-/// [`crate::account_queries::query_account_lock_for_offer_accept`]) take on the
-/// account row. Run it inside the transaction that does the removal — outside
-/// one, the locks end with the statement.
+/// Two statements. The first locks the account rows `FOR NO KEY UPDATE`, in id
+/// order, until the caller's transaction ends. That conflicts with another
+/// guard, so of two racing to remove the last two admins the second waits for
+/// the first to commit and no longer counts the one removed. The second
+/// statement counts, on a snapshot taken once the locks are held: a revoke
+/// writes the grant and not the account, so the statement that waited for its
+/// account lock would still return the grant as it was before the wait. Run it
+/// inside the transaction that does the removal — outside one, the locks end
+/// with the statement.
+///
+/// The account rows are enough because every write that can lower the count
+/// holds its target's account row before the count it is judged by: a delete
+/// and a purge through their own lock of the row, a revoke through
+/// [`crate::account_queries::query_account_lock_for_revoke`]. A consumer's own
+/// path that ends such a grant or its actor does the same, or this count can
+/// miss it. No actor or grant row is locked: a request locks its own grants at
+/// its commit ([`crate::confirm_actor_role_grants_active`]), and one holding
+/// another admin's account by then would deadlock a guard that held its
+/// caller's grants while waiting on that account.
 ///
 /// It does not conflict with a foreign key's `FOR KEY SHARE` — the lock an
-/// insert or update naming a counted row takes (a new grant to a counted
-/// actor, a cell's `created_by`). Such a write only adds a reference: it
-/// never lowers the count, so the guard fails closed — what it counted is at
-/// most what will stand, and a removal it allows leaves an admin. A purge that
-/// deletes a row such a write names still takes `FOR UPDATE` and waits for it.
+/// insert naming a locked account takes. Such a write only adds a reference and
+/// never lowers the count.
 ///
 /// Both removals, a purge and a delete, run this count when their target is
 /// an admin, before any row of the target's (a purge after its advisory lock,
@@ -761,13 +767,10 @@ pub async fn query_role_grant_find_unrevoked_for_actor_roles(
 /// is an admin is read unlocked, and an accept making it one can commit in
 /// between, with a revoke it let pass ending every other admin. The second
 /// count re-locks only rows the first holds, unless an admin was made in
-/// between — the target or another — whose rows it then takes out of id
+/// between — the target or another — whose row it then takes out of id
 /// order. A deadlock error then rolls one of the two transactions back whole,
 /// removing nothing: the removal, or the other — which may be a removal that
-/// would have committed, and answers 503 (`database unavailable`). A purge's
-/// cascade writes no other account's admin rows — the provenance stamps a
-/// grant names its granter by carry no foreign key — so another guard meets
-/// it only at these counts.
+/// would have committed, and answers 503 (`database unavailable`).
 ///
 /// A revoke of a global `admin` grant runs it the same way twice: first
 /// whatever the revokee's state, then under the revokee's account row
@@ -776,19 +779,16 @@ pub async fn query_role_grant_find_unrevoked_for_actor_roles(
 /// count and undeleted before the row lock is taken out of id order, as an
 /// admin made in between is above.
 ///
-/// The rows are locked in id order — account, then actor, then grant — as the
-/// sort returns them: each account's row, its actors' and its grants' before
-/// the next account's. [`crate::account_queries::query_account_lock_live_parties`]
+/// [`crate::account_queries::query_account_lock_live_parties`]
 /// and [`crate::account_queries::query_account_lock_for_offer_accept`] take
-/// account rows in the same order, so an offer, an assign or an accept between
-/// two admins and an admin's removal never wait on each other's rows in
-/// opposite orders. Ids never change, so no concurrent update can move a row
-/// the sort has placed.
+/// account rows in the same id order, so an offer, an assign or an accept
+/// between two admins and an admin's removal never wait on each other's rows in
+/// opposite orders.
 ///
 /// `exclude_role_grant_id` leaves one grant out of the count, so a revoke asks
 /// whether any active admin account would remain without that grant — an
 /// account holding the grant on two actors keeps counting through the other.
-/// The excluded grant is still locked, so two revokes of each other's grant
+/// Its account is still locked, so two revokes of each other's grant
 /// serialize rather than deadlock.
 ///
 /// # Errors
@@ -799,29 +799,31 @@ pub async fn query_count_active_accounts_with_global_role_locked(
     role: &str,
     exclude_role_grant_id: Option<&uuid::Uuid>,
 ) -> Result<i64, tokio_postgres::Error> {
-    // A locking clause refuses an aggregate, so the rows come back and are
-    // counted here. The excluded grant is dropped in code, not SQL: filtering
-    // it in the WHERE would leave it unlocked, and two cross-revokes (each
-    // locking only the other's grant, then updating it) would deadlock
-    // instead of serializing
-    let sql = format!(
-        "SELECT a.id, rg.id FROM account a
+    let holders = format!(
+        "FROM account a
          JOIN actor act ON act.account_id = a.id
          JOIN role_grant rg ON rg.actor_id = act.id
          WHERE rg.role = $1
            AND rg.scope_id IS NULL
-           AND {rg_live}
-         ORDER BY a.id, act.id, rg.id
-         FOR NO KEY UPDATE",
+           AND {rg_live}",
         rg_live = crate::role_grant_live_sql("rg", "act", "a"),
     );
-    let rows = client.query(&sql, &[&role]).await?;
-    let accounts: std::collections::HashSet<uuid::Uuid> = rows
-        .iter()
-        .filter(|row| exclude_role_grant_id != Some(&row.get::<_, uuid::Uuid>(1)))
-        .map(|row| row.get(0))
-        .collect();
-    Ok(i64::try_from(accounts.len()).unwrap_or(i64::MAX))
+    client
+        .query(
+            &format!("SELECT a.id {holders} ORDER BY a.id FOR NO KEY UPDATE OF a"),
+            &[&role],
+        )
+        .await?;
+    let row = client
+        .query_one(
+            &format!(
+                "SELECT COUNT(DISTINCT a.id) {holders}
+                   AND ($2::uuid IS NULL OR rg.id <> $2)"
+            ),
+            &[&role, &exclude_role_grant_id],
+        )
+        .await?;
+    Ok(row.get(0))
 }
 
 /// Create an actor for an account.

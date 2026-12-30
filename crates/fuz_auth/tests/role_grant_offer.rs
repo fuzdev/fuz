@@ -3188,7 +3188,7 @@ async fn revoking_admin_deletes_the_actors_unclaimed_invites() {
 /// the last two admin accounts: the last-admin guard's locked count serializes
 /// them, so exactly one lands and the other is refused 403
 /// `cannot_revoke_last_admin` — never a deadlock surfacing as an internal
-/// error. A holder transaction locks both grants first so both revokes park
+/// error. A holder transaction locks both accounts first so both revokes park
 /// inside the guard's count, then releases them together. Twin of `fuz_app`'s
 /// `role_grant_offer_actions.revoke_race.db.test.ts`.
 #[tokio::test]
@@ -3200,21 +3200,21 @@ async fn cross_revokes_of_the_last_two_admins_serialize() {
     // the caller holds admin in memory only: the DB's admins are seeded below
     let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
     let admin_ctx = handler_context(&admin, &audit);
-    let one_actor = seed_actor(&pool, "cross_admin_one").await;
+    let (one_account, one_actor) = seed_account_actor(&pool, "cross_admin_one").await;
     let one_admin = seed_role_grant_direct(&pool, one_actor, ROLE_ADMIN, None).await;
-    let two_actor = seed_actor(&pool, "cross_admin_two").await;
+    let (two_account, two_actor) = seed_account_actor(&pool, "cross_admin_two").await;
     let two_admin = seed_role_grant_direct(&pool, two_actor, ROLE_ADMIN, None).await;
 
-    // hold both grants so each revoke parks inside the guard's locked count
+    // hold both accounts so each revoke parks inside the guard's locked count
     let mut holder_client = pool.get().await.expect("pool.get");
     let holder = holder_client.transaction().await.expect("begin");
     holder
         .execute(
-            "SELECT id FROM role_grant WHERE id = ANY($1) FOR UPDATE",
-            &[&vec![one_admin, two_admin]],
+            "SELECT id FROM account WHERE id = ANY($1) FOR UPDATE",
+            &[&vec![one_account, two_account]],
         )
         .await
-        .expect("hold the grants");
+        .expect("hold the accounts");
 
     let revoke = |actor_id: uuid::Uuid, role_grant_id: uuid::Uuid| {
         let pool = pool.clone();
@@ -3525,7 +3525,7 @@ async fn a_revoke_across_an_undelete_counts_the_revokees_other_admin_actor() {
 }
 
 /// A revoke of a tombstoned admin's global `admin` grant takes the active
-/// admins' rows before its revokee's: waiting on another admin's account row
+/// admins' account rows before its revokee's: waiting on another admin's account row
 /// (held, as another removal's guard holds it), it holds nothing of the
 /// revokee's yet — the guard's id order, with the revokee's row after it.
 #[tokio::test]

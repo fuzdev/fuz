@@ -854,9 +854,8 @@ impl LockedParties {
 /// ([`crate::query_create_invite`]), a `role_grant_assign` its recipient and
 /// its caller ([`crate::RoleGrantOfferActionSpecs`]), a cell grant its
 /// grantee. Run it inside the write's transaction, which the lock spans, and
-/// before the transaction locks any actor or `role_grant` row: account rows
-/// come first in the last-admin guard's order
-/// ([`crate::actor_queries::query_count_active_accounts_with_global_role_locked`]).
+/// before the transaction locks any actor or `role_grant` row: a revoke and a
+/// removal take the account row first.
 ///
 /// The lock is [`query_account_lock_live_many`]'s — `FOR SHARE`, one
 /// statement, the rows taken in id order — over the union of the named

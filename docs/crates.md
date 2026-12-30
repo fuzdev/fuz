@@ -776,12 +776,15 @@ rules a change must keep:
   holds a lock on the issuer's actor or a grant row before it mints an
   invite takes the issuer's account row first
   (`query_account_lock_live_many`, the primitive for accounts known by id),
-  the last-admin guard's order.
+  as a revoke and a removal do.
 - **One class order: accounts, then offers, then grants and actors**, each
   in id order. The last-admin guard
-  (`query_count_active_accounts_with_global_role_locked`) locks its rows
-  `FOR NO KEY UPDATE` in account-id order, never blocking an insert's
-  foreign-key key share on a counted row (which can only add an admin). An
+  (`query_count_active_accounts_with_global_role_locked`) locks every active
+  admin's account row `FOR NO KEY UPDATE`, no actor or grant row, then counts in
+  a statement of its own: a revoke in flight writes the grant and not the
+  account, so the statement that waited would return the grant as it was. A
+  consumer's own path that ends an `admin` grant, an actor or an account takes
+  the account row first, then runs the count. An
   accept locks both parties' accounts, lower id first
   (`query_account_lock_for_offer_accept`: the recipient's `FOR NO KEY UPDATE`
   and the grantor's `FOR SHARE`, under which it re-checks the grantor's

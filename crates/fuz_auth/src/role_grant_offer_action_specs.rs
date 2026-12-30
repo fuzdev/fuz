@@ -1815,8 +1815,8 @@ pub struct RoleGrantRevokeLocked {
 /// The grant's unlocked read (the IDOR guard: the grant must be the actor's
 /// and unrevoked); the admin-grantability gate; for the global `admin` grant,
 /// the keeper refusal and the last-admin guard, which locks every active
-/// admin's account, actor, and grant rows in id order, then the revokee's
-/// account row, and reads under it whether the revokee is an active admin;
+/// admin's account row in id order, then the revokee's, and reads under it
+/// whether the revokee is an active admin;
 /// and, for a global grant whose role has `revoked_with` dependents, the
 /// revokee's account row and the offers the cascade will supersede. Refuses
 /// as the handler does, each refusal past the read audited.
@@ -1890,15 +1890,15 @@ pub async fn role_grant_revoke_lock(
     // the keeper account's is never revoked (the keeper would then depend on
     // another admin to grant it back), and the grant goes only when an active
     // admin account remains without it — the count leaves this grant out, so a
-    // second admin actor on the same account still counts. The count locks what
-    // it counted, so a concurrent revoke or account removal can't pass the same
-    // guard.
+    // second admin actor on the same account still counts. The count locks the
+    // accounts it counts, so a concurrent revoke or account removal can't pass
+    // the same guard.
     //
     // Whether the revokee is an active admin is read under its account row:
     // read unlocked, a tombstoned revokee would skip the guard, and an
     // undelete committing before the revoke's write would leave it the last
     // admin with its grant gone. So the count runs first, its value unused,
-    // locking the active admins' rows in id order; then the revokee's row is
+    // locking the active admins' account rows in id order; then the revokee's row is
     // taken (an undelete's `UPDATE` holds it), the read runs under it, and the
     // count runs again, now counting a revokee undeleted since. A revokee
     // active at the first count is among the rows it locked; one undeleted in

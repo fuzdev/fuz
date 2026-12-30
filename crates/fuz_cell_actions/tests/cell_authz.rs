@@ -68,7 +68,8 @@
 //!   non-manager's answer is the same for a live and a missing actor) and
 //!   before the grant hook and the owner check (a dead owner's actor is the
 //!   actor's 404), with no grant and no audit row; a grant across an
-//!   uncommitted delete of its grantee's account waits, then is refused.
+//!   uncommitted delete of its grantee's account waits, then is refused. A
+//!   grant between two admins and the last-admin guard never deadlock.
 //! - **A move reaches only listed slots.** `cell_item_move` of a slot whose
 //!   child the caller can't view, or whose child is soft-deleted, is the
 //!   empty slot's body — onto a free key and an occupied one alike — with no
@@ -97,6 +98,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use fuz_actions::perform_action::PerformActionOptions;
+use fuz_auth::actor_queries::query_count_active_accounts_with_global_role_locked;
 use fuz_auth::{
     AUTH_MIGRATIONS, AccountRow, CredentialType, ROLE_ADMIN, ROLE_KEEPER, RequestActorContext,
     RoleRegistry, RoleSpec,
@@ -121,7 +123,7 @@ use fuz_http::{JsonrpcError, MAX_JSON_TOKENS};
 use fuz_testing::{
     RpcResult, TestEngine, TestingDbOptions, assert_invalid_input_params, assert_rpc_ok,
     dispatch_options, execute_sql, grant_role, grant_scoped_role, perform_as, query_scalar, race,
-    rpc_refusal, seed_account_actor, seed_extra_actor,
+    rpc_refusal, seed_account_actor, seed_extra_actor, until_lock_waiters,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -3693,6 +3695,56 @@ async fn a_grant_across_an_uncommitted_delete_of_its_grantee_is_refused() {
         json!({"code": -32003, "message": "actor not found"})
     );
     assert_eq!(count_grant_rows(&pool).await, (0, 0), "no grant, no audit");
+}
+
+/// A grant holds its grantee's account, then locks its caller's grants at its
+/// commit. The last-admin guard, waiting on the grantee's account past the
+/// caller's, holds none of those grants, so both finish.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_grant_between_two_admins_and_the_last_admin_guard_never_deadlock() {
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool);
+    let mut admins = [seed(&pool, "admin_a").await, seed(&pool, "admin_b").await];
+    for (_, actor) in &admins {
+        grant_role(&pool, *actor, ROLE_ADMIN).await;
+    }
+    // the guard reaches the caller's account first
+    admins.sort_by_key(|(account, _)| account.id);
+    let [(caller, caller_actor), (_, grantee_actor)] = admins;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, caller_actor).await;
+
+    // Holding the cell's row stops the grant past its account locks and before
+    // its commit.
+    let mut holder_client = pool.get().await.unwrap();
+    let holder = holder_client.transaction().await.unwrap();
+    holder
+        .execute("SELECT id FROM cell WHERE id = $1 FOR UPDATE", &[&cell])
+        .await
+        .expect("hold the cell");
+    let mut guard_client = pool.get().await.unwrap();
+    let guard_tx = guard_client.transaction().await.unwrap();
+
+    let grants = run(
+        &options,
+        "cell_grant_create",
+        actor_grant(cell, grantee_actor),
+        &caller,
+    );
+    let guards = async {
+        until_lock_waiters(&pool, 1, "the grant waits at the held cell").await;
+        let counted =
+            query_count_active_accounts_with_global_role_locked(&guard_tx, ROLE_ADMIN, None).await;
+        guard_tx.rollback().await.expect("release");
+        counted
+    };
+    let release = async {
+        until_lock_waiters(&pool, 2, "the guard waits on the grant").await;
+        holder.rollback().await.expect("release");
+    };
+    let (granted, counted, ()) = tokio::join!(grants, guards, release);
+    assert_rpc_ok(granted);
+    assert_eq!(counted.expect("the guard"), 2, "both admins");
 }
 
 /// The `(list_id, position, item_id)` slots of `parent`, read raw.

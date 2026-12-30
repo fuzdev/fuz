@@ -737,10 +737,10 @@ async fn handle_invite_delete(
     reject_unknown_keys(params, keys::INVITE_DELETE)?;
     let invite_id = parse_uuid_param(params, "invite_id")?;
 
-    // The caller's account row before the invite. A revoke of an admin, or its
-    // account's removal, holds every admin's account and grants while it deletes
-    // that admin's invites, and this call locks its own grants at its commit, so
-    // with the invite alone the two could deadlock.
+    // The caller's account row before the invite. A revoke of the caller's own
+    // `admin` grant holds the grant while it deletes the caller's invites, and
+    // this call locks that grant at its commit, so with the invite alone the two
+    // could deadlock.
     query_account_lock_live_many(db, &[ctx.auth.account.id])
         .await
         .map_err(|e| internal_error_with_source("invite_delete account lock failed", &e))?;
@@ -816,7 +816,7 @@ struct AdminAccountUndeleteResult {
 ///   keeper auth). Out-of-band only.
 /// - **Last admin** — the sole remaining *active* admin is protected
 ///   (soft-deleted admins can't log in, so they don't count). The count locks
-///   the rows it counted, so two removals racing for the last two admins
+///   the accounts it counts, so two removals racing for the last two admins
 ///   serialize and the second is refused — no web path re-grants a lost
 ///   admin, so the invariant has to hold rather than be recoverable.
 ///   `role_grant_revoke` guards the admin grant itself the same way.
@@ -1178,7 +1178,7 @@ async fn handle_account_delete(
 /// elevation checks: everything it locks before it writes.
 ///
 /// The keeper and last-admin guards (the last-admin one locks every admin's
-/// account, actor, and grant rows in id order), the target's account row
+/// account row in id order), the target's account row
 /// `FOR NO KEY UPDATE` ([`query_account_lock_live`]), then the guards again
 /// under it. Refuses as the handler does: a guard's refusal, or
 /// `account_not_found` when the account is gone or tombstoned, each audited.

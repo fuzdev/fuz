@@ -197,16 +197,13 @@ pub enum InviteCreateError {
 ///
 /// Run it inside the caller's transaction, which the lock spans — on a bare
 /// client the lock ends with its statement and orders nothing. Lock order:
-/// account rows come before actor and `role_grant` rows, as the last-admin
-/// guard
-/// ([`crate::actor_queries::query_count_active_accounts_with_global_role_locked`])
-/// takes them (account, then actor, then grant). So take it before the
+/// account rows come before actor and `role_grant` rows. So take it before the
 /// transaction locks any actor or `role_grant` row — or lock the issuer's
 /// account row first yourself
 /// ([`crate::account_queries::query_account_lock_live_many`]), which this
 /// query then re-takes without waiting: a transaction holding a lock on the
-/// issuer's admin grant while it waits here on an account row a removal holds,
-/// while the removal's guard waits on that grant, deadlocks.
+/// issuer's admin grant while it waits here on the account row a revoke of the
+/// grant holds, while the revoke waits on the grant, deadlocks.
 ///
 /// Callers that pre-check for account collisions on `email` / `username` do
 /// so upstream. Mirrors `fuz_app`'s `query_create_invite`.

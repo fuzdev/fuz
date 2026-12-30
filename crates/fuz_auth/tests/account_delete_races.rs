@@ -35,8 +35,8 @@
 //! grants; a revoke takes its revokee's account first, and a scope teardown
 //! supersedes only the offers its lock took.
 //!
-//! And an `invite_delete` against a revoke of an admin, or its account's removal,
-//! played over raw SQL: the call waits at its caller's account holding no invite.
+//! And an `invite_delete` against a revoke of its caller's `admin` grant, played by
+//! the last-admin guard: the call waits at its caller's account holding no invite.
 //!
 //! And a purge against the rows its cascade reaches, each pinned mid-cascade
 //! by a third transaction holding one row of it: an admin's revoke of a grant
@@ -1514,13 +1514,13 @@ async fn a_delete_whose_target_turns_the_last_admin_while_it_waits_at_its_row_is
     a_removal_whose_target_turns_the_last_admin_is_refused("account_delete").await;
 }
 
-/// A revoke of an admin, or its account's removal, holds every admin's account
-/// and grants when it reaches that admin's invites, and an `invite_delete` locks
-/// its caller's grants at its commit. So the call waits at its caller's account
-/// before it takes the invite, or the two would deadlock.
+/// A revoke of an `admin` grant holds the grant when it reaches the revokee's
+/// invites, and an `invite_delete` locks its caller's grants at its commit. So the
+/// call waits at its caller's account before it takes the invite, or a revoke of
+/// the caller's own grant and the call would deadlock.
 #[tokio::test]
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
-async fn an_invite_delete_waits_on_an_admins_removal_holding_no_invite() {
+async fn an_invite_delete_waits_at_its_callers_account_holding_no_invite() {
     let pool = fresh_postgres_db().await;
     let caller = common::seed_admin_actor(&pool, "race_caller").await;
     let issuer = common::seed_admin_actor(&pool, "race_issuer").await;
@@ -1541,9 +1541,9 @@ async fn an_invite_delete_waits_on_an_admins_removal_holding_no_invite() {
     let removal = removal_client.transaction().await.unwrap();
     query_count_active_accounts_with_global_role_locked(&removal, ROLE_ADMIN, None)
         .await
-        .expect("the guard's rows");
+        .expect("the guard's accounts");
     let removal_ends = async {
-        until_lock_waiters(&pool, 1, "the invite_delete waits on the guard's rows").await;
+        until_lock_waiters(&pool, 1, "the invite_delete waits on the guard's row").await;
         let free = removal
             .query(
                 "SELECT id FROM invite WHERE id = $1 FOR UPDATE NOWAIT",

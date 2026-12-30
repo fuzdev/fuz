@@ -205,7 +205,7 @@ impl<'a> ResolvedAuthContext<'a> {
 /// Two such requests revoking each other's grants can meet here in opposite
 /// orders; Postgres ends one (`40P01`), answered 503. Taken last, after every lock the handler took, as grants are last in
 /// the lock class order: taken at the transaction's start it would deadlock
-/// the last-admin guard, which locks accounts before grants.
+/// a revoke, which locks its revokee's account before the grant.
 ///
 /// An anonymous or account-grain context, or an actor holding no grants,
 /// reads nothing. Called by `fuz_actions`'s dispatcher between a handler's

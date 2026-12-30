@@ -1401,64 +1401,94 @@ async fn query_invite_delete_unclaimed_by_creators_deletes_only_those() {
     assert_eq!(remaining, vec![theirs]);
 }
 
-/// The last-admin count locks what it counted: a second guard counting while
-/// the first's transaction removes an admin waits for its commit and then
-/// counts one — so two removals racing for the last two admins can't both
-/// pass.
+/// How the first transaction of [`the_admin_count_counts_what_stands_under_its_locks`]
+/// removes an admin.
+#[derive(Debug, Clone, Copy)]
+enum CountedRemoval {
+    /// Writes the account row the second count waits on.
+    SoftDelete,
+    /// Writes the grant alone, under the account's lock.
+    Revoke,
+}
+
+/// The last-admin count counts what stands once it holds its locks: a second
+/// guard counting while the first's transaction removes an admin waits for its
+/// commit and then counts one — so two removals racing for the last two admins
+/// can't both pass. A count returned by the statement that waited would still
+/// hold the revoked grant. Twin of `fuz_app`'s
+/// `role_grant_queries.admin_count_lock.db.test.ts`.
 #[tokio::test]
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
-async fn the_admin_count_locks_what_it_counted() {
-    let pool = fresh_postgres_db().await;
-    let (_a1, a1_actor) = seed_account_actor(&pool, "racing_admin_one").await;
-    seed_role_grant_direct(&pool, a1_actor, ROLE_ADMIN, None).await;
-    let (a2, a2_actor) = seed_account_actor(&pool, "racing_admin_two").await;
-    seed_role_grant_direct(&pool, a2_actor, ROLE_ADMIN, None).await;
+async fn the_admin_count_counts_what_stands_under_its_locks() {
+    for removal in [CountedRemoval::SoftDelete, CountedRemoval::Revoke] {
+        let pool = fresh_postgres_db().await;
+        let (_a1, a1_actor) = seed_account_actor(&pool, "racing_admin_one").await;
+        seed_role_grant_direct(&pool, a1_actor, ROLE_ADMIN, None).await;
+        let (a2, a2_actor) = seed_account_actor(&pool, "racing_admin_two").await;
+        let a2_grant = seed_role_grant_direct(&pool, a2_actor, ROLE_ADMIN, None).await;
 
-    let mut first_client = pool.get().await.expect("pool.get");
-    let first = first_client.transaction().await.expect("begin");
-    assert_eq!(
-        query_count_active_accounts_with_global_role_locked(&first, ROLE_ADMIN, None)
-            .await
-            .expect("count"),
-        2
-    );
-    assert!(
-        fuz_auth::account_queries::query_account_soft_delete(&first, &a2, None)
-            .await
-            .expect("soft delete")
-            .is_some()
-    );
-
-    let second = tokio::spawn({
-        let pool = pool.clone();
-        async move {
-            let mut client = pool.get().await.expect("pool.get");
-            let tx = client.transaction().await.expect("begin");
-            let count = query_count_active_accounts_with_global_role_locked(&tx, ROLE_ADMIN, None)
+        let mut first_client = pool.get().await.expect("pool.get");
+        let first = first_client.transaction().await.expect("begin");
+        assert_eq!(
+            query_count_active_accounts_with_global_role_locked(&first, ROLE_ADMIN, None)
                 .await
-                .expect("count");
-            tx.rollback().await.expect("rollback");
-            count
+                .expect("count"),
+            2
+        );
+        match removal {
+            CountedRemoval::SoftDelete => assert!(
+                fuz_auth::account_queries::query_account_soft_delete(&first, &a2, None)
+                    .await
+                    .expect("soft delete")
+                    .is_some()
+            ),
+            CountedRemoval::Revoke => assert!(
+                fuz_auth::role_grant_offer_queries::query_revoke_role_grant(
+                    &first,
+                    &common::permissive_check(&fuz_db::ActionDb::Tx(&first)),
+                    a2_grant,
+                    a2_actor,
+                    None,
+                    None,
+                )
+                .await
+                .expect("revoke")
+                .is_some()
+            ),
         }
-    });
-    let waited = until_blocked_by_or(
-        &pool,
-        backend_pid(&first).await,
-        || second.is_finished(),
-        "the second count waits on the rows the first locked",
-    )
-    .await;
-    assert!(
-        waited,
-        "the second count waits on the rows the first locked"
-    );
-    first.commit().await.expect("commit");
-    assert_eq!(
-        tokio::time::timeout(std::time::Duration::from_secs(10), second)
-            .await
-            .expect("the second count completes")
-            .expect("join"),
-        1,
-        "after the first commits, one admin is left"
-    );
+
+        let second = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut client = pool.get().await.expect("pool.get");
+                let tx = client.transaction().await.expect("begin");
+                let count =
+                    query_count_active_accounts_with_global_role_locked(&tx, ROLE_ADMIN, None)
+                        .await
+                        .expect("count");
+                tx.rollback().await.expect("rollback");
+                count
+            }
+        });
+        let waited = until_blocked_by_or(
+            &pool,
+            backend_pid(&first).await,
+            || second.is_finished(),
+            "the second count waits on the accounts the first locked",
+        )
+        .await;
+        assert!(
+            waited,
+            "{removal:?}: the second count waits on the accounts the first locked"
+        );
+        first.commit().await.expect("commit");
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), second)
+                .await
+                .expect("the second count completes")
+                .expect("join"),
+            1,
+            "{removal:?}: after the first commits, one admin is left"
+        );
+    }
 }
