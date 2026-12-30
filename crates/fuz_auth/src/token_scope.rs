@@ -546,7 +546,9 @@ mod tests {
 
     /// Rule 3 — the property that keeps a narrowed token out of the db-admin
     /// browser. If this ever returns `true` for a `Methods` scope, a token
-    /// badged "scoped to one method" can read `password_hash` and delete rows.
+    /// badged "scoped to one method" can page through every table the browser
+    /// serves (never the credential tables, which it withholds from everyone)
+    /// and delete rows.
     #[test]
     fn a_narrowed_token_reaches_no_non_rpc_surface() {
         let narrow = TokenScope::Methods(methods(&["cell_get"]));
