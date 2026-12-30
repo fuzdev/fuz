@@ -348,11 +348,12 @@ async fn cell_fact_public_cell_serves_embedded_200() {
     );
 }
 
-/// A stored type of only spaces and tabs is no type: an embedded fact, an
-/// external one handed to nginx, and one streamed from disk all answer
-/// `application/octet-stream`, never an empty `Content-Type`.
+/// An embedded fact, an external one handed to nginx, and one streamed from disk
+/// are all served by one rule: a stored type of only spaces and tabs is no type,
+/// so `application/octet-stream` and never an empty `Content-Type`, and a
+/// script's or a style sheet's is `text/plain`.
 #[tokio::test]
-async fn cell_fact_blank_content_type_is_served_as_octet_stream() {
+async fn cell_fact_content_type_is_served_by_one_rule_on_every_branch() {
     let pool = DB.open().await;
     let facts_dir = tempfile::tempdir().unwrap();
     let x_accel =
@@ -363,7 +364,18 @@ async fn cell_fact_blank_content_type_is_served_as_octet_stream() {
         facts_dir: facts_dir.path().to_path_buf(),
         ..state(pool.clone(), keyring(), None)
     });
-    for (i, content_type) in ["", "  ", "\t "].into_iter().enumerate() {
+    for (i, (content_type, served)) in [
+        ("", "application/octet-stream"),
+        ("  ", "application/octet-stream"),
+        ("\t ", "application/octet-stream"),
+        ("text/javascript", "text/plain"),
+        ("Text/CSS; charset=utf-8", "text/plain"),
+        ("application/wasm", "text/plain"),
+        ("text/typescript", "text/typescript"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let embedded = hash_of(format!("embedded-{i}").as_bytes());
         seed_embedded_fact(&pool, &embedded, b"typed bytes", content_type).await;
         let external = hash_of(format!("external-{i}").as_bytes());
@@ -391,7 +403,7 @@ async fn cell_fact_blank_content_type_is_served_as_octet_stream() {
                     .headers()
                     .get(header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok()),
-                Some("application/octet-stream"),
+                Some(served),
                 "{branch} fact stored with {content_type:?}"
             );
         }

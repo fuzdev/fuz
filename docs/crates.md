@@ -1147,7 +1147,8 @@ hand.
 
 `fuz_fact_serving` is the cell-gated reader: the cell route (authz on the
 `(cell, hash)` edge through the one cell read: view) and the admin-only bare
-route, byte-for-byte with the TS twin. An app can also serve facts through a
+route, byte-for-byte with the TS twin. A fact stored with a script's or a style
+sheet's type is served as `text/plain`. An app can also serve facts through a
 route of its own, under its own rule, such as those its own tables reference.
 `XAccelConfig` makes un-validated
 X-Accel unconstructible: it parses the nginx config and refuses any facts

@@ -162,6 +162,11 @@
 //! `Content-Disposition: attachment` is deliberately **not** added — it would
 //! force-download and break legitimate inline image rendering.
 //!
+//! Those headers don't stop a page of the app from loading a fact with a
+//! `<script src>` or a `<link rel="stylesheet">` when its type is a script's or
+//! a style sheet's, so such a fact is served as `text/plain`, whatever the case,
+//! parameters or whitespace of the stored type.
+//!
 //! ## Defense-in-depth
 //!
 //! The `external_url` is re-validated before issuing `X-Accel-Redirect` or a
@@ -198,6 +203,80 @@ use crate::fact_security_headers::{FACT_CONTENT_SECURITY_POLICY, FACT_X_CONTENT_
 
 /// `Cache-Control` for fact responses — 5 min revocation window.
 const CACHE_CONTROL: &str = "private, max-age=300";
+
+/// The type of a fact stored without a `content_type`, or with one
+/// [`to_served_content_type`] can't use.
+const DEFAULT_FACT_CONTENT_TYPE: &str = "application/octet-stream";
+
+/// What a script or a style sheet is served as, a type `nosniff` stops a page
+/// from running or applying.
+const INERT_FACT_CONTENT_TYPE: &str = "text/plain";
+
+/// The types a browser runs from a `<script src>` or an import, or applies from
+/// a `<link rel="stylesheet">`: every JavaScript MIME type of the MIME Sniffing
+/// standard, WebAssembly, which HTML runs as a module script, and CSS.
+///
+/// JSON isn't here, since a JSON module is data that a running script asked for.
+/// Neither is XSLT (`text/xsl`), because `nosniff` checks the type of scripts
+/// and style sheets alone, so another type wouldn't stop a page from applying
+/// one.
+const SCRIPT_AND_STYLE_TYPES: [&str; 18] = [
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+    "application/wasm",
+    "text/css",
+];
+
+/// Whether a browser could read `content_type` as one of
+/// [`SCRIPT_AND_STYLE_TYPES`], whatever its case and the text after it. A browser
+/// may split the header at its commas and take the first type or the last, so one
+/// anywhere in the list counts. Firefox ends a type at whitespace too
+/// (`text/javascript charset=utf-8`), so it ends here at the first character a
+/// type can't hold. Both can only refuse more.
+fn is_script_or_style_type(content_type: &str) -> bool {
+    content_type.split(',').any(|value| {
+        let essence = value
+            .trim_start_matches([' ', '\t'])
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~/".contains(c)))
+            .next()
+            .unwrap_or_default();
+        SCRIPT_AND_STYLE_TYPES
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(essence))
+    })
+}
+
+/// The `Content-Type` to serve a fact with: the stored one, or
+/// [`DEFAULT_FACT_CONTENT_TYPE`] when it is `None`, blank, or not a value a
+/// header can carry, or [`INERT_FACT_CONTENT_TYPE`] when it is a script's or a
+/// style sheet's. The fact stores don't check the type a producer gives.
+fn to_served_content_type(stored: Option<&str>) -> HeaderValue {
+    let Some((stored, value)) = stored
+        .filter(|t| !t.trim_matches([' ', '\t']).is_empty())
+        .and_then(|t| Some((t, HeaderValue::from_str(t).ok()?)))
+    else {
+        return HeaderValue::from_static(DEFAULT_FACT_CONTENT_TYPE);
+    };
+    if is_script_or_style_type(stored) {
+        HeaderValue::from_static(INERT_FACT_CONTENT_TYPE)
+    } else {
+        value
+    }
+}
 
 /// State for the fact-serving routers.
 #[derive(Clone)]
@@ -442,12 +521,7 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return fuz_http::internal_error_response_with_source("serve_fact: get_meta", &e),
     };
-    // The fact stores don't check the type a producer gives, and a blank one
-    // would go out as an empty `Content-Type`.
-    let content_type = meta
-        .content_type
-        .filter(|t| !t.trim_matches([' ', '\t']).is_empty())
-        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    let content_type = to_served_content_type(meta.content_type.as_deref());
 
     let Some(external_url) = meta.external_url else {
         // Embedded — bytes live in the PG row.
@@ -463,7 +537,7 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
             tracing::warn!(hash = %hash.to_prefixed(), "serve_fact: embedded bytes missing (meta said embedded)");
             return StatusCode::NOT_FOUND.into_response();
         };
-        return body_response(Body::from(bytes), &content_type, meta.size, None);
+        return body_response(Body::from(bytes), content_type, meta.size, None);
     };
 
     // External — defense-in-depth re-validate the URL before trusting it to
@@ -490,7 +564,7 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
             parsed.shard,
             parsed.rest
         );
-        return body_response(Body::empty(), &content_type, meta.size, Some(&redirect));
+        return body_response(Body::empty(), content_type, meta.size, Some(&redirect));
     }
 
     // Dev / tests: stream from disk.
@@ -498,7 +572,7 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
             let stream = tokio_util::io::ReaderStream::new(file);
-            body_response(Body::from_stream(stream), &content_type, meta.size, None)
+            body_response(Body::from_stream(stream), content_type, meta.size, None)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
@@ -525,16 +599,12 @@ async fn serve_fact_bytes<C: GenericClient + ?Sized>(
 /// enforces it).
 fn body_response(
     body: Body,
-    content_type: &str,
+    content_type: HeaderValue,
     size: i64,
     x_accel_redirect: Option<&str>,
 ) -> Response {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(content_type)
-            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
-    );
+    headers.insert(header::CONTENT_TYPE, content_type);
     if let Ok(len) = HeaderValue::from_str(&size.to_string()) {
         headers.insert(header::CONTENT_LENGTH, len);
     }
@@ -582,16 +652,63 @@ mod tests {
     use tower::ServiceExt as _;
 
     use super::{
-        FactServingRouteState, StatusCode, bare_fact_router, body_response, cell_fact_router,
+        FactServingRouteState, HeaderValue, StatusCode, bare_fact_router, body_response,
+        cell_fact_router, to_served_content_type,
     };
 
     /// A redirect the header can't carry answers a logged 500, never a 200
     /// with the empty body nginx was meant to fill.
     #[test]
     fn an_invalid_x_accel_redirect_answers_500() {
-        let response = body_response(Body::empty(), "text/plain", 1, Some("/facts/ab\ncd"));
+        let response = body_response(
+            Body::empty(),
+            HeaderValue::from_static("text/plain"),
+            1,
+            Some("/facts/ab\ncd"),
+        );
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(response.headers().get("x-accel-redirect").is_none());
+    }
+
+    /// A script's or a style sheet's type is served as `text/plain` however it
+    /// is spelled, a type a header can't carry as `application/octet-stream`,
+    /// and any other type as stored.
+    #[test]
+    fn a_stored_type_is_served_by_the_rule_for_scripts_and_style_sheets() {
+        const INERT: &str = "text/plain";
+        const DEFAULT: &str = "application/octet-stream";
+        for script_or_style in super::SCRIPT_AND_STYLE_TYPES {
+            for stored in [
+                script_or_style.to_owned(),
+                script_or_style.to_ascii_uppercase(),
+                format!(" {script_or_style}\t; charset=utf-8"),
+                format!("{script_or_style};"),
+                format!("{script_or_style} charset=utf-8"),
+                format!("{script_or_style}\t(x)"),
+                format!("image/png, {script_or_style}"),
+                format!("{script_or_style},*/*"),
+            ] {
+                assert_eq!(to_served_content_type(Some(&stored)), INERT, "{stored:?}");
+            }
+        }
+        for (stored, served) in [
+            (None, DEFAULT),
+            (Some(""), DEFAULT),
+            (Some("\t "), DEFAULT),
+            (Some("text/javascript\n"), DEFAULT),
+            (Some("text/javascript, \n"), DEFAULT),
+            (Some("text/typescript"), "text/typescript"),
+            (Some("text/javascript2"), "text/javascript2"),
+            (Some("application/json"), "application/json"),
+            (Some("text/xsl"), "text/xsl"),
+            (Some("image/svg+xml"), "image/svg+xml"),
+            (
+                Some("image/png; name=\"text/css\""),
+                "image/png; name=\"text/css\"",
+            ),
+        ] {
+            assert_eq!(to_served_content_type(stored), served, "{stored:?}");
+        }
     }
 
     /// A route state over a **lazily-created** pool: `fuz_db::create_pool`
