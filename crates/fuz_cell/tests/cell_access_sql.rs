@@ -294,8 +294,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
             &CellFindParams {
                 ids: Some(&matrix),
                 caller: CellCaller::new(auth),
-                limit: 1_000,
-                ..CellFindParams::default()
+                ..CellFindParams::new(1_000, 1_000_000)
             },
         )
         .await
@@ -567,8 +566,7 @@ async fn find_ids(
             ids,
             caller: CellCaller::new(Some(viewer)),
             shared_with_caller_only,
-            limit: 1_000,
-            ..CellFindParams::default()
+            ..CellFindParams::new(1_000, 1_000_000)
         },
     )
     .await?;
@@ -701,8 +699,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
                 &CellFindParams {
                     caller: CellCaller::new(auth),
                     shared_with_caller_only,
-                    limit: 1_000,
-                    ..CellFindParams::default()
+                    ..CellFindParams::new(1_000, 1_000_000)
                 },
             )
             .await

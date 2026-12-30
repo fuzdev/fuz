@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::cell_schema::CellJson;
+use crate::json_text::JsonText;
+
 /// Whether `position` matches the base62 fractional-index grammar
 /// (`^[0-9A-Za-z]+$`, 1-`FRACTIONAL_INDEX_LENGTH_MAX` chars).
 ///
@@ -43,6 +46,17 @@ pub struct CellItemRow {
     pub position: String,
     pub item_id: Uuid,
     pub created_at: String,
+}
+
+/// The answer of `cell_item_find`. Twin of the TS `CellItemFindOutput`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellItemFindOutput {
+    pub rows: Vec<CellItemRow>,
+    pub next_cursor: Option<String>,
+    /// The page's far-end cells, when the input asked `with_cells`. The key is
+    /// absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Vec<CellJson<JsonText>>>,
 }
 
 /// `cell_item_insert` input. Client computes `position` via

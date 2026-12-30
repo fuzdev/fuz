@@ -60,7 +60,10 @@
 //! and `cell_find` honors it too — grant-admitted cells appear, and
 //! `shared_with: 'me'` returns the caller's grant footprint. `cell_find`
 //! answers a keyset page (`fuz_db::find_page`) whose cursor names its order,
-//! except for an `ids` batch, which is never paged. Every verb answering a
+//! except for an `ids` batch, which is never paged. A page of cells holds at
+//! most [`CELL_FIND_DATA_BYTES_MAX`] of `data`, or one larger cell, so it can
+//! end before `limit`, and only a null `next_cursor` ends the find; an `ids`
+//! batch past it is refused ([`ERROR_CELL_FIND_IDS_TOO_LARGE`]). Every verb answering a
 //! cell projects it for the caller's level: `updated_by` is `null` below
 //! edit and `grant_count` below manage. `cell_get`
 //! bundles the forward fields + items whose far end the caller may view,
@@ -68,14 +71,16 @@
 //! means more edges the caller may view. Relation
 //! reads (`cell_field_find` / `cell_item_find`) are bidirectional: the
 //! cell named is view-gated, and a page holds the edges whose other end the
-//! caller may view, filtered in SQL before the limit.
+//! caller may view, filtered in SQL before the limit. `with_cells` ends the
+//! page of edges where their cells reach the same bound.
 //!
 //! `cell_clone` copies the source as an unparented cell, with its viewable
 //! items at their positions (deep, each item cell is cloned too, depth 1)
 //! and its outgoing fields to viewable targets, nulls `path`, and stamps the
 //! caller as owner with zero grants. It refuses `400 cell_clone_too_large` past
 //! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or items, or
-//! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`.
+//! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`, or when a cell it would write holds
+//! more JSON tokens than one request may ([`fuz_http::MAX_JSON_TOKENS`]).
 //!
 //! `cell_update` and the field and item writes take an `expected_revision`, and
 //! refuse with [`ERROR_CELL_REVISION_CONFLICT`] when the cell they write is at
@@ -102,15 +107,15 @@ pub mod cell_item_action_specs;
 mod cell_ref_admission;
 
 pub use cell_action_specs::{
-    CELL_CLONE_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT, CellCreateAuthorize,
-    CellCreateAuthorizeInput, CellCreateVerdict, CellDataValidator, CellSpecSetOptions,
-    ERROR_CELL_CLONE_TOO_LARGE, ERROR_CELL_CREATE_FORBIDDEN,
-    ERROR_CELL_FIND_CREATED_BY_REQUIRES_AUTH, ERROR_CELL_FIND_IDS_UNPAGED,
-    ERROR_CELL_FIND_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_GET_REQUIRES_ID_OR_PATH,
-    ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA, ERROR_CELL_NOT_FOUND,
-    ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN, ERROR_CELL_REF_NOT_HELD,
-    ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT, ERROR_CELL_REVISION_CONFLICT,
-    ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set, cell_to_value,
+    CELL_CLONE_DATA_BYTES_MAX, CELL_FIND_DATA_BYTES_MAX, CELL_RELATIONS_BUNDLE_LIMIT,
+    CellCreateAuthorize, CellCreateAuthorizeInput, CellCreateVerdict, CellDataValidator,
+    CellSpecSetOptions, ERROR_CELL_CLONE_TOO_LARGE, ERROR_CELL_CREATE_FORBIDDEN,
+    ERROR_CELL_FIND_CREATED_BY_REQUIRES_AUTH, ERROR_CELL_FIND_IDS_TOO_LARGE,
+    ERROR_CELL_FIND_IDS_UNPAGED, ERROR_CELL_FIND_SHARED_WITH_REQUIRES_AUTH,
+    ERROR_CELL_GET_REQUIRES_ID_OR_PATH, ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA,
+    ERROR_CELL_NOT_FOUND, ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN,
+    ERROR_CELL_REF_NOT_HELD, ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT,
+    ERROR_CELL_REVISION_CONFLICT, ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
 pub use cell_field_action_specs::{

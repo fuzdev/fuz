@@ -6,6 +6,7 @@
 mod cell_access_sql;
 mod cell_crud;
 mod cell_for_caller;
+mod cell_page_bytes;
 mod cell_purge_races;
 mod cell_relations;
 mod cell_scope;

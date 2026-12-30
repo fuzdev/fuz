@@ -523,8 +523,7 @@ async fn find_visibility_predicate_filters_by_caller() {
             (Some(actor), false) => CellCaller::for_actor(actor, []),
             (None, false) => CellCaller::Anonymous,
         },
-        limit: 50,
-        ..Default::default()
+        ..CellFindParams::new(50, 1_000_000)
     };
 
     // Anonymous: public only.
@@ -574,8 +573,7 @@ async fn find_visibility_predicate_filters_by_caller() {
         &CellFindParams {
             kind: Some("open"),
             caller: CellCaller::Unrestricted,
-            limit: 50,
-            ..Default::default()
+            ..CellFindParams::new(50, 1_000_000)
         },
     )
     .await

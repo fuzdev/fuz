@@ -424,7 +424,9 @@ page differs:
 - The cell finds return rows, since other code reads some of them too, and take
   an optional limit (`None` reads them all), though `query_cell_find` requires
   one. The handler asks for `limit + 1` and calls `to_find_page`, or
-  `to_find_page_natural` for a natural-key cursor.
+  `to_find_page_natural` for a natural-key cursor. `cell_find` mints its cursor
+  itself, since its pages can end before `limit` (§ `fuz_cell` /
+  `fuz_cell_actions`).
 
 `ColumnProjections` names the `*_COLUMNS` const each table's rows are read
 through, or exempts the table. Each migration chain exports its set, and a
@@ -1041,7 +1043,14 @@ A missing id and a hidden one answer the same 404. Under a row lock the level is
 a second statement after the lock, never a column of the locking `SELECT`.
 Relation finds keep only edges whose far end the caller can see, before
 `LIMIT`; the `cell_get` bundle reads the same way, so
-`*_truncated` means more edges the caller may view. Slot verbs act by slot:
+`*_truncated` means more edges the caller may view. A page of whole cells
+(`query_cell_find`, and `query_cell_load_many_in_order` behind a relation find's
+`with_cells`) ends where its cells' `data` passes a byte bound the caller must
+give, weighed in the statement, so a short page isn't the last one: the last
+row's `page_next_id` names the next cell the read matched. It is null where
+`query_cell_find`'s own `limit` cut the read, so ask for one row more than the
+page holds. Its rows hold `data` as `JsonText`, which serializes without
+building a tree many times its size. Don't parse a page's rows to answer them. Slot verbs act by slot:
 `cell_item_move` reaches only the slots forward `cell_item_find` shows (a
 hidden or soft-deleted item cell's slot answers as an empty one), while
 item and field removes and `cell_item_position_taken` reveal occupancy,
@@ -1053,7 +1062,8 @@ the one read without the verbs.
 `CellSpecSetOptions`): the core, ACL, field, item, and audit verbs. Its error
 mapping mirrors TS, every write emits its audit event in-tx, and
 `CellCreateAuthorize` covers every cell `cell_clone` writes too. A clone
-is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
+is bounded in edges, in the bytes it writes, and in the JSON tokens of each cell
+(`ERROR_CELL_CLONE_TOO_LARGE`).
 `revision` moves once per applied content write (a `cell_update` touching
 more than `visibility`, a field write on the cell, an item write under it),
 each under the cell's row lock, and `updated_at` and `updated_by` move with it.

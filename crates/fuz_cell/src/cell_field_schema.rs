@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::cell_schema::CellJson;
+use crate::json_text::JsonText;
+
 /// Field-name length cap (mirrors the TS `CELL_FIELD_NAME_REGEX` brand
 /// `^[a-z][a-z0-9_]{0,63}$`).
 ///
@@ -47,6 +50,17 @@ pub struct CellFieldRow {
     pub name: String,
     pub target_id: Uuid,
     pub created_at: String,
+}
+
+/// The answer of `cell_field_find`. Twin of the TS `CellFieldFindOutput`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellFieldFindOutput {
+    pub rows: Vec<CellFieldRow>,
+    pub next_cursor: Option<String>,
+    /// The page's far-end cells, when the input asked `with_cells`. The key is
+    /// absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Vec<CellJson<JsonText>>>,
 }
 
 /// `cell_field_set` input. UPSERT on `(source_id, name)` — re-issuing the

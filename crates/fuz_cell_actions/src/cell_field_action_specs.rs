@@ -15,7 +15,8 @@
 //!   (`fuz_db::find_page`) of up to `limit`
 //!   ([`CELL_RELATION_FIND_LIMIT_DEFAULT`] when omitted) fields whose other
 //!   end the caller may view — the view predicate runs in SQL, before the
-//!   limit — with each still viewable far end's cell once on `with_cells`.
+//!   limit — with each still viewable far end's cell once on `with_cells`,
+//!   where the page can end sooner (`CELL_FIND_DATA_BYTES_MAX`).
 //!   Forward (`source_id`) gates on view of `source`, then pages the fields
 //!   whose target is viewable (strict target-visibility). Reverse
 //!   (`target_id`) gates on view of `target`, then pages the fields whose
@@ -34,10 +35,12 @@
 //! the source's row lock. Both answer the source's `revision` as they leave it,
 //! the next `expected_revision` of a client that sent one.
 
+use std::sync::Arc;
+
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
+use fuz_actions::{ActionOutput, ActionOutputHandler, action_handler};
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
 };
@@ -45,9 +48,9 @@ use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_param
 use serde_json::{Value, json};
 
 use crate::cell_action_specs::{
-    CELL_RELATION_FIND_LIMIT_DEFAULT, CELL_RELATION_FIND_LIMIT_MAX, bump_cell_revision,
-    emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error, parse_relation_find_cursor,
-    relation_find_cursor_in_direction, require_link_end_viewable,
+    CELL_RELATION_FIND_LIMIT_DEFAULT, CELL_RELATION_FIND_LIMIT_MAX, FarEndCells,
+    bump_cell_revision, emit_cell_audit, far_end_cells, lock_editable_cell, map_cell_error,
+    parse_relation_find_cursor, relation_find_cursor_in_direction, require_link_end_viewable,
     require_viewable_cell_optional_auth, validate_find_limit, validate_with_cells_limit,
 };
 use fuz_cell::cell_access_sql::CellCaller;
@@ -57,7 +60,8 @@ use fuz_cell::cell_field_queries::{
 };
 use fuz_cell::cell_field_schema::{
     CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR, CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR,
-    CellFieldFindInput, CellFieldRemoveInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
+    CellFieldFindInput, CellFieldFindOutput, CellFieldRemoveInput, CellFieldRow, CellFieldSetInput,
+    is_valid_field_name,
 };
 use fuz_cell::cell_queries::CellForCaller;
 use fuz_db::find_page::{FindPageNaturalKind, FindPageNaturalPosition, to_find_page_natural};
@@ -152,7 +156,7 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     input: CellFieldFindInput,
-) -> Result<Value, JsonrpcError> {
+) -> Result<ActionOutput, JsonrpcError> {
     validate_find_limit(input.limit, CELL_RELATION_FIND_LIMIT_MAX, "cell_field_find")?;
     let limit = input.limit.unwrap_or(CELL_RELATION_FIND_LIMIT_DEFAULT);
     // The cursor's grammar, either direction's, as the twin's schema holds it
@@ -191,7 +195,7 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
     let fetch = Some(limit + 1);
     let page_size = usize::try_from(limit).unwrap_or(0);
     let tag = grammar.tags[0];
-    let (page, far_ends) = if forward {
+    let (rows, far_ends) = if forward {
         // Forward: gate on view of `source`, then page the viewable targets.
         let source = require_viewable_cell_optional_auth(client, auth, end_id)
             .await?
@@ -205,6 +209,7 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
         )
         .await
         .map_err(map_cell_error)?;
+        let far_ends: Vec<Uuid> = rows.iter().map(|row| row.target_id).collect();
         let rows = rows
             .into_iter()
             .map(|row| {
@@ -215,10 +220,7 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
                 (row, position)
             })
             .collect();
-        let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Name)
-            .map_err(|e| fuz_http::internal_error_with_source("cell_field_find page", &e))?;
-        let far_ends: Vec<Uuid> = page.rows.iter().map(|f| f.target_id).collect();
-        (page, far_ends)
+        (rows, far_ends)
     } else {
         // Reverse: 2-layer authz. Gate on view of target, then page the
         // fields whose source is viewable — in SQL before the limit, so
@@ -230,29 +232,23 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
             query_cell_field_find_for_target(client, &caller, target.id, fetch, after.as_ref())
                 .await
                 .map_err(map_cell_error)?;
-        let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Name)
-            .map_err(|e| fuz_http::internal_error_with_source("cell_field_find page", &e))?;
-        let far_ends: Vec<Uuid> = page.rows.iter().map(|f| f.source_id).collect();
-        (page, far_ends)
+        let far_ends = rows.iter().map(|(row, _)| row.source_id).collect();
+        (rows, far_ends)
     };
-    let rows = page
-        .rows
-        .iter()
-        .map(field_to_value)
-        .collect::<Result<Vec<Value>, _>>()?;
-    let mut response = serde_json::Map::new();
-    response.insert("rows".to_owned(), Value::Array(rows));
-    response.insert(
-        "next_cursor".to_owned(),
-        page.next_cursor.map_or(Value::Null, Value::String),
-    );
-    if input.with_cells == Some(true) {
-        response.insert(
-            "cells".to_owned(),
-            far_end_cells(client, auth, &far_ends).await?,
-        );
-    }
-    Ok(Value::Object(response))
+    let FarEndCells {
+        cells,
+        page_size,
+        size_hint,
+    } = far_end_cells(client, &caller, input.with_cells, far_ends, page_size).await?;
+    let page = to_find_page_natural(rows, page_size, tag, FindPageNaturalKind::Name)
+        .map_err(|e| fuz_http::internal_error_with_source("cell_field_find page", &e))?;
+    // the edges, at most `CELL_RELATION_FIND_LIMIT_MAX`, are small beside the cells
+    Ok(ActionOutput::serialize(CellFieldFindOutput {
+        rows: page.rows,
+        next_cursor: page.next_cursor,
+        cells,
+    })
+    .with_size_hint(size_hint))
 }
 
 // -- Spec construction ------------------------------------------------------
@@ -264,6 +260,13 @@ async fn handle_field_find<C: GenericClient + ?Sized>(
 /// is a public read (the view predicate filters each page in SQL).
 #[must_use]
 pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
+    let find_handler: ActionOutputHandler = Arc::new(|params: Value, ctx: ActionContext<'_>| {
+        Box::pin(async move {
+            let input: CellFieldFindInput =
+                parse_strict_params_allowing_null(params, RELATION_FIND_NULLABLE)?;
+            fuz_db::action_db_call!(ctx, handle_field_find(ctx.auth.actor(), input))
+        })
+    });
     vec![
         ActionSpec::with_side_effects(
             "cell_field_set",
@@ -297,19 +300,12 @@ pub fn build_cell_field_spec_set() -> Vec<ActionSpec> {
         )
         .with_rate_limit(RateLimitClass::Mutation)
         .with_id_access(&[("source_id", IdAccess::Edit)]),
-        ActionSpec::read_only(
+        ActionSpec::new_output(
             "cell_field_find",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
-            {
-                action_handler(|params, ctx| {
-                    Box::pin(async move {
-                        let input: CellFieldFindInput =
-                            parse_strict_params_allowing_null(params, RELATION_FIND_NULLABLE)?;
-                        fuz_db::action_db_call!(ctx, handle_field_find(ctx.auth.actor(), input))
-                    })
-                })
-            },
+            false,
+            find_handler,
         )
         .with_rate_limit(RateLimitClass::Ip)
         .with_id_access(&[("source_id", IdAccess::View), ("target_id", IdAccess::View)]),

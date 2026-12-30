@@ -11,6 +11,10 @@
 //! `tokio-postgres` has no time-type feature) and `data` round-trips
 //! through `::text` (no `with-serde_json` feature). `grant_count` is a
 //! correlated subquery over the cell's `cell_grant` rows.
+//! [`query_cell_find`], [`query_cell_load_many_in_order`] and
+//! [`query_cell_load_many_within`] leave `data` as text ([`JsonText`]). The
+//! other reads parse it, [`query_cell_load_many`] and
+//! [`query_cell_find_by_kind`] among them, which answer many whole cells.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -31,6 +35,7 @@ use crate::cell_access_sql::{
 };
 use crate::cell_schema::{CellFindOrderBy, CellRow, CellVisibility};
 use crate::error::CellError;
+use crate::json_text::JsonText;
 
 /// Soft cap on a `cell_find` page (mirrors TS `CELL_FIND_LIMIT_MAX`).
 pub const CELL_FIND_LIMIT_MAX: i64 = 200;
@@ -132,22 +137,22 @@ fn cell_columns(alias: &str) -> String {
     )
 }
 
-/// Decode the [`cell_columns`] projection positionally — each index resolved
-/// by column name at compile time (`fuz_db::col!`), so it follows
-/// [`CELL_COLUMNS`] however that const evolves; the appended `grant_count`
-/// indexes from the const's length.
+/// Decode the [`cell_columns`] projection with `data` parsed.
 fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
-    let data_text: String = row.get(col!(CELL_COLUMNS, "data"));
-    let data: Value = serde_json::from_str(&data_text).map_err(|source| CellError::DecodeJson {
-        column: "data",
-        source,
-    })?;
+    decode_text_row(row)?.parse_data()
+}
+
+/// Decode the [`cell_columns`] projection positionally, `data` left as text —
+/// each index resolved by column name at compile time (`fuz_db::col!`), so it
+/// follows [`CELL_COLUMNS`] however that const evolves; the appended
+/// `grant_count` indexes from the const's length.
+fn decode_text_row(row: &tokio_postgres::Row) -> Result<CellRow<JsonText>, CellError> {
     let visibility_text: String = row.get(col!(CELL_COLUMNS, "visibility"));
     let visibility = CellVisibility::from_db(&visibility_text)
         .ok_or_else(|| CellError::Decode(format!("visibility: {visibility_text:?}")))?;
     Ok(CellRow {
         id: row.get(col!(CELL_COLUMNS, "id")),
-        data,
+        data: JsonText::new(row.get(col!(CELL_COLUMNS, "data"))),
         kind: row.get(col!(CELL_COLUMNS, "kind")),
         visibility,
         path: row.get(col!(CELL_COLUMNS, "path")),
@@ -534,7 +539,7 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
     caller: &CellCaller<'_>,
     ids: &[Uuid],
     data_bytes_max: i64,
-) -> Result<Option<Vec<CellRow>>, CellError> {
+) -> Result<Option<Vec<CellRow<JsonText>>>, CellError> {
     if ids.is_empty() {
         return Ok(Some(Vec::new()));
     }
@@ -583,9 +588,133 @@ pub async fn query_cell_load_many_within<C: GenericClient + ?Sized>(
             row.get::<_, Option<Uuid>>(col!(CELL_COLUMNS, "id"))
                 .is_some()
         })
-        .map(decode_row)
+        .map(decode_text_row)
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
+}
+
+/// The SQL of a page of whole cells that ends where their `data` passes a
+/// bound. Twin of the TS `cell_page_within_sql`.
+///
+/// It walks `page` in order, adding each cell's `data` in bytes of jsonb text,
+/// and stops at the cell that crosses the bound, which is left out unless it
+/// is the first. None after it is weighed.
+///
+/// Each row carries `page_next_id`, the id of the row after it in `page`,
+/// answered or not.
+///
+/// The recursion keeps to SQL that pglet runs, which has no window `SUM`.
+///
+/// - `role_grants`: the [`caller_role_grants_cte`] that `page` and
+///   `projection` read
+/// - `page`: a query of `n` and `id`, `n` counting the page's cells from 1
+///   with no gap
+/// - `projection`: what to select of each cell, under the alias `c`
+/// - `data_bytes_max`: the bound's placeholder
+fn cell_page_within_sql(
+    role_grants: &str,
+    page: &str,
+    projection: &str,
+    data_bytes_max: &str,
+) -> String {
+    format!(
+        "WITH RECURSIVE {role_grants}, page AS (
+           {page}
+         ), fit(n, bytes) AS (
+           SELECT page.n, octet_length(c.data::text)::bigint
+           FROM page JOIN cell c ON c.id = page.id
+           WHERE page.n = 1
+           UNION ALL
+           SELECT page.n, fit.bytes + octet_length(c.data::text)
+           FROM fit JOIN page ON page.n = fit.n + 1 JOIN cell c ON c.id = page.id
+           WHERE fit.bytes <= {data_bytes_max}::bigint
+         )
+         SELECT {projection}, next.id AS page_next_id
+         FROM fit JOIN page ON page.n = fit.n JOIN cell c ON c.id = page.id
+         LEFT JOIN page next ON next.n = fit.n + 1
+         WHERE fit.n = 1 OR fit.bytes <= {data_bytes_max}::bigint
+         ORDER BY fit.n"
+    )
+}
+
+/// A row [`query_cell_load_many_in_order`] reads: the cell and the caller's
+/// level on it.
+#[derive(Debug, Clone)]
+pub struct CellInOrderRow {
+    pub cell: CellRow<JsonText>,
+    /// The caller's level on the cell ([`cell_access_sql`]).
+    pub access: CellAccess,
+    /// The next of the cells this read matched, loaded or left out for
+    /// `data_bytes_max`, `None` on the last of them.
+    pub page_next_id: Option<Uuid>,
+}
+
+/// Load the live cells among `ids` that `caller` can view, in the order `ids`
+/// first names them, each once, up to `data_bytes_max` of `data` in all and at
+/// least one.
+///
+/// When some were left out, the last row's `page_next_id` is the first of
+/// them. `data_bytes_max` is in bytes of jsonb text
+/// ([`query_cell_data_bytes`]). Twin of the TS `query_cell_load_many_in_order`.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure, an unknown `access` text
+/// included.
+pub async fn query_cell_load_many_in_order<C: GenericClient + ?Sized>(
+    client: &C,
+    caller: &CellCaller<'_>,
+    ids: &[Uuid],
+    data_bytes_max: i64,
+) -> Result<Vec<CellInOrderRow>, CellError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen = HashSet::with_capacity(ids.len());
+    let distinct: Vec<Uuid> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let caller_params = CellCallerSqlParams {
+        is_admin: "$3",
+        actor_id: "$4",
+    };
+    let sql = cell_page_within_sql(
+        &caller_role_grants_cte("$5", "$6"),
+        &format!(
+            "SELECT row_number() OVER (ORDER BY s.n) AS n, c.id
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS s(id, n) JOIN cell c ON c.id = s.id
+           WHERE c.deleted_at IS NULL
+             AND {can_view}",
+            can_view = can_view_cell_sql("c", caller_params),
+        ),
+        &format!(
+            "{cols}, {access} AS access",
+            cols = cell_columns("c"),
+            access = cell_access_sql("c", caller_params),
+        ),
+        "$2",
+    );
+    let [is_admin, actor_id, roles, scope_ids] = caller.sql_params();
+    let rows = client
+        .query(
+            &sql,
+            &[
+                &distinct,
+                &data_bytes_max,
+                is_admin,
+                actor_id,
+                roles,
+                scope_ids,
+            ],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(CellInOrderRow {
+                cell: decode_text_row(row)?,
+                access: decode_access(row)?,
+                page_next_id: row.get("page_next_id"),
+            })
+        })
+        .collect()
 }
 
 /// Lock a live cell's row for a content write or a `cell_delete`, and read it under the lock.
@@ -838,7 +967,7 @@ pub async fn query_cell_find_by_kind<C: GenericClient + ?Sized>(
 /// or role-shaped). `shared_with_caller_only` swaps the visibility predicate
 /// for the caller's grant footprint ([`cell_shared_with_caller_sql`]): cells
 /// the caller doesn't own that a grant admits it to.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CellFindParams<'a> {
     pub ids: Option<&'a [Uuid]>,
     pub kind: Option<&'a str>,
@@ -861,23 +990,57 @@ pub struct CellFindParams<'a> {
     pub shared_with_caller_only: bool,
     pub order_by: CellFindOrderBy,
     pub order_direction: FindPageDirection,
-    /// The rows to read: a caller building a page reads one past it
-    /// ([`fuz_db::find_page::to_find_page`]).
+    /// The most rows to read. To see past a page that ends by it, ask for one
+    /// row more than the page holds.
     pub limit: i64,
+    /// The most `data` the page holds, in bytes of jsonb text
+    /// ([`query_cell_data_bytes`]). The first cell is given whatever its size.
+    /// A `cell_find` passes `fuz_cell_actions`' `CELL_FIND_DATA_BYTES_MAX`.
+    pub data_bytes_max: i64,
     /// The position to read after, in this order (a parsed cursor); `None`
     /// for the first page.
     pub after: Option<FindPagePosition>,
+}
+
+impl CellFindParams<'_> {
+    /// Every cell an anonymous caller may view, newest first, within the two
+    /// bounds.
+    #[must_use]
+    pub const fn new(limit: i64, data_bytes_max: i64) -> Self {
+        Self {
+            ids: None,
+            kind: None,
+            visibility: None,
+            ref_hash: None,
+            created_by: None,
+            path_prefix: None,
+            root_id: None,
+            parent_id: None,
+            caller: CellCaller::Anonymous,
+            shared_with_caller_only: false,
+            order_by: CellFindOrderBy::CreatedAt,
+            order_direction: FindPageDirection::Desc,
+            limit,
+            data_bytes_max,
+            after: None,
+        }
+    }
 }
 
 /// A row [`query_cell_find`] reads: the cell, the caller's level on it, and its
 /// position under the page's order key. Twin of the TS `CellFindRow`.
 #[derive(Debug, Clone)]
 pub struct CellFindRow {
-    pub cell: CellRow,
+    pub cell: CellRow<JsonText>,
     /// The caller's level on the cell ([`cell_access_sql`]).
     pub access: CellAccess,
     /// The row's position under the order's key, for the next cursor.
     pub position: FindPagePosition,
+    /// The next of the at most `limit` cells this read matched, given or left
+    /// out for `data_bytes_max`. `None` on the last of them, even when `limit`
+    /// cut the read: ask for one row more to see past it. For the server
+    /// alone, so no answer carries it.
+    pub page_next_id: Option<Uuid>,
 }
 
 /// Find one keyset page of cells under the visibility predicate, or — when
@@ -888,6 +1051,10 @@ pub struct CellFindRow {
 /// in the order's direction, after `params.after` when given, so a page
 /// boundary between equal timestamps is stable and a row added between two
 /// fetches doesn't shift the next page. Twin of the TS `query_cell_find`.
+///
+/// A page ends before `limit` where its cells' `data` passes `data_bytes_max`,
+/// so a short page isn't the last one. The next page starts after the last row
+/// kept, when that row has a `page_next_id`.
 ///
 /// # Errors
 ///
@@ -912,16 +1079,15 @@ pub async fn query_cell_find<C: GenericClient + ?Sized>(
         access = cell_access_sql("c", caller_params),
         micros = find_page_key_micros_sql(key),
     );
-    // The position after, when given, at `$14`–`$15`.
+    // The position after, when given, at `$15`–`$16`.
     let after = if params.after.is_some() {
         format!(
             "\n               AND {}",
-            find_page_key_after_sql(key, "c.id", 14, 15, FindPageIdKind::Uuid, direction)
+            find_page_key_after_sql(key, "c.id", 15, 16, FindPageIdKind::Uuid, direction)
         )
     } else {
         String::new()
     };
-    let order = find_page_key_order_sql(key, "c.id", direction);
     // The caller's `(role, scope_id)` pairs materialize once via a CTE so
     // the role-grant predicate doesn't re-scan `unnest()` per outer row.
     // `starts_with(path, $5)` (not `LIKE`) so caller wildcards match
@@ -938,22 +1104,29 @@ pub async fn query_cell_find<C: GenericClient + ?Sized>(
         // The view rule (`can_view_cell_sql`).
         can_view_cell_sql("c", caller_params)
     };
-    let sql = format!(
-        "WITH {caller_role_grants}
-         SELECT {projection} FROM cell c
-         WHERE c.deleted_at IS NULL
-           AND ($1::text IS NULL OR c.kind = $1::text)
-           AND ($2::text IS NULL OR c.visibility = $2::text)
-           AND ($3::text IS NULL OR c.refs @> ARRAY[$3]::text[])
-           AND ($4::uuid IS NULL OR c.created_by = $4)
-           AND ($5::text IS NULL OR starts_with(c.path, $5))
-           AND ($6::uuid[] IS NULL OR c.id = ANY($6))
-           AND ($13::uuid IS NULL OR c.root_id = $13)
-           AND ($10::uuid IS NULL OR c.parent_id = $10)
-           AND {visible}{after}
-         ORDER BY {order}
-         LIMIT $9"
+    // The filters, the cursor and the limit choose the ids, and the walk
+    // (`cell_page_within_sql`) reads the cells.
+    let page = format!(
+        "SELECT row_number() OVER (ORDER BY {page_order}) AS n, p.id
+           FROM (
+             SELECT c.id, {key} AS key FROM cell c
+             WHERE c.deleted_at IS NULL
+               AND ($1::text IS NULL OR c.kind = $1::text)
+               AND ($2::text IS NULL OR c.visibility = $2::text)
+               AND ($3::text IS NULL OR c.refs @> ARRAY[$3]::text[])
+               AND ($4::uuid IS NULL OR c.created_by = $4)
+               AND ($5::text IS NULL OR starts_with(c.path, $5))
+               AND ($6::uuid[] IS NULL OR c.id = ANY($6))
+               AND ($13::uuid IS NULL OR c.root_id = $13)
+               AND ($10::uuid IS NULL OR c.parent_id = $10)
+               AND {visible}{after}
+             ORDER BY {order}
+             LIMIT $9
+           ) p",
+        page_order = find_page_key_order_sql("p.key", "p.id", direction),
+        order = find_page_key_order_sql(key, "c.id", direction),
     );
+    let sql = cell_page_within_sql(&caller_role_grants, &page, &projection, "$14");
     let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.caller.sql_params();
     let after_micros = params.after.as_ref().map(|p| p.micros);
     let after_id = params.after.as_ref().map(|p| p.id.as_str());
@@ -971,6 +1144,7 @@ pub async fn query_cell_find<C: GenericClient + ?Sized>(
         role_grant_roles,
         role_grant_scope_ids,
         &params.root_id,
+        &params.data_bytes_max,
     ];
     if params.after.is_some() {
         values.push(&after_micros);
@@ -981,12 +1155,13 @@ pub async fn query_cell_find<C: GenericClient + ?Sized>(
         .map(|row| {
             let id: Uuid = row.get(col!(CELL_COLUMNS, "id"));
             Ok(CellFindRow {
-                cell: decode_row(row)?,
+                cell: decode_text_row(row)?,
                 access: decode_access(row)?,
                 position: FindPagePosition {
                     micros: row.get("page_micros"),
                     id: id.to_string(),
                 },
+                page_next_id: row.get("page_next_id"),
             })
         })
         .collect()

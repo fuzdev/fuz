@@ -5,9 +5,9 @@
 //! `data`); `kind` is the capability tag, likewise a top-level column
 //! (never inside `data`). `CellRow` is the decoded DB row. It doesn't
 //! serialize: two of its fields are told only to callers at a level, so the
-//! one way onto the wire is `fuz_cell_actions::cell_to_value(row, access)`,
-//! which answers the `CellJson` shape (the same keys as the TS reference
-//! backend's) with the caller's level applied.
+//! one way onto the wire is [`to_cell_json`], which answers the [`CellJson`]
+//! shape (the same keys as the TS reference backend's) with the caller's
+//! level applied.
 //!
 //! Wire inputs are hand-written `Deserialize` structs, one per verb, each
 //! denying unknown fields. The `fuz_cell_actions` handlers read them through
@@ -18,10 +18,17 @@
 //! the same cases against both. The content a write carries decodes as
 //! [`CellData`], the twin of the TS `CellData` schema.
 
+use std::collections::BTreeMap;
+
 use fuz_db::find_page::{FindPageCursorGrammar, FindPageDirection, FindPageIdKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::cell_access_sql::CellAccess;
+use crate::cell_grant_schema::CellGrantRow;
+use crate::error::CellError;
+use crate::json_text::JsonText;
 
 /// Coarse access-control axis. Serializes to the lowercase wire tokens
 /// (`"private"` / `"public"`) the TS `CellVisibility` enum uses.
@@ -115,9 +122,13 @@ pub const CELL_FIND_CURSOR_GRAMMAR: FindPageCursorGrammar = FindPageCursorGramma
 ///
 /// Deliberately not `Serialize`: `updated_by` is told only to a caller who
 /// edits the cell and `grant_count` only to one who manages it, so a row
-/// serialized whole would answer both to anyone. The wire shape, `CellJson`,
-/// is `fuz_cell_actions::cell_to_value(row, access)`, which takes the
-/// caller's level; server-side code reads the fields directly.
+/// serialized whole would answer both to anyone. The wire shape is
+/// [`CellJson`], made by [`to_cell_json`], which takes the caller's level;
+/// server-side code reads the fields directly.
+///
+/// `D` is how it holds `data`: the parsed tree, or [`JsonText`] from a read
+/// that passes `data` on, which costs its bytes where a tree can cost many
+/// times that. [`Self::parse_data`] goes from the second to the first.
 ///
 /// Timestamps are ISO-8601 strings produced SQL-side (`to_char(... AT
 /// TIME ZONE 'UTC')`) so the wire matches the TS backend without a Rust
@@ -125,9 +136,9 @@ pub const CELL_FIND_CURSOR_GRAMMAR: FindPageCursorGrammar = FindPageCursorGramma
 /// workspace `tokio-postgres` has no `with-serde_json` feature).
 /// `grant_count` is a correlated-subquery projection, not a column.
 #[derive(Debug, Clone)]
-pub struct CellRow {
+pub struct CellRow<D = Value> {
     pub id: Uuid,
-    pub data: Value,
+    pub data: D,
     /// Capability tag, hoisted out of `data` to a nullable top-level column
     /// (peer to `visibility` / `path`). Fixed at birth — written at INSERT,
     /// carried on no update input. On the wire even when null, so the row
@@ -160,6 +171,103 @@ pub struct CellRow {
     /// writer before.
     pub updated_by: Option<Uuid>,
     pub grant_count: i32,
+}
+
+impl CellRow<JsonText> {
+    /// The row with its `data` parsed.
+    ///
+    /// # Errors
+    ///
+    /// [`CellError::DecodeJson`] when `data` doesn't parse.
+    pub fn parse_data(self) -> Result<CellRow, CellError> {
+        let data = self.data.parse().map_err(|source| CellError::DecodeJson {
+            column: "data",
+            source,
+        })?;
+        Ok(CellRow {
+            id: self.id,
+            data,
+            kind: self.kind,
+            visibility: self.visibility,
+            path: self.path,
+            refs: self.refs,
+            parent_id: self.parent_id,
+            root_id: self.root_id,
+            revision: self.revision,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            deleted_at: self.deleted_at,
+            created_by: self.created_by,
+            updated_by: self.updated_by,
+            grant_count: self.grant_count,
+        })
+    }
+}
+
+/// A cell as the wire carries it, every key present, a null included. Made by
+/// [`to_cell_json`] alone. Twin of the TS `CellJson`.
+///
+/// `D` is the row's: `data` left as [`JsonText`] serializes to the JSON its
+/// parsed tree would, but for the order of the keys inside it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellJson<D = Value> {
+    id: Uuid,
+    data: D,
+    kind: Option<String>,
+    visibility: CellVisibility,
+    path: Option<String>,
+    refs: Option<Vec<String>>,
+    parent_id: Option<Uuid>,
+    root_id: Option<Uuid>,
+    revision: i32,
+    created_at: String,
+    updated_at: Option<String>,
+    deleted_at: Option<String>,
+    created_by: Option<Uuid>,
+    updated_by: Option<Uuid>,
+    grant_count: Option<i32>,
+}
+
+/// A row's [`CellJson`] as a caller at `access` sees it — the one way a
+/// [`CellRow`] reaches the wire, since it doesn't serialize.
+///
+/// `updated_by` is `null` below edit and `grant_count` below manage, so
+/// who last edited a cell and how many grants it carries are told only to
+/// those who could act on them. `created_by` stays, as the byline. The level
+/// is required, so no verb answers a cell without one. Twin of the TS
+/// `to_cell_json`; a consumer answering cells of its own projects them through
+/// it, with the level [`crate::cell_queries::CellFindRow`] or
+/// [`crate::cell_queries::query_cell_for_caller`] reads.
+#[must_use]
+pub fn to_cell_json<D>(row: CellRow<D>, access: CellAccess) -> CellJson<D> {
+    CellJson {
+        id: row.id,
+        data: row.data,
+        kind: row.kind,
+        visibility: row.visibility,
+        path: row.path,
+        refs: row.refs,
+        parent_id: row.parent_id,
+        root_id: row.root_id,
+        revision: row.revision,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        deleted_at: row.deleted_at,
+        created_by: row.created_by,
+        updated_by: if access.edits() { row.updated_by } else { None },
+        grant_count: (access == CellAccess::Manage).then_some(row.grant_count),
+    }
+}
+
+/// The answer of `cell_find`. Twin of the TS `CellFindOutput`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CellFindOutput {
+    pub rows: Vec<CellJson<JsonText>>,
+    pub next_cursor: Option<String>,
+    /// The grants that admit the caller, keyed by cell id, on a
+    /// `shared_with: 'me'` page with rows. The key is absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_grants: Option<BTreeMap<Uuid, Vec<CellGrantRow>>>,
 }
 
 // -- Cell data --------------------------------------------------------------
@@ -195,8 +303,8 @@ pub enum CellDataError {
 /// `__proto__` key never reaches it: the dispatcher refuses params holding
 /// one at any depth (`fuz_http::ERROR_PARAMS_PROTO_KEY`).
 ///
-/// The read row ([`CellRow::data`]) stays a bare [`Value`]: it decodes what
-/// the database holds, and only writes are validated.
+/// The read row's [`CellRow::data`] is a bare [`Value`], or its text: it holds
+/// what the database does, and only writes are validated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct CellData(Value);
@@ -409,14 +517,73 @@ pub struct CellFindInput {
 mod tests {
     use super::{
         CellCloneInput, CellCreateInput, CellData, CellDataError, CellFindInput, CellGetInput,
-        CellUpdateInput,
+        CellRow, CellUpdateInput, CellVisibility, to_cell_json,
     };
+    use crate::cell_access_sql::CellAccess;
+    use crate::json_text::JsonText;
     use serde_json::{Value, json};
+    use uuid::Uuid;
 
     /// Deserialize through the production path — the RPC layer hands the verb
     /// a `serde_json::Value` (`fuz_http::parse_strict_params`), not a string.
     fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, serde_json::Error> {
         serde_json::from_value(value)
+    }
+
+    /// `to_cell_json` answers every `CellJson` key, a null included, with
+    /// `updated_by` only at edit and above and `grant_count` only at manage.
+    #[test]
+    fn to_cell_json_answers_every_key_by_level() {
+        let id = Uuid::from_u128(1);
+        let author = Uuid::from_u128(2);
+        let editor = Uuid::from_u128(3);
+        let row = CellRow {
+            id,
+            data: JsonText::new(r#"{"label": "x"}"#.to_owned()),
+            kind: None,
+            visibility: CellVisibility::Public,
+            path: None,
+            refs: None,
+            parent_id: None,
+            root_id: None,
+            revision: 4,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: Some("2026-01-02T00:00:00Z".to_owned()),
+            deleted_at: None,
+            created_by: Some(author),
+            updated_by: Some(editor),
+            grant_count: 5,
+        };
+        let wire = |updated_by: Value, grant_count: Value| {
+            json!({
+                "id": id,
+                "data": {"label": "x"},
+                "kind": null,
+                "visibility": "public",
+                "path": null,
+                "refs": null,
+                "parent_id": null,
+                "root_id": null,
+                "revision": 4,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-02T00:00:00Z",
+                "deleted_at": null,
+                "created_by": author,
+                "updated_by": updated_by,
+                "grant_count": grant_count,
+            })
+        };
+        for (access, expected) in [
+            (CellAccess::Manage, wire(json!(editor), json!(5))),
+            (CellAccess::Edit, wire(json!(editor), json!(null))),
+            (CellAccess::View, wire(json!(null), json!(null))),
+            (CellAccess::None, wire(json!(null), json!(null))),
+        ] {
+            let text = to_cell_json(row.clone(), access);
+            let tree = to_cell_json(row.clone().parse_data().unwrap(), access);
+            assert_eq!(json!(text), expected, "{access:?}, its data as text");
+            assert_eq!(json!(tree), expected, "{access:?}, its data parsed");
+        }
     }
 
     /// A grammar-valid v4 — the only id shape Postgres ever mints.

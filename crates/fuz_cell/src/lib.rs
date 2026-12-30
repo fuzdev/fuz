@@ -60,6 +60,7 @@ pub mod cell_queries;
 pub mod cell_schema;
 pub mod cell_scope;
 pub mod error;
+pub mod json_text;
 pub mod migrations;
 
 pub use cell_access_sql::{CellAccess, CellCaller};
@@ -69,9 +70,10 @@ pub use cell_audit_schema::{
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
 pub use cell_item_schema::CellItemRow;
-pub use cell_schema::{CellData, CellDataError, CellRow, CellVisibility};
+pub use cell_schema::{CellData, CellDataError, CellJson, CellRow, CellVisibility, to_cell_json};
 pub use cell_scope::CellScopeExists;
 pub use error::CellError;
+pub use json_text::JsonText;
 pub use migrations::{
     CELL_COLUMN_PROJECTIONS, CELL_DROP_TABLES, CELL_MIGRATIONS, CELL_MIGRATIONS_NAMESPACE,
 };

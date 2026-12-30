@@ -18,12 +18,13 @@
 //! ([`fuz_auth::route_audit_emit`]), atomically with the mutation. The wire
 //! contract is the TS `cell_action_specs.ts` schemas.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use fuz_actions::action_context::ActionContext;
-use fuz_actions::action_handler;
 use fuz_actions::action_spec::ActionSpec;
+use fuz_actions::{ActionOutput, ActionOutputHandler, action_handler};
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuthSpec, CredentialGate, ERROR_CURSOR_INVALID, IdAccess,
     ROLE_ADMIN, ROLE_GRANT_SCOPE_DESTROYED_REASON, RateLimitClass, RequestActorContext,
@@ -32,34 +33,36 @@ use fuz_auth::{
 };
 use fuz_db::ActionDb;
 use fuz_db::find_page::{
-    FindPageCursorGrammar, FindPageDirection, FindPageNaturalPosition, FindPagePosition,
-    to_find_page,
+    FindPageCursorGrammar, FindPageDirection, FindPageNaturalPosition, FindPageOutOfRange,
+    FindPagePosition,
 };
 use fuz_db::is_pg_unique_violation;
 use fuz_http::{InputShape, JsonrpcError, parse_strict_params, parse_strict_params_allowing_null};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cell_grant_action_specs::{
-    CellGrantCreateAuthorize, CellGrantRevokeAuthorize, grant_to_value,
-};
+use crate::cell_grant_action_specs::{CellGrantCreateAuthorize, CellGrantRevokeAuthorize};
 use crate::cell_ref_admission::require_new_refs_held;
 use fuz_cell::cell_access_sql::{CellAccess, CellCaller};
 use fuz_cell::cell_field_queries::{query_cell_field_find_for_source, query_cell_field_set};
 use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
+use fuz_cell::cell_grant_schema::CellGrantRow;
 use fuz_cell::cell_item_queries::{query_cell_item_find_for_list, query_cell_item_insert};
 use fuz_cell::cell_queries::{
     CELL_FIND_LIMIT_DEFAULT, CELL_FIND_LIMIT_MAX, CellCreateQueryInput, CellFindParams,
     CellForCaller, query_cell_access_for_caller, query_cell_bump_revision, query_cell_create,
     query_cell_data_bytes, query_cell_delete, query_cell_find, query_cell_for_caller,
-    query_cell_get, query_cell_id_by_path, query_cell_load_many_within, query_cell_lock_for_grant,
-    query_cell_lock_for_write, query_cell_update,
+    query_cell_get, query_cell_id_by_path, query_cell_load_many_in_order,
+    query_cell_load_many_within, query_cell_lock_for_grant, query_cell_lock_for_write,
+    query_cell_update,
 };
 use fuz_cell::cell_schema::{
     CELL_FIND_CURSOR_GRAMMAR, CellCloneInput, CellCreateInput, CellData, CellDeleteInput,
-    CellFindInput, CellFindOrderBy, CellGetInput, CellRow, CellUpdateInput, cell_find_order_tag,
+    CellFindInput, CellFindOrderBy, CellFindOutput, CellGetInput, CellJson, CellRow,
+    CellUpdateInput, cell_find_order_tag, to_cell_json,
 };
 use fuz_cell::error::CellError;
+use fuz_cell::json_text::JsonText;
 
 /// Consumer-injectable per-kind validator for cell `data` payloads.
 ///
@@ -189,6 +192,11 @@ pub const ERROR_CELL_FIND_SHARED_WITH_REQUIRES_AUTH: &str = "cell_find_shared_wi
 /// the caller may view, up to `CELL_FIND_LIMIT_MAX` ids, with `next_cursor:
 /// null`, so a page field beside it is refused.
 pub const ERROR_CELL_FIND_IDS_UNPAGED: &str = "cell_find_ids_unpaged";
+/// The cells an `ids` batch names hold more than [`CELL_FIND_DATA_BYTES_MAX`]
+/// of `data`.
+///
+/// A **400**. Ask for fewer ids. Only cells the caller may view are counted.
+pub const ERROR_CELL_FIND_IDS_TOO_LARGE: &str = "cell_find_ids_too_large";
 /// Wire-supplied `data` carried a `"kind"` key.
 ///
 /// `kind` is the top-level `cell.kind` column (single source of truth), so a
@@ -225,8 +233,10 @@ pub const ERROR_CELL_REF_NOT_HELD: &str = "cell_ref_not_held";
 /// `cell_clone` would copy more than one call may.
 ///
 /// A **400**. Past [`CELL_RELATIONS_BUNDLE_LIMIT`] fields or items, or
-/// [`CELL_CLONE_DATA_BYTES_MAX`] of `data`, the patched root's included. Only what the
-/// caller may view is counted, so the answer says nothing of hidden items.
+/// [`CELL_CLONE_DATA_BYTES_MAX`] of `data`, the patched root's included, or when a
+/// cell it would write holds more JSON tokens than one request may
+/// ([`fuz_http::MAX_JSON_TOKENS`]). Only what the caller may view is counted, so
+/// the answer says nothing of hidden items.
 pub const ERROR_CELL_CLONE_TOO_LARGE: &str = "cell_clone_too_large";
 
 /// `cell_create` keys whose TS twin is `optional(nullable(…))`, so an
@@ -282,6 +292,12 @@ pub const CELL_RELATIONS_BUNDLE_LIMIT: i64 = 500;
 /// body a cell was written from, so a cell near the limit may not clone. Past
 /// it the clone is [`ERROR_CELL_CLONE_TOO_LARGE`].
 pub const CELL_CLONE_DATA_BYTES_MAX: i64 = 1024 * 1024;
+
+/// The most `data` one page of cells holds, in bytes of jsonb text (mirrors
+/// the TS `CELL_FIND_DATA_BYTES_MAX`).
+///
+/// A page's first cell is always given, so a larger one is a page of its own.
+pub const CELL_FIND_DATA_BYTES_MAX: i64 = 2 * 1024 * 1024;
 
 /// Cap on a `cell_field_find` / `cell_item_find` page, forward and reverse
 /// alike (mirrors the TS `CELL_RELATION_FIND_LIMIT_MAX`).
@@ -587,38 +603,6 @@ pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Si
         .ok_or_else(cell_not_found)
 }
 
-/// A row's `CellJson` wire value as a caller at `access` sees it — the one
-/// way a [`CellRow`] reaches the wire, since it doesn't serialize.
-///
-/// `updated_by` is `null` below edit and `grant_count` below manage, so
-/// who last edited a cell and how many grants it carries are told only to
-/// those who could act on them. `created_by` stays, as the byline. The level
-/// is required, so no verb answers a cell without one. Twin of the TS
-/// `to_cell_json`; a consumer answering cells of its own projects them through
-/// it, with the level [`fuz_cell::cell_queries::CellFindRow`] or
-/// [`fuz_cell::cell_queries::query_cell_for_caller`] reads. Every key is
-/// present, a null included.
-#[must_use]
-pub fn cell_to_value(row: &CellRow, access: CellAccess) -> Value {
-    json!({
-        "id": row.id,
-        "data": row.data,
-        "kind": row.kind,
-        "visibility": row.visibility,
-        "path": row.path,
-        "refs": row.refs,
-        "parent_id": row.parent_id,
-        "root_id": row.root_id,
-        "revision": row.revision,
-        "created_at": row.created_at,
-        "updated_at": row.updated_at,
-        "deleted_at": row.deleted_at,
-        "created_by": row.created_by,
-        "updated_by": if access.edits() { row.updated_by } else { None },
-        "grant_count": (access == CellAccess::Manage).then_some(row.grant_count),
-    })
-}
-
 /// Emit a cell-domain success row for the caller, in-tx
 /// ([`fuz_auth::route_audit_emit`]). Shared by the grant / field / item
 /// handlers too; `metadata` is the per-event envelope (IDs). `db` must be the
@@ -836,7 +820,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await?;
     // the creator owns the cell it made
-    Ok(json!({ "cell": cell_to_value(&row, CellAccess::Manage) }))
+    Ok(json!({ "cell": to_cell_json(row, CellAccess::Manage) }))
 }
 
 async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -921,7 +905,7 @@ async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
         .collect::<Result<_, _>>()
         .map_err(|e| fuz_http::internal_error_with_source("cell item serialize failed", &e))?;
     Ok(json!({
-        "cell": cell_to_value(&row, access),
+        "cell": to_cell_json(row, access),
         "fields": fields,
         "fields_truncated": fields_truncated,
         "items": items,
@@ -1016,7 +1000,7 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
         cell_mutation_metadata(&updated),
     )
     .await?;
-    Ok(json!({ "cell": cell_to_value(&updated, access) }))
+    Ok(json!({ "cell": to_cell_json(updated, access) }))
 }
 
 async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -1093,51 +1077,72 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
     Ok(json!({ "ok": true, "deleted": true }))
 }
 
-/// A relation find's far-end cells, `with_cells`: each id's cell once, in the
-/// order `ids` first names it, as the caller may see it — a live cell it may
-/// view, with its level's two nulls ([`cell_to_value`]). The find already
-/// kept only the edges whose far end the caller may view; one deleted or
-/// hidden since that read is left out. The twin's `query_far_end_cells_json`.
+/// About how many bytes `cell` renders to, for its answer's
+/// [`ActionOutput::with_size_hint`].
+///
+/// `data` counts as its text, more than the JSON written where jsonb spells a
+/// number out in full. `refs` repeats the hashes `data` holds, so it can be as
+/// long again.
+fn cell_size_hint(cell: &CellRow<JsonText>) -> usize {
+    // the keys, ids, stamps and nulls
+    const REST: usize = 640;
+    let refs = cell.refs.iter().flatten().map(|r| r.len() + 3);
+    REST + cell.data.as_str().len() + refs.sum::<usize>()
+}
+
+/// What [`far_end_cells`] answers.
+pub(crate) struct FarEndCells {
+    /// The cells, `None` when the find didn't ask for them.
+    pub(crate) cells: Option<Vec<CellJson<JsonText>>>,
+    /// How many edges to build the page with (`to_find_page_natural`).
+    pub(crate) page_size: usize,
+    /// About how many bytes the cells render to.
+    pub(crate) size_hint: usize,
+}
+
+/// The far-end cells of a relation find's page (`with_cells`), and how many
+/// edges the page keeps so that every one of them has its cell.
+///
+/// `far_ends` are the far ends of the edges read, in the page's order, which
+/// may run past `page_size`. Each cell comes once, in the order the edges
+/// first name it, projected for the caller ([`to_cell_json`]). One deleted, or
+/// hidden from the caller, is left out, though the page's edges may still name
+/// it. The page ends before the first edge whose cell would take the cells'
+/// `data` past [`CELL_FIND_DATA_BYTES_MAX`], and keeps at least one edge.
+/// Twin of the TS `query_far_end_cells_json`.
 pub(crate) async fn far_end_cells<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
-    auth: Option<&RequestActorContext>,
-    ids: &[Uuid],
-) -> Result<Value, JsonrpcError> {
-    let mut distinct: Vec<Uuid> = Vec::with_capacity(ids.len());
-    for id in ids {
-        if !distinct.contains(id) {
-            distinct.push(*id);
-        }
+    caller: &CellCaller<'_>,
+    with_cells: Option<bool>,
+    far_ends: Vec<Uuid>,
+    page_size: usize,
+) -> Result<FarEndCells, JsonrpcError> {
+    if with_cells != Some(true) {
+        return Ok(FarEndCells {
+            cells: None,
+            page_size,
+            size_hint: 0,
+        });
     }
-    if distinct.is_empty() {
-        return Ok(Value::Array(Vec::new()));
-    }
-    let params = CellFindParams {
-        ids: Some(&distinct),
-        kind: None,
-        visibility: None,
-        ref_hash: None,
-        created_by: None,
-        path_prefix: None,
-        root_id: None,
-        parent_id: None,
-        caller: CellCaller::new(auth),
-        shared_with_caller_only: false,
-        order_by: CellFindOrderBy::CreatedAt,
-        order_direction: FindPageDirection::Desc,
-        limit: i64::try_from(distinct.len()).unwrap_or(i64::MAX),
-        after: None,
-    };
-    let rows = query_cell_find(client, &params)
+    let far_ends = &far_ends[..far_ends.len().min(page_size)];
+    let loaded = query_cell_load_many_in_order(client, caller, far_ends, CELL_FIND_DATA_BYTES_MAX)
         .await
         .map_err(map_cell_error)?;
-    let mut cells = Vec::with_capacity(rows.len());
-    for id in &distinct {
-        if let Some(row) = rows.iter().find(|r| r.cell.id == *id) {
-            cells.push(cell_to_value(&row.cell, row.access));
-        }
-    }
-    Ok(Value::Array(cells))
+    // an edge before it names the first cell loaded, so the cut is never 0
+    let cut = loaded
+        .last()
+        .and_then(|row| row.page_next_id)
+        .and_then(|next_id| far_ends.iter().position(|id| *id == next_id));
+    let size_hint = loaded.iter().map(|row| cell_size_hint(&row.cell)).sum();
+    let cells = loaded
+        .into_iter()
+        .map(|row| to_cell_json(row.cell, row.access))
+        .collect();
+    Ok(FarEndCells {
+        cells: Some(cells),
+        page_size: cut.unwrap_or(page_size),
+        size_hint,
+    })
 }
 
 /// Read a relation find's cursor (`cell_item_find`, `cell_field_find`): a
@@ -1195,7 +1200,7 @@ async fn handle_find<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: Option<&RequestActorContext>,
     input: CellFindInput,
-) -> Result<Value, JsonrpcError> {
+) -> Result<ActionOutput, JsonrpcError> {
     if let Some(ref_hash) = &input.ref_hash {
         validate_cell_find_ref(ref_hash)?;
     }
@@ -1320,8 +1325,8 @@ async fn handle_find<C: deadpool_postgres::GenericClient + ?Sized>(
     // The caller the visibility predicate binds — anonymous when there is
     // no acting actor, so the public arm alone admits.
     let caller = CellCaller::new(auth);
-    // A batch names at most `CELL_FIND_LIMIT_MAX` ids, so it fits one page of
-    // the cap whole.
+    // A batch names at most `CELL_FIND_LIMIT_MAX` ids, so the limit never cuts
+    // one. The byte bound can, and then it is refused below.
     let limit = if ids_batch {
         CELL_FIND_LIMIT_MAX
     } else {
@@ -1342,51 +1347,61 @@ async fn handle_find<C: deadpool_postgres::GenericClient + ?Sized>(
         order_direction,
         // one past the page, to learn whether a next one exists
         limit: limit + 1,
+        data_bytes_max: CELL_FIND_DATA_BYTES_MAX,
         after,
     };
-    let rows = query_cell_find(client, &params)
+    let mut rows = query_cell_find(client, &params)
         .await
         .map_err(map_cell_error)?;
-    let page = to_find_page(
-        rows.into_iter()
-            .map(|row| ((row.cell, row.access), row.position))
-            .collect(),
-        usize::try_from(limit).unwrap_or(0),
-        order_tag,
-    )
-    .map_err(|e| fuz_http::internal_error_with_source("cell_find page", &e))?;
-    let rows = page
-        .rows
-        .iter()
-        .map(|(cell, access)| cell_to_value(cell, *access))
-        .collect::<Vec<Value>>();
-    let mut response = serde_json::Map::new();
-    response.insert("rows".to_owned(), Value::Array(rows));
-    let next_cursor = if ids_batch { None } else { page.next_cursor };
-    response.insert(
-        "next_cursor".to_owned(),
-        next_cursor.map_or(Value::Null, Value::String),
-    );
+    rows.truncate(usize::try_from(limit).unwrap_or(0));
+    // The last row kept names the one after it when the limit or the byte
+    // bound ended the page. The row count can't say: the bound can fall right
+    // at `limit`.
+    let more = rows.last().filter(|row| row.page_next_id.is_some());
+    if ids_batch && more.is_some() {
+        return Err(fuz_http::invalid_params(
+            "cell_find ids names too much data for one answer",
+            Some(ERROR_CELL_FIND_IDS_TOO_LARGE),
+        ));
+    }
+    let next_cursor = more
+        .map(|row| {
+            let position = &row.position;
+            position.encode(order_tag).ok_or_else(|| {
+                fuz_http::internal_error_with_source(
+                    "cell_find page",
+                    &FindPageOutOfRange {
+                        micros: position.micros,
+                    },
+                )
+            })
+        })
+        .transpose()?;
     // On the `shared_with: 'me'` path, enrich with the caller's own admit
     // grants per cell so the UI can label each shared row. Omitted on every
     // other path (matches the optional `cell_grants` key in the TS output).
-    if shared_with_caller_only && !page.rows.is_empty() && auth.is_some() {
-        let cell_ids: Vec<Uuid> = page.rows.iter().map(|(cell, _)| cell.id).collect();
-        let grant_rows = query_cell_grants_for_caller_in_cells(client, &cell_ids, &params.caller)
+    let mut cell_grants = None;
+    if shared_with_caller_only && !rows.is_empty() && auth.is_some() {
+        let cell_ids: Vec<Uuid> = rows.iter().map(|row| row.cell.id).collect();
+        let grants: &mut BTreeMap<Uuid, Vec<CellGrantRow>> = cell_grants.insert(BTreeMap::new());
+        for g in query_cell_grants_for_caller_in_cells(client, &cell_ids, &params.caller)
             .await
-            .map_err(map_cell_error)?;
-        let mut cell_grants = serde_json::Map::new();
-        for g in &grant_rows {
-            let entry = cell_grants
-                .entry(g.cell_id.to_string())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Value::Array(arr) = entry {
-                arr.push(grant_to_value(g)?);
-            }
+            .map_err(map_cell_error)?
+        {
+            grants.entry(g.cell_id).or_default().push(g);
         }
-        response.insert("cell_grants".to_owned(), Value::Object(cell_grants));
     }
-    Ok(Value::Object(response))
+    let size_hint = rows.iter().map(|row| cell_size_hint(&row.cell)).sum();
+    let rows = rows
+        .into_iter()
+        .map(|row| to_cell_json(row.cell, row.access))
+        .collect();
+    Ok(ActionOutput::serialize(CellFindOutput {
+        rows,
+        next_cursor,
+        cell_grants,
+    })
+    .with_size_hint(size_hint))
 }
 
 /// Shallow-merge `patch` over `source_data` (patch-last). `kind` is not
@@ -1476,6 +1491,15 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     .map_err(map_cell_error)
 }
 
+/// Whether a clone may write a cell of this `data`: one of no more JSON tokens
+/// than a request may hold, which is what a cell written in one costs to read.
+///
+/// A cell grown a patch at a time would pass the byte bound and still cost
+/// many times that.
+fn clone_data_tokens_fit(data: &str) -> bool {
+    fuz_http::count_json_tokens(data.as_bytes()).is_some()
+}
+
 /// The refusal of a clone past its bounds.
 fn cell_clone_too_large() -> JsonrpcError {
     fuz_http::invalid_params(
@@ -1531,7 +1555,11 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     if source_fields.len() > cap || source_items.len() > cap {
         return Err(cell_clone_too_large());
     }
-    let root_bytes = query_cell_data_bytes(client, &merge_clone_data(&source.data, patch))
+    let root_data = merge_clone_data(&source.data, patch);
+    if !clone_data_tokens_fit(&root_data.to_string()) {
+        return Err(cell_clone_too_large());
+    }
+    let root_bytes = query_cell_data_bytes(client, &root_data)
         .await
         .map_err(map_cell_error)?;
     if root_bytes > CELL_CLONE_DATA_BYTES_MAX {
@@ -1539,11 +1567,12 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     }
     // Deep mode: bulk-load the item cells once (not a per-item get in the
     // loop). Every item weighs, not every distinct cell, since a cell held
-    // at two positions is copied twice. Shallow mode copies edges and needs no
-    // row loads.
-    let item_cells: std::collections::HashMap<Uuid, CellRow> = if deep {
+    // at two positions is copied twice. Their `data` stays text until the loop
+    // parses it, one cell at a time. Shallow mode copies edges and needs no row
+    // loads.
+    let item_cells: std::collections::HashMap<Uuid, CellRow<JsonText>> = if deep {
         let ids: Vec<Uuid> = source_items.iter().map(|i| i.item_id).collect();
-        query_cell_load_many_within(
+        let cells = query_cell_load_many_within(
             client,
             &caller,
             &ids,
@@ -1551,10 +1580,11 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
         )
         .await
         .map_err(map_cell_error)?
-        .ok_or_else(cell_clone_too_large)?
-        .into_iter()
-        .map(|c| (c.id, c))
-        .collect()
+        .ok_or_else(cell_clone_too_large)?;
+        if !cells.iter().all(|c| clone_data_tokens_fit(c.data.as_str())) {
+            return Err(cell_clone_too_large());
+        }
+        cells.into_iter().map(|c| (c.id, c)).collect()
     } else {
         std::collections::HashMap::new()
     };
@@ -1588,8 +1618,10 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
             let Some(cell) = item_cells.get(&item.item_id) else {
                 continue;
             };
+            // a copy, since a cell can be an item twice
+            let cell = cell.clone().parse_data().map_err(map_cell_error)?;
             let cloned =
-                clone_one_cell_row(client, &ctx.db, cell, auth, None, validator, authorizer)
+                clone_one_cell_row(client, &ctx.db, &cell, auth, None, validator, authorizer)
                     .await?;
             cloned_item_count += 1;
             cloned.id
@@ -1625,7 +1657,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     .await?;
 
     // the caller owns the clone it made
-    Ok(json!({ "cell": cell_to_value(&cloned_root, CellAccess::Manage) }))
+    Ok(json!({ "cell": to_cell_json(cloned_root, CellAccess::Manage) }))
 }
 
 // -- Spec construction ------------------------------------------------------
@@ -1697,6 +1729,17 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
         grant_create_authorizer,
         grant_revoke_authorizer,
     } = options;
+    let find_handler: ActionOutputHandler = Arc::new(|params: Value, ctx: ActionContext<'_>| {
+        Box::pin(async move {
+            // The wire schema is `with_default_fn(..., () => ({}))`, and
+            // `parse_strict_params` maps absent params (and a direct
+            // `Value::Null` caller) to `{}`, so this decodes to an empty
+            // filter.
+            let input: CellFindInput =
+                parse_strict_params_allowing_null(params, CELL_FIND_NULLABLE)?;
+            fuz_db::action_db_call!(ctx, handle_find(ctx.auth.actor(), input))
+        })
+    });
     let mut specs = vec![
         ActionSpec::with_side_effects(
             "cell_create",
@@ -1781,21 +1824,12 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
         )
         .with_rate_limit(RateLimitClass::Mutation)
         .with_id_access(&[("cell_id", IdAccess::Manage)]),
-        ActionSpec::read_only(
+        ActionSpec::new_output(
             "cell_find",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
-            action_handler(move |params, ctx| {
-                Box::pin(async move {
-                    // The wire schema is `with_default_fn(..., () => ({}))`, and
-                    // `parse_strict_params` maps absent params (and a direct
-                    // `Value::Null` caller) to `{}`, so this decodes to an
-                    // empty filter.
-                    let input: CellFindInput =
-                        parse_strict_params_allowing_null(params, CELL_FIND_NULLABLE)?;
-                    fuz_db::action_db_call!(ctx, handle_find(ctx.auth.actor(), input))
-                })
-            }),
+            false,
+            find_handler,
         )
         .with_rate_limit(RateLimitClass::Ip)
         // the filters narrow a view-filtered set: `view`, not a kind of their own
@@ -1852,70 +1886,12 @@ pub fn build_cell_spec_set(options: CellSpecSetOptions) -> Vec<ActionSpec> {
 mod tests {
     use fuz_auth::RateLimitClass;
 
-    use fuz_cell::CellVisibility;
-    use fuz_cell::cell_access_sql::CellAccess;
-    use fuz_cell::cell_schema::CellRow;
     use fuz_testing::assert_invalid_input_params;
-    use serde_json::json;
-    use uuid::Uuid;
 
     use super::{
-        CELL_PATH_LENGTH_MAX, CellSpecSetOptions, build_cell_spec_set, cell_to_value,
-        validate_cell_find_ref, validate_cell_path, validate_find_limit,
+        CELL_PATH_LENGTH_MAX, CellSpecSetOptions, build_cell_spec_set, validate_cell_find_ref,
+        validate_cell_path, validate_find_limit,
     };
-
-    /// `cell_to_value` answers every `CellJson` key, a null included, with
-    /// `updated_by` only at edit and above and `grant_count` only at manage.
-    #[test]
-    fn cell_to_value_answers_every_key_by_level() {
-        let id = Uuid::from_u128(1);
-        let author = Uuid::from_u128(2);
-        let editor = Uuid::from_u128(3);
-        let row = CellRow {
-            id,
-            data: json!({"label": "x"}),
-            kind: None,
-            visibility: CellVisibility::Public,
-            path: None,
-            refs: None,
-            parent_id: None,
-            root_id: None,
-            revision: 4,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: Some("2026-01-02T00:00:00Z".to_owned()),
-            deleted_at: None,
-            created_by: Some(author),
-            updated_by: Some(editor),
-            grant_count: 5,
-        };
-        let wire = |updated_by: serde_json::Value, grant_count: serde_json::Value| {
-            json!({
-                "id": id,
-                "data": {"label": "x"},
-                "kind": null,
-                "visibility": "public",
-                "path": null,
-                "refs": null,
-                "parent_id": null,
-                "root_id": null,
-                "revision": 4,
-                "created_at": "2026-01-01T00:00:00Z",
-                "updated_at": "2026-01-02T00:00:00Z",
-                "deleted_at": null,
-                "created_by": author,
-                "updated_by": updated_by,
-                "grant_count": grant_count,
-            })
-        };
-        for (access, expected) in [
-            (CellAccess::Manage, wire(json!(editor), json!(5))),
-            (CellAccess::Edit, wire(json!(editor), json!(null))),
-            (CellAccess::View, wire(json!(null), json!(null))),
-            (CellAccess::None, wire(json!(null), json!(null))),
-        ] {
-            assert_eq!(cell_to_value(&row, access), expected, "{access:?}");
-        }
-    }
 
     #[test]
     fn validate_find_limit_bounds() {

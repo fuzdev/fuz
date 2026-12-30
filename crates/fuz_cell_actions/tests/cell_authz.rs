@@ -117,7 +117,7 @@ use fuz_cell_actions::{
 };
 use fuz_db::{ActionDb, Pool};
 use fuz_fact::{FACT_MIGRATIONS, FactStore, PgFactStore, PutOptions, query_orphan_facts_delete};
-use fuz_http::JsonrpcError;
+use fuz_http::{JsonrpcError, MAX_JSON_TOKENS};
 use fuz_testing::{
     RpcResult, TestEngine, TestingDbOptions, assert_invalid_input_params, assert_rpc_ok,
     dispatch_options, execute_sql, grant_role, grant_scoped_role, perform_as, query_scalar, race,
@@ -1371,6 +1371,36 @@ async fn cell_clone_refuses_past_its_bounds() {
     .await;
     let (status, reason) = refusal(&grown_again);
     assert_eq!((status, reason.as_str()), TOO_LARGE);
+
+    // Tokens: no request can write an item past what one may hold, so it is
+    // seeded by query. The object, the key and the array are the other three.
+    let source = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let light = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let dense = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let set_ones = async |count: usize| {
+        let data = json!({"n": vec![1; count]}).to_string();
+        execute_sql(
+            &pool,
+            "UPDATE cell SET data = $2::text::jsonb WHERE id = $1",
+            &[&dense, &data],
+        )
+        .await;
+    };
+    // the dense item is last, so one checked in the loop would leave cells written
+    seed_items(&pool, source, light, "a", 1).await;
+    seed_items(&pool, source, dense, "b", 1).await;
+    set_ones(MAX_JSON_TOKENS - 3).await;
+    assert_rpc_ok(clone(source, true, &owner).await);
+    set_ones(MAX_JSON_TOKENS - 2).await;
+    let before = count_cells(&pool).await;
+    let (status, reason) = refusal(&clone(source, true, &owner).await);
+    assert_eq!((status, reason.as_str()), TOO_LARGE);
+    assert_eq!(count_cells(&pool).await, before, "nothing was written");
+    // it is refused as the root too, and not where it isn't copied or viewed
+    let (status, reason) = refusal(&clone(dense, false, &owner).await);
+    assert_eq!((status, reason.as_str()), TOO_LARGE);
+    assert_rpc_ok(clone(source, false, &owner).await);
+    assert_rpc_ok(clone(source, true, &cloner).await);
 }
 
 /// Seed a public space with a post under it through the dispatcher, assert a
