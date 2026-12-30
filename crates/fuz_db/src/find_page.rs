@@ -31,10 +31,9 @@
 //! and mint through [`FindPageNaturalPosition::encode`].
 //!
 //! The SQL spells the row-value comparison `(created_at, id) < ($1, $2)` out as
-//! `created_at < $1 OR (created_at = $1 AND id < $2)`, which pglet runs (it has
-//! no row-value comparison) and a `(created_at, id)` index still serves. The
-//! position's id binds as text and is cast to the kind's type in the SQL, so
-//! one position type serves every kind. The `find_page_key_*`
+//! `created_at <= $1 AND (created_at < $1 OR id < $2)`, which pglet runs (it has
+//! no row-value comparison). The position's id binds as text and is cast to the
+//! kind's type in the SQL, so one position type serves every kind. The `find_page_key_*`
 //! builders take the sort key as an expression and the direction, for a find
 //! ordered by another timestamp (`COALESCE(updated_at, created_at)`) or oldest
 //! first.
@@ -517,8 +516,25 @@ pub fn find_page_order_sql(alias: &str) -> String {
     )
 }
 
+/// The instant a cursor's micros name, bound to `$micros_param` (an `i64`), as
+/// a `timestamptz` expression.
+///
+/// The whole seconds and the micros left over are added apart: PostgreSQL
+/// multiplies an interval by a double, and a double doesn't hold every integer
+/// past 2^53, which is the year 2255 in micros.
+fn find_page_instant_sql(micros_param: usize) -> String {
+    let micros = format!("${micros_param}::bigint");
+    format!(
+        "('1970-01-01T00:00:00Z'::timestamptz + {micros} / 1000000 * interval '1 second' + {micros} % 1000000 * interval '1 microsecond')"
+    )
+}
+
 /// The predicate admitting the rows after a position in
 /// [`find_page_key_order_sql`]'s order over the same key, id, and direction.
+///
+/// The bound stands before the `OR` so PostgreSQL can start a scan of an index
+/// on the key at the position, where an `OR` alone can read every row before
+/// it.
 ///
 /// Its `micros` binds to `$micros_param` (an `i64`) and its `id` to
 /// `$id_param` (text, cast to `id_kind`'s type).
@@ -531,12 +547,13 @@ pub fn find_page_key_after_sql(
     id_kind: FindPageIdKind,
     direction: FindPageDirection,
 ) -> String {
-    let at = format!(
-        "('1970-01-01T00:00:00Z'::timestamptz + ${micros_param}::bigint * interval '1 microsecond')"
-    );
+    let at = find_page_instant_sql(micros_param);
     let cast = id_kind.sql_cast();
     let op = direction.after_op();
-    format!("({key} {op} {at} OR ({key} = {at} AND {id} {op} ${id_param}{cast}))")
+    // A row within the bound and not past the instant is at it, and the `OR`
+    // doesn't say so again: PostgreSQL would count the bound twice, and plan a
+    // page near the end for too few rows.
+    format!("({key} {op}= {at} AND ({key} {op} {at} OR {id} {op} ${id_param}{cast}))")
 }
 
 /// The predicate admitting the rows after a position in
@@ -659,8 +676,8 @@ pub struct FindPageNaturalParams {
 ///
 /// For a find keyed by its key alone, the keys after `$key` in `direction`'s
 /// order, bytewise; for an edge find, the rows after `(created_at, far id,
-/// key)` in [`find_page_natural_order_sql`]'s order. The twin's
-/// `find_page_natural_after_sql`.
+/// key)` in [`find_page_natural_order_sql`]'s order, bounded as
+/// [`find_page_key_after_sql`] is. The twin's `find_page_natural_after_sql`.
 ///
 /// # Panics
 ///
@@ -687,12 +704,10 @@ pub fn find_page_natural_after_sql(
     let (micros_param, id_param) = params
         .edge
         .expect("an edge find position binds its micros and id");
-    let at = format!(
-        "('1970-01-01T00:00:00Z'::timestamptz + ${micros_param}::bigint * interval '1 microsecond')"
-    );
+    let at = find_page_instant_sql(micros_param);
     let id_at = format!("${id_param}::text::uuid");
     format!(
-        "({created_at} {op} {at} OR ({created_at} = {at} AND ({id} {op} {id_at} OR ({id} = {id_at} AND {key_after}))))"
+        "({created_at} {op}= {at} AND ({created_at} {op} {at} OR {id} {op} {id_at} OR ({id} = {id_at} AND {key_after})))"
     )
 }
 
@@ -951,6 +966,36 @@ mod tests {
         }
         for name in ["", "2tags", "_tags", "Tags", "a-b", "a.b", &"a".repeat(65)] {
             assert!(!FindPageNaturalKind::Name.is_valid(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_position_is_a_bound_on_the_sort_key_then_the_ties() {
+        let at = "('1970-01-01T00:00:00Z'::timestamptz + $1::bigint / 1000000 * interval '1 second' + $1::bigint % 1000000 * interval '1 microsecond')";
+        for (direction, op) in [
+            (FindPageDirection::Desc, "<"),
+            (FindPageDirection::Asc, ">"),
+        ] {
+            assert_eq!(
+                find_page_key_after_sql("g.key", "g.id", 1, 2, FindPageIdKind::Uuid, direction),
+                format!("(g.key {op}= {at} AND (g.key {op} {at} OR g.id {op} $2::text::uuid))")
+            );
+            assert_eq!(
+                find_page_natural_after_sql(
+                    FindPageNaturalColumns {
+                        edge: Some(("e.created_at", "e.far_id")),
+                        key: "e.name",
+                    },
+                    FindPageNaturalParams {
+                        edge: Some((1, 2)),
+                        key: 3,
+                    },
+                    direction,
+                ),
+                format!(
+                    "(e.created_at {op}= {at} AND (e.created_at {op} {at} OR e.far_id {op} $2::text::uuid OR (e.far_id = $2::text::uuid AND e.name COLLATE \"C\" {op} $3)))"
+                )
+            );
         }
     }
 

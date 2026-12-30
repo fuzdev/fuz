@@ -1569,154 +1569,288 @@ async fn baseline_is_exempt_from_the_pool_timeouts() {
         .expect("baseline after the holder commits");
 }
 
-/// One page of `page_probe`, newest first: the find-page SQL as a paged
-/// query uses it, over the table's id kind.
+/// How a probe find pages `page_probe`.
+#[derive(Debug, Clone, Copy)]
+enum ProbeFind {
+    /// By `created_at`, then an id of the kind.
+    Id(fuz_db::find_page::FindPageIdKind),
+    /// By `created_at`, id, then name, as an edge find pages.
+    Edge,
+}
+
+/// One page of `page_probe`'s names: the find-page SQL as a paged query uses it.
 async fn probe_page(
     client: &deadpool_postgres::Object,
-    id_kind: fuz_db::find_page::FindPageIdKind,
+    find: ProbeFind,
+    direction: fuz_db::find_page::FindPageDirection,
     limit: usize,
     cursor: Option<&str>,
 ) -> fuz_db::find_page::FindPage<String> {
     use fuz_db::find_page::{
-        FindPageCursorGrammar, FindPagePosition, find_page_after_sql, find_page_micros_sql,
-        find_page_order_sql, to_find_page,
+        FindPageCursorGrammar, FindPageIdKind, FindPageNaturalColumns, FindPageNaturalKind,
+        FindPageNaturalParams, FindPageNaturalPosition, FindPagePosition, find_page_key_after_sql,
+        find_page_key_order_sql, find_page_micros_sql, find_page_natural_after_sql,
+        find_page_natural_order_sql, to_find_page, to_find_page_natural,
     };
-    let grammar = FindPageCursorGrammar::new(&["probe_cd"], id_kind);
-    let after = cursor.map(|c| grammar.parse(c).map(|(_, p)| p));
-    assert!(
-        after.as_ref().is_none_or(Option::is_some),
-        "a minted cursor parses"
-    );
-    let after = after.flatten();
+    const TAGS: &[&str] = &["probe_cd"];
+    let (after_sql, order) = match find {
+        ProbeFind::Id(id_kind) => (
+            find_page_key_after_sql("p.created_at", "p.id", 2, 3, id_kind, direction),
+            find_page_key_order_sql("p.created_at", "p.id", direction),
+        ),
+        ProbeFind::Edge => (
+            find_page_natural_after_sql(
+                FindPageNaturalColumns {
+                    edge: Some(("p.created_at", "p.id")),
+                    key: "p.name",
+                },
+                FindPageNaturalParams {
+                    edge: Some((2, 3)),
+                    key: 4,
+                },
+                direction,
+            ),
+            find_page_natural_order_sql("p.created_at", "p.id", "p.name", direction),
+        ),
+    };
+    // a cursor that does not parse panics here, never reads as the first page
+    let after: Option<(FindPagePosition, Option<String>)> = cursor.map(|c| {
+        match find {
+            ProbeFind::Id(id_kind) => FindPageCursorGrammar::new(TAGS, id_kind)
+                .parse(c)
+                .map(|(_, p)| (p, None)),
+            ProbeFind::Edge => {
+                FindPageCursorGrammar::edge(TAGS, FindPageIdKind::Uuid, FindPageNaturalKind::Name)
+                    .parse_natural(c)
+                    .and_then(|(_, p)| Some((p.edge?, Some(p.key))))
+            }
+        }
+        .unwrap()
+    });
     let fetch = i64::try_from(limit + 1).unwrap();
+    let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&fetch];
+    if let Some((position, key)) = &after {
+        params.push(&position.micros);
+        params.push(&position.id);
+        if let Some(key) = key {
+            params.push(key);
+        }
+    }
     let sql = format!(
-        "SELECT p.id::text, {micros} FROM page_probe p {filter} ORDER BY {order} LIMIT $1",
+        "SELECT p.id::text, {micros}, p.name FROM page_probe p {filter} ORDER BY {order} LIMIT $1",
         micros = find_page_micros_sql("p"),
         filter = if after.is_some() {
-            format!("WHERE {}", find_page_after_sql("p", 2, 3, id_kind))
+            format!("WHERE {after_sql}")
         } else {
             String::new()
         },
-        order = find_page_order_sql("p"),
     );
-    let rows = match &after {
-        Some(after) => client
-            .query(&sql, &[&fetch, &after.micros, &after.id])
-            .await
-            .unwrap(),
-        None => client.query(&sql, &[&fetch]).await.unwrap(),
-    };
-    let rows = rows
-        .iter()
-        .map(|r| {
-            let id: String = r.get(0);
-            (
-                id.clone(),
-                FindPagePosition {
-                    micros: r.get(1),
-                    id,
-                },
-            )
-        })
-        .collect();
-    to_find_page(rows, limit, "probe_cd").unwrap()
+    let rows = client.query(&sql, &params).await.unwrap();
+    let rows = rows.iter().map(|r| {
+        let id: String = r.get(0);
+        let position = FindPagePosition {
+            micros: r.get(1),
+            id: id.clone(),
+        };
+        (id, position, r.get::<_, String>(2))
+    });
+    match find {
+        ProbeFind::Id(_) => {
+            to_find_page(rows.map(|(_, p, name)| (name, p)).collect(), limit, TAGS[0]).unwrap()
+        }
+        ProbeFind::Edge => to_find_page_natural(
+            rows.map(|(_, p, key)| {
+                let edge = Some(p);
+                (key.clone(), FindPageNaturalPosition { edge, key })
+            })
+            .collect(),
+            limit,
+            TAGS[0],
+            FindPageNaturalKind::Name,
+        )
+        .unwrap(),
+    }
 }
 
-/// Walk `page_probe`, its ids of `id_type`, at several page sizes over rows
-/// that share a `created_at` to the microsecond, and rows one microsecond
-/// apart, asserting each walk visits every row once, newest first, ties by id.
-async fn walk_page_probe(
+/// Create `page_probe`, its ids of `id_type`, with a row named `probe_<index>`
+/// at each instant.
+async fn seed_page_probe(
     client: &deadpool_postgres::Object,
-    id_kind: fuz_db::find_page::FindPageIdKind,
     id_type: &str,
-    ids: &[String],
+    rows: &[(String, String)],
 ) {
     client
         .batch_execute(&format!(
-            "CREATE TABLE page_probe (id {id_type} PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL)"
+            "DROP TABLE IF EXISTS page_probe;
+             CREATE TABLE page_probe (
+                 id {id_type} NOT NULL, created_at TIMESTAMPTZ NOT NULL, name TEXT PRIMARY KEY
+             )"
         ))
         .await
         .unwrap();
-    for (id, fraction) in ids.iter().zip([
-        ".000002", ".000002", ".000002", ".000001", ".000001", "", ".000003",
-    ]) {
+    for (i, (id, at)) in rows.iter().enumerate() {
         client
             .execute(
                 &format!(
-                    "INSERT INTO page_probe VALUES ($1::text::{id_type}, $2::text::timestamptz)"
+                    "INSERT INTO page_probe VALUES ($1::text::{id_type}, $2::text::timestamptz, $3)"
                 ),
-                &[id, &format!("2026-01-01T00:00:00{fraction}Z")],
+                &[id, at, &format!("probe_{i}")],
             )
             .await
             .unwrap();
     }
-    let expected: Vec<String> = client
+}
+
+/// Every `page_probe` name, in the order both finds page.
+async fn all_probe_names(
+    client: &deadpool_postgres::Object,
+    direction: fuz_db::find_page::FindPageDirection,
+) -> Vec<String> {
+    let dir = direction.sql();
+    client
         .query(
-            "SELECT id::text FROM page_probe ORDER BY created_at DESC, id DESC",
+            &format!(
+                "SELECT name FROM page_probe
+                 ORDER BY created_at {dir}, id {dir}, name COLLATE \"C\" {dir}"
+            ),
             &[],
         )
         .await
         .unwrap()
         .iter()
         .map(|r| r.get(0))
-        .collect();
-    assert_eq!(expected.len(), ids.len());
+        .collect()
+}
 
-    for limit in [1, 2, 3, 7, 8] {
-        let mut seen = Vec::new();
-        let mut cursor: Option<String> = None;
-        for _ in 0..10 {
-            let page = probe_page(client, id_kind, limit, cursor.as_deref()).await;
-            assert!(page.rows.len() <= limit);
-            seen.extend(page.rows);
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                break;
+const PAGE_DIRECTIONS: [fuz_db::find_page::FindPageDirection; 2] = [
+    fuz_db::find_page::FindPageDirection::Desc,
+    fuz_db::find_page::FindPageDirection::Asc,
+];
+
+/// Walk `page_probe`, its ids of `id_type` made by `new_id`, at several page
+/// sizes and in both directions, asserting each walk visits every row once, in
+/// order. The rows share a `created_at` to the microsecond or are one
+/// microsecond apart, at points in the cursor's range up to its last instant.
+/// Of an edge find's, some share their id too, so only the name tells them
+/// apart.
+async fn walk_page_probe(find: ProbeFind, id_type: &str, new_id: fn() -> String) {
+    let pool = DB.open().await;
+    let client = pool.get().await.unwrap();
+    for (second, fractions) in [
+        (
+            "2026-01-01T00:00:00",
+            [
+                ".000002", ".000002", ".000002", ".000001", ".000001", "", ".000003",
+            ],
+        ),
+        // .740992 is 2^53 microseconds, and a double holds only the even ones
+        // after it
+        (
+            "2255-06-05T23:47:34",
+            [
+                ".740991", ".740992", ".740993", ".740993", ".740994", ".740995", ".740997",
+            ],
+        ),
+        (
+            "9999-12-31T23:59:59",
+            [
+                ".999999", ".999999", ".999998", ".999984", ".999983", ".999967", ".999966",
+            ],
+        ),
+    ] {
+        let mut rows = fractions.map(|fraction| (new_id(), format!("{second}{fraction}Z")));
+        if matches!(find, ProbeFind::Edge) {
+            // each instant list has a pair at one instant here
+            for (from, to) in [(0, 1), (2, 3)] {
+                let id = rows[from].0.clone();
+                rows[to].0 = id;
             }
         }
-        assert_eq!(cursor, None, "limit {limit}: the walk ends");
-        assert_eq!(seen, expected, "limit {limit}");
+        seed_page_probe(&client, id_type, &rows).await;
+        for direction in PAGE_DIRECTIONS {
+            let expected = all_probe_names(&client, direction).await;
+            assert_eq!(expected.len(), rows.len());
+            for limit in [1, 2, 3, 7, 8] {
+                let case = format!("{second}, {direction:?}, limit {limit}");
+                let mut seen = Vec::new();
+                let mut cursor: Option<String> = None;
+                for _ in 0..10 {
+                    let page = probe_page(&client, find, direction, limit, cursor.as_deref()).await;
+                    assert!(page.rows.len() <= limit);
+                    seen.extend(page.rows);
+                    cursor = page.next_cursor;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(cursor, None, "{case}: the walk ends");
+                assert_eq!(seen, expected, "{case}");
+            }
+        }
     }
+}
+
+fn new_uuid_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Two UUIDs' hex, 64 lowercase digits, as a digest's.
+fn new_digest_id() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 /// A walk over UUID-keyed rows visits each row once, in order. Twin of
 /// `fuz_app`'s `find_page.db.test.ts`.
 #[tokio::test]
 async fn a_find_page_walk_visits_every_row_once_in_order() {
-    let pool = DB.open().await;
-    let client = pool.get().await.unwrap();
-    let ids: Vec<String> = (0..7).map(|_| uuid::Uuid::new_v4().to_string()).collect();
-    walk_page_probe(
-        &client,
-        fuz_db::find_page::FindPageIdKind::Uuid,
-        "uuid",
-        &ids,
-    )
-    .await;
+    let find = ProbeFind::Id(fuz_db::find_page::FindPageIdKind::Uuid);
+    walk_page_probe(find, "uuid", new_uuid_id).await;
 }
 
 /// The same walk over digest-keyed rows, as `auth_session`'s are.
 #[tokio::test]
 async fn a_find_page_walk_over_digest_ids_visits_every_row_once_in_order() {
+    let find = ProbeFind::Id(fuz_db::find_page::FindPageIdKind::Hash);
+    walk_page_probe(find, "text", new_digest_id).await;
+}
+
+/// The same walk as an edge find pages.
+#[tokio::test]
+async fn a_find_page_walk_over_edges_visits_every_row_once_in_order() {
+    walk_page_probe(ProbeFind::Edge, "uuid", new_uuid_id).await;
+}
+
+/// Past the largest cursor an ascending page is empty, and a descending one
+/// holds the rest, the row at that last instant left out.
+#[tokio::test]
+async fn the_largest_find_page_cursor_reads_a_page() {
+    use fuz_db::find_page::{FIND_PAGE_MICROS_MAX, FindPageIdKind};
     let pool = DB.open().await;
     let client = pool.get().await.unwrap();
-    // two UUIDs' hex, 64 lowercase digits, as a digest's
-    let ids: Vec<String> = (0..7)
-        .map(|_| {
-            format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            )
-        })
-        .collect();
-    walk_page_probe(
-        &client,
-        fuz_db::find_page::FindPageIdKind::Hash,
-        "text",
-        &ids,
-    )
-    .await;
+    let last = new_uuid_id();
+    let rows = [
+        (new_uuid_id(), "2026-01-01T00:00:00Z".to_owned()),
+        (last.clone(), "9999-12-31T23:59:59.999999Z".to_owned()),
+    ];
+    seed_page_probe(&client, "uuid", &rows).await;
+    for (find, key_segment) in [
+        (ProbeFind::Id(FindPageIdKind::Uuid), ""),
+        (ProbeFind::Edge, ".probe_1"),
+    ] {
+        let largest = format!("v1.probe_cd.{FIND_PAGE_MICROS_MAX}.{last}{key_segment}");
+        for (direction, expected) in PAGE_DIRECTIONS
+            .into_iter()
+            .zip([vec!["probe_0".to_owned()], Vec::new()])
+        {
+            let page = probe_page(&client, find, direction, 5, Some(&largest)).await;
+            assert_eq!(page.rows, expected, "{find:?}, {direction:?}");
+            assert_eq!(page.next_cursor, None, "{find:?}, {direction:?}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
