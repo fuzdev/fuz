@@ -15,8 +15,8 @@ use serde_json::Value;
 use crate::account_queries::{
     AccountIdentitySnapshot, AdminAccountEntry, query_account_by_email, query_account_by_id,
     query_account_by_username, query_account_lock_for_purge, query_account_lock_live,
-    query_account_purge_advisory_lock, query_account_soft_delete, query_account_undelete,
-    query_admin_account_find, query_purge_account,
+    query_account_lock_live_many, query_account_purge_advisory_lock, query_account_soft_delete,
+    query_account_undelete, query_admin_account_find, query_purge_account,
 };
 use crate::account_rate_keys::{login_account_rate_key, password_change_rate_key};
 use crate::account_schema::ADMIN_SESSION_FIND_CURSOR_GRAMMAR;
@@ -737,6 +737,13 @@ async fn handle_invite_delete(
     reject_unknown_keys(params, keys::INVITE_DELETE)?;
     let invite_id = parse_uuid_param(params, "invite_id")?;
 
+    // The caller's account row before the invite. A revoke of an admin, or its
+    // account's removal, holds every admin's account and grants while it deletes
+    // that admin's invites, and this call locks its own grants at its commit, so
+    // with the invite alone the two could deadlock.
+    query_account_lock_live_many(db, &[ctx.auth.account.id])
+        .await
+        .map_err(|e| internal_error_with_source("invite_delete account lock failed", &e))?;
     let deleted = query_invite_delete_unclaimed(db, &invite_id)
         .await
         .map_err(|e| internal_error_with_source("invite_delete query failed", &e))?;
@@ -1080,23 +1087,26 @@ async fn cancel_incoming_offers(
     Ok(())
 }
 
-/// Delete the unclaimed invites the removed account's actors issued, each
-/// audited as an `invite_delete` is. An invite records no authority, so one
-/// outliving its issuer's account would still admit a signup; deleted, it
-/// answers a signup as a revoked one does, and an undelete can't revive it. A
+/// Delete the unclaimed invites the actors issued, each audited as an
+/// `invite_delete` of the caller's is, and return how many went.
+///
+/// An invite records no authority, so one outliving its issuer's account or
+/// `admin` grant would still admit a signup; deleted, it answers a signup as a
+/// revoked one does, and neither an undelete nor a new grant can revive it. A
 /// claimed invite is untouched.
-async fn void_unclaimed_invites(
+///
+/// Lock the actors' account rows first, as an invite create locks its issuer's:
+/// an invite created in flight then commits first and is deleted here, or
+/// waits. Twin of the TS `void_unclaimed_invites`.
+pub(crate) async fn void_unclaimed_invites(
     ctx: &AuthenticatedActionContext<'_>,
     db: &(impl deadpool_postgres::GenericClient + ?Sized),
-    actors: &[ActorRow],
-) -> Result<(), JsonrpcError> {
-    let actor_ids: Vec<uuid::Uuid> = actors.iter().map(|a| a.id).collect();
-    let invite_ids = query_invite_delete_unclaimed_by_creators(db, &actor_ids)
+    actor_ids: &[uuid::Uuid],
+) -> Result<usize, JsonrpcError> {
+    let invite_ids = query_invite_delete_unclaimed_by_creators(db, actor_ids)
         .await
         .map_err(|e| internal_error_with_source("invite void failed", &e))?;
-    // The remover's row, as an `invite_delete` call writes it: the acting
-    // actor and account, as the TS twin writes this row.
-    for invite_id in invite_ids {
+    for invite_id in &invite_ids {
         ctx.audit_emit(
             db,
             AuditLogInput::for_event(AuditEventType::InviteDelete)
@@ -1109,7 +1119,7 @@ async fn void_unclaimed_invites(
         )
         .await?;
     }
-    Ok(())
+    Ok(invite_ids.len())
 }
 
 /// Soft-delete an account (self-or-admin, reversible tombstone).
@@ -1268,7 +1278,8 @@ pub async fn account_delete_apply(
     let _ = query_revoke_all_api_tokens_for_account(db, &target_account_id)
         .await
         .map_err(|e| internal_error_with_source("token revoke failed", &e))?;
-    void_unclaimed_invites(ctx, db, &actors).await?;
+    let actor_ids: Vec<uuid::Uuid> = actors.iter().map(|a| a.id).collect();
+    void_unclaimed_invites(ctx, db, &actor_ids).await?;
     ctx.close_connections_after_commit(ConnectionCloseTarget::Account(target_account_id));
 
     emit_account_lifecycle_audit(
@@ -1421,7 +1432,8 @@ pub async fn account_purge_cascade(
     cancel_incoming_offers(ctx, db, target_account_id).await?;
     // The cascade reaches no invite, so it would leave the account's unclaimed
     // ones usable.
-    void_unclaimed_invites(ctx, db, &actors).await?;
+    let actor_ids: Vec<uuid::Uuid> = actors.iter().map(|a| a.id).collect();
+    void_unclaimed_invites(ctx, db, &actor_ids).await?;
     // Before the cascade as well: it would delete the account's sessions and
     // tokens in its own plan's order, against a revoke or a sweep of the same
     // rows taking them in id order — the order these take them in.

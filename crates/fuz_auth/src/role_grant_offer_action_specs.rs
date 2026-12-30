@@ -30,6 +30,7 @@ use crate::actor_queries::{
     query_count_active_accounts_with_global_role_locked, query_create_role_grant,
     query_role_grant_find_unrevoked_for_actor_roles,
 };
+use crate::admin_action_specs::void_unclaimed_invites;
 use crate::audit_emitter::{
     AuditLogInput, AuditPostCommit, RoleGrantAuditGrant, role_grant_audit_metadata,
 };
@@ -1789,9 +1790,14 @@ async fn handle_role_grant_revoke(
     }
 
     let locked = role_grant_revoke_lock(ctx, db, check, role_grant_id, actor_id).await?;
-    role_grant_revoke_apply(ctx, db, check, &locked, reason.as_deref()).await?;
+    let invites_deleted =
+        role_grant_revoke_apply(ctx, db, check, &locked, reason.as_deref()).await?;
 
-    Ok(serde_json::json!({ "ok": true, "revoked": true }))
+    let mut output = serde_json::json!({ "ok": true, "revoked": true });
+    if let Some(invites_deleted) = invites_deleted {
+        output["invites_deleted"] = invites_deleted.into();
+    }
+    Ok(output)
 }
 
 /// What [`role_grant_revoke_lock`] found and locked, for
@@ -1972,7 +1978,8 @@ pub async fn role_grant_revoke_lock(
 /// Revokes the grant (ending the revokee's incoming sibling offers and each
 /// offer its actor made that fails the re-check), audits and notifies it, and
 /// revokes each `revoked_with` dependent the same way, each reported as caused
-/// by this one.
+/// by this one. A global `admin` grant takes the unclaimed invites its actor
+/// issued with it, and the answer is how many; it is `None` for any other grant.
 ///
 /// # Errors
 ///
@@ -1985,7 +1992,7 @@ pub async fn role_grant_revoke_apply(
     check: &OfferGrantorCheck<'_>,
     locked: &RoleGrantRevokeLocked,
     reason: Option<&str>,
-) -> Result<(), JsonrpcError> {
+) -> Result<Option<usize>, JsonrpcError> {
     let RoleGrantRevokeLocked {
         actor_id,
         role_grant_row,
@@ -2071,7 +2078,14 @@ pub async fn role_grant_revoke_apply(
         }
     }
 
-    Ok(())
+    // Only a global `admin` mints invites, so the ones this actor left open end
+    // with its grant, as an account's end with its removal. Under the revokee's
+    // account row, taken above.
+    if role_grant_row.role != ROLE_ADMIN || role_grant_row.scope_id.is_some() {
+        return Ok(None);
+    }
+    let invites_deleted = void_unclaimed_invites(ctx, db, &[target_actor_id]).await?;
+    Ok(Some(invites_deleted))
 }
 
 /// A revoke's query error as the verb answers it: the grantor re-check's own

@@ -3081,6 +3081,109 @@ async fn role_grant_revoke_last_admin_counts_without_the_revoked_grant() {
     assert!(active(first_admin).await);
 }
 
+/// Revoking a global `admin` grant, by another admin or by its holder, deletes
+/// the unclaimed invites that actor issued, each with an `invite_delete` row as
+/// the revoker's, and answers how many. A claimed invite, one of the account's
+/// other admin actor and one of another account stay, and a revoke of another
+/// role touches none and answers no count. Twin of
+/// `role_grant_offer_actions.revoke_invites.db.test.ts`.
+#[tokio::test]
+async fn revoking_admin_deletes_the_actors_unclaimed_invites() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let audit = build_audit(pool.clone());
+    let admin = with_grant(seed_admin(&pool).await, ROLE_ADMIN, None);
+    seed_role_grant_direct(&pool, admin.actor.id, ROLE_ADMIN, None).await;
+    let roles = app_registry();
+    let invite = async |username: &str, created_by: uuid::Uuid| -> uuid::Uuid {
+        fuz_auth::query_create_invite(
+            &client,
+            fuz_auth::CreateInviteInput {
+                email: None,
+                username: Some(username),
+                created_by,
+            },
+        )
+        .await
+        .expect("invite")
+        .id
+    };
+    let invite_ids = async || -> Vec<uuid::Uuid> {
+        client
+            .query("SELECT id FROM invite ORDER BY id", &[])
+            .await
+            .expect("invites")
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    };
+    let revoke = async |caller: &RequestActorContext, actor_id: uuid::Uuid, grant: uuid::Uuid| {
+        RoleGrantOfferActionSpecs::dispatch(
+            "role_grant_revoke",
+            &json!({"actor_id": actor_id, "role_grant_id": grant}),
+            &handler_context(caller, &audit),
+            &ActionDb::Pool(&client),
+            &AdminOfferAuthorize,
+            &roles,
+        )
+        .await
+        .expect("revoke")
+    };
+    let mut kept = vec![invite("kept_admin", admin.actor.id).await];
+
+    for by_self in [false, true] {
+        let issuer = with_grant(
+            seed_actor_context(&pool, &format!("demoted_{by_self}")).await,
+            ROLE_ADMIN,
+            None,
+        );
+        let issuer_actor = issuer.actor.id;
+        let admin_grant = seed_role_grant_direct(&pool, issuer_actor, ROLE_ADMIN, None).await;
+        let persona = seed_extra_actor(&pool, issuer.account.id, "persona").await;
+        seed_role_grant_direct(&pool, persona, ROLE_ADMIN, None).await;
+        let teacher = seed_role_grant_direct(&pool, issuer_actor, "teacher", None).await;
+        let unclaimed = [
+            invite(&format!("unclaimed_a_{by_self}"), issuer_actor).await,
+            invite(&format!("unclaimed_b_{by_self}"), issuer_actor).await,
+        ];
+        let claimed = invite(&format!("claimed_{by_self}"), issuer_actor).await;
+        assert!(
+            fuz_auth::query_invite_claim_unscoped(&client, &claimed, &admin.account.id)
+                .await
+                .expect("claim")
+        );
+        kept.push(claimed);
+        kept.push(invite(&format!("kept_persona_{by_self}"), persona).await);
+        kept.sort();
+
+        let output = revoke(&admin, issuer_actor, teacher).await;
+        assert_eq!(output, json!({"ok": true, "revoked": true}));
+        assert_eq!(invite_ids().await.len(), kept.len() + unclaimed.len());
+
+        let caller = if by_self { &issuer } else { &admin };
+        let output = revoke(caller, issuer_actor, admin_grant).await;
+        assert_eq!(
+            output,
+            json!({"ok": true, "revoked": true, "invites_deleted": 2})
+        );
+        assert_eq!(invite_ids().await, kept);
+        for id in unclaimed {
+            let rows: Vec<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = client
+                .query(
+                    "SELECT actor_id, account_id FROM audit_log
+                     WHERE event_type = 'invite_delete' AND metadata->>'invite_id' = $1",
+                    &[&id.to_string()],
+                )
+                .await
+                .expect("audit rows")
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            assert_eq!(rows, vec![(Some(caller.actor.id), Some(caller.account.id))]);
+        }
+    }
+}
+
 /// Two concurrent `role_grant_revoke`s of each other's global `admin` grant,
 /// the last two admin accounts: the last-admin guard's locked count serializes
 /// them, so exactly one lands and the other is refused 403

@@ -35,6 +35,9 @@
 //! grants; a revoke takes its revokee's account first, and a scope teardown
 //! supersedes only the offers its lock took.
 //!
+//! And an `invite_delete` against a revoke of an admin, or its account's removal,
+//! played over raw SQL: the call waits at its caller's account holding no invite.
+//!
 //! And a purge against the rows its cascade reaches, each pinned mid-cascade
 //! by a third transaction holding one row of it: an admin's revoke of a grant
 //! they granted, across their purge, stamps `revoked_by` without waiting on the
@@ -1509,4 +1512,65 @@ async fn a_purge_whose_target_turns_the_last_admin_while_it_waits_at_its_row_is_
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
 async fn a_delete_whose_target_turns_the_last_admin_while_it_waits_at_its_row_is_refused() {
     a_removal_whose_target_turns_the_last_admin_is_refused("account_delete").await;
+}
+
+/// A revoke of an admin, or its account's removal, holds every admin's account
+/// and grants when it reaches that admin's invites, and an `invite_delete` locks
+/// its caller's grants at its commit. So the call waits at its caller's account
+/// before it takes the invite, or the two would deadlock.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn an_invite_delete_waits_on_an_admins_removal_holding_no_invite() {
+    let pool = fresh_postgres_db().await;
+    let caller = common::seed_admin_actor(&pool, "race_caller").await;
+    let issuer = common::seed_admin_actor(&pool, "race_issuer").await;
+    let client = pool.get().await.unwrap();
+    let invite_id = fuz_auth::query_create_invite(
+        &client,
+        CreateInviteInput {
+            email: None,
+            username: Some("race_invitee"),
+            created_by: issuer.actor.id,
+        },
+    )
+    .await
+    .expect("the invite")
+    .id;
+
+    let mut removal_client = pool.get().await.unwrap();
+    let removal = removal_client.transaction().await.unwrap();
+    query_count_active_accounts_with_global_role_locked(&removal, ROLE_ADMIN, None)
+        .await
+        .expect("the guard's rows");
+    let removal_ends = async {
+        until_lock_waiters(&pool, 1, "the invite_delete waits on the guard's rows").await;
+        let free = removal
+            .query(
+                "SELECT id FROM invite WHERE id = $1 FOR UPDATE NOWAIT",
+                &[&invite_id],
+            )
+            .await;
+        removal.commit().await.expect("release");
+        free
+    };
+    let deletes = async {
+        in_tx!(pool, |tx| async {
+            let deleted = admin_action(
+                &pool,
+                &caller,
+                "invite_delete",
+                &json!({ "invite_id": invite_id }),
+                &tx,
+            )
+            .await?;
+            // as the dispatcher ends the call
+            fuz_auth::confirm_actor_role_grants_active(&tx, &caller)
+                .await
+                .expect("the caller's grants stand");
+            Ok::<Value, JsonrpcError>(deleted)
+        })
+    };
+    let (free, deleted) = tokio::join!(removal_ends, deletes);
+    free.expect("the removal takes the invite");
+    deleted.expect("the invite_delete, once the removal ended");
 }

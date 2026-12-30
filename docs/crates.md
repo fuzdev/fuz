@@ -857,6 +857,10 @@ rules a change must keep:
   grants of every dependent role in the same transaction, each audited with
   the anchor as `cause_id` and reason `role_grant_revoked_with`. Never on a
   self-service disable, a scoped anchor, or a direct query call.
+- **A revoked global `admin` takes its unclaimed invites with it**: the admin
+  `role_grant_revoke` deletes the ones the revokee's actor issued, in the same
+  transaction, each audited as the revoker's `invite_delete`, and answers how
+  many (`invites_deleted`). Never on a direct query call.
 - Every rate-limited attempt reserves its slot before it runs, and an attempt
   abandoned after its Argon2 work started is still charged.
 - `AuditEventType` is the spine-wide closed registry (auth and cell events):

@@ -323,10 +323,10 @@ pub async fn query_invite_delete_unclaimed(
 }
 
 /// Delete every unclaimed invite issued by one of `created_by_actor_ids` —
-/// the invite cascade of an account delete or purge.
+/// the invite cascade of an account delete or purge, and of a revoked `admin`.
 ///
-/// An invite records no authority, so one outliving its issuer's account
-/// would still admit a signup. Deleting is how an invite is revoked
+/// An invite records no authority, so one outliving its issuer's account or
+/// `admin` would still admit a signup. Deleting is how an invite is revoked
 /// ([`query_invite_delete_unclaimed`]), so a voided invite answers a signup
 /// as a revoked or unknown one does, and an undelete has nothing to bring
 /// back. A claimed invite stays, as the record of the signup it admitted.
