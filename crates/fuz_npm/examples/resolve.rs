@@ -1075,7 +1075,7 @@ fn error_message(error: &FuziError, from_flag: bool) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
-        _ => fuz_sys::cli::format_error_chain(error),
+        _ => fuz_sys::cli::format_error_chain_lines(error),
     }
 }
 
@@ -1247,7 +1247,7 @@ mod tests {
         assert_eq!(
             v["message"],
             json!(
-                "package.json declares \"packageExtensions\", which fuzi does not model — remove it, or install with npm\n\
+                "package.json declares \"packageExtensions\", which fuzi does not model — remove it, or install with npm\n  \
                  .npm-extension.mjs at the project root changes how npm resolves, which fuzi does not model — remove it, or install with npm"
             )
         );

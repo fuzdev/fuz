@@ -1873,16 +1873,21 @@ How errors reach the user:
   escaped, by `Debug`. A `%` field prints as its `Display` writes it, so it
   carries such text only once escaped (`quoted`). The event's message and an
   error passed as a value need the same: the layer escapes the terminal controls
-  in those, but not a newline. `format_error_chain` escapes the causes it
-  appends, not the error's own text: an error whose own text is untrusted, a
-  parser's say, goes in a plain field too (`error = format_error_chain(&e)`).
+  in those, but not a newline. `format_error_chain` returns one line with
+  nothing unprintable in it, so a `%` field can hold it. It leaves a `\` as it
+  is, so a newline it escaped and a `\n` written out in the text print the same,
+  in a plain field too, which doubles both. A type whose text has to tell them
+  apart shows the value with `quoted`.
 - **Source chains** — `fuz`, `fuzd`, `fuzf`, `xtask`, and the spine servers
-  print the chain on their `error:` line via `format_error_chain` (`xtask` and a
-  server's `main` through `report_failure`, a server with `StartupError`'s hint
-  and exit code): each cause `: `-joined, skipping one the text so far already
-  ends with, each cut to a bounded length and escaped. A cause that must not be
-  printed — a URL that can carry a credential, text its own message shows
-  bounded — stays out of `source()`.
+  print the chain on their `error:` line via `format_error_chain` (`fuzf`,
+  `xtask` and a server's `main` through `report_failure`, a server with
+  `StartupError`'s hint and exit code): each cause `: `-joined, skipping one the
+  text so far already ends with, each cut to a bounded length, the whole
+  escaped. `format_error_chain_lines` keeps the error's own line breaks, for one
+  that lists what is wrong one per line, each line after the first indented so
+  that none reads as an `error:` or `hint:` line, and `report_failure` prints
+  that. A cause that must not be printed — a URL that can carry a credential,
+  text its own message shows bounded — stays out of `source()`.
 - **Hints** — `.hint()` exists only where some binary renders it (`fuz`, `fuzf`,
   `fuzd`, the `cargo xtask` commands, the spine servers' `StartupError`). It
   returns `Option<&'static str>` on a leaf whose hints are constants

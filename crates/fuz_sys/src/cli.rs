@@ -140,8 +140,10 @@ fn args_utf8(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<S
         .collect()
 }
 
-/// The message a CLI prints after `error:` — `error`'s text, then each cause
-/// in its source chain, `: `-joined.
+/// `error`'s text, then each cause in its source chain, `: `-joined on one line.
+///
+/// The message for a log line, and for a CLI's `error:` line when none of its
+/// errors spans lines ([`format_error_chain_lines`] keeps an error's own lines).
 ///
 /// Most wrapped errors keep their cause as a `#[source]` rather than in their
 /// text (`failed to write {path}`), so the top-level text alone drops the
@@ -151,19 +153,47 @@ fn args_utf8(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Vec<S
 /// (`file lock io error: {0}`, a transparent or `"{0}"` wrapper) — and when it
 /// has no text.
 ///
-/// Each cause appended is cut to `MAX_CAUSE_LEN` bytes ([`truncate`]) and
-/// then passed through [`escape_message`]: a third-party error's text (an
-/// I/O, parser, or HTTP client error) is printed by no type that bounds or
-/// escapes it, while a fuz error's own escapes pass through unchanged. The
-/// comparison is made on the text as printed, before escaping. An error
-/// whose source carries text that must not be printed — a credential, bytes
-/// its own message shows escaped or bounded — keeps it out of `source()`,
-/// since this prints every cause it reaches.
+/// The whole of it is passed through [`escape_message`]: a third-party error's
+/// text (an I/O, parser, or HTTP client error) is printed by no type that
+/// escapes it, while a fuz error's own escapes pass through unchanged. Each
+/// cause is first cut to `MAX_CAUSE_LEN` bytes ([`truncate`]); `error`'s own
+/// text is printed at any length. The comparison is made on the text before
+/// escaping. An error whose source carries text that must not be printed — a
+/// credential, bytes its own message shows escaped or bounded — keeps it out of
+/// `source()`, since this prints every cause it reaches.
 #[must_use]
 pub fn format_error_chain(error: &dyn std::error::Error) -> String {
-    let mut message = error.to_string();
-    // the chain as printed before escaping, which each cause is compared against
-    let mut shown = message.clone();
+    let own = error.to_string();
+    let message = escape_message(&own);
+    append_causes(error, own, message)
+}
+
+/// [`format_error_chain`] with the line breaks in `error`'s own text kept, for
+/// an error that lists what is wrong one per line. A cause's are escaped still.
+///
+/// Every line after the first is indented, two spaces added where it starts
+/// with none, so no line of the error, or of a value it quotes, reads as an
+/// `error:` or `hint:` line of the binary's.
+#[must_use]
+pub fn format_error_chain_lines(error: &dyn std::error::Error) -> String {
+    let own = error.to_string();
+    let mut message = String::new();
+    for (index, line) in own.split('\n').enumerate() {
+        if index > 0 {
+            message.push('\n');
+            if !line.is_empty() && !line.starts_with(' ') {
+                message.push_str("  ");
+            }
+        }
+        message.push_str(&escape_message(line));
+    }
+    append_causes(error, own, message)
+}
+
+/// `message`, with each cause of `error` that `shown` doesn't already show
+/// appended as [`format_error_chain`] documents. `shown` is `error`'s own text
+/// before escaping, and `message` is that text as it is to print.
+fn append_causes(error: &dyn std::error::Error, mut shown: String, mut message: String) -> String {
     let mut source = error.source();
     while let Some(cause) = source {
         let cause_text = cause.to_string();
@@ -182,8 +212,8 @@ pub fn format_error_chain(error: &dyn std::error::Error) -> String {
 }
 
 /// The lines a binary prints to stderr for a failure: `error: ` and the
-/// [`format_error_chain`] of `error`, then `hint: ` and `hint` when there is
-/// one. Each line ends in a newline.
+/// [`format_error_chain_lines`] of `error`, then `hint: ` and `hint` when there
+/// is one. Each line ends in a newline.
 ///
 /// `hint` is advice for fixing the error, and only advice: this function owns
 /// the `hint:` label, so the text doesn't carry one. An error's `hint()`
@@ -192,7 +222,7 @@ pub fn format_error_chain(error: &dyn std::error::Error) -> String {
 /// `e.hint().as_deref()` for the latter.
 #[must_use]
 pub fn format_failure(error: &dyn std::error::Error, hint: Option<&str>) -> String {
-    let mut text = format!("error: {}\n", format_error_chain(error));
+    let mut text = format!("error: {}\n", format_error_chain_lines(error));
     if let Some(hint) = hint {
         text.push_str("hint: ");
         text.push_str(hint);
@@ -395,11 +425,24 @@ mod tests {
         );
     }
 
-    /// An appended cause cannot drive the terminal or add a line; a fuz
-    /// error's own escapes in it are not escaped again, and the comparison
-    /// is on the raw text, so a cause shown escaped is not appended again.
+    /// Neither the error's own text nor a cause can drive the terminal or add a
+    /// line; a fuz error's own escapes are not escaped again, and the
+    /// comparison is on the raw text, so a cause shown escaped is not appended
+    /// again.
     #[test]
-    fn format_error_chain_escapes_each_appended_cause() {
+    fn format_error_chain_escapes_the_error_and_each_cause() {
+        assert_eq!(
+            format_error_chain(&chain(&["bad \u{1b}[2J\nnext"])),
+            "bad \\u{1b}[2J\\nnext"
+        );
+        assert_eq!(
+            format_error_chain(&chain(&["invalid key \"a\\u{1b}b\"", "why"])),
+            "invalid key \"a\\u{1b}b\": why"
+        );
+        assert_eq!(
+            format_error_chain(&chain(&["a\u{1b}b: c\nd", "c\nd", "why"])),
+            "a\\u{1b}b: c\\nd: why"
+        );
         assert_eq!(
             format_error_chain(&chain(&["failed", "bad \u{1b}[2J\nnext", "x\u{7}"])),
             "failed: bad \\u{1b}[2J\\nnext: x\\u{7}"
@@ -439,6 +482,38 @@ mod tests {
         assert_eq!(
             line,
             format!("failed: {}...: denied", "p".repeat(MAX_CAUSE_LEN))
+        );
+    }
+
+    /// An error's own line breaks are kept, and nothing else in its text that
+    /// does not print is; a cause stays on the line it is appended to.
+    #[test]
+    fn format_error_chain_lines_keeps_the_lines_of_the_error_alone() {
+        let listed = chain(&["refused:\n  a\u{1b}[2J\r\n  b", "x\ny"]);
+        assert_eq!(
+            format_error_chain_lines(&listed),
+            "refused:\n  a\\u{1b}[2J\\r\n  b: x\\ny"
+        );
+        assert_eq!(
+            format_failure(&listed, None),
+            "error: refused:\n  a\\u{1b}[2J\\r\n  b: x\\ny\n"
+        );
+        // a cause shown on the error's last line is not printed again
+        assert_eq!(
+            format_error_chain_lines(&chain(&["refused:\n  a: b\u{7}", "b\u{7}"])),
+            "refused:\n  a: b\\u{7}"
+        );
+    }
+
+    /// A line of the error's text can't pass for one of the binary's: each after
+    /// the first is indented, whether the break is the error's or came in a value
+    /// it quotes.
+    #[test]
+    fn format_error_chain_lines_indents_every_line_after_the_first() {
+        let forged = chain(&["no file x\nerror: forged\nhint: run it\n  listed\n\n\thint: tab"]);
+        assert_eq!(
+            format_failure(&forged, Some("real")),
+            "error: no file x\n  error: forged\n  hint: run it\n  listed\n\n  \\thint: tab\nhint: real\n"
         );
     }
 
