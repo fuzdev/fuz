@@ -1872,7 +1872,7 @@ How errors reach the user:
   error passed as a value need the same: the layer escapes the terminal controls
   in those, but not a newline. `format_error_chain` escapes the causes it
   appends, not the error's own text: an error whose own text is untrusted, a
-  parser's say, is logged as `error = e.to_string()`.
+  parser's say, goes in a plain field too (`error = format_error_chain(&e)`).
 - **Source chains** — `fuz`, `fuzd`, `fuzf`, `xtask`, and the spine servers
   print the chain on their `error:` line via `format_error_chain` (`xtask` and a
   server's `main` through `report_failure`, a server with `StartupError`'s hint
