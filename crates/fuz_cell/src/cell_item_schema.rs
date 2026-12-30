@@ -56,6 +56,13 @@ pub struct CellItemInsertInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub item_id: Uuid,
     pub position: String,
+    /// The revision the caller read the list at; the write is refused when
+    /// the list is at another. Absent, it lands at any.
+    #[serde(
+        default,
+        deserialize_with = "crate::cell_schema::deserialize_expected_revision"
+    )]
+    pub expected_revision: Option<i32>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }
@@ -69,6 +76,13 @@ pub struct CellItemMoveInput {
     pub list_id: Uuid,
     pub position: String,
     pub new_position: String,
+    /// The revision the caller read the list at; the write is refused when
+    /// the list is at another. Absent, it lands at any.
+    #[serde(
+        default,
+        deserialize_with = "crate::cell_schema::deserialize_expected_revision"
+    )]
+    pub expected_revision: Option<i32>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }
@@ -81,6 +95,13 @@ pub struct CellItemRemoveInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub list_id: Uuid,
     pub position: String,
+    /// The revision the caller read the list at; the write is refused when
+    /// the list is at another. Absent, it lands at any.
+    #[serde(
+        default,
+        deserialize_with = "crate::cell_schema::deserialize_expected_revision"
+    )]
+    pub expected_revision: Option<i32>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }

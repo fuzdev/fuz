@@ -32,6 +32,11 @@
 //!   a non-string `label` / `summary`, is `invalid_params` with no reason on
 //!   `cell_create`, `cell_update` and `cell_clone`, ahead of the 404 mask on a
 //!   missing or hidden cell, as on the TS twin.
+//! - **A content write holds its cell to an `expected_revision`.** At any other
+//!   it is `409 cell_revision_conflict` with the cell's revision, on every
+//!   content write, one that would move nothing included; after the 404 mask
+//!   and before the write's other checks, on the row a wait ended with. The
+//!   field and item writes answer the revision they leave the cell at.
 //! - **`cell_clone` runs the create authorizer.** Every cell a clone writes is
 //!   a parentless creation of the source's kind, so a caller the authorizer
 //!   denies that root can't mint one by cloning a viewable cell.
@@ -1918,6 +1923,323 @@ async fn a_content_write_moves_the_three_stamps_and_nothing_else_does() {
     }
 }
 
+/// The `revision` a content write answers: on the cell a `cell_update` answers,
+/// beside the answer of a field or item write.
+fn answered_revision(answer: &Value) -> &Value {
+    answer
+        .pointer("/cell/revision")
+        .unwrap_or_else(|| &answer["revision"])
+}
+
+/// Each content write holds its cell to an `expected_revision`: at any other,
+/// behind or ahead, it answers 409 with the cell's revision and writes nothing,
+/// a write that would move nothing included; at the cell's own it lands, and
+/// answers the revision it leaves, the next write's `expected_revision`.
+#[tokio::test]
+async fn a_content_write_holds_its_cell_to_an_expected_revision() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let target = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let no_field = json!({"source_id": cell, "name": "tag"});
+    let no_item = json!({"list_id": cell, "position": "b"});
+    let writes = [
+        (
+            "cell_update",
+            json!({"cell_id": cell, "data": {"label": "a"}}),
+            true,
+        ),
+        ("cell_update", json!({"cell_id": cell}), false),
+        (
+            "cell_update",
+            json!({"cell_id": cell, "visibility": "public"}),
+            false,
+        ),
+        (
+            "cell_field_set",
+            json!({"source_id": cell, "name": "tag", "target_id": target}),
+            true,
+        ),
+        ("cell_field_remove", no_field.clone(), true),
+        ("cell_field_remove", no_field, false),
+        (
+            "cell_item_insert",
+            json!({"list_id": cell, "item_id": target, "position": "a"}),
+            true,
+        ),
+        (
+            "cell_item_move",
+            json!({"list_id": cell, "position": "a", "new_position": "b"}),
+            true,
+        ),
+        ("cell_item_remove", no_item.clone(), true),
+        ("cell_item_remove", no_item, false),
+    ];
+    // the cell with its fields and items, all a write here can change
+    let read =
+        || async { assert_rpc_ok(run(&options, "cell_get", json!({"id": cell}), &owner).await) };
+
+    // start above 0, so there is a revision behind the cell's to expect
+    let first = json!({"cell_id": cell, "data": {}});
+    assert_rpc_ok(run(&options, "cell_update", first, &owner).await);
+    let mut revision = 1;
+    for (method, params, moves) in &writes {
+        let expecting = |expected: i32| {
+            let mut params = params.clone();
+            params["expected_revision"] = json!(expected);
+            run(&options, method, params, &owner)
+        };
+        let before = read().await;
+        for wrong in [0, revision - 1, revision + 1, i32::MAX] {
+            assert_eq!(
+                refusal_body(&expecting(wrong).await),
+                (
+                    409,
+                    json!({
+                        "code": -32004,
+                        "message": "cell has changed since expected_revision",
+                        "data": {"reason": "cell_revision_conflict", "current_revision": revision},
+                    })
+                ),
+                "{method} {params} at {wrong}"
+            );
+        }
+        assert_eq!(read().await, before, "a refused {method} wrote");
+
+        let answer = assert_rpc_ok(expecting(revision).await);
+        revision += i32::from(*moves);
+        assert_eq!(
+            answered_revision(&answer),
+            &json!(revision),
+            "{method} {params}"
+        );
+        assert_eq!(
+            cell_revision(&pool, cell).await,
+            i64::from(revision),
+            "{method} {params}"
+        );
+    }
+
+    // without one, the same writes land at any revision and answer it too
+    for (method, params, moves) in writes {
+        let answer = assert_rpc_ok(run(&options, method, params.clone(), &owner).await);
+        revision += i32::from(moves);
+        assert_eq!(
+            answered_revision(&answer),
+            &json!(revision),
+            "{method} {params}, unchecked"
+        );
+    }
+}
+
+/// An `expected_revision` is checked once the caller is known to edit the cell
+/// and before anything else the write decides on it: a caller who can't edit
+/// gets the 404 a missing cell gives, never a 409 telling them it exists, and
+/// one who can hears of the conflict before the write's own refusals. A value
+/// no cell can be at is `invalid_params`, ahead of every gate.
+#[tokio::test]
+async fn an_expected_revision_is_checked_after_the_edit_gate_and_before_the_rest() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let (stranger, _) = seed(&pool, "stranger").await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let listed = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let hidden = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            json!({"cell_id": cell, "level": "editor",
+                   "principal": {"kind": "actor", "actor_id": editor_actor}}),
+            &owner,
+        )
+        .await,
+    );
+    let writes = |cell: Uuid| {
+        [
+            ("cell_update", json!({"cell_id": cell, "data": {}})),
+            (
+                "cell_field_set",
+                json!({"source_id": cell, "name": "tag", "target_id": listed}),
+            ),
+            (
+                "cell_field_remove",
+                json!({"source_id": cell, "name": "tag"}),
+            ),
+            (
+                "cell_item_insert",
+                json!({"list_id": cell, "item_id": listed, "position": "a"}),
+            ),
+            (
+                "cell_item_move",
+                json!({"list_id": cell, "position": "a", "new_position": "b"}),
+            ),
+            (
+                "cell_item_remove",
+                json!({"list_id": cell, "position": "a"}),
+            ),
+        ]
+    };
+    let expecting = |method, mut params: Value, expected: Value, who| {
+        params["expected_revision"] = expected;
+        run(&options, method, params, who)
+    };
+
+    // a stranger on a private cell and on one they view, and a missing cell
+    for target in [cell, listed, Uuid::new_v4()] {
+        for (method, params) in writes(target) {
+            let what = format!("{method} {target}");
+            let stale = expecting(method, params.clone(), json!(7), &stranger).await;
+            assert_eq!(
+                refusal(&stale),
+                (404, "cell_not_found".to_owned()),
+                "{what}"
+            );
+            // no wording tells the masked refusal from one that expected nothing
+            let plain = run(&options, method, params.clone(), &stranger).await;
+            assert_eq!(refusal_body(&stale), refusal_body(&plain), "{what}");
+            for bad in [json!(null), json!(-1), json!(2_147_483_648_i64), json!("0")] {
+                assert_invalid_params(
+                    &expecting(method, params.clone(), bad.clone(), &stranger).await,
+                    &format!("{what} expecting {bad}"),
+                );
+            }
+        }
+    }
+
+    // the path gate reads no cell, so it answers before the conflict and after
+    // the input's own grammar
+    let path = json!({"cell_id": cell, "path": "/p"});
+    assert_eq!(
+        refusal(&expecting("cell_update", path.clone(), json!(7), &editor).await),
+        (403, "cell_path_admin_only".to_owned())
+    );
+    assert_invalid_params(
+        &expecting("cell_update", path, json!(-1), &editor).await,
+        "a path write expecting -1",
+    );
+
+    // each of these the editor is refused at the right revision too
+    for (method, params, own) in [
+        (
+            "cell_update",
+            json!({"cell_id": cell, "visibility": "public"}),
+            (403, "cell_visibility_manage_only"),
+        ),
+        (
+            "cell_update",
+            json!({"cell_id": cell, "data": {"kind": "x"}}),
+            (400, "cell_kind_in_data"),
+        ),
+        (
+            "cell_field_set",
+            json!({"source_id": cell, "name": "tag", "target_id": hidden}),
+            (404, "cell_not_found"),
+        ),
+        (
+            "cell_item_insert",
+            json!({"list_id": cell, "item_id": hidden, "position": "a"}),
+            (404, "cell_not_found"),
+        ),
+        (
+            "cell_item_move",
+            json!({"list_id": cell, "position": "a", "new_position": "b"}),
+            (404, "cell_not_found"),
+        ),
+    ] {
+        assert_eq!(
+            refusal(&expecting(method, params.clone(), json!(7), &editor).await),
+            (409, "cell_revision_conflict".to_owned()),
+            "{method} {params}"
+        );
+        assert_eq!(
+            refusal(&expecting(method, params.clone(), json!(0), &editor).await),
+            (own.0, own.1.to_owned()),
+            "{method} {params}"
+        );
+    }
+    assert_eq!(cell_revision(&pool, cell).await, 0, "nothing was written");
+}
+
+/// A patch that waits on the cell's row lock decides on the row the wait ended
+/// with: an `expected_revision` right when it was sent is a conflict with the
+/// write it waited for, or the 404 mask when the editor's grant went too, and
+/// the visibility the cell had when it was sent is by then a change to it. A
+/// check on a read before the lock would let each through.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn a_patch_decides_on_the_row_it_waited_for() {
+    const WRITE: &str =
+        "UPDATE cell SET data = '{\"label\": \"v1\"}', revision = revision + 1 WHERE id = $1";
+    const PUBLISH: &str = "UPDATE cell SET visibility = 'public' WHERE id = $1";
+    const UNSHARE: &str = "DELETE FROM cell_grant WHERE cell_id = $1";
+    let pool = DB.postgres_only().open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let expecting = json!({"data": {"label": "v2"}, "expected_revision": 0});
+    let resending = json!({"data": {"label": "v2"}, "visibility": "private"});
+    let conflict = json!({"reason": "cell_revision_conflict", "current_revision": 1});
+    let masked = json!({"reason": "cell_not_found"});
+    let manage_only = json!({"reason": "cell_visibility_manage_only"});
+    for (held, patch, refused) in [
+        (&[WRITE][..], &expecting, (409, &conflict)),
+        (&[WRITE, UNSHARE], &expecting, (404, &masked)),
+        (&[PUBLISH], &resending, (403, &manage_only)),
+    ] {
+        let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+        assert_rpc_ok(
+            run(
+                &options,
+                "cell_grant_create",
+                json!({"cell_id": cell, "level": "editor",
+                       "principal": {"kind": "actor", "actor_id": editor_actor}}),
+                &owner,
+            )
+            .await,
+        );
+        let mut holder_client = pool.get().await.unwrap();
+        let holder = holder_client.transaction().await.unwrap();
+        for sql in held {
+            assert_eq!(holder.execute(*sql, &[&cell]).await.unwrap(), 1, "{sql}");
+        }
+        let holder_pid = fuz_testing::backend_pid(&holder).await;
+        let mut params = patch.clone();
+        params["cell_id"] = json!(cell);
+        let write = tokio::spawn({
+            let options = options.clone();
+            let editor = editor.clone();
+            async move { run(&options, "cell_update", params, &editor).await }
+        });
+        let waited = fuz_testing::until_blocked_by_or(
+            &pool,
+            holder_pid,
+            || write.is_finished(),
+            "the patch waits on the cell row the holder wrote",
+        )
+        .await;
+        assert!(
+            waited,
+            "the patch didn't wait ({held:?}): {:?}",
+            write.await
+        );
+        holder.commit().await.unwrap();
+
+        let (status, error) = refusal_body(&write.await.unwrap());
+        assert_eq!((status, &error["data"]), refused, "{held:?}");
+        let label: Option<String> = query_scalar(
+            &pool,
+            "SELECT data->>'label' FROM cell WHERE id = $1",
+            &[&cell],
+        )
+        .await;
+        assert_ne!(label.as_deref(), Some("v2"), "the patch landed ({held:?})");
+    }
+}
+
 /// `cell_grant_revoke`'s `still_admitted` recompute reads the remaining
 /// grants: a holder revoking their own actor grant stays admitted by a role
 /// grant on the same cell.
@@ -3488,7 +3810,7 @@ async fn item_move_reaches_only_found_slots() {
         )
         .await,
     );
-    assert_eq!(deleted, json!({"ok": true, "removed": true}));
+    assert_eq!(deleted, json!({"ok": true, "removed": true, "revision": 3}));
     let deleted = assert_rpc_ok(
         run(
             &options,
@@ -3498,7 +3820,7 @@ async fn item_move_reaches_only_found_slots() {
         )
         .await,
     );
-    assert_eq!(deleted, json!({"ok": true, "removed": true}));
+    assert_eq!(deleted, json!({"ok": true, "removed": true, "revision": 4}));
 }
 
 /// Insert one `cell_item` row by SQL.

@@ -28,7 +28,8 @@
 //! `ERROR_*` constant; consumers pattern-match `data.reason` to
 //! discriminate failure causes within a single status code.
 //! They all take the reason as a trailing `Option<&str>`, so every
-//! callsite constructs reasons the same way.
+//! callsite constructs reasons the same way. An error that carries more
+//! than a reason sets its whole `data` with [`JsonrpcError::with_data`].
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +50,29 @@ pub struct JsonrpcError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+}
+
+impl JsonrpcError {
+    /// The error with `data` as its whole `data`.
+    ///
+    /// For a refusal that says more than its `reason`. A constructor's own
+    /// `{"reason": …}` is replaced, not merged into, so `data` carries the
+    /// `reason` too:
+    ///
+    /// ```
+    /// use serde_json::json;
+    ///
+    /// let error = fuz_http::conflict("out of stock", None)
+    ///     .with_data(json!({"reason": "out_of_stock", "left": 2}));
+    /// assert_eq!(error.data, Some(json!({"reason": "out_of_stock", "left": 2})));
+    /// ```
+    #[must_use]
+    pub fn with_data(self, data: Value) -> Self {
+        Self {
+            data: Some(data),
+            ..self
+        }
+    }
 }
 
 // -- Error codes --------------------------------------------------------------
@@ -799,6 +823,18 @@ mod tests {
     #[derive(Debug, thiserror::Error)]
     #[error("ERROR: duplicate key value violates unique constraint \"account_username_key\"")]
     struct ServerMessage;
+
+    /// `with_data` sets the whole `data`: a constructor's reason isn't merged in,
+    /// and the code and message stand.
+    #[test]
+    fn with_data_replaces_the_constructors_data() {
+        let data = serde_json::json!({"reason": "new", "left": 2});
+        let error = conflict("out of stock", Some("old")).with_data(data.clone());
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            serde_json::json!({"code": -32004, "message": "out of stock", "data": data})
+        );
+    }
 
     /// The `*_with_source` helpers log the cause chain, not the top-level
     /// `Display` a `tokio_postgres::Error` / `DbError` reduces to its kind.

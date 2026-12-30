@@ -165,6 +165,13 @@ pub const ERROR_CELL_NOT_FOUND: &str = "cell_not_found";
 pub const ERROR_CELL_PATH_ADMIN_ONLY: &str = "cell_path_admin_only";
 /// A `path` write collided with an existing active cell's path.
 pub const ERROR_CELL_PATH_TAKEN: &str = "cell_path_taken";
+/// A content write's `expected_revision` isn't the revision of the cell it
+/// writes.
+///
+/// A **409** `conflict`, with nothing written. `data.current_revision` says
+/// where the cell is. A caller who can't edit the cell gets the **404** mask
+/// instead.
+pub const ERROR_CELL_REVISION_CONFLICT: &str = "cell_revision_conflict";
 /// Non-manage-tier caller tried to change `cell.visibility`.
 pub const ERROR_CELL_VISIBILITY_MANAGE_ONLY: &str = "cell_visibility_manage_only";
 /// `cell_get` input lacked both `id` and `path`.
@@ -427,10 +434,11 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
     .await
 }
 
-/// Gate the caller on edit of the cell a write targets, then lock it and gate
-/// again: what every content write (`cell_update`, a field or item write) runs
-/// before it decides anything else. Returns the locked row and the level read
-/// under the lock, which every later decision of the write reads.
+/// Gate the caller on edit of the cell a write targets, lock it, gate again and
+/// hold its `revision` to the one the caller expects: what every content write
+/// (`cell_update`, a field or item write) runs before it decides anything else.
+/// Returns the locked row and the level read under the lock, which every later
+/// decision of the write reads.
 ///
 /// First the caller's level on an unlocked read
 /// ([`query_cell_access_for_caller`], the level alone), refused as
@@ -447,12 +455,17 @@ pub(crate) async fn require_manageable_cell<C: deadpool_postgres::GenericClient 
 /// row it locked, while a subquery on `cell_grant` keeps the statement's first
 /// snapshot, so a grant revoked during the wait would still admit.
 ///
+/// Last the locked row's `revision` against `expected_revision`, when the
+/// caller gave one: any other is [`ERROR_CELL_REVISION_CONFLICT`]. After the
+/// level, so a caller who can't edit the cell gets the 404, never a 409.
+///
 /// A grant change locks the row too ([`lock_cell_for_grant_change`]), so one
 /// that starts after the level read waits for the write's commit.
 pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     cell_id: Uuid,
+    expected_revision: Option<i32>,
 ) -> Result<CellForCaller, JsonrpcError> {
     let gate = query_cell_access_for_caller(client, Some(auth), cell_id)
         .await
@@ -467,10 +480,18 @@ pub(crate) async fn lock_editable_cell<C: deadpool_postgres::GenericClient + ?Si
     let access = query_cell_access_for_caller(client, Some(auth), cell.id)
         .await
         .map_err(map_cell_error)?;
-    match access {
-        Some(access) if access.edits() => Ok(CellForCaller { cell, access }),
-        _ => Err(cell_not_found()),
+    let Some(access) = access.filter(|access| access.edits()) else {
+        return Err(cell_not_found());
+    };
+    if expected_revision.is_some_and(|expected| expected != cell.revision) {
+        return Err(
+            fuz_http::conflict("cell has changed since expected_revision", None).with_data(json!({
+                "reason": ERROR_CELL_REVISION_CONFLICT,
+                "current_revision": cell.revision,
+            })),
+        );
     }
+    Ok(CellForCaller { cell, access })
 }
 
 /// Gate the caller on view of the far end a write links to
@@ -552,8 +573,9 @@ pub(crate) async fn lock_cell_for_grant_change<C: deadpool_postgres::GenericClie
 
 /// Move a cell's `revision` on by one, and stamp its `updated_at` and the
 /// caller's actor as its `updated_by`, after a content write made through a
-/// sibling table (a field on the cell, an item of it). A cell deleted since
-/// its lock can't be — the lock holds — so a miss is the 404 mask.
+/// sibling table (a field on the cell, an item of it). Returns the revision the
+/// write left the cell at. A cell deleted since its lock can't be — the lock
+/// holds — so a miss is the 404 mask.
 pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -931,11 +953,12 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
     }
     // Gate on edit, lock the cell, and read the caller's level again under the
     // lock, so a grant revoked while the write waited refuses it (the 404
-    // mask). Every check below reads the locked row and that level.
+    // mask), and hold the row's revision to the one the caller expects. Every
+    // check below reads the locked row and that level.
     let CellForCaller {
         cell: locked,
         access,
-    } = lock_editable_cell(client, auth, input.cell_id).await?;
+    } = lock_editable_cell(client, auth, input.cell_id, input.expected_revision).await?;
     // Visibility writes are manage-tier only — gated on an actual change so
     // a client round-tripping the unchanged value isn't rejected.
     if let Some(new_visibility) = input.visibility

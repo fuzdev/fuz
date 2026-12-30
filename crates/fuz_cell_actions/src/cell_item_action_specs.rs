@@ -37,7 +37,8 @@
 //!
 //! A list's items are its content: an `insert`, a `move`, and a `remove`
 //! that removes an item move the list's `revision`, `updated_at` and
-//! `updated_by`, under the list's row lock.
+//! `updated_by`, under the list's row lock. Each answers the list's `revision`
+//! as it leaves it, the next `expected_revision` of a client that sent one.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
@@ -66,6 +67,7 @@ use fuz_cell::cell_item_schema::{
     CellItemFindInput, CellItemInsertInput, CellItemMoveInput, CellItemRemoveInput, CellItemRow,
     is_valid_position,
 };
+use fuz_cell::cell_queries::CellForCaller;
 use fuz_cell::error::CellError;
 use fuz_db::find_page::{FindPageNaturalKind, FindPageNaturalPosition, to_find_page_natural};
 use uuid::Uuid;
@@ -132,7 +134,7 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
     validate_position(&input.position)?;
     // The items are the list's content: the list gated on edit and
     // written under its row lock, moving its revision and stamps.
-    lock_editable_cell(client, auth, input.list_id).await?;
+    lock_editable_cell(client, auth, input.list_id, input.expected_revision).await?;
     // Item cell must be view-admitted, read under the list's lock — otherwise
     // insert leaks existence.
     require_link_end_viewable(client, auth, input.item_id).await?;
@@ -144,9 +146,9 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
     let row = query_cell_item_insert(client, input.list_id, &input.position, input.item_id)
         .await
         .map_err(map_item_write_error)?;
-    bump_cell_revision(client, auth, input.list_id).await?;
+    let revision = bump_cell_revision(client, auth, input.list_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellItemInsert, metadata).await?;
-    Ok(json!({ "item": item_to_value(&row)? }))
+    Ok(json!({ "item": item_to_value(&row)?, "revision": revision }))
 }
 
 async fn handle_item_move<C: GenericClient + ?Sized>(
@@ -157,7 +159,7 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
     validate_position(&input.new_position)?;
-    lock_editable_cell(client, auth, input.list_id).await?;
+    lock_editable_cell(client, auth, input.list_id, input.expected_revision).await?;
     let metadata = json!({
         "list_id": input.list_id,
         "position_old": input.position,
@@ -182,9 +184,9 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
             Some(crate::cell_action_specs::ERROR_CELL_NOT_FOUND),
         ));
     };
-    bump_cell_revision(client, auth, input.list_id).await?;
+    let revision = bump_cell_revision(client, auth, input.list_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellItemMove, metadata).await?;
-    Ok(json!({ "item": item_to_value(&row)? }))
+    Ok(json!({ "item": item_to_value(&row)?, "revision": revision }))
 }
 
 async fn handle_item_remove<C: GenericClient + ?Sized>(
@@ -194,13 +196,15 @@ async fn handle_item_remove<C: GenericClient + ?Sized>(
     input: CellItemRemoveInput,
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
-    lock_editable_cell(client, auth, input.list_id).await?;
+    let CellForCaller { cell: list, .. } =
+        lock_editable_cell(client, auth, input.list_id, input.expected_revision).await?;
     let removed = query_cell_item_remove(client, input.list_id, &input.position)
         .await
         .map_err(map_cell_error)?;
     // Only a remove that removed an item changed the list's content.
+    let mut revision = list.revision;
     if let Some(row) = &removed {
-        bump_cell_revision(client, auth, input.list_id).await?;
+        revision = bump_cell_revision(client, auth, input.list_id).await?;
         emit_cell_audit(
             ctx,
             client,
@@ -210,7 +214,7 @@ async fn handle_item_remove<C: GenericClient + ?Sized>(
         )
         .await?;
     }
-    Ok(json!({ "ok": true, "removed": removed.is_some() }))
+    Ok(json!({ "ok": true, "removed": removed.is_some(), "revision": revision }))
 }
 
 async fn handle_item_find<C: GenericClient + ?Sized>(

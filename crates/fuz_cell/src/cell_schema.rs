@@ -294,6 +294,10 @@ pub struct CellUpdateInput {
     pub visibility: Option<CellVisibility>,
     #[serde(default, deserialize_with = "present")]
     pub path: Option<Option<String>>,
+    /// The revision the caller read the cell at; the write is refused when
+    /// the cell is at another. Absent, it lands at any.
+    #[serde(default, deserialize_with = "deserialize_expected_revision")]
+    pub expected_revision: Option<i32>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }
@@ -305,6 +309,23 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
+}
+
+/// An `expected_revision` as the TS twin's `optional(CellRevision)` reads it: a
+/// wire integer from 0 to `i32::MAX`, the `revision` column's range. `null` and
+/// any value outside it are refused. With `#[serde(default)]` an absent one
+/// stays `None`.
+pub(crate) fn deserialize_expected_revision<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
+    let revision: i32 = fuz_http::deserialize_wire_int(deserializer)?;
+    if revision < 0 {
+        return Err(serde::de::Error::invalid_value(
+            serde::de::Unexpected::Signed(revision.into()),
+            &"a revision, 0 or more",
+        ));
+    }
+    Ok(Some(revision))
 }
 
 /// `cell_delete` input.
@@ -551,6 +572,72 @@ mod tests {
         // A non-string element is refused by the element type, not coerced.
         assert!(parse::<CellFindInput>(json!({"ids": [1]})).is_err());
         assert!(parse::<CellFindInput>(json!({"ids": [Value::Null]})).is_err());
+    }
+
+    /// Each content write's `expected_revision` is the twin's
+    /// `optional(CellRevision)`: absent, or an integer the `revision` column can
+    /// hold. Decoded from text, since `json!` would build an integer for `5.0`.
+    #[test]
+    fn the_content_writes_read_an_expected_revision_in_the_columns_range() {
+        use crate::cell_field_schema::{CellFieldRemoveInput, CellFieldSetInput};
+        use crate::cell_item_schema::{
+            CellItemInsertInput, CellItemMoveInput, CellItemRemoveInput,
+        };
+
+        type Read = fn(&str) -> Result<Option<i32>, serde_json::Error>;
+        macro_rules! read {
+            ($input:ty) => {
+                |text| serde_json::from_str::<$input>(text).map(|input| input.expected_revision)
+            };
+        }
+        let writes: [(&str, Read); 6] = [
+            (r#""cell_id":"$ID""#, read!(CellUpdateInput)),
+            (
+                r#""list_id":"$ID","item_id":"$ID","position":"a""#,
+                read!(CellItemInsertInput),
+            ),
+            (
+                r#""list_id":"$ID","position":"a","new_position":"b""#,
+                read!(CellItemMoveInput),
+            ),
+            (
+                r#""list_id":"$ID","position":"a""#,
+                read!(CellItemRemoveInput),
+            ),
+            (
+                r#""source_id":"$ID","name":"tag","target_id":"$ID""#,
+                read!(CellFieldSetInput),
+            ),
+            (
+                r#""source_id":"$ID","name":"tag""#,
+                read!(CellFieldRemoveInput),
+            ),
+        ];
+        for (rest, read) in writes {
+            let rest = rest.replace("$ID", CELL_ID);
+            assert_eq!(read(&format!("{{{rest}}}")).unwrap(), None, "{rest}");
+            let sent = |value: &str| read(&format!(r#"{{{rest},"expected_revision":{value}}}"#));
+            for (value, revision) in [
+                ("0", 0),
+                ("-0", 0),
+                ("5.0", 5),
+                ("1e1", 10),
+                ("2147483647", i32::MAX),
+            ] {
+                assert_eq!(sent(value).unwrap(), Some(revision), "{rest} {value}");
+            }
+            for value in [
+                "null",
+                "-1",
+                "-2147483648",
+                "2147483648",
+                "0.5",
+                r#""0""#,
+                "true",
+            ] {
+                assert!(sent(value).is_err(), "{rest} {value}");
+            }
+        }
     }
 
     /// `CellData` is the twin's `loose_object({label: optional(string),

@@ -77,6 +77,11 @@
 //! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or items, or
 //! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`.
 //!
+//! `cell_update` and the field and item writes take an `expected_revision`, and
+//! refuse with [`ERROR_CELL_REVISION_CONFLICT`] when the cell they write is at
+//! another. The check runs on the locked row, after the edit gate and before
+//! anything else the write decides on that row.
+//!
 //! `cell_create`, `cell_update`, and `cell_clone` gate the fact refs their
 //! `data` introduces on **possession**: a non-admin write may add a ref only
 //! to a fact its acting actor holds, else `403 cell_ref_not_held` — answered
@@ -104,8 +109,8 @@ pub use cell_action_specs::{
     ERROR_CELL_FIND_SHARED_WITH_REQUIRES_AUTH, ERROR_CELL_GET_REQUIRES_ID_OR_PATH,
     ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA, ERROR_CELL_NOT_FOUND,
     ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN, ERROR_CELL_REF_NOT_HELD,
-    ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT, ERROR_CELL_VISIBILITY_MANAGE_ONLY,
-    build_cell_spec_set, cell_to_value,
+    ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT, ERROR_CELL_REVISION_CONFLICT,
+    ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set, cell_to_value,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
 pub use cell_field_action_specs::{

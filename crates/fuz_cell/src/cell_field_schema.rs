@@ -59,6 +59,13 @@ pub struct CellFieldSetInput {
     pub name: String,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub target_id: Uuid,
+    /// The revision the caller read the source at; the write is refused when
+    /// the source is at another. Absent, it lands at any.
+    #[serde(
+        default,
+        deserialize_with = "crate::cell_schema::deserialize_expected_revision"
+    )]
+    pub expected_revision: Option<i32>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }
@@ -70,6 +77,13 @@ pub struct CellFieldRemoveInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     pub source_id: Uuid,
     pub name: String,
+    /// The revision the caller read the source at; the write is refused when
+    /// the source is at another. Absent, it lands at any.
+    #[serde(
+        default,
+        deserialize_with = "crate::cell_schema::deserialize_expected_revision"
+    )]
+    pub expected_revision: Option<i32>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }

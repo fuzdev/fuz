@@ -1055,6 +1055,10 @@ is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
 `revision` moves once per applied content write (a `cell_update` touching
 more than `visibility`, a field write on the cell, an item write under it),
 each under the cell's row lock, and `updated_at` and `updated_by` move with it.
+Each such verb takes an `expected_revision` and answers 409
+`cell_revision_conflict` when the locked row is at another, after the edit
+gate's 404 and before anything else it decides on that row; a field or item
+write answers the `revision` it leaves the cell at.
 A visibility change, a grant change and a delete move none of the three: a
 delete sets `deleted_at` alone, and its audit row names who deleted. A
 `CellCreateAuthorize` allows or denies a create (and every cell a clone writes)

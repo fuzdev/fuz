@@ -31,7 +31,8 @@
 //!
 //! A field is its source's content: a `set`, and a `remove` that removes a
 //! field, move the source's `revision`, `updated_at` and `updated_by`, under
-//! the source's row lock.
+//! the source's row lock. Both answer the source's `revision` as they leave it,
+//! the next `expected_revision` of a client that sent one.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
@@ -58,6 +59,7 @@ use fuz_cell::cell_field_schema::{
     CELL_FIELD_FIND_FORWARD_CURSOR_GRAMMAR, CELL_FIELD_FIND_REVERSE_CURSOR_GRAMMAR,
     CellFieldFindInput, CellFieldRemoveInput, CellFieldRow, CellFieldSetInput, is_valid_field_name,
 };
+use fuz_cell::cell_queries::CellForCaller;
 use fuz_db::find_page::{FindPageNaturalKind, FindPageNaturalPosition, to_find_page_natural};
 use uuid::Uuid;
 
@@ -103,7 +105,7 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     validate_field_name(&input.name)?;
     // A field is the source's content: the source gated on edit and written
     // under its row lock, moving its revision and stamps.
-    lock_editable_cell(client, auth, input.source_id).await?;
+    lock_editable_cell(client, auth, input.source_id, input.expected_revision).await?;
     // Target must be view-admitted, read under the source's lock — otherwise a
     // caller could probe for the existence of private cells by pointing a
     // field at them.
@@ -113,9 +115,9 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     let row = query_cell_field_set(client, input.source_id, &input.name, input.target_id)
         .await
         .map_err(map_cell_error)?;
-    bump_cell_revision(client, auth, input.source_id).await?;
+    let revision = bump_cell_revision(client, auth, input.source_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellFieldSet, metadata).await?;
-    Ok(json!({ "field": field_to_value(&row)? }))
+    Ok(json!({ "field": field_to_value(&row)?, "revision": revision }))
 }
 
 async fn handle_field_remove<C: GenericClient + ?Sized>(
@@ -125,13 +127,15 @@ async fn handle_field_remove<C: GenericClient + ?Sized>(
     input: CellFieldRemoveInput,
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
-    lock_editable_cell(client, auth, input.source_id).await?;
+    let CellForCaller { cell: source, .. } =
+        lock_editable_cell(client, auth, input.source_id, input.expected_revision).await?;
     let removed = query_cell_field_remove(client, input.source_id, &input.name)
         .await
         .map_err(map_cell_error)?;
     // Only a remove that removed a field changed the source's content.
+    let mut revision = source.revision;
     if let Some(row) = &removed {
-        bump_cell_revision(client, auth, input.source_id).await?;
+        revision = bump_cell_revision(client, auth, input.source_id).await?;
         emit_cell_audit(
             ctx,
             client,
@@ -141,7 +145,7 @@ async fn handle_field_remove<C: GenericClient + ?Sized>(
         )
         .await?;
     }
-    Ok(json!({ "ok": true, "removed": removed.is_some() }))
+    Ok(json!({ "ok": true, "removed": removed.is_some(), "revision": revision }))
 }
 
 async fn handle_field_find<C: GenericClient + ?Sized>(
