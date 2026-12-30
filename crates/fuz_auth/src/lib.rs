@@ -246,7 +246,7 @@ pub use auth_cleanup::{
 pub use auth_gate::{AUTH_MIDDLEWARE_PATH, AuthGate, OriginChecked, auth_middleware_applies};
 pub use bootstrap::{
     BOOTSTRAP_TOKEN_LENGTH_MAX, BOOTSTRAP_TOKEN_MIN_BYTES, BootstrapInput, BootstrapOptions,
-    bootstrap_handler, is_bootstrap_available,
+    bootstrap_handler, is_bootstrap_available, warn_on_missing_keeper,
 };
 pub use bootstrap_keeper_resolved::BootstrapKeeperResolved;
 pub use bootstrap_routes::{BootstrapRouteState, bootstrap_router};

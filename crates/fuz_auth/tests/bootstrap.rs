@@ -45,12 +45,12 @@ use fuz_auth::{
     Argon2idHasher, AuditEmitter, BOOTSTRAP_TOKEN_LENGTH_MAX, BootstrapError, BootstrapInput,
     BootstrapKeeperResolved, BootstrapOptions, BootstrapTokenStore, FileBootstrapTokenStore,
     PasswordHasher, ROLE_ADMIN, ROLE_KEEPER, RateLimiter, RateLimiterOptions, bootstrap_handler,
-    hash_session_token, is_bootstrap_available,
+    hash_session_token, is_bootstrap_available, warn_on_missing_keeper,
 };
 use fuz_db::Pool;
 use fuz_sys::secure_file::BurnOutcome;
 use fuz_testing::{
-    LogCapture, MemoryBootstrapTokenStore, execute_sql, query_scalar, response_json,
+    LogCapture, MemoryBootstrapTokenStore, execute_sql, grant_role, query_scalar, response_json,
 };
 use tracing::Level;
 use uuid::Uuid;
@@ -1491,8 +1491,8 @@ async fn a_cookie_that_cannot_be_signed_rolls_back_unburned() {
 
 /// The boot report reads the lock first, and logs each state at the level
 /// the twin does: a missing lock row an error, a bootstrapped server with no
-/// token file info, one with the file still present a warning naming it, an
-/// open window with an unreadable file a warning with the reason.
+/// token file info, one with the file still present a warning naming it, readable
+/// or not, an open window with an unreadable file a warning with the reason.
 #[tokio::test]
 async fn the_boot_report_logs_each_state_at_its_level() {
     use std::os::unix::fs::PermissionsExt;
@@ -1532,6 +1532,27 @@ async fn the_boot_report_logs_each_state_at_its_level() {
         "{warnings:?}"
     );
 
+    // bootstrapped with a file the read refuses: a warning naming it, with the
+    // reason
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), &path).unwrap();
+    assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
+    let warnings = log.take_at(Level::WARN);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (warning, reason) in warnings.iter().zip(["insecure permissions", "symlink"]) {
+        assert_eq!(
+            warning.message,
+            "bootstrap token file unreadable on a bootstrapped server — it is no longer needed, so delete it rather than fix it"
+        );
+        assert_eq!(warning.field("path"), path.to_str(), "{warning:?}");
+        assert!(
+            warning.field("error").is_some_and(|e| e.contains(reason)),
+            "{warning:?}"
+        );
+    }
+
     // the lock row gone: an error, whatever the file
     execute_sql(&pool, "DELETE FROM bootstrap_lock", &[]).await;
     assert!(!is_bootstrap_available(&pool, Some(&path)).await.unwrap());
@@ -1540,6 +1561,50 @@ async fn the_boot_report_logs_each_state_at_its_level() {
         1,
         "missing lock row: an error"
     );
+}
+
+/// A bootstrapped database where no live account holds the keeper role is warned
+/// of, once. A fresh one and one with a live keeper aren't, and a read that fails
+/// is a warning too.
+#[tokio::test]
+async fn a_bootstrapped_database_with_no_live_keeper_is_warned_of() {
+    const MISSING: &str = "no live account holds the keeper role on a bootstrapped server — bootstrap won't open again; undelete a deleted one or restore one in the database";
+    let pool = fresh_db().await;
+    let log = LogCapture::start();
+    let warnings = async || {
+        warn_on_missing_keeper(&pool).await;
+        log.take_at(Level::WARN)
+            .into_iter()
+            .map(|event| event.message)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(warnings().await.is_empty(), "a fresh database");
+
+    execute_sql(
+        &pool,
+        "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
+        &[],
+    )
+    .await;
+    assert_eq!(warnings().await, [MISSING], "no keeper at all");
+
+    let (account_id, actor_id) = fuz_testing::seed_account_actor(&pool, "keeper").await;
+    grant_role(&pool, actor_id, ROLE_KEEPER).await;
+    assert!(warnings().await.is_empty(), "a live keeper");
+
+    execute_sql(
+        &pool,
+        "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+        &[&account_id],
+    )
+    .await;
+    assert_eq!(warnings().await, [MISSING], "a deleted keeper");
+
+    warn_on_missing_keeper(&fuz_testing::unreachable_pool()).await;
+    let failed = log.take_at(Level::WARN);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].message, "checking for a live keeper failed");
 }
 
 /// A lock read that fails is an error, not a silent "unavailable": the boot

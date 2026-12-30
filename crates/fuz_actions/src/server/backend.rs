@@ -432,7 +432,8 @@ fn check_migration_chain(namespaces: &[MigrationNamespace]) -> Result<(), Startu
 /// 2. the READ COMMITTED guard ([`ensure_read_committed`]), before anything
 ///    writes;
 /// 3. the migration chain;
-/// 4. the keeper resolved into the daemon-token state, when there is one;
+/// 4. the keeper resolved into the daemon-token state, when there is one, and a
+///    warning when the database is bootstrapped and has no live keeper;
 /// 5. bootstrap availability, against the migrated schema;
 /// 6. the audit listeners: the audit stream's fan-out when mounted, then the
 ///    revocation guard, so a revocation's row reaches the streams before the
@@ -471,6 +472,7 @@ pub async fn create_app_backend(
     if let Some(state) = &backend.daemon_token_state {
         fuz_auth::resolve_keeper_into(state, &backend.pool).await;
     }
+    fuz_auth::warn_on_missing_keeper(&backend.pool).await;
 
     // a failed lock read fails the boot, as the TS twin's does, rather than
     // closing bootstrap silently for the life of the process

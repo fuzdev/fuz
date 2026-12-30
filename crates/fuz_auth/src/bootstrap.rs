@@ -30,7 +30,9 @@ use subtle::ConstantTimeEq;
 
 use crate::account_queries::{CreateAccountInput, query_create_account_with_actor};
 use crate::account_schema::AccountRow;
-use crate::actor_queries::{CreateRoleGrantInput, query_create_role_grant};
+use crate::actor_queries::{
+    CreateRoleGrantInput, query_create_role_grant, query_keeper_account_id,
+};
 use crate::actor_schema::ActorRow;
 use crate::audit_emitter::{
     AuditEmitter, AuditLogInput, CollectingAuditPostCommit, emit_failure_row, route_audit_emit,
@@ -249,9 +251,11 @@ impl std::fmt::Debug for BootstrapOptions {
 /// - a missing `bootstrap_lock` row is unavailable, logged as an `error` — the
 ///   migration seeds it, and without it every bootstrap would be refused in
 ///   its transaction while `/status` advertised an open window;
-/// - bootstrapped, no readable token file: `info`, the steady state;
+/// - bootstrapped, no token file: `info`, the steady state;
 /// - bootstrapped with a readable token file: a `warn` naming it — it would
 ///   reopen bootstrap on an empty database, so the operator should delete it;
+/// - bootstrapped with a token file whose read is refused, such as a symlink or
+///   one with an open mode: a `warn` naming it, with the reason;
 /// - not bootstrapped and the file unreadable: a `warn` with the reason (and
 ///   the `error` [`BOOTSTRAP_TOKEN_MIN_BYTES`] logs for a short one).
 ///
@@ -287,13 +291,19 @@ pub async fn is_bootstrap_available(
     // attempt.
     let read = read_bootstrap_token_file(path.to_path_buf()).await;
     if bootstrapped {
-        if read.is_ok() {
-            tracing::warn!(
+        match read {
+            Ok(_) => tracing::warn!(
                 path = %path.display(),
                 "bootstrap token file present on a bootstrapped server — it would reopen bootstrap on an empty database; delete it"
-            );
-        } else {
-            tracing::info!("bootstrap unavailable: already bootstrapped");
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::info!("bootstrap unavailable: already bootstrapped");
+            }
+            Err(e) => tracing::warn!(
+                path = %path.display(),
+                error = %fuz_sys::cli::format_error_chain(&e),
+                "bootstrap token file unreadable on a bootstrapped server — it is no longer needed, so delete it rather than fix it"
+            ),
         }
         return Ok(false);
     }
@@ -317,6 +327,42 @@ pub async fn is_bootstrap_available(
     }
     tracing::info!(path = %path.display(), "bootstrap token available");
     Ok(true)
+}
+
+/// Logs a `warn` when the database is bootstrapped and no live account holds the
+/// keeper role.
+///
+/// Bootstrap won't open again there, so only an undelete of a removed keeper or
+/// a change in the database brings one back. For boot, whether or not the server
+/// takes a daemon token.
+///
+/// A failed checkout or read is a `warn` too, and doesn't stop the boot.
+///
+/// Twin of `fuz_app`'s `warn_on_missing_keeper`.
+pub async fn warn_on_missing_keeper(pool: &Pool) {
+    let missing = async {
+        let client = pool.get().await.map_err(fuz_db::DbError::PoolGet)?;
+        let row = client
+            .query_opt("SELECT bootstrapped FROM bootstrap_lock WHERE id = 1", &[])
+            .await?;
+        let bootstrapped = match row {
+            Some(row) => row.try_get(0)?,
+            None => false,
+        };
+        Ok::<bool, fuz_db::DbError>(
+            bootstrapped && query_keeper_account_id(&client).await?.is_none(),
+        )
+    };
+    match missing.await {
+        Ok(false) => {}
+        Ok(true) => tracing::warn!(
+            "no live account holds the keeper role on a bootstrapped server — bootstrap won't open again; undelete a deleted one or restore one in the database"
+        ),
+        Err(e) => tracing::warn!(
+            error = %fuz_sys::cli::format_error_chain(&e),
+            "checking for a live keeper failed"
+        ),
+    }
 }
 
 /// Run the bootstrap pipeline.

@@ -24,7 +24,7 @@
 use std::path::PathBuf;
 
 use futures::future::BoxFuture;
-use fuz_sys::secure_file::BurnOutcome;
+use fuz_sys::secure_file::{BurnOutcome, SecureFileError};
 
 /// Two-operation seam for the one-shot bootstrap token file.
 ///
@@ -82,12 +82,18 @@ const BOOTSTRAP_TOKEN_READ_OPTIONS: fuz_sys::secure_file::SecureReadOptions =
 /// Returns an `io::Error` carrying the underlying
 /// [`fuz_sys::secure_file::SecureFileError`] — not found, symlink, not a
 /// regular file, owned by another user, group/other-accessible mode, a link
-/// count other than 1, or
-/// over the size cap.
+/// count other than 1, or over the size cap. Only a missing file's has
+/// [`std::io::ErrorKind::NotFound`].
 pub(crate) async fn read_bootstrap_token_file(path: PathBuf) -> std::io::Result<Vec<u8>> {
     tokio::task::spawn_blocking(move || {
-        fuz_sys::secure_file::load_secure_file_with(&path, BOOTSTRAP_TOKEN_READ_OPTIONS)
-            .map_err(std::io::Error::other)
+        fuz_sys::secure_file::load_secure_file_with(&path, BOOTSTRAP_TOKEN_READ_OPTIONS).map_err(
+            |e| match e {
+                SecureFileError::NotFound(_) => {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, e)
+                }
+                _ => std::io::Error::other(e),
+            },
+        )
     })
     .await
     .map_err(std::io::Error::other)?
@@ -217,15 +223,9 @@ mod tests {
         let err = store.read_token().await.expect_err("two links are refused");
         let kind = err
             .get_ref()
-            .and_then(|inner| inner.downcast_ref::<fuz_sys::secure_file::SecureFileError>());
+            .and_then(|inner| inner.downcast_ref::<SecureFileError>());
         assert!(
-            matches!(
-                kind,
-                Some(fuz_sys::secure_file::SecureFileError::UnexpectedLinkCount(
-                    _,
-                    2
-                ))
-            ),
+            matches!(kind, Some(SecureFileError::UnexpectedLinkCount(_, 2))),
             "{err:?}"
         );
         // a plain secure read of the same file passes: the strictness is the

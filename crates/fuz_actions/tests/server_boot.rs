@@ -28,7 +28,7 @@ use fuz_auth::AUTH_MIGRATIONS;
 use fuz_db::Pool;
 use fuz_http::BaseServerEnv;
 use fuz_testing::{
-    TestEngine, TestingDbOptions, execute_sql, query_scalar, testing_boot_options,
+    LogCapture, TestEngine, TestingDbOptions, execute_sql, query_scalar, testing_boot_options,
     testing_server_vars,
 };
 use tower::ServiceExt;
@@ -97,6 +97,31 @@ async fn boots_a_bare_database_and_serves_ready() {
         .await
         .expect("/ready answers");
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// A boot over a bootstrapped database where no live account holds the keeper
+/// role warns of it, with no daemon-token state and no token path configured.
+#[tokio::test]
+async fn a_boot_with_no_live_keeper_warns() {
+    let pool = DB.open().await;
+    let boot = async || {
+        let log = LogCapture::start();
+        create_app_backend(&env_at(pool.url()), &SPEC, options())
+            .await
+            .expect("the backend boots");
+        log.at(tracing::Level::WARN)
+            .into_iter()
+            .filter(|event| event.message.contains("holds the keeper role"))
+            .count()
+    };
+    assert_eq!(boot().await, 0, "a fresh database");
+    execute_sql(
+        &pool,
+        "UPDATE bootstrap_lock SET bootstrapped = true WHERE id = 1",
+        &[],
+    )
+    .await;
+    assert_eq!(boot().await, 1, "bootstrapped, with no keeper");
 }
 
 /// A spec with no fixture — a local daemon's — boots, builds no `/ready`, and

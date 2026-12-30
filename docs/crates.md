@@ -917,9 +917,11 @@ Bootstrap, the same on both spines:
   loser closes its window and writes no audit row.
 - **`is_bootstrap_available` is the boot report.** It reads the lock first: a
   token file still present on a bootstrapped database warns, naming the path
-  (it would reopen bootstrap on an empty database); an unreadable file on an
-  open window warns with the reason; a missing lock row reads as unavailable
+  (it would reopen bootstrap on an empty database), with the reason when its
+  read is refused; an unreadable file on an open window warns with the reason; a missing lock row reads as unavailable
   with an error. A lock read that fails is an `Err`, and the boot stops on it.
+  Beside it, `warn_on_missing_keeper` warns when a bootstrapped database has no
+  live keeper, since bootstrap won't open again there.
 
 Revocation: § Spine cross-crate rules.
 
