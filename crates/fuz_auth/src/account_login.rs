@@ -347,7 +347,7 @@ async fn login_inner(
     // the `login` row's listener fan-out, now that the row has committed
     post_commit.drain().await;
 
-    tracing::info!(username = %account.username, "login successful");
+    tracing::info!(account_id = %account.id, "login successful");
 
     Ok((
         StatusCode::OK,

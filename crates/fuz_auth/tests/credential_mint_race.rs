@@ -29,7 +29,9 @@
 //! held, or a logout while its write waits on the account row — changes
 //! nothing either: it reads the session again under the account lock.
 //!
-//! Twin of `fuz_app`'s `src/test/auth/credential_mint_race.db.test.ts`.
+//! Twin of `fuz_app`'s `src/test/auth/credential_mint_race.db.test.ts`, except
+//! for the last case, which pins what the three handlers log here: the TS
+//! handlers log no success.
 
 #![expect(
     clippy::unwrap_used,
@@ -59,8 +61,8 @@ use fuz_auth::{
 };
 use fuz_db::Pool;
 use fuz_testing::{
-    account_handler_context, backend_pid, execute_sql, handler_context, in_tx, query_scalar, race,
-    seed_account_actor, until_blocked_by,
+    LogCapture, account_handler_context, backend_pid, execute_sql, handler_context, in_tx,
+    query_scalar, race, seed_account_actor, until_blocked_by,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -1276,4 +1278,37 @@ async fn a_token_create_at_the_cap_waits_on_an_uncommitted_token_create_and_then
         DEFAULT_MAX_TOKENS,
         "the second mint's eviction counts the first's token"
     );
+}
+
+// -- What the handlers log ------------------------------------------------------
+
+/// A login, a password change and a logout each log the account's id, and
+/// nothing they log holds its username.
+#[tokio::test]
+async fn the_log_names_the_account_by_its_id() {
+    let pool = fresh_db().await;
+    let account_id = seed_victim(&pool).await;
+    let state = build_state(pool.clone(), Arc::new(LatchHasher::default()));
+    let log = LogCapture::start();
+
+    let first = login(&state, "victim", OLD_PASSWORD).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let change = change_password(&state, &first.cookie()).await;
+    assert_eq!(change.status, StatusCode::OK);
+    let second = login(&state, "victim", NEW_PASSWORD).await;
+    assert_eq!(second.status, StatusCode::OK);
+    let out = logout(&state, &second.cookie()).await;
+    assert_eq!(out.status, StatusCode::OK);
+
+    let events = log.events();
+    let account_id = account_id.to_string();
+    for message in ["login successful", "password changed", "logout successful"] {
+        let event = events
+            .iter()
+            .find(|event| event.message == message)
+            .unwrap_or_else(|| panic!("no `{message}` line: {events:#?}"));
+        assert_eq!(event.field("account_id"), Some(account_id.as_str()));
+    }
+    let everything = format!("{events:?}");
+    assert!(!everything.contains("victim"), "{everything}");
 }

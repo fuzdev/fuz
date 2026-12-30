@@ -141,7 +141,7 @@ async fn logout_inner(
         .close_connections(&ConnectionCloseTarget::Session(session_hash.to_owned()));
     post_commit.drain().await;
 
-    tracing::info!(username = %resolved.account.username, "logout successful");
+    tracing::info!(account_id = %resolved.account.id, "logout successful");
 
     Ok((
         StatusCode::OK,

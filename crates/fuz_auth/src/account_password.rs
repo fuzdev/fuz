@@ -326,7 +326,7 @@ async fn password_inner(
     ip_reservation.release();
     account_reservation.release();
 
-    tracing::info!(username = %resolved.account.username, "password changed");
+    tracing::info!(account_id = %resolved.account.id, "password changed");
 
     Ok((
         StatusCode::OK,
