@@ -923,7 +923,9 @@ callback `fuz_actions` supplies.
   doesn't fit closes that connection.
 - **Every WS write has a deadline** and is one arm of its connection's loop, so a
   client that stops reading holds its socket and queue for one write deadline
-  while its handlers run on; connections close at the credential deadline.
+  while its handlers run on. A pong has that deadline too, and a client with
+  `MAX_PENDING_PONGS` unwritten isn't read until they leave; connections close at
+  the credential deadline.
 - `audit_stream_router` (`GET /api/admin/audit/stream`) — the non-RPC gate
   pipeline over SSE.
 - `RealtimeCloser` fans each close to both registries; it's the closer every

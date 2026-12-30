@@ -921,13 +921,23 @@ async fn send_upgrade_to(
     credential_header: &str,
 ) -> tokio::net::TcpStream {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    write_upgrade(&mut stream, addr, target, credential_header).await;
+    stream
+}
+
+/// Send the upgrade request for `target` over `stream`, a connection to `addr`.
+async fn write_upgrade(
+    stream: &mut tokio::net::TcpStream,
+    addr: SocketAddr,
+    target: &str,
+    credential_header: &str,
+) {
     let request = format!(
         "GET {target} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
          {credential_header}\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
-    stream
 }
 
 /// Read the handshake response's status line, consuming exactly its header
@@ -1620,6 +1630,106 @@ async fn a_flood_past_the_budget_closes_the_callers_socket_with_4005() {
     .await;
     assert_overflow_close(&mut stream).await;
     assert_eq!(registry.connection_count_for_account(keeper), 0);
+}
+
+// -- pongs, which no queue budget covers ---------------------------------------
+
+/// The payload of the pings the cases send: the most a control frame may carry.
+const PING_PAYLOAD_BYTES: usize = 125;
+
+/// One masked ping whose payload starts with `n` (an all-zero mask leaves the
+/// payload as it is).
+fn ping_frame(n: u32) -> Vec<u8> {
+    let mut frame = vec![0x89, 0x80 | u8::try_from(PING_PAYLOAD_BYTES).unwrap()];
+    frame.extend_from_slice(&[0, 0, 0, 0]);
+    frame.extend_from_slice(&n.to_be_bytes());
+    frame.resize(6 + PING_PAYLOAD_BYTES, 0);
+    frame
+}
+
+/// Upgrade a session socket of a fresh account whose client holds little unread:
+/// both of its kernel buffers are set small, so the server's writes back up soon
+/// after it stops reading.
+async fn upgrade_small_client(
+    pool: &Pool,
+    registry: &Arc<ConnectionRegistry>,
+    username: &str,
+) -> (Uuid, tokio::net::TcpStream) {
+    let (account_id, _actor_id) = seed_account_actor(pool, username).await;
+    let addr = serve_app(register_action_ws(bounded_state(
+        pool, registry, account_id,
+    )))
+    .await;
+    let cookie =
+        mint_session_cookie(pool, &testing_keyring(), account_id, SESSION_COOKIE_NAME).await;
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(16 * 1024).unwrap();
+    socket.set_send_buffer_size(16 * 1024).unwrap();
+    let mut stream = socket.connect(addr).await.unwrap();
+    write_upgrade(&mut stream, addr, "/ws", &format!("Cookie: {cookie}")).await;
+    assert_eq!(
+        read_status_line(&mut stream).await,
+        "HTTP/1.1 101 Switching Protocols"
+    );
+    wait_admitted(registry, account_id).await;
+    (account_id, stream)
+}
+
+/// **A client that pings and never reads.** The server stops reading it once a
+/// few of its pongs wait, so what the server takes from it is what the kernel's
+/// buffers hold, however much it sends. A server that read on would keep a pong
+/// in memory for each ping.
+#[tokio::test]
+async fn a_client_that_pings_and_never_reads_is_not_read_without_end() {
+    /// Past anything the kernel buffers of one loopback socket hold.
+    const CEILING_BYTES: usize = 32 * 1024 * 1024;
+    /// A write pending this long: the server has stopped reading.
+    const STOPPED_AFTER: Duration = Duration::from_secs(1);
+    let pool = DB.open().await;
+    let registry = Arc::new(ConnectionRegistry::new());
+    let (_account_id, mut stream) =
+        upgrade_small_client(&pool, &registry, "ws_e2e_ping_unread").await;
+
+    let pings: Vec<u8> = (0..512).flat_map(ping_frame).collect();
+    let mut taken = 0;
+    while let Ok(written) = tokio::time::timeout(STOPPED_AFTER, stream.write_all(&pings)).await {
+        written.unwrap();
+        taken += pings.len();
+        assert!(
+            taken < CEILING_BYTES,
+            "the server is still reading after {taken} bytes of pings, none of its pongs read"
+        );
+    }
+}
+
+/// **A client that pings and reads.** Far more pings than the server lets wait
+/// at once, sent as fast as it takes them, are each answered in order: a socket
+/// the server stopped reading is read again once its pongs leave.
+#[tokio::test]
+async fn a_client_that_pings_and_reads_gets_every_pong() {
+    const PINGS: u32 = 20_000;
+    const OPCODE_PONG: u8 = 0xa;
+    let pool = DB.open().await;
+    let registry = Arc::new(ConnectionRegistry::new());
+    let (account_id, mut stream) = upgrade_small_client(&pool, &registry, "ws_e2e_ping_read").await;
+
+    let (mut read_half, mut write_half) = stream.split();
+    let send = async {
+        let pings: Vec<u8> = (0..PINGS).flat_map(ping_frame).collect();
+        write_half.write_all(&pings).await.unwrap();
+    };
+    let read = async {
+        let mut pong = [0u8; 2 + PING_PAYLOAD_BYTES];
+        for n in 0..PINGS {
+            read_half.read_exact(&mut pong).await.unwrap();
+            assert_eq!(pong[0], 0x80 | OPCODE_PONG);
+            assert_eq!(pong[2..6], n.to_be_bytes(), "pong {n}");
+        }
+    };
+    tokio::time::timeout(STEP_TIMEOUT * 6, async { tokio::join!(send, read) })
+        .await
+        .expect("every ping is answered");
+    assert_eq!(registry.connection_count_for_account(account_id), 1);
 }
 
 // -- the acting-actor phase ----------------------------------------------------

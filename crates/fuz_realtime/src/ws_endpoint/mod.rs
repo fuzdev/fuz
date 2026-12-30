@@ -205,18 +205,46 @@ fn queue_error_frame(
     }
 }
 
-/// The socket's write half and the one frame being written to it.
+/// How many pongs a socket may hold unwritten before the loop stops reading it.
+///
+/// tungstenite answers each ping it reads by adding a pong to its own write
+/// buffer, outside the outbound queue and its byte budget, and it goes on reading
+/// while that buffer can't be written. So the loop is what bounds them: at this
+/// many it reads nothing more until they have left, and a socket whose pongs don't
+/// leave is dropped at [`WS_WRITE_STALL_TIMEOUT`]. A pong is at most 127 bytes on
+/// the wire, so a socket holds under 8 KiB of them.
+///
+/// The same number as the default limit of `ws` on Node, which cuts the socket
+/// there instead.
+const MAX_PENDING_PONGS: usize = 60;
+
+/// The socket's write half, the one write in progress on it, and the pongs
+/// waiting to leave.
 ///
 /// The write's state lives here, not in a future, so the loop can drop the wait
 /// ([`Self::finish`]) to run its other arms and pick the write up where it was.
+///
+/// Two facts keep the count of pongs right, and a change to how a frame reaches
+/// the sink has to keep both:
+///
+/// - **A completed flush means every pong has left.** The sink's flush writes
+///   the pongs it holds with everything else, so [`Self::poll_write`] sets the
+///   count to zero when its flush completes, and nowhere else.
+/// - **A pong waiting means a write is in progress.** [`Self::ping_received`]
+///   starts a flush when there is none, so a loop that has stopped reading always
+///   has a write to wait on, under a deadline.
 struct SocketWriter<S> {
     tx: S,
     current: Option<FrameWrite>,
+    /// Pings read since a write last completed, each of which put a pong in the
+    /// sink: no fewer than still wait there, since a read can send some too.
+    pending_pongs: usize,
 }
 
-/// A frame being written.
+/// A write in progress: a frame and its flush, or a flush alone.
 struct FrameWrite {
-    /// The frame, until the sink has taken it; then it is being flushed.
+    /// The frame, until the sink has taken it; then, or from the start for the
+    /// pongs of [`SocketWriter::ping_received`], the sink is being flushed.
     frame: Option<Message>,
     /// The write's own deadline.
     deadline: tokio::time::Instant,
@@ -224,10 +252,14 @@ struct FrameWrite {
 
 impl<S: Sink<Message> + Unpin> SocketWriter<S> {
     const fn new(tx: S) -> Self {
-        Self { tx, current: None }
+        Self {
+            tx,
+            current: None,
+            pending_pongs: 0,
+        }
     }
 
-    /// Whether a frame is being written.
+    /// Whether a write is in progress.
     const fn is_busy(&self) -> bool {
         self.current.is_some()
     }
@@ -239,6 +271,26 @@ impl<S: Sink<Message> + Unpin> SocketWriter<S> {
             frame: Some(frame),
             deadline: tokio::time::Instant::now() + WS_WRITE_STALL_TIMEOUT,
         });
+    }
+
+    /// A ping was read, so the sink holds a pong to write.
+    ///
+    /// Starts a flush unless a write is in progress, whose own flush takes the
+    /// pong with it. That write keeps the deadline it has: pings can't extend one.
+    fn ping_received(&mut self) {
+        self.pending_pongs += 1;
+        if !self.is_busy() {
+            self.current = Some(FrameWrite {
+                frame: None,
+                deadline: tokio::time::Instant::now() + WS_WRITE_STALL_TIMEOUT,
+            });
+        }
+    }
+
+    /// Whether the client may be read: fewer than [`MAX_PENDING_PONGS`] wait.
+    fn takes_pings(&self) -> bool {
+        debug_assert!(self.pending_pongs == 0 || self.is_busy());
+        self.pending_pongs < MAX_PENDING_PONGS
     }
 
     /// Drive the write in progress; ready when there is none left.
@@ -256,6 +308,7 @@ impl<S: Sink<Message> + Unpin> SocketWriter<S> {
         }
         ready!(self.tx.poll_flush_unpin(cx)).map_err(|_| WriteError::Failed)?;
         self.current = None;
+        self.pending_pongs = 0;
         Poll::Ready(Ok(()))
     }
 
@@ -439,7 +492,8 @@ enum LoopExit {
 /// longer matters once it has. Bounded, and applied only to the two closes
 /// that leave a tail behind ([`MESSAGE_TOO_BIG_CLOSE_LINGER`],
 /// [`REFUSED_UPGRADE_CLOSE_LINGER`]) — a revocation of a running socket and
-/// the normal paths close a socket the loop has been reading all along.
+/// the normal paths close a socket the loop has been reading all along, or one
+/// whose client was not reading its pongs ([`MAX_PENDING_PONGS`]).
 const UNREAD_TAIL_CLOSE_LINGER: Duration = Duration::from_secs(1);
 
 /// How long the socket is held open after the 1009 close frame is written
@@ -471,9 +525,11 @@ const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long one write to a connection's socket may take before the loop
 /// gives the socket up.
 ///
-/// A write is one arm of the loop, so while one is pending the connection's
-/// handlers run, its client is read, and its frames wait in the queue, under
-/// its byte budget; only a close frame waits behind it. A client that stops
+/// A write is a frame with its flush, or the flush that sends the pongs answering
+/// a client's pings. It is one arm of the loop, so while one is pending the
+/// connection's handlers run, its client is read (until `MAX_PENDING_PONGS` pongs
+/// wait too), and its frames wait in the queue, under its byte budget; only a
+/// close frame waits behind it. A client that stops
 /// reading fills its receive window and leaves the write pending for as long as
 /// it likes; this is the bound on that. A write still pending when it elapses ends the loop — the socket is
 /// dropped with no close frame (the client sees an abnormal close, 1006 in a
@@ -592,12 +648,12 @@ impl WriteError {
 
 /// The deadlines on a connection loop's writes.
 ///
-/// Every write the loop waits on — a frame, the close and the reply to a
-/// client's close — runs through [`Self::run_until`] under three bounds:
+/// Every write the loop waits on — a frame, a flush of pongs, the close and the
+/// reply to a client's close — runs through [`Self::run_until`] under three bounds:
 ///
 /// - **Its own deadline**, always: the `timeout` the caller passes, counted
-///   from the start of that write ([`WS_WRITE_STALL_TIMEOUT`] for a frame,
-///   `WS_CLOSE_WRITE_TIMEOUT` for a close). A client that stopped reading
+///   from the start of that write ([`WS_WRITE_STALL_TIMEOUT`] for a frame
+///   or pongs, `WS_CLOSE_WRITE_TIMEOUT` for a close). A client that stopped reading
 ///   keeps its connection for one such deadline.
 /// - **The shutdown bound**, once the registry's close-all fires. The
 ///   shutdown waits for every loop to finish closing, so one socket whose
@@ -1184,8 +1240,8 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 /// - The `select!` between server-pushed notifications
 ///   (`notify_rx.recv()`), completed dispatches, and client messages
 ///   (`rx.next()`).
-/// - **One outbound queue** — every frame the loop writes but a close, and the
-///   pong tungstenite answers a ping with, waits in the connection's queue: what the registry sends, each response, each error
+/// - **One outbound queue** — every frame the loop writes but a close waits in
+///   the connection's queue: what the registry sends, each response, each error
 ///   frame. So a dispatch's response follows the frames its handler queued to
 ///   this connection before completing (e.g. streaming `completion_progress`
 ///   chunks sent via `notify`), and a client that makes its responses or
@@ -1194,6 +1250,11 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   to anything else, so on a socket that is being read nothing waits. Frames
 ///   queued *after* completion (a task the handler spawned and left running)
 ///   carry no ordering guarantee.
+/// - **Pongs** — tungstenite answers a ping itself, in a buffer of its own that
+///   no byte budget covers. The loop flushes it after each ping, and while
+///   `MAX_PENDING_PONGS` wait it stops reading the client, whose `cancel`s and
+///   replies wait too. Pongs that don't leave within the write deadline below end
+///   the connection; while they do, no number of pings does.
 /// - JSON parse-error handling with a wire envelope.
 /// - JSON-RPC classification + delegation to `dispatch`.
 /// - **Per-request cancellation** — each dispatched request gets a child
@@ -1258,7 +1319,7 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   the newest `OWED_REPLY_BYTES`). A frame whose write was already
 ///   in progress goes first, inside the close bound below.
 /// - **The write deadline** — every write is bounded, shutdown or not: a
-///   frame by [`WS_WRITE_STALL_TIMEOUT`], a server-side close frame by
+///   frame, or the pongs waiting, by [`WS_WRITE_STALL_TIMEOUT`], a server-side close frame by
 ///   `SHUTDOWN_CLOSE_TIMEOUT`. A write still pending at its deadline ends
 ///   the loop with no close frame, the socket dropped as it stands (a
 ///   browser reports 1006), with one `warn` line naming the connection, its
@@ -1470,8 +1531,9 @@ async fn run_ws_loop<S, R>(
             break error.loop_exit();
         }
         tokio::select! {
-            // The frame being written. While it is, the queue is not taken from;
-            // every other arm keeps running, in-flight handlers above all.
+            // The write in progress. While there is one, the queue is not taken
+            // from; every other arm keeps running, in-flight handlers above all,
+            // but the client's once too many pongs wait.
             written = writer.finish(&mut budget), if writer.is_busy() => {
                 if let Err(error) = written {
                     break error.loop_exit();
@@ -1536,8 +1598,10 @@ async fn run_ws_loop<S, R>(
                     registry.send_frame(conn_id, frame);
                 }
             }
-            // Client message.
-            msg = rx.next() => {
+            // Client message. Not while too many pongs wait: each ping read adds
+            // one, and a write is in progress then, so the first arm ends the
+            // wait, when they have left or at its deadline.
+            msg = rx.next(), if writer.takes_pings() => {
                 let msg = match msg {
                     Some(Ok(msg)) => msg,
                     // a message over the upgrade's size cap (close 1009), or a
@@ -1570,7 +1634,12 @@ async fn run_ws_loop<S, R>(
                         tracing::debug!("ws: ignored binary frame (expected text)");
                         continue;
                     }
-                    Message::Ping(_) | Message::Pong(_) => continue,
+                    // reading it put its pong in the sink
+                    Message::Ping(_) => {
+                        writer.ping_received();
+                        continue;
+                    }
+                    Message::Pong(_) => continue,
                 };
 
                 // 1. Count the tokens, then parse. Past the token cap, or on a
@@ -1621,8 +1690,8 @@ async fn run_ws_loop<S, R>(
                         }
                         // Backpressure: shed new requests past the per-socket
                         // cap instead of growing the in-flight set unbounded.
-                        // Responses + control frames keep flowing (we don't stop
-                        // reading `rx`), so an in-flight elicitation's reply
+                        // Responses + control frames keep flowing (this cap
+                        // doesn't stop reading `rx`), so an in-flight elicitation's reply
                         // still demuxes — only fresh dispatches are refused.
                         if inflight.len() >= MAX_INBOUND_DISPATCHES_PER_CONNECTION {
                             let error =
@@ -1760,7 +1829,7 @@ async fn run_ws_loop<S, R>(
     if exit == LoopExit::ClosedByClient {
         let _ = budget.run(CLOSE_REPLY_TIMEOUT, writer.tx.close()).await;
     }
-    // an exit can land mid-write: the frame being written goes first, under the
+    // an exit can land mid-write: the write in progress goes first, under the
     // close bound
     let mut frame = exit.close_frame();
     if frame.is_some()

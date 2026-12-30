@@ -37,8 +37,8 @@
 //!   delegates to a consumer-supplied callback so `fuz_realtime` stays
 //!   free of `ActionSpec` knowledge (that's `fuz_actions`' job). Its read
 //!   loop owns the client `cancel` notification, and bounds every write it
-//!   makes ([`WS_WRITE_STALL_TIMEOUT`]): a client that stops reading is
-//!   dropped at the deadline instead of holding the loop.
+//!   makes, a pong's included ([`WS_WRITE_STALL_TIMEOUT`]): a client that stops
+//!   reading is dropped at the deadline instead of holding the loop.
 //! - Per-request cancellation (`ws_signals`): each in-flight request gets a
 //!   child token a `cancel` fires into; the socket token is reserved for
 //!   teardown.

@@ -6,6 +6,12 @@
 //! server-initiated request). Also that any registry-side close discards
 //! the backlog, so a revocation's 4001 does not wait behind it.
 //!
+//! And the bound on **pongs**, which no queue budget covers: a ping starts a
+//! write under the same deadline, and past a count of them unwritten the loop
+//! stops reading its client. The in-memory sinks make no pong (tungstenite does,
+//! inside the real one); the loop counts the pings it reads, and that is what
+//! these cases drive.
+//!
 //! Drives [`run_ws_loop`] over in-memory sinks under tokio's paused
 //! clock, so every deadline is exact and costs no wall time.
 
@@ -29,7 +35,7 @@ use crate::ws_close_codes::{
     WS_CLOSE_OUTBOUND_OVERFLOW, WS_CLOSE_OUTBOUND_OVERFLOW_REASON, WS_CLOSE_SESSION_REVOKED,
 };
 use crate::ws_endpoint::{
-    SHUTDOWN_CLOSE_TIMEOUT, WS_WRITE_STALL_TIMEOUT, WsDispatchFn, run_ws_loop,
+    MAX_PENDING_PONGS, SHUTDOWN_CLOSE_TIMEOUT, WS_WRITE_STALL_TIMEOUT, WsDispatchFn, run_ws_loop,
 };
 
 /// The queue budget the cases run under — small, so a case passes it
@@ -148,6 +154,15 @@ impl Harness {
             .expect("loop is reading");
     }
 
+    /// Have the client send `count` pings.
+    fn ping(&self, count: usize) {
+        for _ in 0..count {
+            self.client_tx
+                .unbounded_send(Ok(Message::Ping("ping".into())))
+                .expect("loop is reading");
+        }
+    }
+
     /// Let every task run until it has nothing left to do at this
     /// instant — the paused clock does not advance.
     async fn settle() {
@@ -178,6 +193,51 @@ impl Harness {
             "in-flight handlers dropped"
         );
         assert!(self.pending.is_empty(), "pending peer requests settled");
+    }
+}
+
+/// Takes every frame, and completes a flush only [`Self::PACE`] after it is
+/// first asked for: a client that reads, slowly.
+#[derive(Default)]
+struct PacedSink {
+    flushing: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl PacedSink {
+    const PACE: Duration = Duration::from_secs(5);
+}
+
+impl Sink<Message> for PacedSink {
+    type Error = axum::Error;
+
+    fn poll_ready(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn start_send(self: std::pin::Pin<&mut Self>, _item: Message) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        let flushing = self
+            .flushing
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(Self::PACE)));
+        std::task::ready!(flushing.as_mut().poll(cx));
+        self.flushing = None;
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.poll_flush(cx)
     }
 }
 
@@ -685,4 +745,134 @@ async fn wait_closed_resolves_after_an_overflow_and_after_a_stall() {
     tokio::time::timeout(Duration::from_secs(1), stalled.registry.wait_closed())
         .await
         .expect("a stalled loop released its guard");
+}
+
+/// A pong that can't be written is a stalled write like any other: one ping
+/// from a client that takes nothing ends the loop at exactly
+/// [`WS_WRITE_STALL_TIMEOUT`], with nothing queued or offered to the sink.
+#[tokio::test(start_paused = true)]
+async fn an_unread_pong_ends_the_loop_at_the_write_deadline() {
+    let sink = StalledSink::default();
+    let offered = Arc::clone(&sink.offered);
+    let mut harness = Harness::start(sink, uuid::Uuid::new_v4());
+    harness.ping(1);
+
+    assert_eq!(harness.exited_after().await, WS_WRITE_STALL_TIMEOUT);
+    assert!(offered.lock().expect("offered").is_empty());
+    harness.assert_torn_down();
+}
+
+/// The loop reads a client until [`MAX_PENDING_PONGS`] pongs wait, and nothing
+/// after: a request behind one ping fewer runs, and one behind that many is left
+/// unread until the write deadline ends the loop.
+#[tokio::test(start_paused = true)]
+async fn a_client_with_the_most_unwritten_pongs_is_not_read() {
+    for (pings, running) in [(MAX_PENDING_PONGS - 1, 1), (MAX_PENDING_PONGS, 0)] {
+        let mut harness = Harness::start(StalledSink::default(), uuid::Uuid::new_v4());
+        harness.ping(pings);
+        harness.request("hold", 1);
+        for wait in [
+            Duration::from_millis(1),
+            WS_WRITE_STALL_TIMEOUT.saturating_sub(Duration::from_millis(2)),
+        ] {
+            tokio::time::sleep(wait).await;
+            assert_eq!(
+                harness.running.load(Ordering::SeqCst),
+                running,
+                "after {pings} pings"
+            );
+        }
+        assert_eq!(harness.exited_after().await, WS_WRITE_STALL_TIMEOUT);
+        harness.assert_torn_down();
+    }
+}
+
+/// Pongs that leave aren't counted: a client that reads can send any number of
+/// pings, and is still read and still open past the write deadline.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_its_pongs_is_never_cut() {
+    let (server_tx, _client_rx) = mpsc::unbounded();
+    let harness = Harness::start(server_tx, uuid::Uuid::new_v4());
+    harness.ping(MAX_PENDING_PONGS * 20);
+    harness.request("hold", 1);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(harness.running.load(Ordering::SeqCst), 1);
+    tokio::time::sleep(WS_WRITE_STALL_TIMEOUT * 2).await;
+    assert!(!harness.task.is_finished(), "still open");
+    assert_eq!(harness.running.load(Ordering::SeqCst), 1);
+}
+
+/// A client that takes its pongs slowly under a constant supply of pings is
+/// read at that pace, not ended: each flush has the deadline to itself, and at
+/// most [`MAX_PENDING_PONGS`] pings are read during one.
+#[tokio::test(start_paused = true)]
+async fn a_slow_reader_under_constant_pings_is_read_at_its_pace() {
+    const FLUSHES: u32 = 6;
+    let harness = Harness::start(PacedSink::default(), uuid::Uuid::new_v4());
+    harness.ping(MAX_PENDING_PONGS * FLUSHES as usize);
+    harness.request("hold", 1);
+
+    let just_short = (PacedSink::PACE * FLUSHES).saturating_sub(Duration::from_millis(1));
+    assert!(just_short > WS_WRITE_STALL_TIMEOUT * 2);
+    tokio::time::sleep(just_short).await;
+    assert!(!harness.task.is_finished(), "each flush met its deadline");
+    assert_eq!(
+        harness.running.load(Ordering::SeqCst),
+        0,
+        "the last pings' pongs still wait, so the request behind them is unread"
+    );
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(
+        harness.running.load(Ordering::SeqCst),
+        1,
+        "read once they left"
+    );
+    assert!(!harness.task.is_finished());
+}
+
+/// A ping read while a frame is being written doesn't move that write's
+/// deadline, so a client can't hold a stalled socket open by pinging.
+#[tokio::test(start_paused = true)]
+async fn a_ping_does_not_extend_a_stalled_write() {
+    let sink = StalledSink::default();
+    let offered = Arc::clone(&sink.offered);
+    let mut harness = Harness::start(sink, uuid::Uuid::new_v4());
+    assert!(harness.registry.send_to(harness.conn.id, "stalls"));
+    for _ in 0..4 {
+        tokio::time::sleep(WS_WRITE_STALL_TIMEOUT / 5).await;
+        harness.ping(1);
+    }
+
+    assert_eq!(harness.exited_after().await, WS_WRITE_STALL_TIMEOUT);
+    match offered.lock().expect("offered").as_slice() {
+        [Message::Text(text)] => assert_eq!(text.as_str(), "stalls"),
+        other => panic!("expected only the stalled frame, got {other:?}"),
+    }
+    harness.assert_torn_down();
+}
+
+/// A registry close cuts waiting pongs at the close bound, as it does a frame,
+/// and a loop that had stopped reading sees that close.
+#[tokio::test(start_paused = true)]
+async fn a_registry_close_cuts_unwritten_pongs_at_the_close_bound() {
+    let before_close = Duration::from_secs(2);
+    let account = uuid::Uuid::new_v4();
+    let sink = StalledSink::default();
+    let offered = Arc::clone(&sink.offered);
+    let mut harness = Harness::start(sink, account);
+    harness.ping(MAX_PENDING_PONGS);
+    tokio::time::sleep(before_close).await;
+    assert_eq!(
+        harness
+            .registry
+            .close_connections(&fuz_auth::ConnectionCloseTarget::Account(account)),
+        1
+    );
+
+    assert_eq!(
+        harness.exited_after().await,
+        before_close + crate::ws_endpoint::WS_CLOSE_WRITE_TIMEOUT
+    );
+    assert!(offered.lock().expect("offered").is_empty());
+    harness.assert_torn_down();
 }
