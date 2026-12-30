@@ -52,7 +52,9 @@ pub fn parse_strict_params<T: DeserializeOwned>(params: Value) -> Result<T, Json
 /// The named keys are only exempted from the walk; whether `null` then
 /// decodes depends on the field, so pair a nullable UUID with
 /// [`crate::deserialize_nullish_wire_uuid`] rather than the `optional`
-/// deserializer.
+/// deserializer. A field where `null` and absent differ (`cell_update`'s
+/// `path`) needs a deserializer of its own: serde reads `null` into an
+/// `Option<Option<T>>` as absent.
 ///
 /// # Errors
 ///

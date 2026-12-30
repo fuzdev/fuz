@@ -22,7 +22,8 @@ use fuz_auth::{AccountRow, ActorRow, ROLE_ADMIN, RequestActorContext, RoleGrantR
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{
-    query_cell_access_for_caller, query_cell_create, query_cell_delete, query_cell_for_caller,
+    CellCreateQueryInput, query_cell_access_for_caller, query_cell_create, query_cell_delete,
+    query_cell_for_caller,
 };
 use fuz_cell::{CellAccess, CellVisibility};
 use fuz_testing::seed_actor;
@@ -65,13 +66,12 @@ async fn create(
 ) -> Uuid {
     query_cell_create(
         client,
-        &json!({}),
-        Some("note"),
-        Some(visibility),
-        None,
-        None,
-        None,
-        created_by,
+        CellCreateQueryInput {
+            kind: Some("note"),
+            visibility: Some(visibility),
+            created_by,
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create cell")
@@ -127,11 +127,7 @@ async fn a_missing_and_a_deleted_id_read_none_a_hidden_one_its_row_at_none() {
     let stranger = seed_actor(&pool, "fv_stranger").await;
     let hidden = create(&client, Some(owner), CellVisibility::Private).await;
     let deleted = create(&client, Some(owner), CellVisibility::Public).await;
-    assert!(
-        query_cell_delete(&client, deleted, Some(owner))
-            .await
-            .expect("delete")
-    );
+    assert!(query_cell_delete(&client, deleted).await.expect("delete"));
     let viewer = ctx(stranger, &[]);
     let read = async |auth: &RequestActorContext, id| {
         query_cell_for_caller(&client, Some(auth), id)

@@ -45,8 +45,8 @@ use fuz_cell::cell_item_queries::{
     query_cell_item_find_for_item, query_cell_item_find_for_list, query_cell_item_insert,
 };
 use fuz_cell::cell_queries::{
-    CellFindParams, query_cell_create, query_cell_delete, query_cell_find, query_cell_for_caller,
-    query_cell_load_many_within,
+    CellCreateQueryInput, CellFindParams, query_cell_create, query_cell_delete, query_cell_find,
+    query_cell_for_caller, query_cell_load_many_within,
 };
 use fuz_cell::cell_schema::CellVisibility;
 use fuz_db::Pool;
@@ -128,13 +128,12 @@ async fn seed_view_matrix(
     let create = async |visibility, created_by| {
         query_cell_create(
             client,
-            &json!({}),
-            Some("note"),
-            Some(visibility),
-            None,
-            None,
-            None,
-            created_by,
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(visibility),
+                created_by,
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")
@@ -190,13 +189,12 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
     let create = async |visibility, created_by| {
         query_cell_create(
             &client,
-            &json!({}),
-            Some("note"),
-            Some(visibility),
-            None,
-            None,
-            None,
-            created_by,
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(visibility),
+                created_by,
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")
@@ -227,11 +225,7 @@ async fn every_listing_form_admits_exactly_what_the_one_read_admits() {
             .await
             .unwrap();
     }
-    assert!(
-        query_cell_delete(&client, tombstoned, Some(owner.actor.id))
-            .await
-            .unwrap()
-    );
+    assert!(query_cell_delete(&client, tombstoned).await.unwrap());
 
     let callers: [(&str, Option<&RequestActorContext>); 6] = [
         ("anonymous", None),
@@ -322,13 +316,12 @@ async fn the_view_filter_runs_before_the_limit() {
     let create = async |visibility| {
         query_cell_create(
             &client,
-            &json!({}),
-            Some("note"),
-            Some(visibility),
-            None,
-            None,
-            None,
-            Some(owner.actor.id),
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(visibility),
+                created_by: Some(owner.actor.id),
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")
@@ -425,13 +418,12 @@ async fn scoped_principals_admit_in_every_listing_form_what_the_one_read_admits(
     let create = async |visibility| {
         query_cell_create(
             &client,
-            &json!({}),
-            Some("note"),
-            Some(visibility),
-            None,
-            None,
-            None,
-            Some(owner.actor.id),
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(visibility),
+                created_by: Some(owner.actor.id),
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")
@@ -598,13 +590,12 @@ async fn no_listing_form_returns_a_deleted_cell() {
     let create = async |visibility, created_by: Option<Uuid>| {
         query_cell_create(
             &client,
-            &json!({}),
-            Some("note"),
-            Some(visibility),
-            None,
-            None,
-            None,
-            created_by,
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(visibility),
+                created_by,
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")
@@ -684,7 +675,7 @@ async fn no_listing_form_returns_a_deleted_cell() {
             .unwrap();
     }
     for cell in &deleted {
-        assert!(query_cell_delete(&client, *cell, None).await.unwrap());
+        assert!(query_cell_delete(&client, *cell).await.unwrap());
     }
     let mut kept = 0;
     for cell in &deleted {
@@ -797,13 +788,12 @@ async fn shared_with_never_finds_a_cell_the_caller_owns() {
     let granted_cell = async |created_by: Uuid| {
         let cell = query_cell_create(
             &client,
-            &json!({}),
-            Some("note"),
-            Some(CellVisibility::Private),
-            None,
-            None,
-            None,
-            Some(created_by),
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(CellVisibility::Private),
+                created_by: Some(created_by),
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")
@@ -923,13 +913,10 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
     };
     let hub = query_cell_create(
         &client,
-        &json!({}),
-        None,
-        Some(CellVisibility::Public),
-        None,
-        None,
-        None,
-        None,
+        CellCreateQueryInput {
+            visibility: Some(CellVisibility::Public),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("hub")
@@ -938,13 +925,12 @@ async fn role_scope_matching_as_stated_in_every_sql_form() {
     for (i, c) in table.cases.iter().enumerate() {
         let cell = query_cell_create(
             &client,
-            &json!({}),
-            Some("note"),
-            Some(CellVisibility::Private),
-            None,
-            None,
-            None,
-            Some(owner.actor.id),
+            CellCreateQueryInput {
+                kind: Some("note"),
+                visibility: Some(CellVisibility::Private),
+                created_by: Some(owner.actor.id),
+                ..CellCreateQueryInput::new(&json!({}))
+            },
         )
         .await
         .expect("create cell")

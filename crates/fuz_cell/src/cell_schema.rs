@@ -68,7 +68,7 @@ pub enum CellFindOrderBy {
 
 impl CellFindOrderBy {
     /// The sort key's SQL over the cell alias `c`: `created_at`, or for
-    /// [`Self::UpdatedAt`] the cell's `updated_at`, its creation while that is
+    /// [`Self::UpdatedAt`] the cell's last content write, its creation while that is
     /// NULL — `COALESCE(updated_at, created_at)`, never null, so it holds a
     /// keyset position and a new cell sorts where its creation puts it. Twin
     /// of the TS `cell_find_key_sql`.
@@ -151,9 +151,13 @@ pub struct CellRow {
     /// `visibility`, a field write on the cell, an item write under it.
     pub revision: i32,
     pub created_at: String,
+    /// When `revision` last moved, `None` at `0`. A delete leaves it.
     pub updated_at: Option<String>,
     pub deleted_at: Option<String>,
     pub created_by: Option<Uuid>,
+    /// Who made the last content write. `None` before one, and after a
+    /// `query_cell_update` that cleared it. One that left it out keeps the
+    /// writer before.
     pub updated_by: Option<Uuid>,
     pub grant_count: i32,
 }
@@ -288,10 +292,19 @@ pub struct CellUpdateInput {
     pub data: Option<CellData>,
     #[serde(default)]
     pub visibility: Option<CellVisibility>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub path: Option<Option<String>>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
+}
+
+/// A present field's value, `null` included, as `Some`. With `#[serde(default)]`
+/// an absent one stays `None`. For a tri-state field, where serde's own
+/// `Option<Option<T>>` reads `null` as absent too.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// `cell_delete` input.

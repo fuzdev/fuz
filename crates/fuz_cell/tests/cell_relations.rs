@@ -32,8 +32,8 @@ use fuz_cell::cell_item_queries::{
     query_cell_item_move, query_cell_item_remove,
 };
 use fuz_cell::cell_queries::{
-    query_cell_create, query_cell_data_bytes, query_cell_delete, query_cell_get,
-    query_cell_load_many, query_cell_load_many_within,
+    CellCreateQueryInput, query_cell_create, query_cell_data_bytes, query_cell_delete,
+    query_cell_get, query_cell_load_many, query_cell_load_many_within,
 };
 use fuz_db::{Pool, is_pg_unique_violation};
 use fuz_testing::seed_actor;
@@ -45,13 +45,11 @@ async fn seed_cell(pool: &Pool, owner: Uuid) -> Uuid {
     let client = pool.get().await.expect("pool.get");
     query_cell_create(
         &client,
-        &json!({}),
-        Some("note"),
-        None,
-        None,
-        None,
-        None,
-        Some(owner),
+        CellCreateQueryInput {
+            kind: Some("note"),
+            created_by: Some(owner),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create cell")
@@ -317,7 +315,7 @@ async fn field_set_upserts_and_soft_delete_filters() {
 
     // Soft-delete target_b → `author` edge drops from the forward find
     // (the JOIN filters `deleted_at IS NULL` on the target).
-    query_cell_delete(&client, target_b, Some(owner))
+    query_cell_delete(&client, target_b)
         .await
         .expect("soft delete target_b");
     let fwd_after =
@@ -446,7 +444,7 @@ async fn item_move_reaches_only_slots_the_caller_finds() {
         .await
         .expect("insert c0");
     assert!(
-        query_cell_delete(&client, tombstoned, Some(stranger))
+        query_cell_delete(&client, tombstoned)
             .await
             .expect("soft delete")
     );
@@ -553,7 +551,7 @@ async fn item_finds_lex_order_cursor_and_soft_delete() {
     assert_eq!(rev_page[0].position, rev[0].position);
 
     // Soft-delete child_b → its item drops from the forward find.
-    query_cell_delete(&client, child_b, Some(owner))
+    query_cell_delete(&client, child_b)
         .await
         .expect("delete child_b");
     let after =
@@ -573,9 +571,7 @@ async fn load_many_returns_active_only() {
     let owner = seed_actor(&pool, "owner").await;
     let a = seed_cell(&pool, owner).await;
     let b = seed_cell(&pool, owner).await;
-    query_cell_delete(&client, b, Some(owner))
-        .await
-        .expect("delete b");
+    query_cell_delete(&client, b).await.expect("delete b");
 
     let loaded = query_cell_load_many(&client, &[a, b, Uuid::new_v4()])
         .await
@@ -599,9 +595,7 @@ async fn load_many_within_weighs_each_slot_the_caller_sees() {
     let stranger = seed_actor(&pool, "stranger").await;
     let a = seed_cell(&pool, owner).await;
     let dead = seed_cell(&pool, owner).await;
-    query_cell_delete(&client, dead, Some(owner))
-        .await
-        .expect("delete");
+    query_cell_delete(&client, dead).await.expect("delete");
     let data = query_cell_get(&client, a).await.unwrap().unwrap().data;
     let one = query_cell_data_bytes(&client, &data).await.expect("bytes");
     let caller = CellCaller::for_actor(owner, []);

@@ -36,8 +36,8 @@
 //! in-tx with the mutation. Mirrors the TS `cell_item_actions.ts`.
 //!
 //! A list's items are its content: an `insert`, a `move`, and a `remove`
-//! that removes an item move the list's `revision`, under the list's row
-//! lock.
+//! that removes an item move the list's `revision`, `updated_at` and
+//! `updated_by`, under the list's row lock.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
@@ -131,7 +131,7 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     validate_position(&input.position)?;
     // The items are the list's content: the list gated on edit and
-    // written under its row lock, moving its revision.
+    // written under its row lock, moving its revision and stamps.
     lock_editable_cell(client, auth, input.list_id).await?;
     // Item cell must be view-admitted, read under the list's lock — otherwise
     // insert leaks existence.
@@ -144,7 +144,7 @@ async fn handle_item_insert<C: GenericClient + ?Sized>(
     let row = query_cell_item_insert(client, input.list_id, &input.position, input.item_id)
         .await
         .map_err(map_item_write_error)?;
-    bump_cell_revision(client, input.list_id).await?;
+    bump_cell_revision(client, auth, input.list_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellItemInsert, metadata).await?;
     Ok(json!({ "item": item_to_value(&row)? }))
 }
@@ -182,7 +182,7 @@ async fn handle_item_move<C: GenericClient + ?Sized>(
             Some(crate::cell_action_specs::ERROR_CELL_NOT_FOUND),
         ));
     };
-    bump_cell_revision(client, input.list_id).await?;
+    bump_cell_revision(client, auth, input.list_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellItemMove, metadata).await?;
     Ok(json!({ "item": item_to_value(&row)? }))
 }
@@ -200,7 +200,7 @@ async fn handle_item_remove<C: GenericClient + ?Sized>(
         .map_err(map_cell_error)?;
     // Only a remove that removed an item changed the list's content.
     if let Some(row) = &removed {
-        bump_cell_revision(client, input.list_id).await?;
+        bump_cell_revision(client, auth, input.list_id).await?;
         emit_cell_audit(
             ctx,
             client,

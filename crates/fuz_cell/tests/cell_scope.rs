@@ -7,7 +7,9 @@ use crate::common;
 use common::fresh_db;
 use fuz_auth::ScopeExists;
 use fuz_cell::CellScopeExists;
-use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_live_of_kind};
+use fuz_cell::cell_queries::{
+    CellCreateQueryInput, query_cell_create, query_cell_delete, query_cell_live_of_kind,
+};
 use fuz_db::ActionDb;
 use serde_json::json;
 use uuid::Uuid;
@@ -18,31 +20,25 @@ async fn a_live_cell_of_the_kind_is_a_scope() {
     let client = pool.get().await.expect("pool.get");
     let space = query_cell_create(
         &client,
-        &json!({}),
-        Some("space"),
-        None,
-        None,
-        None,
-        None,
-        None,
+        CellCreateQueryInput {
+            kind: Some("space"),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create")
     .id;
     let note = query_cell_create(
         &client,
-        &json!({}),
-        Some("note"),
-        None,
-        None,
-        None,
-        None,
-        None,
+        CellCreateQueryInput {
+            kind: Some("note"),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create")
     .id;
-    let unkinded = query_cell_create(&client, &json!({}), None, None, None, None, None, None)
+    let unkinded = query_cell_create(&client, CellCreateQueryInput::new(&json!({})))
         .await
         .expect("create")
         .id;
@@ -59,8 +55,6 @@ async fn a_live_cell_of_the_kind_is_a_scope() {
     assert!(!check(note).await.expect("read"), "another kind");
     assert!(!check(unkinded).await.expect("read"), "no kind");
     assert!(!check(Uuid::new_v4()).await.expect("read"), "no cell");
-    query_cell_delete(&client, space, None)
-        .await
-        .expect("delete");
+    query_cell_delete(&client, space).await.expect("delete");
     assert!(!check(space).await.expect("read"), "a soft-deleted cell");
 }

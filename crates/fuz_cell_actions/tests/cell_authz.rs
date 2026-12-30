@@ -98,7 +98,9 @@ use fuz_auth::{
 };
 use fuz_cell::cell_field_queries::query_cell_field_set;
 use fuz_cell::cell_item_queries::query_cell_item_insert;
-use fuz_cell::cell_queries::{CELL_FIND_LIMIT_MAX, query_cell_create, query_cell_delete};
+use fuz_cell::cell_queries::{
+    CELL_FIND_LIMIT_MAX, CellCreateQueryInput, query_cell_create, query_cell_delete,
+};
 use fuz_cell::{
     CELL_AUDIT_FIND_LIMIT_DEFAULT, CELL_AUDIT_FIND_LIMIT_MAX, CELL_MIGRATIONS, CellVisibility,
 };
@@ -240,13 +242,12 @@ async fn seed_cell(pool: &Pool, kind: &str, visibility: CellVisibility, created_
     let client = pool.get().await.unwrap();
     query_cell_create(
         &client,
-        &json!({"label": kind}),
-        Some(kind),
-        Some(visibility),
-        None,
-        None,
-        None,
-        Some(created_by),
+        CellCreateQueryInput {
+            kind: Some(kind),
+            visibility: Some(visibility),
+            created_by: Some(created_by),
+            ..CellCreateQueryInput::new(&json!({"label": kind}))
+        },
     )
     .await
     .expect("seed cell")
@@ -517,7 +518,7 @@ async fn cell_find_ids_is_one_unpaged_batch() {
     let hidden = seed_cell(&pool, "note", CellVisibility::Private, stranger_actor).await;
     let deleted = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
     let client = pool.get().await.unwrap();
-    assert!(query_cell_delete(&client, deleted, None).await.unwrap());
+    assert!(query_cell_delete(&client, deleted).await.unwrap());
     let mut ids: Vec<Uuid> = named.clone();
     ids.extend([hidden, deleted]);
     while ids.len() < usize::try_from(CELL_FIND_LIMIT_MAX).unwrap() {
@@ -1711,8 +1712,10 @@ async fn a_revoke_waits_on_a_content_write_holding_the_cells_row() {
     );
     holder
         .execute(
-            "UPDATE cell SET data = '{\"label\": \"v1\"}', revision = revision + 1 WHERE id = $1",
-            &[&cell],
+            "UPDATE cell SET data = '{\"label\": \"v1\"}', revision = revision + 1,
+               updated_at = NOW(), updated_by = $2
+             WHERE id = $1",
+            &[&cell, &editor_actor],
         )
         .await
         .unwrap();
@@ -1741,6 +1744,178 @@ async fn cell_revision(pool: &Pool, cell: Uuid) -> i64 {
         &[&cell],
     )
     .await
+}
+
+/// `revision`, `updated_at` and `updated_by` move together: once for each
+/// content write, a write of the value already there included, and not for a
+/// removal of nothing, a visibility or grant change, an empty patch or a
+/// delete.
+#[tokio::test]
+async fn a_content_write_moves_the_three_stamps_and_nothing_else_does() {
+    let pool = DB.open().await;
+    let options = options(&pool);
+    let (owner, owner_actor) = seed(&pool, "owner").await;
+    let (editor, editor_actor) = seed(&pool, "editor").await;
+    let (admin, admin_actor) = seed(&pool, "admin").await;
+    grant_role(&pool, admin_actor, ROLE_ADMIN).await;
+    let cell = seed_cell(&pool, "note", CellVisibility::Private, owner_actor).await;
+    let target = seed_cell(&pool, "note", CellVisibility::Public, owner_actor).await;
+    let granted = assert_rpc_ok(
+        run(
+            &options,
+            "cell_grant_create",
+            json!({"cell_id": cell, "level": "editor",
+                   "principal": {"kind": "actor", "actor_id": editor_actor}}),
+            &owner,
+        )
+        .await,
+    );
+    let grant_id = granted["grant"]["id"].clone();
+
+    let (p1, p2) = ("a", "b");
+    let by_owner = (&owner, owner_actor);
+    let by_editor = (&editor, editor_actor);
+    let by_admin = (&admin, admin_actor);
+    let data = json!({"cell_id": cell, "data": {"label": "a"}});
+    let path = json!({"cell_id": cell, "path": "/stamps"});
+    let field = json!({"source_id": cell, "name": "tag", "target_id": target});
+    let no_field = json!({"source_id": cell, "name": "tag"});
+    let insert = json!({"list_id": cell, "item_id": target, "position": p1});
+    let shift = json!({"list_id": cell, "position": p1, "new_position": p2});
+    let stay = json!({"list_id": cell, "position": p2, "new_position": p2});
+    let no_item = json!({"list_id": cell, "position": p2});
+    let share = json!({"cell_id": cell, "level": "viewer",
+                       "principal": {"kind": "actor", "actor_id": admin_actor}});
+    let publish = json!({"cell_id": cell, "visibility": "public"});
+    let writes = [
+        ("data", by_editor, "cell_update", data.clone(), true),
+        ("the same data", by_editor, "cell_update", data, true),
+        ("a path", by_admin, "cell_update", path.clone(), true),
+        ("the same path", by_admin, "cell_update", path, true),
+        (
+            "a path cleared",
+            by_admin,
+            "cell_update",
+            json!({"cell_id": cell, "path": null}),
+            true,
+        ),
+        (
+            "data with a visibility",
+            by_owner,
+            "cell_update",
+            json!({"cell_id": cell, "data": {"label": "b"}, "visibility": "private"}),
+            true,
+        ),
+        ("a field", by_editor, "cell_field_set", field.clone(), true),
+        (
+            "the same field target",
+            by_editor,
+            "cell_field_set",
+            field,
+            true,
+        ),
+        (
+            "a field removed",
+            by_editor,
+            "cell_field_remove",
+            no_field.clone(),
+            true,
+        ),
+        (
+            "no field removed",
+            by_editor,
+            "cell_field_remove",
+            no_field,
+            false,
+        ),
+        ("an item", by_editor, "cell_item_insert", insert, true),
+        ("an item moved", by_editor, "cell_item_move", shift, true),
+        (
+            "an item moved in place",
+            by_editor,
+            "cell_item_move",
+            stay,
+            true,
+        ),
+        (
+            "an item removed",
+            by_editor,
+            "cell_item_remove",
+            no_item.clone(),
+            true,
+        ),
+        (
+            "no item removed",
+            by_editor,
+            "cell_item_remove",
+            no_item,
+            false,
+        ),
+        (
+            "an empty patch",
+            by_editor,
+            "cell_update",
+            json!({"cell_id": cell}),
+            false,
+        ),
+        (
+            "a visibility change",
+            by_owner,
+            "cell_update",
+            publish.clone(),
+            false,
+        ),
+        (
+            "the same visibility",
+            by_editor,
+            "cell_update",
+            publish,
+            false,
+        ),
+        ("a grant", by_owner, "cell_grant_create", share, false),
+        (
+            "a grant revoked",
+            by_owner,
+            "cell_grant_revoke",
+            json!({"grant_id": grant_id}),
+            false,
+        ),
+        (
+            "a delete",
+            by_owner,
+            "cell_delete",
+            json!({"cell_id": cell}),
+            false,
+        ),
+    ];
+
+    // before each write the stamps are an old edit's, by none of the callers
+    let last_writer = Uuid::from_u128(0xb);
+    let client = pool.get().await.unwrap();
+    let mut revision = 0;
+    for (what, (account, actor), method, params, moves) in writes {
+        client
+            .execute(
+                "UPDATE cell SET updated_at = '2001-01-01T00:00:00Z', updated_by = $2
+                 WHERE id = $1",
+                &[&cell, &last_writer],
+            )
+            .await
+            .unwrap();
+        let answer = run(&options, method, params, account).await;
+        assert!(answer.is_ok(), "{what}: {answer:?}");
+        revision += i32::from(moves);
+        let row = client
+            .query_one(
+                "SELECT revision, updated_at >= created_at, updated_by FROM cell WHERE id = $1",
+                &[&cell],
+            )
+            .await
+            .unwrap();
+        let stamps: (i32, bool, Option<Uuid>) = (row.get(0), row.get(1), row.get(2));
+        let writer = if moves { actor } else { last_writer };
+        assert_eq!(stamps, (revision, moves, Some(writer)), "{what}");
+    }
 }
 
 /// `cell_grant_revoke`'s `still_admitted` recompute reads the remaining
@@ -1829,13 +2004,12 @@ async fn seed_cell_with_data(
     let client = pool.get().await.unwrap();
     query_cell_create(
         &client,
-        data,
-        Some("note"),
-        Some(visibility),
-        None,
-        None,
-        None,
-        Some(created_by),
+        CellCreateQueryInput {
+            kind: Some("note"),
+            visibility: Some(visibility),
+            created_by: Some(created_by),
+            ..CellCreateQueryInput::new(data)
+        },
     )
     .await
     .expect("seed cell")
@@ -3243,11 +3417,7 @@ async fn item_move_reaches_only_found_slots() {
         query_cell_field_set(&client, parent, "link", hidden)
             .await
             .unwrap();
-        assert!(
-            query_cell_delete(&client, tombstoned, Some(owner_actor))
-                .await
-                .unwrap()
-        );
+        assert!(query_cell_delete(&client, tombstoned).await.unwrap());
     }
     let slots_before = item_slots(&pool, parent).await;
     let move_slot = |caller: &AccountRow, from: &str, to: &str| {

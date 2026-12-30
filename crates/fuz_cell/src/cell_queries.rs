@@ -164,30 +164,65 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<CellRow, CellError> {
     })
 }
 
+/// Input for [`query_cell_create`].
+///
+/// `kind`, `parent_id` and `root_id` are set here or never: [`query_cell_update`]
+/// doesn't take them. Twin of `fuz_app`'s `CellCreateQueryInput`.
+#[derive(Debug, Clone, Copy)]
+pub struct CellCreateQueryInput<'a> {
+    pub data: &'a Value,
+    pub kind: Option<&'a str>,
+    /// `None` is [`CellVisibility::Private`].
+    pub visibility: Option<CellVisibility>,
+    pub path: Option<&'a str>,
+    pub parent_id: Option<Uuid>,
+    /// The parent's `root_id`, or the parent's id when it is a root. Not
+    /// derived here, or checked against `parent_id`.
+    pub root_id: Option<Uuid>,
+    /// The owner. `None` makes a system cell, which has none.
+    pub created_by: Option<Uuid>,
+}
+
+impl<'a> CellCreateQueryInput<'a> {
+    /// A private, typeless root cell of `data` with no `path` and no owner. Set
+    /// the other fields with the struct-update syntax.
+    #[must_use]
+    pub const fn new(data: &'a Value) -> Self {
+        Self {
+            data,
+            kind: None,
+            visibility: None,
+            path: None,
+            parent_id: None,
+            root_id: None,
+            created_by: None,
+        }
+    }
+}
+
 /// Insert a cell, deriving `refs` from `data`.
 ///
-/// Born at `revision = 0`. `updated_by` is left NULL (meaningful only after a real edit). `path`
-/// collisions surface as the `tokio_postgres` unique-violation error for
-/// the handler to translate.
+/// Born at `revision = 0`, with `updated_at` and `updated_by` NULL until its
+/// first content write. `path` collisions surface as the `tokio_postgres`
+/// unique-violation error for the handler to translate.
 ///
 /// # Errors
 ///
 /// [`CellError::Db`] on driver / constraint failure; [`CellError::Decode`]
 /// or [`CellError::DecodeJson`] if the returned row is malformed.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the columns a caller sets, in the INSERT's order"
-)]
 pub async fn query_cell_create<C: GenericClient + ?Sized>(
     client: &C,
-    data: &Value,
-    kind: Option<&str>,
-    visibility: Option<CellVisibility>,
-    path: Option<&str>,
-    parent_id: Option<Uuid>,
-    root_id: Option<Uuid>,
-    created_by: Option<Uuid>,
+    input: CellCreateQueryInput<'_>,
 ) -> Result<CellRow, CellError> {
+    let CellCreateQueryInput {
+        data,
+        kind,
+        visibility,
+        path,
+        parent_id,
+        root_id,
+        created_by,
+    } = input;
     let refs = extract_refs(data);
     let data_text = data.to_string();
     let visibility = visibility.map(CellVisibility::as_str);
@@ -628,17 +663,18 @@ pub async fn query_cell_lock_for_grant<C: GenericClient + ?Sized>(
 }
 
 /// Partial update via per-field `CASE WHEN provided`. `refs` is re-derived
-/// when `data` is provided; `updated_at` always bumps. Returns `None`
-/// when no active row matched (deleted or never existed).
+/// when `data` is provided. Returns `None` when no active row matched
+/// (deleted or never existed).
+///
+/// A patch carrying `data` or `path` is a content write: it moves `revision`
+/// on by one and sets `updated_at`, even when the value is the same. Any
+/// other patch moves neither.
 ///
 /// `path` and `updated_by` are tri-state: `None` keeps the column,
-/// `Some(None)` clears it, `Some(Some(v))` sets it. A write no actor made (a
-/// git push hook's metadata) keeps `updated_by`, as the TS twin's
-/// `query_cell_update` does when its patch carries none.
-///
-/// A patch carrying `data` or `path` is a content write: `revision` moves on
-/// by one in the same statement. A visibility-only (or empty) patch moves no
-/// revision.
+/// `Some(None)` clears it, `Some(Some(v))` sets it. `updated_by` is written
+/// whenever it is given, so pass `None` for a patch with neither `data` nor
+/// `path`, and for a write no actor made (a git push hook's metadata) that
+/// keeps the last writer.
 ///
 /// # Errors
 ///
@@ -660,7 +696,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
     let updated_by = updated_by.flatten();
     let visibility_provided = visibility.is_some();
     let visibility = visibility.map(CellVisibility::as_str);
-    let bump = data_provided || path_provided;
+    let content_write = data_provided || path_provided;
     let sql = format!(
         "UPDATE cell SET
            data       = CASE WHEN $2::bool THEN $3::text::jsonb ELSE data END,
@@ -669,7 +705,7 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
            updated_by = CASE WHEN $7::bool THEN $8 ELSE updated_by END,
            visibility = CASE WHEN $9::bool THEN $10::text ELSE visibility END,
            revision   = CASE WHEN $11::bool THEN revision + 1 ELSE revision END,
-           updated_at = NOW()
+           updated_at = CASE WHEN $11::bool THEN NOW() ELSE updated_at END
          WHERE id = $1 AND deleted_at IS NULL
          RETURNING {cols}",
         cols = cell_columns("cell"),
@@ -688,19 +724,20 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
                 &updated_by,
                 &visibility_provided,
                 &visibility,
-                &bump,
+                &content_write,
             ],
         )
         .await?;
     row.as_ref().map(decode_row).transpose()
 }
 
-/// Move a live cell's `revision` on by one.
+/// Move a live cell's `revision` on by one, and set its `updated_at` and its
+/// `updated_by` to the actor that made the write.
 ///
-/// A content write made through a sibling table (a `cell_field` row whose
-/// source is the cell, a `cell_item` row whose parent is). Stamps neither
-/// `updated_at` nor `updated_by`: the cell's own columns didn't change.
-/// Returns the new revision, `None` when no live cell has the id.
+/// For a content write made through a sibling table (a `cell_field` row whose
+/// source is the cell, a `cell_item` row whose list is), under the row's lock
+/// ([`query_cell_lock_for_write`]). Returns the new revision, `None` when no
+/// live cell has the id.
 ///
 /// # Errors
 ///
@@ -708,13 +745,17 @@ pub async fn query_cell_update<C: GenericClient + ?Sized>(
 pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
     client: &C,
     id: Uuid,
+    updated_by: Uuid,
 ) -> Result<Option<i32>, CellError> {
     let row = client
         .query_opt(
-            "UPDATE cell SET revision = revision + 1
+            "UPDATE cell SET
+               revision   = revision + 1,
+               updated_at = NOW(),
+               updated_by = $2
              WHERE id = $1 AND deleted_at IS NULL
              RETURNING revision",
-            &[&id],
+            &[&id, &updated_by],
         )
         .await?;
     Ok(row.map(|row| row.get(0)))
@@ -722,6 +763,9 @@ pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
 
 /// Soft-delete a cell. Returns `true` when an active row was tombstoned,
 /// `false` when none matched (already deleted / never existed).
+///
+/// Sets `deleted_at` alone, so the row keeps its last edit and doesn't say who
+/// deleted it: a caller that wants that recorded writes an audit row.
 ///
 /// Takes no scope lock and tears no scope down. A caller deleting a cell that
 /// may be a role-grant scope ([`CellScopeExists`](crate::cell_scope::CellScopeExists))
@@ -739,14 +783,13 @@ pub async fn query_cell_bump_revision<C: GenericClient + ?Sized>(
 pub async fn query_cell_delete<C: GenericClient + ?Sized>(
     client: &C,
     id: Uuid,
-    deleted_by: Option<Uuid>,
 ) -> Result<bool, CellError> {
     let row = client
         .query_opt(
-            "UPDATE cell SET deleted_at = NOW(), updated_at = NOW(), updated_by = $2
+            "UPDATE cell SET deleted_at = NOW()
              WHERE id = $1 AND deleted_at IS NULL
              RETURNING id",
-            &[&id, &deleted_by],
+            &[&id],
         )
         .await?;
     Ok(row.is_some())

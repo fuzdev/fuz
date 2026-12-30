@@ -3,22 +3,30 @@
 //! Exercises the raw SQL the unit tests can't reach: the JSONB
 //! `::text`/`::jsonb` round-trip, the `to_char` timestamp projection, the
 //! `CASE WHEN provided` partial update (including tri-state `path` clear),
-//! soft-delete freeing the partial-unique `path`, the duplicate-`path`
-//! unique violation, and the first-cut `cell_find` visibility predicate.
+//! which stamps a direct write moves, soft-delete freeing the partial-unique
+//! `path`, the duplicate-`path` unique violation, and the first-cut
+//! `cell_find` visibility predicate.
+
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
+)]
 
 use crate::common;
 
 use common::fresh_db;
+use deadpool_postgres::GenericClient;
 use fuz_cell::CellVisibility;
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_queries::{
-    CELL_FIND_LIMIT_MAX, CellFindParams, query_cell_create, query_cell_delete, query_cell_find,
-    query_cell_find_by_kind, query_cell_get, query_cell_get_by_path, query_cell_id_by_path,
-    query_cell_update,
+    CELL_FIND_LIMIT_MAX, CellCreateQueryInput, CellFindParams, query_cell_bump_revision,
+    query_cell_create, query_cell_delete, query_cell_find, query_cell_find_by_kind, query_cell_get,
+    query_cell_get_by_path, query_cell_id_by_path, query_cell_update,
 };
 use fuz_db::is_pg_unique_violation;
 use fuz_testing::seed_actor;
 use serde_json::json;
+use uuid::Uuid;
 
 /// `visibility` is one of two states: the column check `cell_visibility_check`
 /// refuses a third, written past the typed binds.
@@ -58,13 +66,13 @@ async fn create_then_get_round_trips_wire_shape() {
     let data = json!({"label": "hi", "cover": "blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
     let created = query_cell_create(
         &client,
-        &data,
-        Some("doc"),
-        Some(CellVisibility::Public),
-        Some("docs/intro"),
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("doc"),
+            visibility: Some(CellVisibility::Public),
+            path: Some("docs/intro"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&data)
+        },
     )
     .await
     .expect("create");
@@ -115,13 +123,12 @@ async fn update_partial_keeps_then_clears_path() {
 
     let created = query_cell_create(
         &client,
-        &json!({"n": 1}),
-        Some("note"),
-        None,
-        Some("notes/a"),
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("note"),
+            path: Some("notes/a"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&json!({"n": 1}))
+        },
     )
     .await
     .expect("create");
@@ -189,6 +196,7 @@ async fn update_partial_keeps_then_clears_path() {
         .expect("present");
     assert_eq!(unstamped.updated_by, None);
     assert_eq!(unstamped.data, json!({"n": 3}));
+    assert_eq!(unstamped.revision, kept.revision, "no content, no revision");
 
     assert!(
         query_cell_get_by_path(&client, "notes/a")
@@ -206,6 +214,164 @@ async fn update_partial_keeps_then_clears_path() {
     );
 }
 
+/// The three stamps of a cell, a deleted one too: `revision`, whether
+/// `updated_at` moved since [`create_written`], and `updated_by`.
+async fn stamps(client: &impl GenericClient, id: Uuid) -> (i32, bool, Option<Uuid>) {
+    let row = client
+        .query_one(
+            "SELECT revision, updated_at >= created_at, updated_by FROM cell WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("stamps");
+    (row.get(0), row.get(1), row.get(2))
+}
+
+/// A cell last written long ago by `last_writer`, at revision `0`.
+async fn create_written(client: &impl GenericClient, last_writer: Uuid) -> Uuid {
+    let id = query_cell_create(client, CellCreateQueryInput::new(&json!({"n": 1})))
+        .await
+        .expect("create")
+        .id;
+    client
+        .execute(
+            "UPDATE cell SET updated_at = '2001-01-01T00:00:00Z', updated_by = $2 WHERE id = $1",
+            &[&id, &last_writer],
+        )
+        .await
+        .expect("an old write");
+    id
+}
+
+/// `query_cell_update` moves `revision` and `updated_at` on `data` or `path`
+/// alone, the value already there included, and writes `updated_by` when given.
+#[tokio::test]
+async fn update_moves_the_clock_on_content_alone() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    // no foreign key holds the stamp, so the writers need no actor row
+    let (writer, last) = (Uuid::from_u128(0xa), Uuid::from_u128(0xb));
+    let (same, other) = (json!({"n": 1}), json!({"n": 2}));
+    let public = Some(CellVisibility::Public);
+    let by = Some(Some(writer));
+    // what, data, visibility, path, updated_by, whether the clock moves, the writer after
+    let cases = [
+        ("data", Some(&other), None, None, None, true, Some(last)),
+        (
+            "the same data",
+            Some(&same),
+            None,
+            None,
+            None,
+            true,
+            Some(last),
+        ),
+        (
+            "data, by a writer",
+            Some(&other),
+            None,
+            None,
+            by,
+            true,
+            Some(writer),
+        ),
+        (
+            "data, by nobody",
+            Some(&other),
+            None,
+            None,
+            Some(None),
+            true,
+            None,
+        ),
+        (
+            "a path",
+            None,
+            None,
+            Some(Some("stamps/a")),
+            by,
+            true,
+            Some(writer),
+        ),
+        (
+            "a path cleared",
+            None,
+            None,
+            Some(None),
+            by,
+            true,
+            Some(writer),
+        ),
+        (
+            "data and visibility",
+            Some(&other),
+            public,
+            None,
+            None,
+            true,
+            Some(last),
+        ),
+        ("nothing", None, None, None, None, false, Some(last)),
+        ("visibility", None, public, None, None, false, Some(last)),
+        (
+            "updated_by alone",
+            None,
+            None,
+            None,
+            by,
+            false,
+            Some(writer),
+        ),
+        (
+            "updated_by alone, cleared",
+            None,
+            None,
+            None,
+            Some(None),
+            false,
+            None,
+        ),
+    ];
+    for (what, data, visibility, path, updated_by, moves, after) in cases {
+        let id = create_written(&client, last).await;
+        query_cell_update(&client, id, data, visibility, path, updated_by)
+            .await
+            .expect("update")
+            .expect("present");
+        assert_eq!(
+            stamps(&client, id).await,
+            (i32::from(moves), moves, after),
+            "{what}"
+        );
+    }
+}
+
+/// `query_cell_bump_revision` moves all three stamps of a live cell, and none
+/// of a deleted one. The delete between leaves the last edit in the row.
+#[tokio::test]
+async fn bump_moves_the_three_stamps_and_a_delete_none() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let (writer, last) = (Uuid::from_u128(0xa), Uuid::from_u128(0xb));
+
+    let untouched = create_written(&client, last).await;
+    assert!(query_cell_delete(&client, untouched).await.expect("delete"));
+    assert_eq!(stamps(&client, untouched).await, (0, false, Some(last)));
+
+    let id = create_written(&client, last).await;
+    let bumped = query_cell_bump_revision(&client, id, writer)
+        .await
+        .expect("bump");
+    assert_eq!(bumped, Some(1));
+    assert_eq!(stamps(&client, id).await, (1, true, Some(writer)));
+    assert!(query_cell_delete(&client, id).await.expect("delete"));
+    let bumped = query_cell_bump_revision(&client, id, last)
+        .await
+        .expect("bump a deleted cell");
+    assert_eq!(bumped, None);
+    assert_eq!(stamps(&client, id).await, (1, true, Some(writer)));
+}
+
 #[tokio::test]
 async fn soft_delete_hides_row_and_is_idempotent() {
     let pool = fresh_db().await;
@@ -214,19 +380,17 @@ async fn soft_delete_hides_row_and_is_idempotent() {
 
     let created = query_cell_create(
         &client,
-        &json!({}),
-        Some("x"),
-        None,
-        None,
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("x"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create");
 
     assert!(
-        query_cell_delete(&client, created.id, Some(actor))
+        query_cell_delete(&client, created.id)
             .await
             .expect("delete"),
         "first delete tombstones"
@@ -239,7 +403,7 @@ async fn soft_delete_hides_row_and_is_idempotent() {
         "tombstoned row excluded from reads"
     );
     assert!(
-        !query_cell_delete(&client, created.id, Some(actor))
+        !query_cell_delete(&client, created.id)
             .await
             .expect("delete again"),
         "second delete matches nothing"
@@ -254,30 +418,28 @@ async fn path_reuse_allowed_after_soft_delete() {
 
     let first = query_cell_create(
         &client,
-        &json!({}),
-        Some("x"),
-        None,
-        Some("shared/path"),
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("x"),
+            path: Some("shared/path"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create first");
-    query_cell_delete(&client, first.id, Some(actor))
+    query_cell_delete(&client, first.id)
         .await
         .expect("delete first");
 
     // The partial unique index excludes tombstones, so the path is free.
     let second = query_cell_create(
         &client,
-        &json!({}),
-        Some("y"),
-        None,
-        Some("shared/path"),
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("y"),
+            path: Some("shared/path"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create second reuses freed path");
@@ -293,26 +455,24 @@ async fn duplicate_active_path_is_unique_violation() {
 
     query_cell_create(
         &client,
-        &json!({}),
-        Some("x"),
-        None,
-        Some("taken"),
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("x"),
+            path: Some("taken"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create first");
 
     let err = query_cell_create(
         &client,
-        &json!({}),
-        Some("y"),
-        None,
-        Some("taken"),
-        None,
-        None,
-        Some(actor),
+        CellCreateQueryInput {
+            kind: Some("y"),
+            path: Some("taken"),
+            created_by: Some(actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect_err("duplicate active path rejected");
@@ -336,30 +496,28 @@ async fn find_visibility_predicate_filters_by_caller() {
 
     let private = query_cell_create(
         &client,
-        &json!({}),
-        Some("secret"),
-        Some(CellVisibility::Private),
-        None,
-        None,
-        None,
-        Some(owner),
+        CellCreateQueryInput {
+            kind: Some("secret"),
+            visibility: Some(CellVisibility::Private),
+            created_by: Some(owner),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create private");
     let public = query_cell_create(
         &client,
-        &json!({}),
-        Some("open"),
-        Some(CellVisibility::Public),
-        None,
-        None,
-        None,
-        Some(owner),
+        CellCreateQueryInput {
+            kind: Some("open"),
+            visibility: Some(CellVisibility::Public),
+            created_by: Some(owner),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create public");
 
-    let params = |actor: Option<uuid::Uuid>, is_admin: bool| CellFindParams {
+    let params = |actor: Option<Uuid>, is_admin: bool| CellFindParams {
         caller: match (actor, is_admin) {
             (_, true) => CellCaller::Unrestricted,
             (Some(actor), false) => CellCaller::for_actor(actor, []),
@@ -447,13 +605,13 @@ async fn find_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
         created.push(
             query_cell_create(
                 &client,
-                &json!({"n": i}),
-                Some("bulk"),
-                Some(CellVisibility::Private),
-                Some(&format!("bulk/{i}")),
-                None,
-                None,
-                Some(owner),
+                CellCreateQueryInput {
+                    kind: Some("bulk"),
+                    visibility: Some(CellVisibility::Private),
+                    path: Some(&format!("bulk/{i}")),
+                    created_by: Some(owner),
+                    ..CellCreateQueryInput::new(&json!({"n": i}))
+                },
             )
             .await
             .expect("create bulk"),
@@ -462,13 +620,12 @@ async fn find_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     // A different kind that must never appear in the `bulk` listing.
     query_cell_create(
         &client,
-        &json!({}),
-        Some("other"),
-        Some(CellVisibility::Private),
-        None,
-        None,
-        None,
-        Some(owner),
+        CellCreateQueryInput {
+            kind: Some("other"),
+            visibility: Some(CellVisibility::Private),
+            created_by: Some(owner),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("create other");
@@ -522,7 +679,7 @@ async fn find_by_kind_is_unbounded_newest_first_and_skips_tombstones() {
     assert_eq!(walked, unbounded, "each row once, in the unbounded order");
 
     // Tombstones are excluded, like every other read.
-    query_cell_delete(&client, created[0].id, Some(owner))
+    query_cell_delete(&client, created[0].id)
         .await
         .expect("delete");
     let after = query_cell_find_by_kind(&client, "bulk", None, 0)

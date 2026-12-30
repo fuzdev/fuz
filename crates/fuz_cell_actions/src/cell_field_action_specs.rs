@@ -30,7 +30,8 @@
 //! `cell_field_actions.ts`.
 //!
 //! A field is its source's content: a `set`, and a `remove` that removes a
-//! field, move the source's `revision`, under the source's row lock.
+//! field, move the source's `revision`, `updated_at` and `updated_by`, under
+//! the source's row lock.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::action_context::ActionContext;
@@ -101,7 +102,7 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
 ) -> Result<Value, JsonrpcError> {
     validate_field_name(&input.name)?;
     // A field is the source's content: the source gated on edit and written
-    // under its row lock, moving its revision.
+    // under its row lock, moving its revision and stamps.
     lock_editable_cell(client, auth, input.source_id).await?;
     // Target must be view-admitted, read under the source's lock — otherwise a
     // caller could probe for the existence of private cells by pointing a
@@ -112,7 +113,7 @@ async fn handle_field_set<C: GenericClient + ?Sized>(
     let row = query_cell_field_set(client, input.source_id, &input.name, input.target_id)
         .await
         .map_err(map_cell_error)?;
-    bump_cell_revision(client, input.source_id).await?;
+    bump_cell_revision(client, auth, input.source_id).await?;
     emit_cell_audit(ctx, client, auth, AuditEventType::CellFieldSet, metadata).await?;
     Ok(json!({ "field": field_to_value(&row)? }))
 }
@@ -130,7 +131,7 @@ async fn handle_field_remove<C: GenericClient + ?Sized>(
         .map_err(map_cell_error)?;
     // Only a remove that removed a field changed the source's content.
     if let Some(row) = &removed {
-        bump_cell_revision(client, input.source_id).await?;
+        bump_cell_revision(client, auth, input.source_id).await?;
         emit_cell_audit(
             ctx,
             client,

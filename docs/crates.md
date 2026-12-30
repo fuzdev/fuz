@@ -1054,11 +1054,14 @@ mapping mirrors TS, every write emits its audit event in-tx, and
 is bounded in edges and in the bytes it writes (`ERROR_CELL_CLONE_TOO_LARGE`).
 `revision` moves once per applied content write (a `cell_update` touching
 more than `visibility`, a field write on the cell, an item write under it),
-each under the cell's row lock. A `CellCreateAuthorize` allows or denies a
-create (and every cell a clone writes) from the kind, the parent's kind and
-the governing root. A `CellGrantCreateAuthorize` narrows a
-manager's `cell_grant_create`, asked after the manage check and the role or
-live-actor check, and before the check that the principal isn't the owner; a
+each under the cell's row lock, and `updated_at` and `updated_by` move with it.
+A visibility change, a grant change and a delete move none of the three: a
+delete sets `deleted_at` alone, and its audit row names who deleted. A
+`CellCreateAuthorize` allows or denies a create (and every cell a clone writes)
+from the kind, the parent's kind and the governing root. A
+`CellGrantCreateAuthorize` narrows a manager's `cell_grant_create`, asked after
+the manage check and the role or live-actor check, and before the check that the
+principal isn't the owner; a
 `CellGrantRevokeAuthorize` widens `cell_grant_revoke` to a scope's steward,
 asked only for a non-manager, non-grantee caller revoking a role-shaped grant
 with a scope (a refusal keeps the 404 mask; an allowed revoke audits

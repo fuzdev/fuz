@@ -32,7 +32,7 @@ use fuz_auth::{
     ScopeExists, ScopeKindRegistry, ScopeKindSpec, default_expiry_from_now,
     query_role_grant_offer_create,
 };
-use fuz_cell::cell_queries::query_cell_create;
+use fuz_cell::cell_queries::{CellCreateQueryInput, query_cell_create};
 use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
 use fuz_cell_actions::{CellSpecSetOptions, ERROR_CELL_NOT_FOUND, build_cell_spec_set};
 use fuz_db::{ActionDb, Pool};
@@ -99,13 +99,14 @@ async fn seed_cell(
 ) -> Uuid {
     query_cell_create(
         &pool.get().await.unwrap(),
-        &json!({}),
-        kind,
-        Some(CellVisibility::Private),
-        None,
-        parent_id,
-        parent_id,
-        Some(owner_actor),
+        CellCreateQueryInput {
+            kind,
+            visibility: Some(CellVisibility::Private),
+            parent_id,
+            root_id: parent_id,
+            created_by: Some(owner_actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("the cell")

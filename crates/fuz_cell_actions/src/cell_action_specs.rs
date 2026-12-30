@@ -49,8 +49,8 @@ use fuz_cell::cell_field_queries::{query_cell_field_find_for_source, query_cell_
 use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
 use fuz_cell::cell_item_queries::{query_cell_item_find_for_list, query_cell_item_insert};
 use fuz_cell::cell_queries::{
-    CELL_FIND_LIMIT_DEFAULT, CELL_FIND_LIMIT_MAX, CellFindParams, CellForCaller,
-    query_cell_access_for_caller, query_cell_bump_revision, query_cell_create,
+    CELL_FIND_LIMIT_DEFAULT, CELL_FIND_LIMIT_MAX, CellCreateQueryInput, CellFindParams,
+    CellForCaller, query_cell_access_for_caller, query_cell_bump_revision, query_cell_create,
     query_cell_data_bytes, query_cell_delete, query_cell_find, query_cell_for_caller,
     query_cell_get, query_cell_id_by_path, query_cell_load_many_within, query_cell_lock_for_grant,
     query_cell_lock_for_write, query_cell_update,
@@ -550,15 +550,16 @@ pub(crate) async fn lock_cell_for_grant_change<C: deadpool_postgres::GenericClie
     }))
 }
 
-/// Move a cell's `revision` on by one after a direct content write made
-/// through a sibling table (a field on the cell, an item of it). A cell
-/// deleted since its lock can't be — the lock holds — so a miss is the 404
-/// mask.
+/// Move a cell's `revision` on by one, and stamp its `updated_at` and the
+/// caller's actor as its `updated_by`, after a content write made through a
+/// sibling table (a field on the cell, an item of it). A cell deleted since
+/// its lock can't be — the lock holds — so a miss is the 404 mask.
 pub(crate) async fn bump_cell_revision<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
+    auth: &RequestActorContext,
     cell_id: Uuid,
 ) -> Result<i32, JsonrpcError> {
-    query_cell_bump_revision(client, cell_id)
+    query_cell_bump_revision(client, cell_id, auth.actor.id)
         .await
         .map_err(map_cell_error)?
         .ok_or_else(cell_not_found)
@@ -792,13 +793,15 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     require_new_refs_held(client, auth, None, input.data.as_value()).await?;
     let row = query_cell_create(
         client,
-        input.data.as_value(),
-        input.kind.as_deref(),
-        input.visibility,
-        input.path.as_deref(),
-        input.parent_id,
-        root_id,
-        Some(auth.actor.id),
+        CellCreateQueryInput {
+            data: input.data.as_value(),
+            kind: input.kind.as_deref(),
+            visibility: input.visibility,
+            path: input.path.as_deref(),
+            parent_id: input.parent_id,
+            root_id,
+            created_by: Some(auth.actor.id),
+        },
     )
     .await
     .map_err(|e| map_cell_path_write_error(e, path_write))?;
@@ -964,13 +967,16 @@ async fn handle_update<C: deadpool_postgres::GenericClient + ?Sized>(
     if let Some(data) = data {
         require_new_refs_held(client, auth, locked.refs.as_deref(), data).await?;
     }
+    // A patch of `visibility` alone, or of nothing, is no content write, so it
+    // leaves the last writer.
+    let content_write = data.is_some() || path_provided;
     let updated = query_cell_update(
         client,
         input.cell_id,
         data,
         input.visibility,
         path_arg,
-        Some(Some(auth.actor.id)),
+        content_write.then_some(Some(auth.actor.id)),
     )
     .await
     .map_err(|e| map_cell_path_write_error(e, path_value_write))?;
@@ -1032,7 +1038,7 @@ async fn handle_delete<C: deadpool_postgres::GenericClient + ?Sized>(
         ),
         _ => None,
     };
-    let deleted = query_cell_delete(client, input.cell_id, Some(auth.actor.id))
+    let deleted = query_cell_delete(client, input.cell_id)
         .await
         .map_err(map_cell_error)?;
     if !deleted {
@@ -1436,13 +1442,12 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     // (`parent_id` / `root_id`) are not inherited from the source.
     query_cell_create(
         client,
-        &data,
-        source.kind.as_deref(),
-        Some(source.visibility),
-        None,
-        None,
-        None,
-        Some(auth.actor.id),
+        CellCreateQueryInput {
+            kind: source.kind.as_deref(),
+            visibility: Some(source.visibility),
+            created_by: Some(auth.actor.id),
+            ..CellCreateQueryInput::new(&data)
+        },
     )
     .await
     .map_err(map_cell_error)

@@ -32,6 +32,7 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 /// - `cell.path` is the sole namespace axis, globally unique on active rows, so
 ///   a soft-deleted cell's path is free again.
 /// - `cell.revision` counts the content writes applied to the cell.
+///   `cell.updated_at` and `cell.updated_by` are the last one's time and actor.
 /// - `idx_cell_root` serves a subtree's feed by its governing root, and
 ///   `idx_cell_parent` a container's children in creation order.
 /// - `cell.created_by` is the owner the edit and manage predicates read, and

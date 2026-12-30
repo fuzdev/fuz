@@ -16,7 +16,9 @@ use common::{fresh_db, fresh_postgres_db};
 use fuz_auth::account_queries::query_purge_account;
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
-use fuz_cell::cell_queries::{query_cell_create, query_cell_get, query_cell_update};
+use fuz_cell::cell_queries::{
+    CellCreateQueryInput, query_cell_create, query_cell_get, query_cell_update,
+};
 use fuz_testing::{
     grant_role, seed_account_actor, seed_actor, until_lock_waiters, until_lock_waiters_or,
 };
@@ -42,13 +44,11 @@ async fn an_owners_first_edit_of_their_cell_across_their_purge_both_commit() {
     let client = pool.get().await.unwrap();
     let cell = query_cell_create(
         &client,
-        &json!({"v": 1}),
-        Some("note"),
-        None,
-        None,
-        None,
-        None,
-        Some(owner),
+        CellCreateQueryInput {
+            kind: Some("note"),
+            created_by: Some(owner),
+            ..CellCreateQueryInput::new(&json!({"v": 1}))
+        },
     )
     .await
     .unwrap();
@@ -137,13 +137,10 @@ async fn a_cell_grant_by_a_purged_granter_is_written() {
     let client = pool.get().await.unwrap();
     let cell = query_cell_create(
         &client,
-        &json!({}),
-        Some("note"),
-        None,
-        None,
-        None,
-        None,
-        None,
+        CellCreateQueryInput {
+            kind: Some("note"),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .unwrap();

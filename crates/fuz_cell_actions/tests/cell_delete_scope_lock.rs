@@ -40,7 +40,7 @@ use fuz_auth::{
     AUTH_MIGRATIONS, CredentialType, GrantPath, RoleRegistry, RoleSpec, ScopeKindRegistry,
     ScopeKindSpec,
 };
-use fuz_cell::cell_queries::{query_cell_create, query_cell_update};
+use fuz_cell::cell_queries::{CellCreateQueryInput, query_cell_create, query_cell_update};
 use fuz_cell::{CELL_MIGRATIONS, CellScopeExists, CellVisibility};
 use fuz_cell_actions::{CellSpecSetOptions, ERROR_CELL_NOT_FOUND, build_cell_spec_set};
 use fuz_db::Pool;
@@ -103,13 +103,13 @@ async fn active_grants(pool: &Pool, scope_id: Uuid) -> i64 {
 async fn seed_space(pool: &Pool, path: Option<&str>, owner_actor: Uuid) -> Uuid {
     query_cell_create(
         &pool.get().await.unwrap(),
-        &json!({}),
-        Some(SCOPE_KIND),
-        Some(CellVisibility::Private),
-        path,
-        None,
-        None,
-        Some(owner_actor),
+        CellCreateQueryInput {
+            kind: Some(SCOPE_KIND),
+            visibility: Some(CellVisibility::Private),
+            path,
+            created_by: Some(owner_actor),
+            ..CellCreateQueryInput::new(&json!({}))
+        },
     )
     .await
     .expect("the space")
