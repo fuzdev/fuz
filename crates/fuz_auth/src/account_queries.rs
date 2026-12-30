@@ -35,14 +35,14 @@
 //!   waiting on a login or a delete.
 //! - **A purge takes the row before it writes anything of the account**, and
 //!   then, still holding it: ends the account's offers, voids its actors'
-//!   unclaimed invites (whose `created_by` the delete would otherwise null
-//!   while leaving them usable), revokes its sessions and tokens, and deletes
-//!   it, cascading to its actors and grants and nulling every
-//!   `ON DELETE SET NULL` column naming them. A soft delete voids the same
-//!   invites under its own lock. A consumer row that names an actor is
-//!   reached by that cascade only after the account's lock, so a consumer
-//!   that locks the account row first is waited out, or waits, rather than
-//!   meeting the cascade midway.
+//!   unclaimed invites (which the delete reaches by no foreign key, so it would
+//!   leave them usable), revokes its sessions and tokens, and deletes it,
+//!   cascading to its actors and grants and nulling any `ON DELETE SET NULL`
+//!   column of a consumer's that names them (the spine has none). A soft
+//!   delete voids the same invites under its own lock. A consumer row that
+//!   names an actor is reached by that cascade only after the account's lock, so
+//!   a consumer that locks the account row first is waited out, or waits, rather
+//!   than meeting the cascade midway.
 //! - **The removals' phases are public**: [`crate::account_purge_lock`] (all
 //!   of the above locks) and [`crate::account_purge_cascade`] (the writes),
 //!   and in the same shape [`crate::account_delete_lock`] /
@@ -564,17 +564,16 @@ pub const ACCOUNT_PURGE_ADVISORY_LOCK_KEY: (i32, i32) = (0x6675_7a5f, 0x7075_726
 /// so two purges take turns.
 ///
 /// Two purges' cascades write rows both reach — the offers each account made
-/// to the other, accepted and declined as well as pending, and the invites
-/// each issued and the other claimed — in whatever order their plans walk
-/// them, and no row lock a purge takes ahead of its cascade covers every such
-/// row. Held from the purge's first statement, the lock makes a second purge
-/// wait before it holds any row. Only purges take it, and a purge takes it
-/// holding nothing, so it orders purges against each other and nothing else:
-/// every other writer meets a purge at the rows it locks after this — the
-/// last-admin guard's (an admin target's only), its account row
+/// to the other, accepted and declined as well as pending — in whatever order
+/// their plans walk them, and no row lock a purge takes ahead of its cascade
+/// covers every such row. Held from the purge's first statement, the lock
+/// makes a second purge wait before it holds any row. Only purges take it, and
+/// a purge takes it holding nothing, so it orders purges against each other and
+/// nothing else: every other writer meets a purge at the rows it locks after
+/// this — the last-admin guard's (an admin target's only), its account row
 /// ([`query_account_lock_for_purge`]), its offers. Released when the
-/// transaction ends. Run first in the purge's transaction.
-/// Twin of `fuz_app`'s `query_account_purge_advisory_lock`.
+/// transaction ends. Run first in the purge's transaction. Twin of `fuz_app`'s
+/// `query_account_purge_advisory_lock`.
 ///
 /// # Errors
 ///
@@ -1019,7 +1018,8 @@ pub async fn query_account_soft_delete(
 /// Hard-purge an account (irreversible cascading removal — `purge = hard`).
 ///
 /// Physically deletes the row, cascading to actor / `role_grant` /
-/// `auth_session` / `api_token` (FK `ON DELETE CASCADE`). Operates on active
+/// `auth_session` / `api_token` (FK `ON DELETE CASCADE`). The cells and invites
+/// its actors created survive, still naming them. Operates on active
 /// OR already-soft-deleted rows. Returns the identity snapshot for the
 /// `account_purge` audit event, or `None` when no row matched. The
 /// `audit_log` identity columns carry no FK, so the purged id survives on

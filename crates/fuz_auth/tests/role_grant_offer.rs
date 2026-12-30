@@ -877,6 +877,78 @@ async fn accept_offer_rejects_terminal_offer() {
     assert!(matches!(err, RoleGrantOfferError::AlreadyTerminal(id) if id == offer.id));
 }
 
+/// An accepted offer outlives a delete of its grant alone, keeping the id, and a
+/// replay of the accept is refused as terminal.
+///
+/// Nothing in the spine deletes a grant alone; an operator's SQL can.
+/// `resulting_role_grant_id` has no foreign key, so nothing sets it null, which
+/// `role_grant_offer_role_grant_iff_accepted` refuses on an accepted offer. Twin
+/// of the TS case.
+#[tokio::test]
+async fn an_accepted_offer_outlives_a_delete_of_its_grant() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let grantor_actor = seed_actor(&pool, "grantor").await;
+    fuz_testing::grant_role(&pool, grantor_actor, ROLE_ADMIN).await;
+    let (recipient_account, recipient_actor) = seed_account_actor(&pool, "recipient").await;
+    let offer = query_role_grant_offer_create(
+        &client,
+        CreateRoleGrantOfferInput {
+            from_actor_id: grantor_actor,
+            to_account_id: recipient_account,
+            to_actor_id: None,
+            role: "admin".to_owned(),
+            scope_kind: None,
+            scope_id: None,
+            message: None,
+            expires_at: default_expiry_from_now(),
+        },
+    )
+    .await
+    .expect("offer create");
+    let accept = || AcceptOfferInput {
+        offer_id: offer.id,
+        to_account_id: recipient_account,
+        actor_id: recipient_actor,
+    };
+    let accepted = query_accept_offer(
+        &client,
+        accept(),
+        &permissive_check(&ActionDb::Pool(&client)),
+    )
+    .await
+    .expect("the accept");
+
+    client
+        .execute(
+            "DELETE FROM role_grant WHERE id = $1",
+            &[&accepted.role_grant_id],
+        )
+        .await
+        .expect("the grant is deleted");
+
+    let row = client
+        .query_one(
+            "SELECT resulting_role_grant_id, accepted_at IS NOT NULL
+             FROM role_grant_offer WHERE id = $1",
+            &[&offer.id],
+        )
+        .await
+        .expect("the offer stands");
+    assert_eq!(
+        (row.get(0), row.get(1)),
+        (Some(accepted.role_grant_id), true)
+    );
+    let err = query_accept_offer(
+        &client,
+        accept(),
+        &permissive_check(&ActionDb::Pool(&client)),
+    )
+    .await
+    .expect_err("the replay is refused");
+    assert!(matches!(err, RoleGrantOfferError::AlreadyTerminal(id) if id == offer.id));
+}
+
 #[tokio::test]
 async fn accept_offer_rejects_expired_offer() {
     let pool = fresh_db().await;

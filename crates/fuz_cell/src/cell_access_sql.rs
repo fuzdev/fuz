@@ -295,7 +295,8 @@ impl CellAccess {
 ///
 /// - `'manage'` — the global admin flag, or the owner (`created_by` is the
 ///   acting actor). A system cell (`created_by` NULL) has no owner.
-/// - `'edit'` — the cell is owned and an `editor` grant admits the caller.
+/// - `'edit'` — the cell is owned, by an actor since purged included, and an
+///   `editor` grant admits the caller.
 /// - `'view'` — [`can_view_cell_sql`] itself, so the level and the find
 ///   filter can't disagree.
 /// - `'none'` otherwise.

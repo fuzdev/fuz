@@ -3,7 +3,7 @@
 //! Ships [`CELL_MIGRATIONS`] (`"fuz_cell"`) — the `cell` content primitive +
 //! `cell_grant` / `cell_field` / `cell_item` siblings — which consumers
 //! splice into [`fuz_db::run_migrations`] after [`fuz_auth::AUTH_MIGRATIONS`]
-//! (`cell` FKs into `actor`, so `AUTH_MIGRATIONS` must precede it in the
+//! (`cell_grant` FKs into `actor`, so `AUTH_MIGRATIONS` must precede it in the
 //! runner's namespace slice).
 //!
 //! Migration names are descriptive (`full_cell_schema`) — identity, not an
@@ -35,11 +35,15 @@ pub const CELL_MIGRATIONS_NAMESPACE: &str = "fuz_cell";
 ///   `cell.updated_at` and `cell.updated_by` are the last one's time and actor.
 /// - `idx_cell_root` serves a subtree's feed by its governing root, and
 ///   `idx_cell_parent` a container's children in creation order.
-/// - `cell.created_by` is the owner the edit and manage predicates read, and
-///   keeps its foreign key (`ON DELETE SET NULL`). `cell.updated_by` and
-///   `cell_grant.granted_by` are provenance stamps with none, as `fuz_auth`'s
-///   are: they keep the id they were written with after a purge, and neither a
-///   purge's cascade nor a stamp write waits on the other.
+/// - `idx_cell_refs` covers deleted cells too, whose `refs` the orphan fact
+///   queries count.
+/// - `cell.created_by` is the owner the edit and manage predicates read, NULL
+///   only on a cell created without one. It, `cell.updated_by` and
+///   `cell_grant.granted_by` have no foreign key, as `fuz_auth`'s provenance
+///   stamps have none: they keep the id they were written with after a purge,
+///   and neither a purge's cascade nor a write naming the actor waits on the
+///   other. A cell whose owner was purged is managed by a global admin alone,
+///   and its `editor` grants still edit it.
 /// - `cell_field.name` and `cell_item.position` (a fractional index) are
 ///   `COLLATE "C"`, where a database's locale (`en_US.UTF-8`) sorts `a` before
 ///   `B`, so each primary key serves its forward find's order.

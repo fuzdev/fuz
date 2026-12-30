@@ -330,7 +330,7 @@ pub async fn query_delete_fact<C: GenericClient + ?Sized>(
     }))
 }
 
-/// An orphan fact the sweep deleted (no active cell's `refs` and no row of the
+/// An orphan fact the sweep deleted (no cell's `refs` and no row of the
 /// caller's [`FactReferenceColumn`]s named it).
 #[derive(Debug, Clone)]
 pub struct OrphanFact {
@@ -429,21 +429,20 @@ impl FactReferenceColumn {
     }
 }
 
-/// Correlated `NOT EXISTS` over `cell` — no active (non-tombstone) cell's
-/// `refs` array contains the fact's hash. Always the first clause of
-/// [`orphan_fact_not_referenced_sql`].
-const ORPHAN_FACT_NOT_IN_LIVE_CELL: &str = "NOT EXISTS ( \
+/// Correlated `NOT EXISTS` over `cell` — no cell's `refs` array contains the
+/// fact's hash. A deleted cell keeps its facts while its row stands. Always the
+/// first clause of [`orphan_fact_not_referenced_sql`].
+const ORPHAN_FACT_NOT_IN_CELL: &str = "NOT EXISTS ( \
        SELECT 1 FROM cell c \
        WHERE c.refs @> ARRAY[f.hash]::text[] \
-         AND c.deleted_at IS NULL \
      )";
 
-/// The orphan predicate's reference half: a fact is orphaned when no active
-/// cell's `refs` contains its hash and no row of any of `references` names
-/// it. Spliced into the orphan queries (the count, the sample, and the
-/// sweep's lock and its delete) so the predicate is built in one place; each
-/// query keeps its own `older_than` filter, which pairs `fact.created_at`
-/// with [`ORPHAN_FACT_NOT_RECENTLY_HELD`].
+/// The orphan predicate's reference half: a fact is orphaned when no cell's
+/// `refs`, a deleted one's included, contains its hash and no row of any of
+/// `references` names it. Spliced into the orphan queries (the count, the
+/// sample, and the sweep's lock and its delete) so the predicate is built in
+/// one place; each query keeps its own `older_than` filter, which pairs
+/// `fact.created_at` with [`ORPHAN_FACT_NOT_RECENTLY_HELD`].
 ///
 /// # Errors
 ///
@@ -451,7 +450,7 @@ const ORPHAN_FACT_NOT_IN_LIVE_CELL: &str = "NOT EXISTS ( \
 /// identifier, [`FactError::ReservedReferenceTable`] when it names one of
 /// [`FACT_STORE_TABLES`].
 fn orphan_fact_not_referenced_sql(references: &[FactReferenceColumn]) -> Result<String, FactError> {
-    let mut clauses = vec![ORPHAN_FACT_NOT_IN_LIVE_CELL.to_owned()];
+    let mut clauses = vec![ORPHAN_FACT_NOT_IN_CELL.to_owned()];
     for reference in references {
         reference.validate()?;
         let FactReferenceColumn { table, column } = reference;
@@ -486,8 +485,8 @@ const ORPHAN_FACT_SAMPLE_COLUMNS: [&str; 4] = ["hash", "size", "created_at", "ex
 /// unit test.
 const ORPHAN_FACT_COLUMNS: [&str; 3] = ["hash", "size", "external_url"];
 
-/// Compute the orphan-fact set: rows in `fact` no active (non-tombstone)
-/// `cell.refs` array contains and no row of `references` names.
+/// Compute the orphan-fact set: rows in `fact` no `cell.refs` array, a
+/// deleted cell's included, contains and no row of `references` names.
 ///
 /// `references` are the app's own typed references to facts
 /// ([`FactReferenceColumn`]); pass `&[]` when cells are its only fact
@@ -895,7 +894,7 @@ mod tests {
     fn reference_columns_render_beside_the_cell_clause() {
         assert_eq!(
             orphan_fact_not_referenced_sql(&[]).unwrap(),
-            ORPHAN_FACT_NOT_IN_LIVE_CELL
+            ORPHAN_FACT_NOT_IN_CELL
         );
         let references = [
             FactReferenceColumn {
@@ -910,7 +909,7 @@ mod tests {
         assert_eq!(
             orphan_fact_not_referenced_sql(&references).unwrap(),
             format!(
-                "{ORPHAN_FACT_NOT_IN_LIVE_CELL} \
+                "{ORPHAN_FACT_NOT_IN_CELL} \
                  AND NOT EXISTS (SELECT 1 FROM attachment r WHERE r.hash = f.hash) \
                  AND NOT EXISTS (SELECT 1 FROM _Avatar2 r WHERE r.image_hash = f.hash)"
             )

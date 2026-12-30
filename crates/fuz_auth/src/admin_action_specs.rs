@@ -1419,8 +1419,8 @@ pub async fn account_purge_cascade(
     lock_removed_account_offers(db, &target_account_id, &actors).await?;
     cancel_outgoing_offers(ctx, db, target_account_id, &actors).await?;
     cancel_incoming_offers(ctx, db, target_account_id).await?;
-    // Before the cascade too: `invite.created_by` is `ON DELETE SET NULL`, so
-    // the cascade would leave the account's unclaimed invites usable.
+    // The cascade reaches no invite, so it would leave the account's unclaimed
+    // ones usable.
     void_unclaimed_invites(ctx, db, &actors).await?;
     // Before the cascade as well: it would delete the account's sessions and
     // tokens in its own plan's order, against a revoke or a sweep of the same

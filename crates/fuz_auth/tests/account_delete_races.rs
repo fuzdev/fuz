@@ -38,8 +38,8 @@
 //! And a purge against the rows its cascade reaches, each pinned mid-cascade
 //! by a third transaction holding one row of it: an admin's revoke of a grant
 //! they granted, across their purge, stamps `revoked_by` without waiting on the
-//! purged actor; two purges whose accounts' offers and invites cross take turns
-//! at the purge lock.
+//! purged actor; two purges whose accounts' offers cross take turns at the purge
+//! lock.
 //!
 //! Twin of `fuz_app`'s `src/test/auth/account_delete.races.db.test.ts`.
 
@@ -1356,20 +1356,19 @@ async fn an_admins_revoke_of_a_grant_they_granted_across_their_purge_both_commit
     assert_eq!(left, 0, "the admin is purged");
 }
 
-/// Two purges whose accounts' rows cross — offers each made the other,
-/// accepted or declined, and invites each issued and the other claimed — take
-/// turns: both commit.
+/// Two purges whose accounts' offers cross, each made to the other and
+/// accepted or declined, take turns: both commit.
 ///
-/// A third transaction pins the offer or invite of the account purged second,
-/// so the first purge waits in its cascade; the second is sent. Each cascade
-/// deletes its own account's offers and invites and its counterpart's, in its
-/// plan's order, and with no lock ahead of them the two met in opposite orders
-/// and deadlocked. Every purge first takes the advisory lock only purges take,
+/// A third transaction pins the offer of the account purged second, so the
+/// first purge waits in its cascade; the second is sent. Each cascade deletes
+/// the offers its own account made and the ones made to it, in its plan's
+/// order, and with no lock ahead of them the two met in opposite orders and
+/// deadlocked. Every purge first takes the advisory lock only purges take,
 /// so the second waits there holding nothing. Twin of the TS case.
 #[tokio::test]
 #[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
-async fn two_purges_whose_accounts_rows_cross_both_commit() {
-    for shape in ["accepted", "declined", "invites"] {
+async fn two_purges_whose_accounts_offers_cross_both_commit() {
+    for shape in ["accepted", "declined"] {
         let pool = fresh_postgres_db().await;
         let keeper = with_admin(seed_admin(&pool).await);
         seed_role_grant_direct(&pool, keeper.actor.id, ROLE_ADMIN, None).await;
@@ -1377,49 +1376,33 @@ async fn two_purges_whose_accounts_rows_cross_both_commit() {
         let z = seed_account_actor(&pool, "crossed_z").await;
         let ids = ascending_ids(2);
         let (from_x, from_z) = (ids[0], ids[1]);
-        let pin = if shape == "invites" {
-            for (id, issuer, claimer, name) in [
-                (from_x, x.1, z.0, "crossed_iz"),
-                (from_z, z.1, x.0, "crossed_ix"),
-            ] {
+        for (id, from, to) in [(from_x, x.1, z), (from_z, z.1, x)] {
+            insert_offer(&pool, id, from, to.0, LOCK_ORDER_ROLE, None, false).await;
+            if shape == "accepted" {
                 execute_sql(
                     &pool,
-                    "INSERT INTO invite (id, username, created_by, claimed_by, claimed_at)
-                     VALUES ($1, $2, $3, $4, NOW())",
-                    &[&id, &name, &issuer, &claimer],
+                    "INSERT INTO role_grant (id, actor_id, role, granted_by, source_offer_id)
+                     VALUES ($1, $2, $3, $4, $1)",
+                    &[&id, &to.1, &LOCK_ORDER_ROLE, &from],
+                )
+                .await;
+                execute_sql(
+                    &pool,
+                    "UPDATE role_grant_offer \
+                     SET accepted_at = NOW(), resulting_role_grant_id = $1 WHERE id = $1",
+                    &[&id],
+                )
+                .await;
+            } else {
+                execute_sql(
+                    &pool,
+                    "UPDATE role_grant_offer SET declined_at = NOW() WHERE id = $1",
+                    &[&id],
                 )
                 .await;
             }
-            format!("SELECT id FROM invite WHERE id = '{from_x}' FOR UPDATE")
-        } else {
-            for (id, from, to) in [(from_x, x.1, z), (from_z, z.1, x)] {
-                insert_offer(&pool, id, from, to.0, LOCK_ORDER_ROLE, None, false).await;
-                if shape == "accepted" {
-                    execute_sql(
-                        &pool,
-                        "INSERT INTO role_grant (id, actor_id, role, granted_by, source_offer_id)
-                         VALUES ($1, $2, $3, $4, $1)",
-                        &[&id, &to.1, &LOCK_ORDER_ROLE, &from],
-                    )
-                    .await;
-                    execute_sql(
-                        &pool,
-                        "UPDATE role_grant_offer \
-                         SET accepted_at = NOW(), resulting_role_grant_id = $1 WHERE id = $1",
-                        &[&id],
-                    )
-                    .await;
-                } else {
-                    execute_sql(
-                        &pool,
-                        "UPDATE role_grant_offer SET declined_at = NOW() WHERE id = $1",
-                        &[&id],
-                    )
-                    .await;
-                }
-            }
-            format!("SELECT id FROM role_grant_offer WHERE id = '{from_x}' FOR UPDATE")
-        };
+        }
+        let pin = format!("SELECT id FROM role_grant_offer WHERE id = '{from_x}' FOR UPDATE");
 
         let (first, second) = pinned!(
             &pool,

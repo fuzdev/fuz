@@ -9,10 +9,11 @@
 		"role_grant_offer_expire_audited_at": "033654917c0f811dcf296585b7061c3831ccf8c5a84bd583d63dadc1a03ef1ab",
 		"account_username_lowercase": "f5507a3ae229b29a29105d19fd4fec310db10976d11c6bf8507d20bd5c0fa1ed",
 		"drop_provenance_stamp_foreign_keys": "275eb1a3f0768d9f85acff8226e65d13fbf6e1d3d9f376f60671f8f414bdc1f0",
-		"audit_log_retention_index": "4f2d8225d300954d7cff9f16e148a4ddb173846158f8e426bdbc1fadb4dfd1fd"
+		"audit_log_retention_index": "4f2d8225d300954d7cff9f16e148a4ddb173846158f8e426bdbc1fadb4dfd1fd",
+		"drop_invite_and_offer_stamp_foreign_keys": "0f6234e766f065b63fdadca0506679385686b9f40be6935ef7550df49f8dc412"
 	},
 	"fuz_cell": {
-		"full_cell_schema": "af1349b66780f28c486d51d99eda4d49148f35e56c9a2eaef2ad456e6ae34ddc"
+		"full_cell_schema": "63b82e9e680b7b9950cf96943a0dd381d09cf3b9773148e41fa69672cb8cf86a"
 	},
 	"fuz_facts": {
 		"full_fact_schema": "915f3fca7a7f0fda858320d2f328a378bae76c0727cf8bb2030e9473fc84924b",

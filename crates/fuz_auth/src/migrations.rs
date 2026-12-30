@@ -153,8 +153,7 @@ const ACCOUNT_USERNAME_LOWERCASE: &str = include_str!("migrations/account_userna
 /// as `audit_log`'s identity columns do. With the foreign key, a purge's
 /// cascade wrote other accounts' rows (`ON DELETE SET NULL`) in whatever order
 /// its plan walked them, while a write stamping the purged actor waited on its
-/// row holding the one the cascade needed next: a deadlock. The auth tables'
-/// other foreign keys stay.
+/// row holding the one the cascade needed next: a deadlock.
 const DROP_PROVENANCE_STAMP_FOREIGN_KEYS: &str =
     include_str!("migrations/drop_provenance_stamp_foreign_keys.sql");
 
@@ -172,6 +171,17 @@ const DROP_PROVENANCE_STAMP_FOREIGN_KEYS: &str =
 ///   ON audit_log (outcome, created_at);
 /// ```
 const AUDIT_LOG_RETENTION_INDEX: &str = include_str!("migrations/audit_log_retention_index.sql");
+
+/// Drops the foreign keys of three more columns that record who or what:
+/// `invite.created_by` / `claimed_by` and
+/// `role_grant_offer.resulting_role_grant_id`.
+///
+/// They keep their id once it names nobody, for the reasons on
+/// [`DROP_PROVENANCE_STAMP_FOREIGN_KEYS`]. The offer's key also refused a delete
+/// of an accepted offer's grant alone, since `ON DELETE SET NULL` broke
+/// `role_grant_offer_role_grant_iff_accepted`.
+const DROP_INVITE_AND_OFFER_STAMP_FOREIGN_KEYS: &str =
+    include_str!("migrations/drop_invite_and_offer_stamp_foreign_keys.sql");
 
 /// Flat ordered migration list. **Frozen + append-only** — entries here are
 /// never edited, renamed, or reordered; every schema change is a new appended
@@ -216,6 +226,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "audit_log_retention_index",
         sql: AUDIT_LOG_RETENTION_INDEX,
+    },
+    Migration {
+        name: "drop_invite_and_offer_stamp_foreign_keys",
+        sql: DROP_INVITE_AND_OFFER_STAMP_FOREIGN_KEYS,
     },
 ];
 

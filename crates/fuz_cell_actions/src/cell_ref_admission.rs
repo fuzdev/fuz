@@ -63,7 +63,8 @@ use crate::cell_action_specs::ERROR_CELL_REF_NOT_HELD;
 /// weakest that conflicts with the delete, so writes naming one fact don't
 /// wait on each other. A ref the write already carried isn't locked: on
 /// `cell_update` the cell's own committed row keeps the fact referenced, and
-/// on `cell_clone` a source deleted and swept mid-clone is left open.
+/// on `cell_clone`, which reads its source unlocked, a ref the source drops and
+/// the sweep deletes mid-clone is left open.
 ///
 /// Runs as the last gate before the row is written: after the 404 masks, the
 /// per-kind validator, and the create authorizer.

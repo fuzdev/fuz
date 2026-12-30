@@ -128,6 +128,8 @@ async fn content_naming_a_hash_records_no_refs() {
     assert!(store.get_refs(&outcome.hash).await.unwrap().is_empty());
 }
 
+/// A cell's `refs` keep a fact while the cell's row stands, a deleted cell's
+/// included, in the preview and the sweep alike.
 #[tokio::test]
 async fn orphan_predicate_tracks_cell_refs() {
     let pool = fresh_db().await;
@@ -147,19 +149,30 @@ async fn orphan_predicate_tracks_cell_refs() {
         .unwrap();
     assert_eq!(listed.count, 0);
 
-    // B is referenced ONLY by a soft-deleted cell — which does NOT keep it
-    // alive — so B is orphan and A (active ref) is not. The sweep under a
-    // far-future cutoff deletes B only.
+    // B is referenced only by a soft-deleted cell, which keeps it. The sweep
+    // under a far-future cutoff takes C alone, which nothing references.
     let b = store.put(b"fact B", system_put()).await.unwrap();
     insert_cell_ref(&pool, &b.to_prefixed(), true).await;
-    let deleted =
-        query_orphan_facts_delete(&pool.get().await.unwrap(), &[], "2999-01-01T00:00:00Z")
-            .await
-            .unwrap();
+    let c = store.put(b"fact C", system_put()).await.unwrap();
+    let client = pool.get().await.unwrap();
+    assert_eq!(
+        listed_orphans(&client, &[]).await,
+        (1, vec![c.to_prefixed()])
+    );
+    let deleted = query_orphan_facts_delete(&client, &[], "2999-01-01T00:00:00Z")
+        .await
+        .unwrap();
     assert_eq!(deleted.len(), 1);
-    assert_eq!(deleted[0].hash, b.to_prefixed());
+    assert_eq!(deleted[0].hash, c.to_prefixed());
     assert!(store.has(&a).await.unwrap());
-    assert!(!store.has(&b).await.unwrap());
+    assert!(store.has(&b).await.unwrap());
+
+    // the deleted cell's row gone, B is an orphan
+    execute_sql(&pool, "DELETE FROM cell WHERE deleted_at IS NOT NULL", &[]).await;
+    assert_eq!(
+        listed_orphans(&client, &[]).await,
+        (1, vec![b.to_prefixed()])
+    );
 }
 
 /// An app's typed references to facts, as the orphan queries take them: two

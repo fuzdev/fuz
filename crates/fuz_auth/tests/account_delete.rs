@@ -1228,9 +1228,9 @@ async fn a_cascade_returns_its_offers_oldest_first() {
 }
 
 /// Removing an account deletes the unclaimed invites its actors issued — soft
-/// delete and purge alike, the purge before its cascade nulls `created_by` —
-/// each with an `invite_delete` row; a claimed invite and another issuer's
-/// stay, and an undelete brings none back.
+/// delete and purge alike — each with an `invite_delete` row; a claimed invite
+/// stays as written, whichever of its two accounts is removed, another issuer's
+/// stays, and an undelete brings none back.
 #[tokio::test]
 async fn account_removal_deletes_the_accounts_unclaimed_invites() {
     let pool = fresh_db().await;
@@ -1277,6 +1277,13 @@ async fn account_removal_deletes_the_accounts_unclaimed_invites() {
                 .await
                 .expect("claim")
         );
+        // one the removed account claimed, issued by another
+        let claimed_by_removed = invite(&format!("{username}_d"), bystander_actor).await;
+        assert!(
+            fuz_auth::query_invite_claim_unscoped(&client, &claimed_by_removed, &issuer)
+                .await
+                .expect("claim")
+        );
         let params = if method == "account_purge" {
             json!({ "account_id": issuer, "confirm": true })
         } else {
@@ -1318,7 +1325,26 @@ async fn account_removal_deletes_the_accounts_unclaimed_invites() {
                 "{method}: one invite_delete row, the remover's"
             );
         }
-        assert!(exists(claimed).await, "{method}: the claimed invite stays");
+        // `invite.created_by` and `claimed_by` have no foreign key, so a purge
+        // leaves both ids as written, naming nobody
+        for (id, created_by, claimed_by) in [
+            (claimed, issuer_actor, bystander),
+            (claimed_by_removed, bystander_actor, issuer),
+        ] {
+            let row = client
+                .query_one(
+                    "SELECT created_by, claimed_by, claimed_at IS NOT NULL
+                     FROM invite WHERE id = $1",
+                    &[&id],
+                )
+                .await
+                .expect("the claimed invite stays");
+            assert_eq!(
+                (row.get(0), row.get(1), row.get(2)),
+                (Some(created_by), Some(claimed_by), true),
+                "{method}: the claimed invite is as written"
+            );
+        }
     }
     assert!(exists(control).await, "another issuer's invite stays");
 }

@@ -42,6 +42,7 @@ async fn migrations_run_once() {
             "account_username_lowercase".to_owned(),
             "drop_provenance_stamp_foreign_keys".to_owned(),
             "audit_log_retention_index".to_owned(),
+            "drop_invite_and_offer_stamp_foreign_keys".to_owned(),
         ],
     );
 }
@@ -295,13 +296,13 @@ async fn account_username_lowercase_migration_refuses_a_mixed_case_row() {
     );
 }
 
-/// The foreign keys on `actor`, `role_grant` and `role_grant_offer`, as
-/// `(table, column, references)`, sorted.
+/// Every foreign key of the auth schema, as `(table, column, references)`,
+/// sorted.
 #[expect(
     clippy::expect_used,
     reason = "a test helper outside `#[test]` fns panics on a failed read"
 )]
-async fn identity_foreign_keys(pool: &fuz_db::Pool) -> Vec<(String, String, String)> {
+async fn auth_foreign_keys(pool: &fuz_db::Pool) -> Vec<(String, String, String)> {
     let client = pool.get().await.expect("pool.get");
     client
         .query(
@@ -309,7 +310,6 @@ async fn identity_foreign_keys(pool: &fuz_db::Pool) -> Vec<(String, String, Stri
              FROM pg_constraint c
              JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
              WHERE c.contype = 'f'
-               AND c.conrelid::regclass::text IN ('actor', 'role_grant', 'role_grant_offer')
              ORDER BY 1, 2",
             &[],
         )
@@ -320,7 +320,7 @@ async fn identity_foreign_keys(pool: &fuz_db::Pool) -> Vec<(String, String, Stri
         .collect()
 }
 
-/// The `drop_provenance_stamp_foreign_keys` migration over a database
+/// The `drop_provenance_stamp_foreign_keys` migration, run alone over a database
 /// migrated to the entry before it, holding a stamp: it drops exactly the
 /// stamps' foreign keys, keeps every reference that carries meaning and the
 /// stamp's value, and a stamp then names an actor no row holds.
@@ -354,23 +354,22 @@ async fn drop_provenance_stamp_foreign_keys_drops_only_the_stamps() {
         fk("role_grant", "revoked_by", "actor"),
         fk("role_grant", "source_offer_id", "role_grant_offer"),
     ];
-    let before = identity_foreign_keys(&pool).await;
+    let before = auth_foreign_keys(&pool).await;
     for stamp in &stamps {
         assert!(before.contains(stamp), "{stamp:?} before the migration");
     }
 
-    let results = run_migrations(&pool, &[AUTH_MIGRATIONS])
+    // the entry alone, since a later one drops more
+    let through =
+        MigrationNamespace::spine(AUTH_MIGRATIONS.name, &AUTH_MIGRATIONS.migrations[..=idx]);
+    let results = run_migrations(&pool, &[through])
         .await
         .expect("the migration");
-    let tail: Vec<String> = AUTH_MIGRATIONS.migrations[idx..]
-        .iter()
-        .map(|m| m.name.to_owned())
-        .collect();
     assert_eq!(
-        results[0].applied_names, tail,
-        "the chain from the migration on"
+        results[0].applied_names,
+        ["drop_provenance_stamp_foreign_keys"]
     );
-    let after = identity_foreign_keys(&pool).await;
+    let after = auth_foreign_keys(&pool).await;
     let kept: Vec<_> = before
         .iter()
         .filter(|fk| !stamps.contains(fk))
@@ -398,5 +397,110 @@ async fn drop_provenance_stamp_foreign_keys_drops_only_the_stamps() {
         granted_by,
         Some(granter),
         "the purge leaves the stamp as written"
+    );
+}
+
+/// The `drop_invite_and_offer_stamp_foreign_keys` migration, run alone over a
+/// database migrated to the entry before it, holding a claimed invite and an
+/// accepted offer: it drops exactly three foreign keys and writes no row, and
+/// each column then keeps an id that names nobody.
+#[tokio::test]
+async fn drop_invite_and_offer_stamp_foreign_keys_drops_only_its_three() {
+    let pool = DB.open().await;
+    let idx = AUTH_MIGRATIONS
+        .migrations
+        .iter()
+        .position(|m| m.name == "drop_invite_and_offer_stamp_foreign_keys")
+        .expect("drop_invite_and_offer_stamp_foreign_keys is in the released chain");
+    let prefix =
+        MigrationNamespace::spine(AUTH_MIGRATIONS.name, &AUTH_MIGRATIONS.migrations[..idx]);
+    run_migrations(&pool, &[prefix])
+        .await
+        .expect("prefix migration run");
+    let issuer = fuz_testing::seed_actor(&pool, "stamp_issuer").await;
+    let (claimer, _) = fuz_testing::seed_account_actor(&pool, "stamp_claimer").await;
+    let grantor = fuz_testing::seed_actor(&pool, "stamp_grantor").await;
+    let (recipient, recipient_actor) =
+        fuz_testing::seed_account_actor(&pool, "stamp_recipient").await;
+    execute_sql(
+        &pool,
+        "INSERT INTO invite (username, created_by, claimed_by, claimed_at)
+         VALUES ('stamp_invitee', $1, $2, NOW())",
+        &[&issuer, &claimer],
+    )
+    .await;
+    let grant: uuid::Uuid = query_scalar(
+        &pool,
+        "INSERT INTO role_grant (actor_id, role, granted_by) VALUES ($1, 'stamp_role', $2)
+         RETURNING id",
+        &[&recipient_actor, &grantor],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "INSERT INTO role_grant_offer
+           (from_actor_id, to_account_id, role, expires_at, accepted_at, resulting_role_grant_id)
+         VALUES ($1, $2, 'stamp_role', NOW() + INTERVAL '1 day', NOW(), $3)",
+        &[&grantor, &recipient, &grant],
+    )
+    .await;
+    let fk = |t: &str, c: &str, r: &str| (t.to_owned(), c.to_owned(), r.to_owned());
+    let dropped = [
+        fk("invite", "claimed_by", "account"),
+        fk("invite", "created_by", "actor"),
+        fk("role_grant_offer", "resulting_role_grant_id", "role_grant"),
+    ];
+    let before = auth_foreign_keys(&pool).await;
+    for key in &dropped {
+        assert!(before.contains(key), "{key:?} before the migration");
+    }
+
+    // the entry alone, since a later one may drop more
+    let through =
+        MigrationNamespace::spine(AUTH_MIGRATIONS.name, &AUTH_MIGRATIONS.migrations[..=idx]);
+    let results = run_migrations(&pool, &[through])
+        .await
+        .expect("the migration");
+    assert_eq!(
+        results[0].applied_names,
+        ["drop_invite_and_offer_stamp_foreign_keys"]
+    );
+    let kept: Vec<_> = before
+        .iter()
+        .filter(|key| !dropped.contains(key))
+        .cloned()
+        .collect();
+    assert_eq!(
+        auth_foreign_keys(&pool).await,
+        kept,
+        "only the three foreign keys are dropped"
+    );
+
+    execute_sql(
+        &pool,
+        "DELETE FROM account WHERE username IN ('stamp_issuer', 'stamp_claimer')",
+        &[],
+    )
+    .await;
+    execute_sql(&pool, "DELETE FROM role_grant WHERE id = $1", &[&grant]).await;
+    let client = pool.get().await.expect("pool.get");
+    let invite = client
+        .query_one("SELECT created_by, claimed_by FROM invite", &[])
+        .await
+        .expect("the invite");
+    assert_eq!(
+        (invite.get(0), invite.get(1)),
+        (Some(issuer), Some(claimer)),
+        "a purge leaves the invite as written"
+    );
+    let resulting: Option<uuid::Uuid> = client
+        .query_one("SELECT resulting_role_grant_id FROM role_grant_offer", &[])
+        .await
+        .expect("the offer")
+        .get(0);
+    assert_eq!(
+        resulting,
+        Some(grant),
+        "a grant's delete leaves the offer as written"
     );
 }

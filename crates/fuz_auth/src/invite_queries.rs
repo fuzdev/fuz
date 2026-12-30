@@ -52,9 +52,8 @@ pub struct LockedInvite {
 ///
 /// Timestamp columns are serialized as ISO-8601 strings so the wire
 /// format matches the TS impl byte-for-byte through cross-process
-/// suites. `claimed_by` and `created_by` carry FK ids verbatim; the
-/// referenced rows can be soft-deleted (`ON DELETE SET NULL` on both
-/// FKs), so consumers must treat a non-null id as a stable
+/// suites. `claimed_by` and `created_by` have no foreign key and keep
+/// their id after a purge, so consumers must treat a non-null id as a stable
 /// historical pointer, not a guarantee that the referenced row is
 /// still resolvable. The `InviteWithUsernames` companion is the
 /// resolved-name path that LEFT-JOINs through and returns nulls for
@@ -74,7 +73,7 @@ pub struct Invite {
 /// LEFT-JOINed — mirrors `fuz_app`'s `InviteWithUsernamesJson`.
 ///
 /// Both join targets are nullable: `created_by_username` is null when the
-/// creating actor was purged (`ON DELETE SET NULL` on the FK);
+/// creating actor was purged;
 /// `claimed_by_username` is null for unclaimed invites, and when the claimer
 /// was purged.
 #[derive(Debug, Clone, Serialize)]

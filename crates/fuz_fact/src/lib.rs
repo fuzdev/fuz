@@ -21,12 +21,12 @@
 //!
 //! ## Typed references and possession
 //!
-//! A fact is kept alive by a live cell's `refs` or by a row of any
-//! [`FactReferenceColumn`] the app passes the orphan queries — its own typed
-//! references, each a foreign key to `fact(hash)`. A write that introduces a
-//! reference to a fact checks the acting actor holds it: it locks the fact
-//! ([`query_fact_lock_key_share`], the lock the orphan sweep meets), then
-//! reads possession ([`query_fact_holder_unheld`]). Cell ref admission in
+//! A fact is kept alive by a cell's `refs`, a deleted cell's included, or by a
+//! row of any [`FactReferenceColumn`] the app passes the orphan queries — its
+//! own typed references, each a foreign key to `fact(hash)`. A write that
+//! introduces a reference to a fact checks the acting actor holds it: it locks
+//! the fact ([`query_fact_lock_key_share`], the lock the orphan sweep meets),
+//! then reads possession ([`query_fact_holder_unheld`]). Cell ref admission in
 //! `fuz_cell_actions` is that check for cells; an app's typed reference runs
 //! the same two queries.
 //!

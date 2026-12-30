@@ -735,8 +735,10 @@ rules a change must keep:
   then revokes the account's sessions and tokens before its `DELETE`. Its
   cascade writes no other account's rows through a provenance stamp:
   `granted_by`, `revoked_by`, `source_offer_id`,
-  `actor.updated_by` / `deleted_by`, `cell.updated_by` and
-  `cell_grant.granted_by` carry no foreign key, and keep a purged actor's id.
+  `actor.updated_by` / `deleted_by`, `invite.created_by` / `claimed_by`,
+  `role_grant_offer.resulting_role_grant_id`, `cell.created_by` / `updated_by`
+  and `cell_grant.granted_by` carry no foreign key, and keep the id of what is
+  gone.
   One authorization decision reads the role-grant stamps: the self-service
   toggle refuses to re-enable a role while an admin's revoke of the
   account's global grant of it stands (`role_self_service_revoked`,
@@ -1120,10 +1122,10 @@ that names a holder (a system put names none). Its migrations run after
 `fuz_auth`'s (`fact_holder` references `actor`). Every long-running disk-CAS
 consumer spawns `spawn_orphan_temp_sweeper` beside its server and joins it on
 shutdown.
-The orphan queries count a fact as referenced by a live cell's `refs` or by a
-row of any `FactReferenceColumn` the caller passes (an app's typed reference:
-a foreign key to `fact(hash)`, indexed; identifiers refused unless valid,
-and the fact store's own tables refused).
+The orphan queries count a fact as referenced by a cell's `refs`, a deleted
+cell's included, or by a row of any `FactReferenceColumn` the caller passes (an
+app's typed reference: a foreign key to `fact(hash)`, indexed; identifiers
+refused unless valid, and the fact store's own tables refused).
 `query_orphan_facts_delete` deletes rows only: once its transaction commits, the
 caller passes the rows it returned to `unlink_deleted_fact_files`, which removes
 their disk files and skips a hash put again since. Unlink through it, never by
