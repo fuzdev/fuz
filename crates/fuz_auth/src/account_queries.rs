@@ -422,24 +422,43 @@ impl std::fmt::Debug for CreateAccountInput<'_> {
     }
 }
 
+/// Why [`query_create_account`] created no account.
+#[derive(Debug, thiserror::Error)]
+pub enum AccountCreateError {
+    /// Another account, tombstoned or not, holds the username or the email. It
+    /// doesn't say which. Twin of TS `AccountTakenError`.
+    #[error("the username or email is taken")]
+    Taken,
+    /// Tx-level driver failure.
+    #[error("query error: {0}")]
+    Query(#[from] tokio_postgres::Error),
+}
+
 /// Create an account and return the row.
 ///
 /// # Errors
 ///
-/// Propagates `tokio_postgres::Error` from the underlying client.
+/// [`AccountCreateError::Taken`] when another account holds the username or the
+/// email; nothing is inserted and the caller's transaction stays usable.
+/// [`AccountCreateError::Query`] on any driver error.
 pub async fn query_create_account(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     input: CreateAccountInput<'_>,
-) -> Result<AccountRow, tokio_postgres::Error> {
+) -> Result<AccountRow, AccountCreateError> {
+    // The conflict is the statement's to handle: a unique violation's detail
+    // quotes the taken value, which PostgreSQL writes to its log. It waits on an
+    // uncommitted holder either way.
     let sql = format!(
         "INSERT INTO account (username, password_hash, email)
          VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING
          RETURNING {columns}",
         columns = account_row_columns(),
     );
     let row = client
-        .query_one(&sql, &[&input.username, &input.password_hash, &input.email])
-        .await?;
+        .query_opt(&sql, &[&input.username, &input.password_hash, &input.email])
+        .await?
+        .ok_or(AccountCreateError::Taken)?;
     Ok(decode_account_row(&row))
 }
 
@@ -453,13 +472,13 @@ pub async fn query_create_account(
 ///
 /// # Errors
 ///
-/// Propagates `tokio_postgres::Error` from the underlying client. The
-/// signup handler classifies `is_pg_unique_violation` as
+/// As [`query_create_account`]. The signup handler answers
+/// [`AccountCreateError::Taken`] as
 /// [`SignupErrorKind::SignupConflict`](crate::error::SignupErrorKind).
 pub async fn query_create_account_with_actor(
     client: &(impl deadpool_postgres::GenericClient + ?Sized),
     input: CreateAccountInput<'_>,
-) -> Result<(AccountRow, crate::actor_schema::ActorRow), tokio_postgres::Error> {
+) -> Result<(AccountRow, crate::actor_schema::ActorRow), AccountCreateError> {
     let account = query_create_account(client, input).await?;
     let actor =
         crate::actor_queries::query_create_actor(client, &account.id, input.username).await?;

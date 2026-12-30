@@ -107,8 +107,8 @@ pub const ERROR_ACCOUNT_NOT_FOUND: &str = "account_not_found";
 pub const ERROR_INVITE_NOT_FOUND: &str = "invite_not_found";
 
 /// `data.reason` value on `invite_create` when an unclaimed invite with
-/// matching email or username already exists (PG unique violation
-/// on `idx_invite_email_unclaimed` / `idx_invite_username_unclaimed`).
+/// matching email or username already exists (the partial
+/// unique index `idx_invite_email_unclaimed` or `idx_invite_username_unclaimed`).
 ///
 /// Mirrors `ERROR_INVITE_DUPLICATE`.
 pub const ERROR_INVITE_DUPLICATE: &str = "invite_duplicate";

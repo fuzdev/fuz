@@ -40,6 +40,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::future::BoxFuture;
+use fuz_auth::account_queries::AccountCreateError;
 use fuz_auth::error::BootstrapErrorKind;
 use fuz_auth::{
     Argon2idHasher, AuditEmitter, BOOTSTRAP_TOKEN_LENGTH_MAX, BootstrapError, BootstrapInput,
@@ -1327,7 +1328,13 @@ async fn a_failed_insert_burns_nothing() {
     let err = bootstrap_handler(&options, None, input(TOKEN, "keeper", "valid-password-123"))
         .await
         .expect_err("the username is taken");
-    assert!(matches!(err, BootstrapError::Query(_)), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            BootstrapError::AccountCreate(AccountCreateError::Taken)
+        ),
+        "{err:?}"
+    );
     assert!(!burned.load(Ordering::SeqCst), "nothing was burned");
     assert_eq!(
         store_probe.read_token().await.expect("still there"),

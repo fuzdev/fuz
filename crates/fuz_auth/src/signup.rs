@@ -33,7 +33,9 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::account_queries::{CreateAccountInput, query_create_account_with_actor};
+use crate::account_queries::{
+    AccountCreateError, CreateAccountInput, query_create_account_with_actor,
+};
 use crate::account_schema::AccountRow;
 use crate::actor_schema::ActorRow;
 use crate::app_settings_queries::query_app_settings_load;
@@ -55,7 +57,7 @@ use crate::rate_limiter::{
 use crate::session_cookie::sign_session_cookie;
 use crate::session_queries::create_capped_session;
 use crate::timing::{compute_fail_deadline, wait_for_deadline};
-use fuz_db::{commit_checked, is_pg_unique_violation};
+use fuz_db::commit_checked;
 
 // -- Tunables -------------------------------------------------------------
 
@@ -460,12 +462,17 @@ pub async fn signup_handler(
     } = match signup_tx_result {
         Ok(written) => written,
         Err(e) => {
-            // Classify the unique-violation conflict path; everything
+            // Classify the taken username or email; everything
             // else funnels through the fallback `internal_error` audit
             // before propagating. Both settle before the rollback await,
             // so a client dropping during it is charged only for a
             // classified denial, never for a 5xx.
-            let conflict = matches!(&e, SignupError::Query(err) if is_pg_unique_violation(err));
+            let conflict = matches!(
+                &e,
+                SignupError::Classified {
+                    kind: SignupErrorKind::SignupConflict
+                }
+            );
             if conflict {
                 record_failure_rate_limits(ip_reservation, account_reservation);
             } else {
@@ -616,7 +623,13 @@ async fn signup_inner_tx(
             email,
         },
     )
-    .await?;
+    .await
+    .map_err(|e| match e {
+        AccountCreateError::Taken => SignupError::Classified {
+            kind: SignupErrorKind::SignupConflict,
+        },
+        AccountCreateError::Query(e) => SignupError::Query(e),
+    })?;
 
     if let Some(invite_id) = invite_id.as_ref() {
         // FOR UPDATE held the row for the duration of the tx, so no

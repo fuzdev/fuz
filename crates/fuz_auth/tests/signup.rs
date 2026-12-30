@@ -7,10 +7,12 @@
 
 use std::sync::Arc;
 
+use fuz_auth::account_queries::{AccountCreateError, CreateAccountInput, query_create_account};
 use fuz_auth::{
-    Argon2idHasher, AuditEmitter, DEFAULT_SIGNUP_FAIL_FLOOR_MS, DEFAULT_SIGNUP_FAIL_JITTER_MS,
-    PASSWORD_LENGTH_MAX, PasswordHasher, RateLimiter, RateLimiterOptions, SignupError,
-    SignupErrorKind, SignupInput, SignupOptions, hash_session_token, signup_handler,
+    Argon2idHasher, AuditEmitter, CreateInviteInput, DEFAULT_SIGNUP_FAIL_FLOOR_MS,
+    DEFAULT_SIGNUP_FAIL_JITTER_MS, InviteCreateError, PASSWORD_LENGTH_MAX, PasswordHasher,
+    RateLimiter, RateLimiterOptions, SignupError, SignupErrorKind, SignupInput, SignupOptions,
+    hash_session_token, query_create_invite, signup_handler,
 };
 use fuz_db::Pool;
 
@@ -409,6 +411,93 @@ async fn signup_conflict_on_duplicate_username() {
             kind: SignupErrorKind::SignupConflict
         }
     ));
+}
+
+/// A taken username or email, and an unclaimed invite's, raise no error in the
+/// database: PostgreSQL logs an error's detail, which quotes the taken value. So
+/// the transaction that met one goes on. Twin of the TS cases in
+/// `account_queries.db.test.ts` and `invite_queries.db.test.ts`.
+#[tokio::test]
+async fn a_taken_username_or_email_raises_no_error_in_the_database() {
+    let pool = fresh_db().await;
+    let issuer = fuz_testing::seed_actor(&pool, "taken_issuer").await;
+    let mut client = pool.get().await.expect("pool.get");
+    let tx = client.transaction().await.expect("begin");
+    let account = |username: &'static str, email: Option<&'static str>| CreateAccountInput {
+        username,
+        password_hash: "hash",
+        email,
+    };
+    let invite = |username: Option<&'static str>, email: Option<&'static str>| CreateInviteInput {
+        email,
+        username,
+        created_by: issuer,
+    };
+    query_create_account(&tx, account("heidi", Some("heidi@example.com")))
+        .await
+        .expect("the first account");
+    for taken in [
+        account("heidi", None),
+        account("ivan", Some("Heidi@example.com")),
+    ] {
+        let result = query_create_account(&tx, taken).await;
+        assert!(
+            matches!(result, Err(AccountCreateError::Taken)),
+            "{result:?}"
+        );
+    }
+    for first in [
+        invite(Some("dup_user"), None),
+        invite(None, Some("dup@example.com")),
+    ] {
+        query_create_invite(&tx, first)
+            .await
+            .expect("the first invite");
+    }
+    for duplicate in [
+        invite(Some("DUP_USER"), None),
+        invite(None, Some("DUP@example.com")),
+    ] {
+        let result = query_create_invite(&tx, duplicate).await;
+        assert!(
+            matches!(result, Err(InviteCreateError::Duplicate)),
+            "{result:?}"
+        );
+    }
+    query_create_account(&tx, account("judy", None))
+        .await
+        .expect("the transaction goes on");
+    tx.commit().await.expect("commit");
+}
+
+/// Two accounts created at once with one username or email: the second waits on
+/// the first's uncommitted row and is refused once it commits. Twin of the TS
+/// `account_queries.taken_race.db.test.ts`.
+#[tokio::test]
+#[ignore = "postgres-only: observes a lock wait (pg_stat_activity, pg_backend_pid)"]
+async fn an_account_waits_on_an_uncommitted_one_with_its_username_or_email() {
+    for (username, email) in [("heidi", None), ("ivan", Some("DUPE@example.com"))] {
+        let pool = fresh_postgres_db().await;
+        let (held, result, waited) = fuz_testing::race!(
+            &*pool,
+            first: |tx| query_create_account(&tx, CreateAccountInput {
+                username: "heidi",
+                password_hash: "hash",
+                email: Some("dupe@example.com"),
+            }),
+            second: fuz_testing::in_tx!(pool, |tx| query_create_account(&tx, CreateAccountInput {
+                username,
+                password_hash: "hash",
+                email,
+            }))
+        );
+        held.expect("the first account");
+        assert!(waited, "{username}: the second waits on the first");
+        assert!(
+            matches!(result, Err(AccountCreateError::Taken)),
+            "{username}: {result:?}"
+        );
+    }
 }
 
 #[tokio::test]

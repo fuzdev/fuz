@@ -13,7 +13,7 @@ use fuz_db::find_page::{
     find_page_after_sql, find_page_micros_sql, find_page_order_sql, to_find_page,
 };
 
-use fuz_db::{col, is_pg_unique_violation, iso8601_timestamp_expr, qualify_columns};
+use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 
 use crate::account_queries::query_account_lock_live_parties;
 
@@ -98,6 +98,7 @@ fn invite_columns(alias: &str) -> String {
 fn sql_create_invite() -> String {
     format!(
         "INSERT INTO invite (email, username, created_by) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING
          RETURNING {columns}",
         columns = invite_columns("invite"),
     )
@@ -161,11 +162,10 @@ pub struct CreateInviteInput<'a> {
 /// Why [`query_create_invite`] created no invite.
 #[derive(Debug, thiserror::Error)]
 pub enum InviteCreateError {
-    /// An unclaimed invite already reserves the email or the username: the
+    /// An unclaimed invite already reserves the email or the username, by the
     /// partial unique index `idx_invite_email_unclaimed` or
-    /// `idx_invite_username_unclaimed` refused the insert (SQLSTATE `23505`),
-    /// which aborts the caller's transaction. Twin of TS
-    /// `InviteDuplicateError`.
+    /// `idx_invite_username_unclaimed`. Nothing is inserted and the caller's
+    /// transaction stays usable. Twin of TS `InviteDuplicateError`.
     #[error("an unclaimed invite already exists")]
     Duplicate,
     /// The issuer is not an active account: its actor is missing or
@@ -230,17 +230,16 @@ pub async fn query_create_invite(
     {
         return Err(InviteCreateError::IssuerNotActive);
     }
-    match client
-        .query_one(
+    // `DO NOTHING` so PostgreSQL's log never quotes the taken value
+    // ([`crate::account_queries::query_create_account`]).
+    let row = client
+        .query_opt(
             &sql_create_invite(),
             &[&input.email, &input.username, &input.created_by],
         )
-        .await
-    {
-        Ok(row) => Ok(decode_invite_row(&row)),
-        Err(err) if is_pg_unique_violation(&err) => Err(InviteCreateError::Duplicate),
-        Err(err) => Err(err.into()),
-    }
+        .await?
+        .ok_or(InviteCreateError::Duplicate)?;
+    Ok(decode_invite_row(&row))
 }
 
 /// A page of invites with the creator's name and the claimer's username joined

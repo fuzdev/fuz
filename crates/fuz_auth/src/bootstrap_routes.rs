@@ -124,6 +124,7 @@ async fn bootstrap_route(
         }
         Err(
             e @ (BootstrapError::Query(_)
+            | BootstrapError::AccountCreate(_)
             | BootstrapError::PasswordHash(_)
             | BootstrapError::Commit(_)
             | BootstrapError::SessionCookie(_)

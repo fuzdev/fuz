@@ -51,6 +51,11 @@ pub enum SignupError {
 /// timed out.
 #[derive(Debug, Error)]
 pub enum BootstrapError {
+    /// The account insert failed. A taken username is one: a database can hold
+    /// accounts and not be bootstrapped.
+    #[error("account create error")]
+    AccountCreate(#[from] crate::account_queries::AccountCreateError),
+
     /// A classified bootstrap failure.
     #[error("bootstrap error: {kind}")]
     Classified { kind: BootstrapErrorKind },
@@ -137,8 +142,8 @@ pub enum SignupErrorKind {
     /// `ERROR_NO_MATCHING_INVITE` — invite-gated signup found no
     /// unclaimed match. Maps to HTTP 403.
     NoMatchingInvite,
-    /// `ERROR_SIGNUP_CONFLICT` — PG unique violation on `account.username`
-    /// or `account.email`. Maps to HTTP 409.
+    /// `ERROR_SIGNUP_CONFLICT` — another account holds the username
+    /// or the email. Maps to HTTP 409.
     SignupConflict,
     /// `ERROR_INVALID_REQUEST_BODY` — username/password failed
     /// validation (length, empty after canonicalization). Maps to
