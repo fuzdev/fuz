@@ -363,8 +363,8 @@ walls (its kernel box, determinism, timeout). `eval_module`:
   `sudo`) and refuses a root-owned project; a project that is or holds the
   run-as user's home is refused either way;
 - verifies `gro` against a blake3 pin (`gro_verify`, optional stat-keyed hash
-  cache) and execs it through the held descriptor in the trust root, with only
-  `TZ=UTC` in its environment and its own process group;
+  cache) and execs it through the held descriptor in the trust root, with an
+  empty environment and its own process group;
 - returns the value and module graph (`GraphDump`) from gro's envelope, read
   fail-closed (`ProtocolViolation`), or gro's failure kind (`EvalErrorKind`).
 

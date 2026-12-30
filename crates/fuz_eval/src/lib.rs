@@ -143,10 +143,9 @@
 //! - **Working directory**: the trust root.
 //! - **User**: as settled (§ Who it runs as); under root, the dropped uid and
 //!   gid with no supplementary groups.
-//! - **Environment**: cleared, then `TZ=UTC` alone, which gro doesn't need,
-//!   since it fixes its own zone at UTC whatever `TZ` says. gro
-//!   reads no variable for its own settings, and evaluated code can't read the
-//!   environment, so nothing of the caller's is passed.
+//! - **Environment**: empty. gro reads no variable for its own settings and
+//!   fixes its own time zone at UTC, and evaluated code can't read the
+//!   environment.
 //! - **Descriptors**: stdin, stdout, and stderr, each a pipe. Everything else
 //!   this process holds is close-on-exec (std and tokio open that way, and the
 //!   pinned file's descriptor closes as the exec completes), and gro closes
@@ -325,8 +324,7 @@ pub struct EvalOutput {
 ///
 /// Settles the trust root and who `gro` runs as, verifies the pin, spawns
 /// `gro eval <config> --driver - --graph --timeout <ms>` in the trust root,
-/// as that user, with only `TZ=UTC` in its environment and its own process
-/// group, writes
+/// as that user, with an empty environment and its own process group, writes
 /// [`EvalRequest::driver_js`] to its stdin, and reads its stdout as one
 /// envelope, fail-closed (crate docs, which also list what this leaves).
 ///
@@ -398,7 +396,6 @@ async fn eval_module_with(
         .arg(timeout_ms.to_string())
         .current_dir(&trust_root)
         .env_clear()
-        .env("TZ", "UTC")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

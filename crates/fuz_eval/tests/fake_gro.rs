@@ -257,14 +257,14 @@ async fn a_project_other_than_the_trust_root_is_refused() {
 }
 
 /// The child gets the arguments the protocol names, `gro` as `argv[0]`, the
-/// trust root as its working directory, `TZ=UTC` as its whole environment, and
+/// trust root as its working directory, an empty environment, and
 /// no descriptor this process opened but stdin, stdout, and stderr — this
 /// suite's own environment (`PATH`, `HOME`, Cargo's variables) included in what
 /// is withheld. A descriptor this process inherited without close-on-exec (a CI
 /// runner can leave some) reaches any child; gro closes those itself, so the
 /// fake sees them and the assertion allows them.
 #[tokio::test]
-async fn the_child_gets_its_arguments_the_trust_root_tz_alone_and_stdio_alone() {
+async fn the_child_gets_its_arguments_the_trust_root_no_environment_and_stdio_alone() {
     let (scratch, _) = project("fake_report", "export default 1;\n");
     // a type marker between the config and the project, so the trust root is
     // not the config's directory
@@ -302,7 +302,7 @@ async fn the_child_gets_its_arguments_the_trust_root_tz_alone_and_stdio_alone() 
         ])
     );
     assert_eq!(report["cwd"], scratch.path().to_str().unwrap());
-    assert_eq!(report["env"], serde_json::json!({"TZ": "UTC"}));
+    assert_eq!(report["env"], serde_json::json!({}));
     assert_eq!(report["fds"], serde_json::json!(expected_fds));
     // not root, so no drop: the child is this process's uid (the drop's own
     // suite is `uid_drop`, run as root)
