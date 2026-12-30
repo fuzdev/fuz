@@ -34,15 +34,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::routing::get;
-use axum::{Json, Router};
 use fuz_actions::ActionRateLimits;
 use fuz_actions::server::{
     AppBackendSpec, BootedAppBackend, ServeOptions, SpineBackendOptions, StartupError,
     compile_action_registry, create_app_backend, serve_until_shutdown,
 };
 use fuz_auth::actor_queries::query_actor_has_any_active_global_role;
-use fuz_http::{BaseServerEnv, TRUSTED_PROXIES_VAR};
+use fuz_http::{BaseServerEnv, Json, TRUSTED_PROXIES_VAR};
 
 /// Default loopback bind address (port 1177). `HOST` overrides the host;
 /// `--port`, then `FUZ_RUST_SPINE_STUB_PORT`, then `PORT` the port.

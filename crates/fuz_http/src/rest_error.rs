@@ -9,10 +9,11 @@
 //! both spines. Paired with
 //! [`crate::origin::forbidden_origin_response`], another flat-REST builder.
 
-use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+
+use crate::Json;
 
 /// Canonical reason for an unauthenticated request. Mirrors `fuz_app`'s
 /// `ERROR_AUTHENTICATION_REQUIRED`.

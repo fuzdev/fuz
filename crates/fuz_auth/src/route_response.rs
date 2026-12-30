@@ -11,9 +11,9 @@
 //! answer [`fuz_http::internal_error_response`] — the flat
 //! `{"error":"internal_error"}` body — from each of their own failure arms.
 
-use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use fuz_http::Json;
 use serde::Serialize;
 
 use crate::credential_type::CredentialGate;

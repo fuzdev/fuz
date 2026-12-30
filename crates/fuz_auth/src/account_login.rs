@@ -14,13 +14,12 @@
 //! canonicalized identifier as submitted (the email on an email login),
 //! matching the TS side.
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fuz_db::commit_checked;
-use fuz_http::{db_unavailable_response_with_source, internal_error_response_with_source};
+use fuz_http::{Json, db_unavailable_response_with_source, internal_error_response_with_source};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -96,11 +95,11 @@ struct LoginSuccess {
 
 /// `POST /login` handler.
 ///
-/// Takes the raw `Bytes` body (not `Json<LoginInput>`) so the origin check
-/// runs before body parsing — matching TS middleware order (origin → input
-/// validation) — and so a refused body answers the twin's `400`
-/// (`fuz_http::parse_json_body`) rather than axum's default `422`. Mirrors
-/// `account_password`'s body-handling shape.
+/// Takes the raw `Bytes` body, not an extractor that parses it, so the origin
+/// check runs before body parsing — matching TS middleware order (origin →
+/// input validation) — and so a refused body answers the twin's `400`
+/// (`fuz_http::parse_json_body`). Mirrors `account_password`'s body-handling
+/// shape.
 pub async fn login_handler(
     State(state): State<AccountRouteState>,
     client_ip: Option<Extension<ClientIp>>,

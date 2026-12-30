@@ -22,10 +22,10 @@
 //! - **A body with no declared length** (`Transfer-Encoding: chunked`) is
 //!   counted as it is read, so the outcome belongs to whatever reads it. A
 //!   layer beneath that refuses on the headers (the origin check) answers its
-//!   own status; a handler that buffers the body (`Bytes`, `Json`) answers
-//!   `413` once more than the cap has arrived; a handler that never reads the
-//!   body answers its own status, and hyper closes the connection rather than
-//!   read the rest. Nothing past the cap reaches a handler either way.
+//!   own status; a handler that buffers the body (`Bytes`) answers `413` once
+//!   more than the cap has arrived; a handler that never reads the body
+//!   answers its own status, and hyper closes the connection rather than read
+//!   the rest. Nothing past the cap reaches a handler either way.
 //!
 //! The TS spine's limit differs on the second: it reads a length-less body up
 //! to the cap before the next middleware runs, so its `413` comes ahead of the
@@ -129,7 +129,7 @@ type RewriteFn = fn(HttpResponse<ResponseBody<Body>>) -> Response;
 ///
 /// A cap above 2 MiB needs a companion `axum::extract::DefaultBodyLimit`
 /// on the same router when the handler reads the body through a buffering
-/// extractor (`Bytes`, `Json`, `String`, `Multipart`): those apply axum's own
+/// extractor (`Bytes`, `String`, `Multipart`): those apply axum's own
 /// 2 MiB default regardless of this layer. [`crate::compose_stack`] mounts
 /// one at the same size for every [`BodyCap::Bytes`](crate::BodyCap::Bytes)
 /// group.

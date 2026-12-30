@@ -464,6 +464,14 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   mounts every gate; none is mounted by hand. It returns a `GatedRouter`, the
   only thing `serve_with_shutdown` serves, and logs how client IPs resolve
   (trusted proxies or the TCP peer), so no server repeats it.
+- **axum's `json` feature stays off, in every workspace that builds a server.**
+  It turns on `serde_json`'s `raw_value` for the whole build, and
+  `compose_stack` panics at boot when any dependency has turned that on, or
+  `arbitrary_precision`: under either, an object with one particular key
+  doesn't parse as an object. `cargo tree -e features -i serde_json` finds
+  the dependency. A workspace on the spine
+  names axum's other default features under `default-features = false`, answers
+  JSON with `fuz_http::Json`, and reads a body with `parse_json_body`.
 - **A request no route answers gets one answer, the TS twin's.** Every
   group's routed paths answer a method they don't serve with `405
   {"error":"method_not_allowed"}` and `Allow`, behind the group's gates and

@@ -2,12 +2,11 @@
 
 use std::sync::atomic::Ordering;
 
-use axum::Json;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use fuz_http::{
-    db_unavailable_response_with_source, internal_error_response_with_source, query_first,
+    Json, db_unavailable_response_with_source, internal_error_response_with_source, query_first,
 };
 use serde::Serialize;
 

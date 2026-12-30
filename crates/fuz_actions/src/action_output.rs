@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 /// Initial response-buffer capacity for an output with no size hint —
-/// `axum::Json`'s starting capacity.
+/// `serde_json::to_vec`'s starting capacity.
 const DEFAULT_CAPACITY: usize = 128;
 
 /// The envelope bytes around `id` and `result`, budgeted on top of an

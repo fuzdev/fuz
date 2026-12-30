@@ -175,7 +175,7 @@ pub(crate) async fn rpc_dispatch(
 
 /// The HTTP response for a successful dispatch: the success envelope rendered
 /// once ([`write_success_response`]) as an `application/json` body — the
-/// bytes and content type `Json(success_response(..))` would give. A result
+/// bytes and content type `fuz_http::Json(success_response(..))` would give. A result
 /// that fails to serialize answers `internal_error` (HTTP 500), its log line
 /// naming `method`.
 fn success_http_response(method: &str, request_id: Value, output: &ActionOutput) -> Response {

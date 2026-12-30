@@ -72,12 +72,63 @@ pub fn count_json_tokens(text: &[u8]) -> Option<usize> {
     Some(tokens)
 }
 
+/// The keys `serde_json` gives a meaning of its own, each while a feature is on.
+const SPECIAL_JSON_KEYS: [&str; 2] = [
+    // `raw_value`
+    "$serde_json::private::RawValue",
+    // `arbitrary_precision`
+    "$serde_json::private::Number",
+];
+
+/// Refuse a build whose `serde_json` reads an object as something else by its
+/// key.
+///
+/// [`count_json_tokens`] is right about a text, and a stored value is the one
+/// sent, only while every object parses as an object. A dependency's feature
+/// changes that for the whole build, so it is checked in the running server.
+/// [`crate::compose_stack`] calls it.
+///
+/// # Panics
+///
+/// When a key of [`SPECIAL_JSON_KEYS`] doesn't parse as an ordinary one.
+pub(crate) fn refuse_special_json_keys() {
+    for key in SPECIAL_JSON_KEYS {
+        // a string that is a value under either feature
+        let text = format!(r#"{{"{key}":"0"}}"#);
+        let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+        assert!(
+            parsed.as_ref().and_then(|value| value.get(key)) == Some(&"0".into()),
+            "this build's serde_json gives the object key `{key}` a meaning of its own, so \
+             a request's JSON isn't always read as it was sent: a dependency turned on \
+             serde_json's `raw_value` or `arbitrary_precision` feature (axum's `json` \
+             turns on the first); find it with `cargo tree -e features -i serde_json` and \
+             turn it off"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn count(text: &str) -> Option<usize> {
         count_json_tokens(text.as_bytes())
+    }
+
+    /// The parse leaves a string the one token it was counted as, whatever its
+    /// key and however that is spelled.
+    #[test]
+    fn a_string_of_json_stays_one_string() {
+        refuse_special_json_keys();
+        let many = format!("[{}]", vec!["0"; MAX_JSON_TOKENS * 2].join(","));
+        for key in SPECIAL_JSON_KEYS {
+            for spelled in [key.to_owned(), key.replace('$', "\\u0024")] {
+                let text = format!(r#"[{{"{spelled}":"{many}"}}]"#);
+                assert_eq!(count(&text), Some(4));
+                let parsed: serde_json::Value = serde_json::from_str(&text).expect("parses");
+                assert_eq!(parsed, serde_json::json!([{ key: many.as_str() }]));
+            }
+        }
     }
 
     #[test]

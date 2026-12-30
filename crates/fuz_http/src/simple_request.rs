@@ -34,12 +34,12 @@
 //! [`RouteGroup::refuse_simple_requests`](crate::RouteGroup::refuse_simple_requests)
 //! on a group whose routes take other bodies.
 
-use axum::Json;
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use crate::Json;
 use crate::request_headers::{HeaderRead, read_content_type};
 
 /// Canonical error reason for a refused content type. Mirrors `fuz_app`'s

@@ -60,13 +60,13 @@ use std::fmt;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use fuz_sys::text::{quoted, truncate};
 
+use crate::Json;
 use crate::request_headers::{HeaderRead, read_origin};
 
 /// Canonical error reason for an origin rejection. Mirrors `fuz_app`'s

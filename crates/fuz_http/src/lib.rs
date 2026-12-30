@@ -82,6 +82,9 @@ pub mod inbound_budget;
 pub mod json_body;
 pub mod json_scan;
 
+// === JSON response bodies ===
+pub mod json_response;
+
 // === JS `trim` whitespace, for inputs the TS twin trims ===
 pub mod js_whitespace;
 
@@ -125,6 +128,7 @@ pub use ip_canonical::{IpFamily, normalize_ip, rate_limit_ip_key, validate_ip_st
 pub use ip_resolve::{ClientIp, UNRESOLVED_CLIENT_IP, forwarded_for_value, resolve_client_ip};
 pub use js_whitespace::trim_js_whitespace;
 pub use json_body::{SAFE_INTEGER_MAX, decode_json_text, parse_json_body};
+pub use json_response::Json;
 pub use json_scan::{MAX_JSON_TOKENS, count_json_tokens};
 pub use jsonrpc::{
     Classified, JSONRPC_VERSION, JsonrpcErrorResponse, JsonrpcNotification, JsonrpcRequest,

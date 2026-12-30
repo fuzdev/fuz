@@ -102,7 +102,7 @@ pub fn jsonrpc_error_http_response(id: Value, error: JsonrpcError) -> axum::resp
     use axum::response::IntoResponse as _;
     let status = crate::jsonrpc_error_code_to_http_status(error.code);
     let retry_after = retry_after_header(&error);
-    let mut response = (status, axum::Json(error_response(id, error))).into_response();
+    let mut response = (status, crate::Json(error_response(id, error))).into_response();
     if let Some(value) = retry_after {
         response
             .headers_mut()

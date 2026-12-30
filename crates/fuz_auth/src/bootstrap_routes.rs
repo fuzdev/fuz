@@ -71,7 +71,7 @@ async fn bootstrap_route(
         return fuz_http::unsupported_content_type_response();
     }
 
-    // Take the raw body (not `Json<BootstrapInput>`) so the origin and
+    // Take the raw body, not an extractor that parses it, so the origin and
     // content-type checks run before parsing, and a refused body answers the
     // twin's `400` — mirrors `signup_routes`.
     let (input, _body_charge): (BootstrapInput, _) =

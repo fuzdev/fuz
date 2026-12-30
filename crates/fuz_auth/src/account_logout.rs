@@ -6,13 +6,12 @@
 //! credential, and the account's other sessions, its API tokens and the daemon
 //! token stay valid, so their connections stay open.
 
-use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fuz_db::commit_checked;
 use fuz_http::{
-    db_unavailable_response_with_source, internal_error_response,
+    Json, db_unavailable_response_with_source, internal_error_response,
     internal_error_response_with_source,
 };
 use serde::Serialize;

@@ -22,7 +22,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -31,6 +30,8 @@ use axum::routing::get;
 use fuz_db::{ExpectedSchema, Pool, check_schema_drift, format_schema_drift, query_ready_columns};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+
+use crate::Json;
 
 /// How long a `/ready` answer is served again before the schema is checked anew.
 pub const READY_ANSWER_TTL: Duration = Duration::from_secs(1);

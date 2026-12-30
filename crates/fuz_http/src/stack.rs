@@ -112,6 +112,7 @@ use crate::body_limit::body_limit_layer;
 use crate::cookie_clear::{CookieClearHook, cookie_clear_layer};
 use crate::host::{HostGate, host_layer};
 use crate::ip_resolve::client_ip_middleware;
+use crate::json_scan::refuse_special_json_keys;
 use crate::lifecycle::ServeDuties;
 use crate::origin::{AllowedOrigins, origin_layer};
 use crate::parsed_proxy::ParsedProxy;
@@ -126,7 +127,7 @@ pub enum BodyCap {
     /// Cap request bodies at this many bytes: `body_limit_layer` outside the
     /// origin check (a declared `Content-Length` over it is a `413` before any
     /// other gate runs), plus axum's [`DefaultBodyLimit`] at the same size so a
-    /// buffering extractor (`Bytes`, `Json`, `Multipart`) is held to it rather
+    /// buffering extractor (`Bytes`, `Multipart`) is held to it rather
     /// than to axum's own 2 MiB default.
     ///
     /// A body with no declared length (chunked) over the cap is refused too,
@@ -480,7 +481,11 @@ pub const TEST_PEER: std::net::SocketAddr = std::net::SocketAddr::V4(std::net::S
 ///   can be charged past the process's in-flight budget on inbound JSON
 ///   ([`crate::inbound_charge_max`] over
 ///   [`crate::INBOUND_BYTES_BUDGET_PER_PROCESS`]) — it would answer `503`
-///   even on an idle server; the message names the group.
+///   even on an idle server; the message names the group;
+/// - when a dependency turned on `serde_json`'s `raw_value` or
+///   `arbitrary_precision` feature (axum's `json` turns on the first), under
+///   which an object with one particular key doesn't parse as an object; the
+///   message says how to find it.
 ///
 /// A fallback nested under a path prefix (`Router::nest`) is part of its
 /// group and passes that group's gates; only a top-level one is refused.
@@ -493,6 +498,7 @@ pub fn compose_stack(
     fallback: RouteGroup,
     options: &StackOptions,
 ) -> GatedRouter {
+    refuse_special_json_keys();
     if let OriginScope::CarvedOut { reason } = fallback.origin {
         panic!(
             "compose_stack: the fallback group `{}` is carved out of the origin check \

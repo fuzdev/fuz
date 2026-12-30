@@ -14,9 +14,9 @@
 //! [`reconfirm_route_role_snapshot`] is the pre-commit role snapshot reconfirm
 //! such a surface's mutation runs last before its commit.
 
-use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use fuz_http::Json;
 use uuid::Uuid;
 
 use crate::account_schema::AccountRow;

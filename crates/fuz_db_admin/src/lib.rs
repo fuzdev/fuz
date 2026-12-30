@@ -56,7 +56,6 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::Router;
 use axum::extract::{Extension, MatchedPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -72,7 +71,7 @@ use fuz_db::{
     UntypedTextParam, commit_checked, is_pg_foreign_key_violation, is_valid_sql_identifier,
 };
 use fuz_http::{
-    ClientIp, RouteParams, invalid_query_params_response, invalid_route_params_response,
+    ClientIp, Json, RouteParams, invalid_query_params_response, invalid_route_params_response,
     query_first, read_query_pairs, reject_unknown_query_keys,
 };
 use serde::Serialize;

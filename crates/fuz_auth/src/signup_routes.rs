@@ -80,10 +80,10 @@ async fn signup_route(
         return fuz_http::unsupported_content_type_response();
     }
 
-    // Take the raw body (not `Json<SignupInput>`) so the origin check runs
-    // before parsing and a refused body answers the twin's `400`
-    // (`fuz_http::parse_json_body`) rather than axum's default `422` — mirrors
-    // `account_login` / `account_password`.
+    // Take the raw body, not an extractor that parses it, so the origin check
+    // runs before parsing and a refused body answers the twin's `400`
+    // (`fuz_http::parse_json_body`) — mirrors `account_login` /
+    // `account_password`.
     let (input, _body_charge): (SignupInput, _) =
         match fuz_http::parse_json_body(&body, &state.inbound_budget) {
             Ok(parsed) => parsed,
