@@ -782,8 +782,8 @@ async fn perform_table_detail(
         for col in &columns {
             if !is_valid_sql_identifier(&col.column_name) {
                 tracing::error!(
-                    table = %name,
-                    column = %col.column_name,
+                    table = name,
+                    column = col.column_name,
                     "db.detail: catalog returned a non-identifier column name",
                 );
                 return Err(internal_error_response());
@@ -818,8 +818,8 @@ async fn perform_table_detail(
     for column in &pk_columns {
         if !is_valid_sql_identifier(column) {
             tracing::error!(
-                table = %name,
-                column = %column,
+                table = name,
+                column = column.as_str(),
                 "db.detail: catalog returned a non-identifier key column",
             );
             return Err(internal_error_response());
@@ -1058,8 +1058,8 @@ async fn perform_row_delete(
     // trust a catalog string blindly into raw SQL.
     if !is_valid_sql_identifier(primary_key) {
         tracing::error!(
-            table = %name,
-            column = %primary_key,
+            table = name,
+            column = primary_key.as_str(),
             "db.delete: catalog returned a non-identifier primary key column",
         );
         return Err(internal_error_response());

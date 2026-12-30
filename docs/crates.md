@@ -1865,6 +1865,14 @@ How errors reach the user:
   a whole message on one bounded line uses `escape_message`, which leaves
   existing escapes alone. `fuz_crypto` (no workspace deps) renders its
   canonical-JSON error's string as bounded ASCII.
+- **Log fields** — untrusted text goes in a plain string field
+  (`path = name.as_str()`), which `tracing`'s `fmt` layer prints quoted and
+  escaped, by `Debug`. A `%` field prints as its `Display` writes it, so it
+  carries such text only once escaped (`quoted`). The event's message and an
+  error passed as a value need the same: the layer escapes the terminal controls
+  in those, but not a newline. `format_error_chain` escapes the causes it
+  appends, not the error's own text: an error whose own text is untrusted, a
+  parser's say, is logged as `error = e.to_string()`.
 - **Source chains** — `fuz`, `fuzd`, `fuzf`, `xtask`, and the spine servers
   print the chain on their `error:` line via `format_error_chain` (`xtask` and a
   server's `main` through `report_failure`, a server with `StartupError`'s hint

@@ -46,6 +46,7 @@
 //! No spine handler awaits a pool write, so no response waits on this bound.
 //! An in-transaction write ([`AuditEmitter::emit_in_tx`]) checks nothing out.
 
+use std::fmt::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -862,13 +863,32 @@ pub fn dropped_row_json(input: &AuditLogInput) -> Value {
 
 /// Log a dropped pool write: one `error` line carrying the whole row
 /// ([`dropped_row_json`]) and the cause. Twin of the TS emitter's
-/// `audit row dropped` line.
+/// `audit row dropped` line. A character in the row that doesn't print is
+/// written as JSON's `\uXXXX`, so the line still holds the row as JSON.
 fn log_dropped_row(input: &AuditLogInput, error: &(dyn std::error::Error + 'static)) {
     tracing::error!(
-        row = %dropped_row_json(input),
+        row = %printable_json(&dropped_row_json(input)),
         error = %fuz_sys::cli::format_error_chain(error),
         "audit row dropped",
     );
+}
+
+/// `value` as JSON text with every character that doesn't print escaped, which
+/// `serde_json` does for the C0 controls alone.
+fn printable_json(value: &Value) -> String {
+    let json = value.to_string();
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        // compact JSON has such a character only inside a string
+        if fuz_sys::text::needs_escape(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Shared INSERT path used by both pool-routed and in-tx audit emits.
@@ -925,8 +945,27 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{AuditLogInput, AuditOutcome, RoleGrantAuditGrant, role_grant_audit_metadata};
+    use super::{
+        AuditLogInput, AuditOutcome, RoleGrantAuditGrant, printable_json, role_grant_audit_metadata,
+    };
     use crate::audit_event_type::AuditEventType;
+
+    /// The dropped-row line's JSON parses back to the row and shows no
+    /// character that doesn't print, one past the BMP included.
+    #[test]
+    fn printable_json_escapes_what_does_not_print() {
+        let value = serde_json::json!({"label": "a\u{7f}\u{9b}2J\u{202e}\u{e0041}\n\"\\é", "n": 1});
+        let line = printable_json(&value);
+        assert!(!line.chars().any(fuz_sys::text::needs_escape), "{line:?}");
+        assert!(
+            line.contains(r"a\u007f\u009b2J\u202e\udb40\udc41"),
+            "{line}"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).expect("still JSON"),
+            value
+        );
+    }
 
     /// A scoped grant names its kind beside its id; a global one carries both
     /// as `null`; a create failure has no `role_grant_id`; a `null` extra is
