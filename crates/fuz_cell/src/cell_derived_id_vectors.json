@@ -1,0 +1,101 @@
+{
+	"about": "The ids cell_create and cell_clone derive from a nonce. The bytes hashed are the verb's tag (fuz-cell-create-v1 or fuz-cell-clone-v1), a zero byte, the 16 bytes of the acting actor's id, on a clone the 16 bytes of the source's id, and the 16 bytes of the nonce. The id is the first 16 bytes of their BLAKE3 hash with the version set to 8 and the RFC 9562 variant. The ids were computed by neither spine's code. Byte-identical copies are read by both twins - fuz_app src/test/cell_derived_id_vectors.json and the Rust fuz_cell crate src/cell_derived_id_vectors.json - so change both together.",
+	"vectors": [
+		{
+			"name": "a create",
+			"verb": "create",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": null,
+			"nonce": "000102030405060708090a0b0c0d0e0f",
+			"id": "424fb17c-005e-8e92-a431-ffca38ac081c"
+		},
+		{
+			"name": "the same nonce by another actor",
+			"verb": "create",
+			"actor_id": "00000000-0000-4000-8000-000000000001",
+			"original_id": null,
+			"nonce": "000102030405060708090a0b0c0d0e0f",
+			"id": "01fb9559-096b-8c9b-9aa6-fc109d5d8f76"
+		},
+		{
+			"name": "another nonce",
+			"verb": "create",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": null,
+			"nonce": "9f86d081884c7d659a2feaa0c55ad015",
+			"id": "90976241-13bc-8390-b87e-ec87f64e4b6f"
+		},
+		{
+			"name": "a nonce of zeros",
+			"verb": "create",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": null,
+			"nonce": "00000000000000000000000000000000",
+			"id": "8cf4dbe4-3896-8c3b-8b5a-52a1c4811f29"
+		},
+		{
+			"name": "a nonce of all bits",
+			"verb": "create",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": null,
+			"nonce": "ffffffffffffffffffffffffffffffff",
+			"id": "5b69497b-b592-84e6-a9bf-7b31501e9bb7"
+		},
+		{
+			"name": "a clone with the nonce of a create",
+			"verb": "clone",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": "b7e23ec2-9a5f-4d1c-8b3a-5f0d2c6e7a81",
+			"nonce": "000102030405060708090a0b0c0d0e0f",
+			"id": "e5531533-d4c6-880c-91c8-b3c4ddc2aba9"
+		},
+		{
+			"name": "the same nonce by another actor",
+			"verb": "clone",
+			"actor_id": "00000000-0000-4000-8000-000000000001",
+			"original_id": "b7e23ec2-9a5f-4d1c-8b3a-5f0d2c6e7a81",
+			"nonce": "000102030405060708090a0b0c0d0e0f",
+			"id": "a4d07f34-4cad-82d9-9ae0-8d0c1dac9f90"
+		},
+		{
+			"name": "the same nonce over another source",
+			"verb": "clone",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": "ffffffff-ffff-4fff-bfff-fffffffffffe",
+			"nonce": "000102030405060708090a0b0c0d0e0f",
+			"id": "bad26d41-32e8-8dcd-b318-91854de1527f"
+		},
+		{
+			"name": "the actor and the source the other way round",
+			"verb": "clone",
+			"actor_id": "b7e23ec2-9a5f-4d1c-8b3a-5f0d2c6e7a81",
+			"original_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"nonce": "000102030405060708090a0b0c0d0e0f",
+			"id": "559e168a-5ec8-82ab-a0e7-5466f43d4106"
+		},
+		{
+			"name": "a nonce of zeros",
+			"verb": "clone",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": "b7e23ec2-9a5f-4d1c-8b3a-5f0d2c6e7a81",
+			"nonce": "00000000000000000000000000000000",
+			"id": "e3d0adde-d85d-8cc5-ad2e-b34b4e123332"
+		},
+		{
+			"name": "a nonce of all bits",
+			"verb": "clone",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": "b7e23ec2-9a5f-4d1c-8b3a-5f0d2c6e7a81",
+			"nonce": "ffffffffffffffffffffffffffffffff",
+			"id": "a39ab6f5-2622-80cc-9336-c5d8cbe72900"
+		},
+		{
+			"name": "a source with the actor's id",
+			"verb": "clone",
+			"actor_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"original_id": "3f8a1c2e-1234-4abc-9def-0123456789ab",
+			"nonce": "9f86d081884c7d659a2feaa0c55ad015",
+			"id": "5a57dd51-1f90-8ab2-a760-6a38acb3ad46"
+		}
+	]
+}

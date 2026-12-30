@@ -339,6 +339,49 @@ impl<'de> Deserialize<'de> for CellData {
     }
 }
 
+/// What makes a `cell_create` or a `cell_clone` safe to resend: 128 bits the
+/// client picks at random, one for each cell it means to make.
+///
+/// The cell's id is derived from it ([`crate::cell_derived_id`]), so a request
+/// resent with the same nonce, by the same actor to the same verb (and of the
+/// same original), finds the cell the first one made. It is no secret and no
+/// credential. On the wire it is 32 lowercase hex digits and nothing else, as the
+/// twin's `CellNonce` schema has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellNonce([u8; 16]);
+
+impl CellNonce {
+    /// Parse the wire form. `None` for any other spelling.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let digits: &[u8; 32] = value.as_bytes().try_into().ok()?;
+        let mut bytes = [0; 16];
+        for (byte, pair) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
+            let [high, low] = pair.map(|digit| match digit {
+                b'0'..=b'9' => Some(digit - b'0'),
+                b'a'..=b'f' => Some(digit - b'a' + 10),
+                _ => None,
+            });
+            *byte = (high? << 4) | low?;
+        }
+        Some(Self(bytes))
+    }
+
+    /// The nonce's 16 bytes.
+    #[must_use]
+    pub(crate) const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for CellNonce {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value)
+            .ok_or_else(|| serde::de::Error::custom("a nonce is 32 lowercase hex digits"))
+    }
+}
+
 // -- Wire inputs ------------------------------------------------------------
 
 /// `cell_create` input. `created_by` is NOT on the wire — stamped from
@@ -364,6 +407,9 @@ pub struct CellCreateInput {
     /// handler-derived, never caller input.
     #[serde(default, deserialize_with = "fuz_http::deserialize_nullish_wire_uuid")]
     pub parent_id: Option<Uuid>,
+    /// Makes the create safe to resend. Absent, the cell gets a random id.
+    #[serde(default)]
+    pub nonce: Option<CellNonce>,
     /// Acting-actor selector. Read by the dispatcher's authorization phase
     /// (`perform_action`) to resolve the acting actor on multi-actor accounts;
     /// the handler reads `auth.actor.id` off the resolved context and ignores
@@ -448,8 +494,9 @@ pub struct CellDeleteInput {
 
 /// `cell_clone` input — the original must be view-admitted (404 mask otherwise).
 ///
-/// The clone is owned by the caller; `path` is always nulled (admin-only
-/// paths can't auto-clone). `with_data_patch` shallow-merges over the
+/// The clone is owned by the caller and private, whatever the original's
+/// `visibility`, and so is each item cell a deep one copies; `path` is always
+/// nulled (admin-only paths can't auto-clone). `with_data_patch` shallow-merges over the
 /// original's `data` (patch-last); a patch object carrying a `"kind"` key is
 /// rejected (kind is the top-level `cell.kind` column, copied verbatim from
 /// the original — never `data`). `deep` recurses into `items[]` at depth 1
@@ -463,6 +510,9 @@ pub struct CellCloneInput {
     pub deep: Option<bool>,
     #[serde(default)]
     pub with_data_patch: Option<CellData>,
+    /// Makes the clone safe to resend. Absent, the new root gets a random id.
+    #[serde(default)]
+    pub nonce: Option<CellNonce>,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
     pub acting: Option<Uuid>,
 }
@@ -803,6 +853,51 @@ mod tests {
                 "true",
             ] {
                 assert!(sent(value).is_err(), "{rest} {value}");
+            }
+        }
+    }
+
+    /// `nonce` is the twin's `optional(CellNonce)` on both inputs: 32 lowercase
+    /// hex digits, and no other spelling of the same bits.
+    #[test]
+    fn create_and_clone_read_a_nonce_of_32_lowercase_hex_digits() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        for on_clone in [false, true] {
+            let read = |nonce: &str| {
+                if on_clone {
+                    let text = format!(r#"{{"original_id":"{id}"{nonce}}}"#);
+                    serde_json::from_str::<CellCloneInput>(&text).map(|input| input.nonce)
+                } else {
+                    let text = format!(r#"{{"data":{{}}{nonce}}}"#);
+                    serde_json::from_str::<CellCreateInput>(&text).map(|input| input.nonce)
+                }
+            };
+            assert_eq!(read("").unwrap(), None);
+            let nonce = read(r#","nonce":"000102030405060708090a0b0c0d0eff""#)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                nonce.as_bytes(),
+                &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255]
+            );
+            for malformed in [
+                json!(""),
+                json!("0".repeat(31)),
+                json!("0".repeat(33)),
+                json!("0".repeat(64)),
+                json!("A".repeat(32)),
+                json!("g".repeat(32)),
+                json!(format!("{} ", "0".repeat(31))),
+                json!(format!("{}\n", "0".repeat(32))),
+                json!("é".repeat(16)),
+                json!("00010203-0405-4607-8809-0a0b0c0d0eff"),
+                json!(0),
+                json!([]),
+            ] {
+                assert!(
+                    read(&format!(r#","nonce":{malformed}"#)).is_err(),
+                    "{malformed}"
+                );
             }
         }
     }

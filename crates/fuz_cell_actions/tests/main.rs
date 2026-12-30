@@ -6,6 +6,7 @@
 mod cell_authz;
 mod cell_delete_scope_lock;
 mod cell_delete_scope_teardown;
+mod cell_nonce;
 mod common;
 mod find_paging_census;
 mod id_access_census;

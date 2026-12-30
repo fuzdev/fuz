@@ -44,6 +44,7 @@ use uuid::Uuid;
 use crate::cell_grant_action_specs::{CellGrantCreateAuthorize, CellGrantRevokeAuthorize};
 use crate::cell_ref_admission::require_new_refs_held;
 use fuz_cell::cell_access_sql::{CellAccess, CellCaller};
+use fuz_cell::cell_derived_id::{derive_cell_clone_id, derive_cell_create_id};
 use fuz_cell::cell_field_queries::{query_cell_field_find_for_source, query_cell_field_set};
 use fuz_cell::cell_grant_queries::query_cell_grants_for_caller_in_cells;
 use fuz_cell::cell_grant_schema::CellGrantRow;
@@ -51,15 +52,15 @@ use fuz_cell::cell_item_queries::{query_cell_item_find_for_list, query_cell_item
 use fuz_cell::cell_queries::{
     CELL_FIND_LIMIT_DEFAULT, CELL_FIND_LIMIT_MAX, CellCreateQueryInput, CellFindParams,
     CellForCaller, query_cell_access_for_caller, query_cell_bump_revision, query_cell_create,
-    query_cell_data_bytes, query_cell_delete, query_cell_find, query_cell_for_caller,
-    query_cell_get, query_cell_id_by_path, query_cell_load_many_in_order,
-    query_cell_load_many_within, query_cell_lock_for_grant, query_cell_lock_for_write,
-    query_cell_update,
+    query_cell_create_with_id, query_cell_data_bytes, query_cell_delete, query_cell_exists,
+    query_cell_find, query_cell_for_caller, query_cell_get, query_cell_id_by_path,
+    query_cell_load_many_in_order, query_cell_load_many_within, query_cell_lock_for_grant,
+    query_cell_lock_for_write, query_cell_update,
 };
 use fuz_cell::cell_schema::{
     CELL_FIND_CURSOR_GRAMMAR, CellCloneInput, CellCreateInput, CellData, CellDeleteInput,
     CellFindInput, CellFindOrderBy, CellFindOutput, CellGetInput, CellJson, CellRow,
-    CellUpdateInput, cell_find_order_tag, to_cell_json,
+    CellUpdateInput, CellVisibility, cell_find_order_tag, to_cell_json,
 };
 use fuz_cell::error::CellError;
 use fuz_cell::json_text::JsonText;
@@ -175,6 +176,12 @@ pub const ERROR_CELL_PATH_TAKEN: &str = "cell_path_taken";
 /// where the cell is. A caller who can't edit the cell gets the **404** mask
 /// instead.
 pub const ERROR_CELL_REVISION_CONFLICT: &str = "cell_revision_conflict";
+/// The `nonce` of a `cell_create` or `cell_clone` already made a cell, which has
+/// since been deleted or which the caller can no longer view.
+///
+/// A **409** `conflict`, with nothing written, that doesn't say which of the two
+/// it is.
+pub const ERROR_CELL_NONCE_SPENT: &str = "cell_nonce_spent";
 /// Non-manage-tier caller tried to change `cell.visibility`.
 pub const ERROR_CELL_VISIBILITY_MANAGE_ONLY: &str = "cell_visibility_manage_only";
 /// `cell_get` input lacked both `id` and `path`.
@@ -654,7 +661,9 @@ pub(crate) fn map_cell_error(err: CellError) -> JsonrpcError {
 
 /// [`map_cell_error`] for a write that can set `cell.path`. When this call sets
 /// one (`path_write`), a unique violation is the `idx_cell_path_unique`
-/// collision → `conflict` (409).
+/// collision → `conflict` (409). With a `nonce`, the cell that has the path can be
+/// the request's own, made by a copy of it in flight at once: a resend answers
+/// that cell.
 fn map_cell_path_write_error(err: CellError, path_write: bool) -> JsonrpcError {
     match err {
         CellError::Db(e) if path_write && is_pg_unique_violation(&e) => {
@@ -662,6 +671,67 @@ fn map_cell_path_write_error(err: CellError, path_write: bool) -> JsonrpcError {
         }
         err => map_cell_error(err),
     }
+}
+
+/// Whether a `cell_create` or `cell_clone` is a repeat: some cell has the id its
+/// `nonce` derives, a deleted one included.
+///
+/// Ask before every other check of the handler but the input's grammar, and
+/// answer a repeat with [`answer_repeat`]. The checks decide whether a cell may
+/// be made. Asked again on a resend they could refuse one that was made (its
+/// parent hidden since, a role lost), and the client would believe that it
+/// wasn't.
+///
+/// A `false` can be out of date by the time the row is written, so the insert is
+/// [`query_cell_create_with_id`], and its `None` is a repeat too.
+async fn cell_nonce_is_used<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+) -> Result<bool, JsonrpcError> {
+    query_cell_exists(client, id).await.map_err(map_cell_error)
+}
+
+/// What a repeat of a `nonce` answers, on a create and on a clone: the cell as
+/// any reader of it would read it now, at the caller's level.
+///
+/// A miss isn't the [`cell_not_found`] 404, which on a create or a clone says
+/// that nothing was made. The id takes in the caller's actor, so the 409 tells
+/// them of no cell but one they made.
+async fn answer_repeat<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    id: Uuid,
+) -> Result<Value, JsonrpcError> {
+    let read = query_cell_for_caller(client, Some(auth), id)
+        .await
+        .map_err(map_cell_error)?
+        .filter(|read| read.access != CellAccess::None)
+        .ok_or_else(|| {
+            fuz_http::conflict("cell nonce is already used", Some(ERROR_CELL_NONCE_SPENT))
+        })?;
+    Ok(json!({ "cell": to_cell_json(read.cell, read.access), "created": false }))
+}
+
+/// What [`insert_cell`] did.
+enum CellInsert {
+    /// It wrote the row.
+    Made(Box<CellRow>),
+    /// It wrote nothing: a cell has the derived id, carried here.
+    Taken(Uuid),
+}
+
+/// Insert the cell, under `derived_id` where its request had a `nonce`.
+async fn insert_cell<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    derived_id: Option<Uuid>,
+    row: CellCreateQueryInput<'_>,
+) -> Result<CellInsert, CellError> {
+    let Some(id) = derived_id else {
+        let row = query_cell_create(client, row).await?;
+        return Ok(CellInsert::Made(Box::new(row)));
+    };
+    let row = query_cell_create_with_id(client, id, row).await?;
+    Ok(row.map_or(CellInsert::Taken(id), |row| CellInsert::Made(Box::new(row))))
 }
 
 /// Reject a `path` write outside `[1, CELL_PATH_LENGTH_MAX]` characters
@@ -726,6 +796,15 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     }
     if let Some(path) = &input.path {
         validate_cell_path(path)?;
+    }
+    // Before every check below: they decide whether a cell may be made.
+    let derived_id = input
+        .nonce
+        .map(|nonce| derive_cell_create_id(auth.actor.id, nonce));
+    if let Some(id) = derived_id
+        && cell_nonce_is_used(client, id).await?
+    {
+        return answer_repeat(client, auth, id).await;
     }
     // Setting a `path` is admin-only.
     let path_write = input.path.is_some();
@@ -797,8 +876,9 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     }
     // Possession-gated ref admission — every ref is new on a create.
     require_new_refs_held(client, auth, None, input.data.as_value()).await?;
-    let row = query_cell_create(
+    let inserted = insert_cell(
         client,
+        derived_id,
         CellCreateQueryInput {
             data: input.data.as_value(),
             kind: input.kind.as_deref(),
@@ -811,6 +891,11 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| map_cell_path_write_error(e, path_write))?;
+    let row = match inserted {
+        CellInsert::Made(row) => *row,
+        // a request with the same nonce was in flight beside this one, and won
+        CellInsert::Taken(id) => return answer_repeat(client, auth, id).await,
+    };
     emit_cell_audit(
         ctx,
         client,
@@ -820,7 +905,7 @@ async fn handle_create<C: deadpool_postgres::GenericClient + ?Sized>(
     )
     .await?;
     // the creator owns the cell it made
-    Ok(json!({ "cell": to_cell_json(row, CellAccess::Manage) }))
+    Ok(json!({ "cell": to_cell_json(row, CellAccess::Manage), "created": true }))
 }
 
 async fn handle_get<C: deadpool_postgres::GenericClient + ?Sized>(
@@ -1406,7 +1491,7 @@ async fn handle_find<C: deadpool_postgres::GenericClient + ?Sized>(
 
 /// Shallow-merge `patch` over `source_data` (patch-last). `kind` is not
 /// in `data` — it is the top-level `cell.kind` column, copied verbatim from the
-/// source by [`clone_one_cell_row`] (a clone can't re-kind) — so the only
+/// source by [`cloned_cell_input`] (a clone can't re-kind) — so the only
 /// `data` guard here is rejecting a stray `"kind"` key in the patch (handled by
 /// the caller via [`reject_kind_in_data`] before the merge).
 fn merge_clone_data(source_data: &Value, patch: Option<&Value>) -> Value {
@@ -1424,10 +1509,8 @@ fn merge_clone_data(source_data: &Value, patch: Option<&Value>) -> Value {
     )
 }
 
-/// Clone one cell row: merged `data`, the source's `kind` (copied verbatim —
-/// a clone can't re-kind) + `visibility`, `path` nulled (admin-only paths can't
-/// auto-clone), `created_by` the caller, and zero grants. Only the root takes a
-/// `patch`; item cells clone verbatim.
+/// Gate one cell a clone writes: its `source`, stored with `data` (the source's,
+/// with the root's patch merged).
 ///
 /// Each cloned row is a creation — a fresh, unparented cell of the source's
 /// kind — so the mounted [`CellCreateAuthorize`] gates it exactly as it
@@ -1438,22 +1521,21 @@ fn merge_clone_data(source_data: &Value, patch: Option<&Value>) -> Value {
 ///
 /// Each row then passes ref admission against **its own source row's** refs:
 /// what the source already carries is cloned without holding it, and only a
-/// ref the root's `patch` adds needs possession.
-async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
+/// ref the root's patch adds needs possession.
+async fn admit_cloned_cell<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
     db: &ActionDb<'_>,
     source: &CellRow,
+    data: &Value,
     auth: &RequestActorContext,
-    patch: Option<&Value>,
     validator: Option<&CellDataValidator>,
     authorizer: Option<&Arc<dyn CellCreateAuthorize>>,
-) -> Result<CellRow, JsonrpcError> {
-    let data = merge_clone_data(&source.data, patch);
+) -> Result<(), JsonrpcError> {
     // Per-kind data-shape validation on the POST-merge data (matches TS,
     // which validates the merged clone payload). Covers the patched root and
     // verbatim-cloned item cells alike.
     if let Some(validate) = validator {
-        validate(source.kind.as_deref(), &data)?;
+        validate(source.kind.as_deref(), data)?;
     }
     // Creation-capability gate, after the shape check (the `cell_create`
     // order). The clone is parentless, so no `parent_kind` / `root_id`.
@@ -1475,20 +1557,26 @@ async fn clone_one_cell_row<C: deadpool_postgres::GenericClient + ?Sized>(
     // Possession-gated ref admission against the source row's refs: a clone
     // carries what the source already serves to this caller; a patch adding a
     // ref needs the caller to hold it.
-    require_new_refs_held(client, auth, source.refs.as_deref(), &data).await?;
-    // A clone is a fresh, unparented cell — the directory-tree columns
-    // (`parent_id` / `root_id`) are not inherited from the source.
-    query_cell_create(
-        client,
-        CellCreateQueryInput {
-            kind: source.kind.as_deref(),
-            visibility: Some(source.visibility),
-            created_by: Some(auth.actor.id),
-            ..CellCreateQueryInput::new(&data)
-        },
-    )
-    .await
-    .map_err(map_cell_error)
+    require_new_refs_held(client, auth, source.refs.as_deref(), data).await
+}
+
+/// What a clone of `source` stores: `data`, the source's `kind` (copied
+/// verbatim — a clone can't re-kind) and the caller as its owner.
+///
+/// It has no `path` (admin-only paths can't auto-clone), and no parent, since the
+/// directory-tree columns aren't inherited. It is private, whatever the source's
+/// `visibility`: the caller opens a copy with a `cell_update`.
+fn cloned_cell_input<'a>(
+    source: &'a CellRow,
+    data: &'a Value,
+    auth: &RequestActorContext,
+) -> CellCreateQueryInput<'a> {
+    CellCreateQueryInput {
+        kind: source.kind.as_deref(),
+        visibility: Some(CellVisibility::Private),
+        created_by: Some(auth.actor.id),
+        ..CellCreateQueryInput::new(data)
+    }
 }
 
 /// Whether a clone may write a cell of this `data`: one of no more JSON tokens
@@ -1516,6 +1604,15 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     validator: Option<&CellDataValidator>,
     authorizer: Option<&Arc<dyn CellCreateAuthorize>>,
 ) -> Result<Value, JsonrpcError> {
+    // Before every check below: they decide whether a clone may be made.
+    let derived_id = input
+        .nonce
+        .map(|nonce| derive_cell_clone_id(auth.actor.id, input.original_id, nonce));
+    if let Some(id) = derived_id
+        && cell_nonce_is_used(client, id).await?
+    {
+        return answer_repeat(client, auth, id).await;
+    }
     // 404 covers miss + unviewable so clones can't probe private existence.
     let source = require_viewable_cell(client, auth, input.original_id)
         .await?
@@ -1592,8 +1689,23 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     // Validate the patch and create the root before any relation copy — the
     // dispatcher wraps the whole handler in a transaction, so a later
     // failure rolls the root + its edges back together.
-    let cloned_root =
-        clone_one_cell_row(client, &ctx.db, &source, auth, patch, validator, authorizer).await?;
+    admit_cloned_cell(
+        client, &ctx.db, &source, &root_data, auth, validator, authorizer,
+    )
+    .await?;
+    let inserted = insert_cell(
+        client,
+        derived_id,
+        cloned_cell_input(&source, &root_data, auth),
+    )
+    .await
+    .map_err(map_cell_error)?;
+    let cloned_root = match inserted {
+        CellInsert::Made(row) => *row,
+        // a request with the same nonce was in flight beside this one, and won:
+        // it wrote the fields and the items too
+        CellInsert::Taken(id) => return answer_repeat(client, auth, id).await,
+    };
 
     // Outgoing fields copy shallowly — the clone points at the same targets
     // (fields are references, not contents).
@@ -1620,9 +1732,13 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
             };
             // a copy, since a cell can be an item twice
             let cell = cell.clone().parse_data().map_err(map_cell_error)?;
-            let cloned =
-                clone_one_cell_row(client, &ctx.db, &cell, auth, None, validator, authorizer)
-                    .await?;
+            admit_cloned_cell(
+                client, &ctx.db, &cell, &cell.data, auth, validator, authorizer,
+            )
+            .await?;
+            let cloned = query_cell_create(client, cloned_cell_input(&cell, &cell.data, auth))
+                .await
+                .map_err(map_cell_error)?;
             cloned_item_count += 1;
             cloned.id
         } else {
@@ -1657,7 +1773,7 @@ async fn handle_clone<C: deadpool_postgres::GenericClient + ?Sized>(
     .await?;
 
     // the caller owns the clone it made
-    Ok(json!({ "cell": to_cell_json(cloned_root, CellAccess::Manage) }))
+    Ok(json!({ "cell": to_cell_json(cloned_root, CellAccess::Manage), "created": true }))
 }
 
 // -- Spec construction ------------------------------------------------------

@@ -50,6 +50,7 @@
 pub mod cell_access_sql;
 pub mod cell_audit_queries;
 pub mod cell_audit_schema;
+pub mod cell_derived_id;
 pub mod cell_field_queries;
 pub mod cell_field_schema;
 pub mod cell_grant_queries;
@@ -67,10 +68,13 @@ pub use cell_access_sql::{CellAccess, CellCaller};
 pub use cell_audit_schema::{
     CELL_AUDIT_FIND_LIMIT_DEFAULT, CELL_AUDIT_FIND_LIMIT_MAX, CellAuditEventRow,
 };
+pub use cell_derived_id::{derive_cell_clone_id, derive_cell_create_id};
 pub use cell_field_schema::CellFieldRow;
 pub use cell_grant_schema::{CellGrantLevel, CellGrantRow};
 pub use cell_item_schema::CellItemRow;
-pub use cell_schema::{CellData, CellDataError, CellJson, CellRow, CellVisibility, to_cell_json};
+pub use cell_schema::{
+    CellData, CellDataError, CellJson, CellNonce, CellRow, CellVisibility, to_cell_json,
+};
 pub use cell_scope::CellScopeExists;
 pub use error::CellError;
 pub use json_text::JsonText;

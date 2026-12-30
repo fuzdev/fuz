@@ -20,8 +20,9 @@ use fuz_cell::CellVisibility;
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_queries::{
     CELL_FIND_LIMIT_MAX, CellCreateQueryInput, CellFindParams, query_cell_bump_revision,
-    query_cell_create, query_cell_delete, query_cell_find, query_cell_find_by_kind, query_cell_get,
-    query_cell_get_by_path, query_cell_id_by_path, query_cell_update,
+    query_cell_create, query_cell_create_with_id, query_cell_delete, query_cell_exists,
+    query_cell_find, query_cell_find_by_kind, query_cell_get, query_cell_get_by_path,
+    query_cell_id_by_path, query_cell_update,
 };
 use fuz_db::is_pg_unique_violation;
 use fuz_testing::seed_actor;
@@ -55,6 +56,53 @@ async fn visibility_check_refuses_a_third_state() {
         message.contains("cell_visibility_check"),
         "refused by another rule: {message}"
     );
+}
+
+/// An insert under a given id writes the row a random id's does, and answers
+/// `None` with nothing written once a cell has the id, a deleted one included.
+#[tokio::test]
+async fn create_with_id_answers_none_when_the_id_is_taken() {
+    let pool = fresh_db().await;
+    let client = pool.get().await.expect("pool.get");
+    let actor = seed_actor(&pool, "creator").await;
+    let id = Uuid::new_v4();
+    assert!(!query_cell_exists(&client, id).await.expect("exists"));
+
+    let data = json!({"label": "first"});
+    let input = CellCreateQueryInput {
+        kind: Some("doc"),
+        created_by: Some(actor),
+        ..CellCreateQueryInput::new(&data)
+    };
+    let created = query_cell_create_with_id(&client, id, input)
+        .await
+        .expect("create")
+        .expect("the id was free");
+    assert_eq!(created.id, id);
+    assert_eq!(created.data, data);
+    assert_eq!(created.kind.as_deref(), Some("doc"));
+    assert_eq!(created.visibility, CellVisibility::Private);
+    assert_eq!(created.created_by, Some(actor));
+    assert_eq!(created.revision, 0);
+
+    let other = json!({"label": "second"});
+    let again = CellCreateQueryInput::new(&other);
+    let taken = query_cell_create_with_id(&client, id, again)
+        .await
+        .expect("a taken id is no error");
+    assert!(taken.is_none());
+    let kept = query_cell_get(&client, id)
+        .await
+        .expect("get")
+        .expect("present");
+    assert_eq!(kept.data, data);
+
+    query_cell_delete(&client, id).await.expect("delete");
+    assert!(query_cell_exists(&client, id).await.expect("exists"));
+    let taken = query_cell_create_with_id(&client, id, again)
+        .await
+        .expect("a deleted cell's id is no error");
+    assert!(taken.is_none());
 }
 
 #[tokio::test]

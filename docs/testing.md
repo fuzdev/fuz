@@ -191,29 +191,29 @@ database (a PostgreSQL database instead under `FUZ_TEST_POSTGRES_URL`), then
 spawns the binary and drives it over HTTP, WebSocket, and SSE.
 
 It is the broad behavioral coverage of the cell verbs: `fuz_cell_actions`'s own
-Postgres suite pins the authz gates (`tests/cell_authz.rs`'s `//!` lists them),
-and its unit tests are pure — so `cargo test --workspace` and the Postgres
-recipe can both be green with a cell handler broken.
+Postgres suite pins the authz gates (`tests/cell_authz.rs`'s and
+`tests/cell_nonce.rs`'s `//!` list them), and its unit tests are pure — so
+`cargo test --workspace` and the Postgres recipe can both be green with a cell
+handler broken.
 
 `fuz_http`'s `request_header_conformance.json` and
 `request_target_conformance.json`, `fuz_testing`'s
-`credential_conformance.json`, `fuz_db`'s
-`src/find_page_cursor_vectors.json`, `fuz_fact_serving`'s
-`tests/fixtures/x_accel_corpus.json`, and `fuz_cell`'s
-`src/cell_role_scope_cases.json` are byte-identical copies of fuz_app's tables,
-run here by each module's unit test, the role-scope cases instead by
-`fuz_cell`'s `tests/cell_access_sql.rs`, against the SQL forms and the one
-read's level. `fuz_testing`'s
-`db_invariants.sql` and `fuz_cell`'s `src/cell_access_fragments.sql` (the cell
-rule's SQL fragments, rendered and normalized, which `cell_access_sql`'s unit
-test compares with its own renders) are byte-identical copies too, generated in
-fuz_app and never edited here. So is every `.sql` file under `fuz_auth`'s,
-`fuz_cell`'s and `fuz_fact`'s `src/migrations/`: fuz_app holds the sources, and
-`fuz_testing`'s `migration_sql_hashes.json`, a copy as well, lists each text's
-BLAKE3 hash, which a unit test in each crate checks, so a text edited here alone
-fails with no fuz_app checkout. fuz_app's `conformance_table_copies` cross test,
-in the Rust stub project, fails when a copy differs, so a table row is edited in
-both repos; the nightly `cross-contract` workflow runs it.
+`credential_conformance.json`, `fuz_db`'s `src/find_page_cursor_vectors.json`,
+`fuz_fact_serving`'s `tests/fixtures/x_accel_corpus.json`, and `fuz_cell`'s
+`src/cell_derived_id_vectors.json` and `src/cell_role_scope_cases.json` are
+byte-identical copies of fuz_app's tables, run here by each module's unit test,
+the role-scope cases instead by `fuz_cell`'s `tests/cell_access_sql.rs`, against
+the SQL forms and the one read's level. `fuz_testing`'s `db_invariants.sql` and
+`fuz_cell`'s `src/cell_access_fragments.sql` (the cell rule's SQL fragments,
+rendered and normalized, which `cell_access_sql`'s unit test compares with its
+own renders) are byte-identical copies too, generated in fuz_app and never
+edited here. So is every `.sql` file under `fuz_auth`'s, `fuz_cell`'s and
+`fuz_fact`'s `src/migrations/`: fuz_app holds the sources, and `fuz_testing`'s
+`migration_sql_hashes.json`, a copy as well, lists each text's BLAKE3 hash,
+which a unit test in each crate checks, so a text edited here alone fails with
+no fuz_app checkout. fuz_app's `conformance_table_copies` cross test, in the
+Rust stub project, fails when a copy differs, so a table row is edited in both
+repos; the nightly `cross-contract` workflow runs it.
 
 ## Failures that come from the machine
 

@@ -1071,7 +1071,16 @@ the one read without the verbs.
 mapping mirrors TS, every write emits its audit event in-tx, and
 `CellCreateAuthorize` covers every cell `cell_clone` writes too. A clone
 is bounded in edges, in the bytes it writes, and in the JSON tokens of each cell
-(`ERROR_CELL_CLONE_TOO_LARGE`).
+(`ERROR_CELL_CLONE_TOO_LARGE`), and every cell it writes is private.
+`cell_create` and `cell_clone` take a `nonce` (`CellNonce`, 32 lowercase hex
+digits), and both answer `{cell, created}`. The cell's id is derived from the
+nonce, the acting actor and, on a clone, the original (`fuz_cell`'s
+`cell_derived_id`), and looked up before every other check of the handler. A
+repeat makes nothing and audits nothing: it answers the first request's cell at
+the caller's level now with `created: false`, or 409 `cell_nonce_spent` when
+that cell is deleted or hidden from them. The insert answers a taken id instead
+of failing (`query_cell_create_with_id`), so the loser of two requests in flight
+answers as a repeat too.
 `revision` moves once per applied content write (a `cell_update` touching
 more than `visibility`, a field write on the cell, an item write under it),
 each under the cell's row lock, and `updated_at` and `updated_by` move with it.

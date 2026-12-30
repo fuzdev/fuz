@@ -4,7 +4,8 @@
 //! `refs` is auto-derived from `data` on create / update (depth-first
 //! walk for string values that are exactly a fact hash — callers never pass
 //! `refs`).
-//! Soft delete via `deleted_at`; reads exclude tombstones. `path`
+//! Soft delete via `deleted_at`; reads exclude tombstones, all but
+//! [`query_cell_exists`]. `path`
 //! uniqueness is global (`idx_cell_path_unique`, partial on active rows).
 //!
 //! Timestamps project SQL-side as UTC ISO-8601 strings (the workspace
@@ -27,6 +28,7 @@ use fuz_db::find_page::{
 };
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns, query_opt_prepared};
 use serde_json::Value;
+use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::cell_access_sql::{
@@ -169,7 +171,7 @@ fn decode_text_row(row: &tokio_postgres::Row) -> Result<CellRow<JsonText>, CellE
     })
 }
 
-/// Input for [`query_cell_create`].
+/// Input for [`query_cell_create`] and [`query_cell_create_with_id`].
 ///
 /// `kind`, `parent_id` and `root_id` are set here or never: [`query_cell_update`]
 /// doesn't take them. Twin of `fuz_app`'s `CellCreateQueryInput`.
@@ -205,7 +207,39 @@ impl<'a> CellCreateQueryInput<'a> {
     }
 }
 
-/// Insert a cell, deriving `refs` from `data`.
+/// The parameters `$1` to `$8` of both inserts, `refs` derived from `data`.
+struct CellCreateBinds<'a> {
+    input: CellCreateQueryInput<'a>,
+    data: String,
+    visibility: Option<&'static str>,
+    refs: Option<Vec<String>>,
+}
+
+impl<'a> CellCreateBinds<'a> {
+    fn new(input: CellCreateQueryInput<'a>) -> Self {
+        Self {
+            data: input.data.to_string(),
+            visibility: input.visibility.map(CellVisibility::as_str),
+            refs: extract_refs(input.data),
+            input,
+        }
+    }
+
+    fn params(&self) -> [&(dyn ToSql + Sync); 8] {
+        [
+            &self.data,
+            &self.input.kind,
+            &self.visibility,
+            &self.input.path,
+            &self.refs,
+            &self.input.parent_id,
+            &self.input.root_id,
+            &self.input.created_by,
+        ]
+    }
+}
+
+/// Insert a cell with a random id, deriving `refs` from `data`.
 ///
 /// Born at `revision = 0`, with `updated_at` and `updated_by` NULL until its
 /// first content write. `path` collisions surface as the `tokio_postgres`
@@ -219,40 +253,64 @@ pub async fn query_cell_create<C: GenericClient + ?Sized>(
     client: &C,
     input: CellCreateQueryInput<'_>,
 ) -> Result<CellRow, CellError> {
-    let CellCreateQueryInput {
-        data,
-        kind,
-        visibility,
-        path,
-        parent_id,
-        root_id,
-        created_by,
-    } = input;
-    let refs = extract_refs(data);
-    let data_text = data.to_string();
-    let visibility = visibility.map(CellVisibility::as_str);
+    let binds = CellCreateBinds::new(input);
     let sql = format!(
         "INSERT INTO cell (data, kind, visibility, path, refs, parent_id, root_id, created_by)
          VALUES ($1::text::jsonb, $2, COALESCE($3::text, 'private'), $4, $5::text[], $6, $7, $8)
          RETURNING {cols}",
         cols = cell_columns("cell"),
     );
-    let row = client
-        .query_one(
-            &sql,
-            &[
-                &data_text,
-                &kind,
-                &visibility,
-                &path,
-                &refs,
-                &parent_id,
-                &root_id,
-                &created_by,
-            ],
-        )
-        .await?;
+    let row = client.query_one(&sql, &binds.params()).await?;
     decode_row(&row)
+}
+
+/// Insert a cell under `id`, as [`query_cell_create`] does, or answer `None` and
+/// write nothing when a cell has the id, a soft-deleted one included.
+///
+/// It waits for another transaction's uncommitted insert of the same id. After a
+/// `None`, a new statement at READ COMMITTED reads the row that won.
+///
+/// Never pass an id a client picked: a `None` would tell it that someone's cell
+/// exists. [`crate::cell_derived_id`] derives one that no other actor's request
+/// can name.
+///
+/// # Errors
+///
+/// [`CellError`] on driver / decode failure, a `path` collision included.
+pub async fn query_cell_create_with_id<C: GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+    input: CellCreateQueryInput<'_>,
+) -> Result<Option<CellRow>, CellError> {
+    let binds = CellCreateBinds::new(input);
+    let sql = format!(
+        "INSERT INTO cell (data, kind, visibility, path, refs, parent_id, root_id, created_by, id)
+         VALUES ($1::text::jsonb, $2, COALESCE($3::text, 'private'), $4, $5::text[], $6, $7, $8, $9)
+         ON CONFLICT (id) DO NOTHING
+         RETURNING {cols}",
+        cols = cell_columns("cell"),
+    );
+    let mut params = binds.params().to_vec();
+    params.push(&id);
+    let row = client.query_opt(&sql, &params).await?;
+    row.as_ref().map(decode_row).transpose()
+}
+
+/// Whether a cell has the id, a soft-deleted one included.
+///
+/// It checks no access, so never tell a caller the answer for an id they picked.
+///
+/// # Errors
+///
+/// [`CellError`] on driver failure.
+pub async fn query_cell_exists<C: GenericClient + ?Sized>(
+    client: &C,
+    id: Uuid,
+) -> Result<bool, CellError> {
+    let row = client
+        .query_opt("SELECT 1 FROM cell WHERE id = $1", &[&id])
+        .await?;
+    Ok(row.is_some())
 }
 
 /// Fetch a cell by id, excluding tombstones.
@@ -1130,7 +1188,7 @@ pub async fn query_cell_find<C: GenericClient + ?Sized>(
     let [is_admin, actor_id, role_grant_roles, role_grant_scope_ids] = params.caller.sql_params();
     let after_micros = params.after.as_ref().map(|p| p.micros);
     let after_id = params.after.as_ref().map(|p| p.id.as_str());
-    let mut values: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+    let mut values: Vec<&(dyn ToSql + Sync)> = vec![
         &params.kind,
         &visibility,
         &params.ref_hash,

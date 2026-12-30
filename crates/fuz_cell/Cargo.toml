@@ -12,6 +12,7 @@ name = "suite"
 path = "tests/main.rs"
 
 [dependencies]
+blake3.workspace = true
 fuz_auth.workspace = true
 fuz_db.workspace = true
 fuz_http.workspace = true

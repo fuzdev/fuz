@@ -77,10 +77,18 @@
 //! `cell_clone` copies the source as an unparented cell, with its viewable
 //! items at their positions (deep, each item cell is cloned too, depth 1)
 //! and its outgoing fields to viewable targets, nulls `path`, and stamps the
-//! caller as owner with zero grants. It refuses `400 cell_clone_too_large` past
+//! caller as owner with zero grants. Every cell it writes is private, whatever
+//! its source's `visibility`. It refuses `400 cell_clone_too_large` past
 //! [`CELL_RELATIONS_BUNDLE_LIMIT`] viewable fields or items, or
 //! [`CELL_CLONE_DATA_BYTES_MAX`] of `data`, or when a cell it would write holds
 //! more JSON tokens than one request may ([`fuz_http::MAX_JSON_TOKENS`]).
+//!
+//! `cell_create` and `cell_clone` take a `nonce`, which makes them safe to
+//! resend: the cell's id is derived from it ([`fuz_cell::cell_derived_id`]) and
+//! looked for before every other check of the handler. A repeat makes and audits
+//! nothing, and answers the cell the first one made with `created: false`, read
+//! at the caller's level now, or refuses with [`ERROR_CELL_NONCE_SPENT`] when the
+//! caller can't view it.
 //!
 //! `cell_update` and the field and item writes take an `expected_revision`, and
 //! refuse with [`ERROR_CELL_REVISION_CONFLICT`] when the cell they write is at
@@ -113,8 +121,8 @@ pub use cell_action_specs::{
     ERROR_CELL_FIND_CREATED_BY_REQUIRES_AUTH, ERROR_CELL_FIND_IDS_TOO_LARGE,
     ERROR_CELL_FIND_IDS_UNPAGED, ERROR_CELL_FIND_SHARED_WITH_REQUIRES_AUTH,
     ERROR_CELL_GET_REQUIRES_ID_OR_PATH, ERROR_CELL_KIND_EMPTY, ERROR_CELL_KIND_IN_DATA,
-    ERROR_CELL_NOT_FOUND, ERROR_CELL_PATH_ADMIN_ONLY, ERROR_CELL_PATH_TAKEN,
-    ERROR_CELL_REF_NOT_HELD, ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT,
+    ERROR_CELL_NONCE_SPENT, ERROR_CELL_NOT_FOUND, ERROR_CELL_PATH_ADMIN_ONLY,
+    ERROR_CELL_PATH_TAKEN, ERROR_CELL_REF_NOT_HELD, ERROR_CELL_RELATION_FIND_WITH_CELLS_LIMIT,
     ERROR_CELL_REVISION_CONFLICT, ERROR_CELL_VISIBILITY_MANAGE_ONLY, build_cell_spec_set,
 };
 pub use cell_audit_action_specs::build_cell_audit_spec_set;
