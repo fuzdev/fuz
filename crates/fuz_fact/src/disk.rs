@@ -31,12 +31,12 @@
 //! tolerates a torn write independently.
 
 use std::convert::Infallible;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use fuz_crypto::{ContentHash, HashAlgo, Hasher};
+use fuz_sys::fs::is_storage_full;
 use fuz_sys::periodic::spawn_periodic;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -152,16 +152,16 @@ pub fn fact_disk_join(facts_dir: &Path, parsed: &ParsedFileFactUrl) -> PathBuf {
 
 /// Map a disk I/O error to a [`FactError`], distinguishing disk-full.
 ///
-/// `ErrorKind::StorageFull` (Rust's ENOSPC) becomes [`FactError::StorageFull`]
-/// — a non-retryable "server out of space" a consumer answers `507`, not a
-/// generic `500`. ENOSPC can surface at the write *or* at the
-/// flush/`sync_all`/`rename`, so every disk-write boundary maps through here.
+/// A full volume (ENOSPC) and a used-up quota (EDQUOT) become
+/// [`FactError::StorageFull`] — a non-retryable "server out of space" a consumer
+/// answers `507`, not a generic `500`. Either can surface at the write *or* at
+/// the flush/`sync_all`/`rename`, so every disk-write boundary maps through here.
 ///
 /// Logs the full disk at `error` with its cause: [`FactError::StorageFull`]
 /// carries no io error, so a handler that answers it has nothing to log.
 /// [`FactError::Io`] keeps its cause, and logging it is the caller's.
 pub(crate) fn io_to_fact_err(e: std::io::Error) -> FactError {
-    if e.kind() == ErrorKind::StorageFull {
+    if is_storage_full(&e) {
         tracing::error!(
             error = %fuz_sys::cli::format_error_chain(&e),
             "fact storage is full"
@@ -208,8 +208,8 @@ pub async fn create_facts_dir(facts_dir: &Path, mode: u32) -> std::io::Result<()
 /// # Errors
 ///
 /// The [`std::io::Error`] that a write would meet, its message led by
-/// [`FACT_TMP_DIRNAME`]. Its kind is [`ErrorKind::NotFound`] when there is no
-/// facts dir.
+/// [`FACT_TMP_DIRNAME`]. Its kind is [`NotFound`](std::io::ErrorKind::NotFound)
+/// when there is no facts dir.
 pub async fn probe_facts_dir(facts_dir: &Path) -> std::io::Result<()> {
     let probed = write_probe(&facts_dir.join(FACT_TMP_DIRNAME)).await;
     probe_outcome(probed)
@@ -242,7 +242,7 @@ async fn write_probe(tmp_dir: &Path) -> std::io::Result<()> {
 /// and any other error says where it was met.
 fn probe_outcome(probed: std::io::Result<()>) -> std::io::Result<()> {
     let Err(e) = probed else { return Ok(()) };
-    if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+    if is_storage_full(&e) {
         tracing::error!(
             error = %fuz_sys::cli::format_error_chain(&e),
             "fact storage is full"
@@ -279,8 +279,8 @@ async fn finish_temp(mut file: tokio::fs::File) -> std::io::Result<()> {
 ///
 /// # Errors
 ///
-/// [`FactError::Io`] (or [`FactError::StorageFull`] on ENOSPC) from any file
-/// operation, or [`FactError::Internal`] for a non-blake3 hash.
+/// [`FactError::Io`] (or [`FactError::StorageFull`] on ENOSPC or EDQUOT) from
+/// any file operation, or [`FactError::Internal`] for a non-blake3 hash.
 pub async fn write_fact_atomic(
     facts_dir: &Path,
     hash: &ContentHash,
@@ -577,6 +577,7 @@ pub fn spawn_orphan_temp_sweeper(
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use fuz_testing::{LogCapture, TestDir};
@@ -724,7 +725,7 @@ mod tests {
         assert_eq!(log.events(), []);
     }
 
-    /// A full disk is its own error, logged once with the cause: the variant
+    /// A full disk or quota is its own error, logged once with the cause: the variant
     /// carries no io error, so the log is the one place it is named. Any other
     /// io error stays the caller's to log.
     #[test]
@@ -733,17 +734,19 @@ mod tests {
         let other = io_to_fact_err(std::io::Error::from(ErrorKind::PermissionDenied));
         assert!(matches!(other, FactError::Io(_)));
         assert_eq!(log.events(), []);
-        let full = io_to_fact_err(std::io::Error::from(ErrorKind::StorageFull));
-        assert!(matches!(full, FactError::StorageFull));
-        let events = log.events();
-        assert_eq!(events.len(), 1, "{events:#?}");
-        assert_eq!(events[0].level, tracing::Level::ERROR);
-        assert_eq!(events[0].message, "fact storage is full");
-        assert_eq!(
-            events[0].field("error"),
-            Some("no storage space"),
-            "{events:#?}"
-        );
+        for (kind, cause) in [
+            (ErrorKind::StorageFull, "no storage space"),
+            (ErrorKind::QuotaExceeded, "quota exceeded"),
+        ] {
+            let log = LogCapture::start();
+            let full = io_to_fact_err(std::io::Error::from(kind));
+            assert!(matches!(full, FactError::StorageFull));
+            let events = log.events();
+            assert_eq!(events.len(), 1, "{events:#?}");
+            assert_eq!(events[0].level, tracing::Level::ERROR);
+            assert_eq!(events[0].message, "fact storage is full");
+            assert_eq!(events[0].field("error"), Some(cause), "{events:#?}");
+        }
     }
 
     /// A spill whose disk fills logs one line, at the write that reports it:

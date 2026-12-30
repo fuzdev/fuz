@@ -1,9 +1,10 @@
 //! Error taxonomy for the fact store.
 //!
 //! Its arms are the fact-store failures a consumer maps into its own error type
-//! with a mechanical `From`. `StorageFull` is split from generic `Io` because
-//! ENOSPC is a non-retryable "server out of space" signal a consumer surfaces
-//! as `507`, not a transient `500` — see `crate::disk::io_to_fact_err`.
+//! with a mechanical `From`. `StorageFull` is split from generic `Io` because a
+//! full disk or a used-up quota is a non-retryable "server out of space" signal a
+//! consumer surfaces as `507`, not a transient `500` — see
+//! `crate::disk::io_to_fact_err`.
 
 /// Failures from the fact store and its disk-CAS byte path.
 #[derive(Debug, thiserror::Error)]
@@ -21,9 +22,9 @@ pub enum FactError {
     /// A disk I/O operation failed (not disk-full — see `StorageFull`).
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// The volume is out of space (ENOSPC). Non-retryable. The store logs it at
-    /// `error` with the io error, so a handler that answers it doesn't log it
-    /// again.
+    /// The volume is out of space (ENOSPC), or a quota on it is used up (EDQUOT).
+    /// Non-retryable. The store logs it at `error` with the io error, so a handler
+    /// that answers it doesn't log it again.
     #[error("storage full")]
     StorageFull,
     /// Bytes exceeded the embedded threshold with no disk root configured, or a

@@ -71,6 +71,16 @@ pub fn free_space_bytes(path: &Path) -> io::Result<u64> {
     Ok(blocks.saturating_mul(bsize))
 }
 
+/// Whether a write failed for lack of room: the volume is full (ENOSPC), or a
+/// quota on it is used up (EDQUOT).
+#[must_use]
+pub fn is_storage_full(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
+}
+
 /// `create_dir_all` at an explicit `mode` — the mode is **set**, not inherited.
 ///
 /// `std::fs::create_dir_all` opens with `mkdir(path, 0o777)`, which POSIX masks
@@ -482,6 +492,16 @@ mod tests {
     /// Just past the stale window, measured from now.
     fn past_the_window() -> SystemTime {
         SystemTime::now() + STALE_STAGING_DIR_AGE + Duration::from_secs(60)
+    }
+
+    #[test]
+    fn is_storage_full_reads_a_full_volume_and_a_used_up_quota() {
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let error = io::Error::from_raw_os_error(errno);
+            assert!(is_storage_full(&error), "{error}");
+        }
+        let error = io::Error::from_raw_os_error(libc::EACCES);
+        assert!(!is_storage_full(&error), "{error}");
     }
 
     /// A staging dir with no write for longer than the window is swept; a

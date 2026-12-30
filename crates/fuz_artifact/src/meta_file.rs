@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+use fuz_sys::fs::is_storage_full;
 use fuz_sys::secure_file::{SecureFileError, load_bounded_file};
 
 use serde::Serialize;
@@ -117,9 +118,9 @@ fn map_meta_read_error(e: SecureFileError) -> ArtifactError {
 /// 0644).
 ///
 /// Delegates to [`fuz_sys::fs::write_atomic`] (tmp + fsync + rename + parent
-/// fsync). ENOSPC at any step maps to [`ArtifactError::InsufficientSpace`] so
-/// callers can surface a "free up disk space" hint regardless of which step
-/// failed.
+/// fsync). ENOSPC or EDQUOT at any step maps to
+/// [`ArtifactError::InsufficientSpace`] so callers can surface a "free up disk
+/// space" hint regardless of which step failed.
 pub fn write_atomic_meta<T: Serialize>(
     meta: &T,
     dir: &Path,
@@ -134,15 +135,37 @@ pub fn write_atomic_meta<T: Serialize>(
 
 /// Map an IO error from a meta.json write step to the right `ArtifactError`.
 ///
-/// ENOSPC becomes [`ArtifactError::InsufficientSpace`]; everything else stays
-/// [`ArtifactError::MetadataWriteFailed`].
+/// ENOSPC and EDQUOT become [`ArtifactError::InsufficientSpace`]; everything
+/// else stays [`ArtifactError::MetadataWriteFailed`].
 fn map_meta_io_error(source: std::io::Error, dir: &Path) -> ArtifactError {
-    if source.kind() == std::io::ErrorKind::StorageFull {
+    if is_storage_full(&source) {
         ArtifactError::InsufficientSpace {
             path: dir.to_path_buf(),
             source,
         }
     } else {
         ArtifactError::MetadataWriteFailed(source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_meta_io_error_reads_a_full_disk_and_a_used_up_quota() {
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let error = map_meta_io_error(std::io::Error::from_raw_os_error(errno), Path::new("x"));
+            assert!(
+                matches!(error, ArtifactError::InsufficientSpace { .. }),
+                "{error:?}"
+            );
+        }
+        let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+        let error = map_meta_io_error(denied, Path::new("x"));
+        assert!(
+            matches!(error, ArtifactError::MetadataWriteFailed(_)),
+            "{error:?}"
+        );
     }
 }

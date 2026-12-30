@@ -20,6 +20,7 @@ use super::store::{StoreSlot, reclaim_store_entry, store_entry_path};
 use super::types::{ArtifactInputs, ArtifactMeta, ArtifactOutputs};
 use fuz_crypto::ContentHash;
 use fuz_home::get_artifacts_dir;
+use fuz_sys::fs::is_storage_full;
 use fuz_sys::{EXECUTABLE_FILE_MODE, SECURE_DIR_MODE};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -147,7 +148,7 @@ pub fn create_artifact(
 
     // Step 9: rename temp → final.
     fs::rename(&temp_dir, &final_dir).map_err(|source_err| {
-        if source_err.kind() == std::io::ErrorKind::StorageFull {
+        if is_storage_full(&source_err) {
             ArtifactError::InsufficientSpace {
                 path: final_dir.clone(),
                 source: source_err,
@@ -232,7 +233,7 @@ fn write_binaries(source: &BuildSource<'_>, temp_dir: &Path) -> Result<(), Artif
     match source {
         BuildSource::Local { fuz_binary, .. } => {
             fs::copy(fuz_binary, &dst).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::StorageFull {
+                if is_storage_full(&e) {
                     ArtifactError::InsufficientSpace {
                         path: dst.clone(),
                         source: e,
@@ -349,9 +350,9 @@ fn resolve_existing_artifact(
     }
 }
 
-/// Map ENOSPC-style IO errors to `InsufficientSpace`, else generic Io.
+/// Map a full disk or a used-up quota to `InsufficientSpace`, else generic Io.
 fn map_io_disk_error(source: std::io::Error, path: &Path) -> ArtifactError {
-    if source.kind() == std::io::ErrorKind::StorageFull {
+    if is_storage_full(&source) {
         ArtifactError::InsufficientSpace {
             path: path.to_path_buf(),
             source,
@@ -404,6 +405,20 @@ pub fn get_cargo_version(repo_path: &Path) -> Result<String, ArtifactError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_io_disk_error_reads_a_full_disk_and_a_used_up_quota() {
+        for errno in [libc::ENOSPC, libc::EDQUOT] {
+            let error = map_io_disk_error(std::io::Error::from_raw_os_error(errno), Path::new("x"));
+            assert!(
+                matches!(error, ArtifactError::InsufficientSpace { .. }),
+                "{error:?}"
+            );
+        }
+        let denied = std::io::Error::from_raw_os_error(libc::EACCES);
+        let error = map_io_disk_error(denied, Path::new("x"));
+        assert!(matches!(error, ArtifactError::Io(_)), "{error:?}");
+    }
 
     #[test]
     fn check_free_space_passes_under_actual_capacity() {
