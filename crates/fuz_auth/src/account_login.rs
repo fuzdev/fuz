@@ -10,9 +10,9 @@
 //! equalization on missing accounts; audit row on both success and failure —
 //! the success row written in the session's transaction, last before its
 //! commit, so a refused row mints no session; the failure row spawned on the
-//! pool, never holding the 401. The audit `username` metadata field carries the
-//! canonicalized identifier as submitted (the email on an email login),
-//! matching the TS side.
+//! pool, never holding the 401. A failure row holds nothing the caller typed:
+//! no metadata, and the account's id when the identifier matched one, matching
+//! the TS side.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -21,7 +21,6 @@ use axum::response::{IntoResponse, Response};
 use fuz_db::commit_checked;
 use fuz_http::{Json, db_unavailable_response_with_source, internal_error_response_with_source};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::account_queries::{query_account_lock_verified, query_account_with_password_hash};
 use crate::account_rate_keys::{login_account_rate_key, login_name_rate_key};
@@ -301,8 +300,7 @@ async fn login_inner(
         let failure_account_id = resolved_account_id;
         let mut input = AuditLogInput::for_event(AuditEventType::Login)
             .failure()
-            .ip(Some(client_ip.clone()))
-            .metadata(json!({"username": canonical_username}));
+            .ip(Some(client_ip.clone()));
         // `failure_account_id` is `Option<Uuid>` — known when the account
         // resolved before the password check failed, `None` when no such
         // username exists. The builder's `.account` takes `Uuid`; thread

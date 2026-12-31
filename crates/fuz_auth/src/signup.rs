@@ -286,12 +286,7 @@ pub async fn signup_handler(
     // `open_signup` is unknown at this layer (load may not have
     // completed); pass `false`.
     let audit_pre_tx_failure = || {
-        emit_pre_tx_failure_audit(
-            &options.audit,
-            client_ip.as_deref(),
-            &canonical_username,
-            input.email.as_deref(),
-        );
+        emit_pre_tx_failure_audit(&options.audit, client_ip.as_deref());
     };
 
     let pool = &options.gate.pool;
@@ -367,9 +362,7 @@ pub async fn signup_handler(
                     client_ip.as_deref(),
                     failure_metadata(
                         SignupErrorKind::InternalError,
-                        &canonical_username,
                         None,
-                        input.email.as_deref(),
                         app_settings.open_signup,
                     ),
                 );
@@ -401,13 +394,7 @@ pub async fn signup_handler(
                 emit_failure_audit(
                     &options.audit,
                     client_ip.as_deref(),
-                    failure_metadata(
-                        SignupErrorKind::NoMatchingInvite,
-                        &canonical_username,
-                        None,
-                        input.email.as_deref(),
-                        open_signup,
-                    ),
+                    failure_metadata(SignupErrorKind::NoMatchingInvite, None, open_signup),
                 );
                 wait_for_deadline(fail_deadline).await;
                 return Err(SignupError::Classified {
@@ -422,13 +409,7 @@ pub async fn signup_handler(
                 emit_failure_audit(
                     &options.audit,
                     client_ip.as_deref(),
-                    failure_metadata(
-                        SignupErrorKind::InternalError,
-                        &canonical_username,
-                        None,
-                        input.email.as_deref(),
-                        open_signup,
-                    ),
+                    failure_metadata(SignupErrorKind::InternalError, None, open_signup),
                 );
                 return Err(SignupError::Query(e));
             }
@@ -485,13 +466,7 @@ pub async fn signup_handler(
                 emit_failure_audit(
                     &options.audit,
                     client_ip.as_deref(),
-                    failure_metadata(
-                        SignupErrorKind::SignupConflict,
-                        &canonical_username,
-                        invite_id,
-                        input.email.as_deref(),
-                        open_signup,
-                    ),
+                    failure_metadata(SignupErrorKind::SignupConflict, invite_id, open_signup),
                 );
                 wait_for_deadline(fail_deadline).await;
                 return Err(SignupError::Classified {
@@ -505,13 +480,7 @@ pub async fn signup_handler(
             emit_failure_audit(
                 &options.audit,
                 client_ip.as_deref(),
-                failure_metadata(
-                    SignupErrorKind::InternalError,
-                    &canonical_username,
-                    invite_id,
-                    input.email.as_deref(),
-                    open_signup,
-                ),
+                failure_metadata(SignupErrorKind::InternalError, invite_id, open_signup),
             );
             return Err(e);
         }
@@ -528,13 +497,7 @@ pub async fn signup_handler(
         emit_failure_audit(
             &options.audit,
             client_ip.as_deref(),
-            failure_metadata(
-                SignupErrorKind::InternalError,
-                &canonical_username,
-                invite_id,
-                input.email.as_deref(),
-                open_signup,
-            ),
+            failure_metadata(SignupErrorKind::InternalError, invite_id, open_signup),
         );
         return Err(SignupError::Commit(e));
     }
@@ -705,22 +668,11 @@ fn emit_failure_audit(
 /// 5xx responses aren't enumeration oracles, so the deadline floor
 /// doesn't apply here — the caller returns the underlying error
 /// immediately after emitting.
-fn emit_pre_tx_failure_audit(
-    audit: &Arc<AuditEmitter>,
-    client_ip: Option<&str>,
-    canonical_username: &str,
-    email: Option<&str>,
-) {
+fn emit_pre_tx_failure_audit(audit: &Arc<AuditEmitter>, client_ip: Option<&str>) {
     emit_failure_audit(
         audit,
         client_ip,
-        failure_metadata(
-            SignupErrorKind::InternalError,
-            canonical_username,
-            None,
-            email,
-            false,
-        ),
+        failure_metadata(SignupErrorKind::InternalError, None, false),
     );
 }
 
@@ -750,11 +702,13 @@ const fn rate_limit_error(limited: crate::rate_limiter::RateLimited) -> SignupEr
     }
 }
 
+/// A failed signup's audit metadata: why it failed, the invite it matched, and
+/// whether signup was open. Nothing the caller typed is in it, so a password
+/// typed into the username or email box reaches neither `audit_log` nor the
+/// line logged for a row that couldn't be written.
 fn failure_metadata(
     kind: SignupErrorKind,
-    username: &str,
     invite_id: Option<Uuid>,
-    email: Option<&str>,
     open_signup: bool,
 ) -> serde_json::Value {
     // Exhaustive match — `RateLimitExceeded` and `InvalidInput` never
@@ -771,13 +725,9 @@ fn failure_metadata(
         }
     };
     let mut map = serde_json::Map::new();
-    map.insert("username".into(), json!(username));
     map.insert("reason".into(), json!(reason));
     if let Some(id) = invite_id {
         map.insert("invite_id".into(), json!(id.to_string()));
-    }
-    if let Some(e) = email {
-        map.insert("email".into(), json!(e));
     }
     if open_signup {
         map.insert("open_signup".into(), json!(true));
@@ -881,32 +831,18 @@ mod tests {
 
     #[test]
     fn failure_metadata_omits_unset_fields() {
-        let m = failure_metadata(
-            SignupErrorKind::NoMatchingInvite,
-            "alice",
-            None,
-            None,
-            false,
-        );
+        let m = failure_metadata(SignupErrorKind::NoMatchingInvite, None, false);
         let obj = m.as_object().expect("object");
-        assert_eq!(obj.get("username").and_then(|v| v.as_str()), Some("alice"));
         assert_eq!(obj.get("reason").and_then(|v| v.as_str()), Some("no_match"));
-        assert!(!obj.contains_key("invite_id"));
-        assert!(!obj.contains_key("email"));
-        assert!(!obj.contains_key("open_signup"));
+        assert_eq!(obj.len(), 1, "the reason alone: {m}");
     }
 
     #[test]
     fn failure_metadata_includes_optional_fields() {
         let id = Uuid::new_v4();
-        let m = failure_metadata(
-            SignupErrorKind::SignupConflict,
-            "bob",
-            Some(id),
-            Some("bob@example.com"),
-            true,
-        );
+        let m = failure_metadata(SignupErrorKind::SignupConflict, Some(id), true);
         let obj = m.as_object().expect("object");
+        assert_eq!(obj.len(), 3, "{m}");
         assert_eq!(
             obj.get("reason").and_then(|v| v.as_str()),
             Some("signup_conflict")
@@ -914,10 +850,6 @@ mod tests {
         assert_eq!(
             obj.get("invite_id").and_then(|v| v.as_str()),
             Some(id.to_string()).as_deref()
-        );
-        assert_eq!(
-            obj.get("email").and_then(|v| v.as_str()),
-            Some("bob@example.com")
         );
         assert_eq!(
             obj.get("open_signup").and_then(serde_json::Value::as_bool),

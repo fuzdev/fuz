@@ -1109,11 +1109,93 @@ async fn signup_emits_failure_audit_with_classified_reason() {
         Some("no_match"),
         "metadata={metadata_text}"
     );
-    assert_eq!(
-        metadata.get("username").and_then(|v| v.as_str()),
-        Some("alice"),
-        "metadata={metadata_text}"
+    assert!(
+        metadata.get("username").is_none() && metadata.get("email").is_none(),
+        "nothing that was typed: metadata={metadata_text}"
     );
+}
+
+/// A signup that fails, for want of an invite or for a taken name, stores
+/// nothing that was typed: a password typed into the username or email box is
+/// in no row. The line logged for a row that can't be written is the row
+/// itself (`dropped_row_json`), so it holds none of it either.
+#[tokio::test]
+async fn a_failed_signup_stores_nothing_that_was_typed() {
+    const TYPED: &str = "hunter2-typed-here";
+    let typed_email = format!("{TYPED}@example.com");
+    let pool = fresh_db().await;
+    let options = build_options(pool.clone());
+    let typed = || SignupInput {
+        username: TYPED.into(),
+        password: format!("{TYPED}-123"),
+        email: Some(typed_email.clone()),
+    };
+
+    // no invite matches
+    let err = signup_handler(&options, Some("9.9.9.9".to_owned()), typed())
+        .await
+        .expect_err("no invite seeded");
+    assert!(matches!(
+        err,
+        SignupError::Classified {
+            kind: SignupErrorKind::NoMatchingInvite
+        }
+    ));
+
+    // the name is taken, by an account that signed up with other words
+    enable_open_signup(&pool).await;
+    signup_handler(&options, Some("9.9.9.9".to_owned()), signup_input("taken"))
+        .await
+        .expect("the first signup");
+    let err = signup_handler(
+        &options,
+        Some("9.9.9.9".to_owned()),
+        SignupInput {
+            username: "taken".into(),
+            ..typed()
+        },
+    )
+    .await
+    .expect_err("a taken name");
+    assert!(matches!(
+        err,
+        SignupError::Classified {
+            kind: SignupErrorKind::SignupConflict
+        }
+    ));
+
+    options.audit.drain_inflight().await;
+    let client = pool.get().await.expect("pool.get");
+    let reasons: Vec<String> = client
+        .query(
+            "SELECT metadata::text FROM audit_log
+             WHERE event_type = 'signup' AND outcome = 'failure' ORDER BY seq",
+            &[],
+        )
+        .await
+        .expect("audit rows")
+        .iter()
+        .map(|row| {
+            let metadata: serde_json::Value =
+                serde_json::from_str(&row.get::<_, String>(0)).expect("metadata json");
+            assert!(
+                metadata.get("username").is_none() && metadata.get("email").is_none(),
+                "{metadata}"
+            );
+            metadata["reason"].as_str().expect("a reason").to_owned()
+        })
+        .collect();
+    assert_eq!(reasons, ["no_match", "signup_conflict"]);
+    let holding: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM audit_log
+             WHERE outcome = 'failure' AND COALESCE(metadata::text, '') LIKE $1",
+            &[&format!("%{TYPED}%")],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(holding, 0);
 }
 
 fn ip_limiter_of(max_attempts: u32) -> Arc<RateLimiter> {

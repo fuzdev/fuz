@@ -863,19 +863,14 @@ async fn login_failure_missing_account_audits_without_account_id() {
     let outcome: String = row.get(0);
     let account_id: Option<uuid::Uuid> = row.get(1);
     let ip: Option<String> = row.get(2);
-    let metadata: serde_json::Value =
-        serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(3)).expect("metadata json");
+    let metadata: Option<String> = row.get(3);
     assert_eq!(outcome, "failure");
     assert_eq!(
         account_id, None,
         "missing account ⇒ no account_id attribution"
     );
     assert_eq!(ip.as_deref(), Some("9.9.9.9"));
-    assert_eq!(
-        metadata.get("username").and_then(|v| v.as_str()),
-        Some("ghost"),
-        "audit records the canonicalized username"
-    );
+    assert_eq!(metadata, None, "the row holds nothing that was typed");
 }
 
 #[tokio::test]
@@ -904,17 +899,61 @@ async fn login_failure_wrong_password_audits_with_account_id() {
         .await
         .expect("audit row");
     let account_id: Option<uuid::Uuid> = row.get(0);
-    let metadata: serde_json::Value =
-        serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(1)).expect("metadata json");
+    let metadata: Option<String> = row.get(1);
     assert_eq!(
         account_id,
         Some(alice_id),
         "found-but-wrong-password failure attributes to the account"
     );
-    assert_eq!(
-        metadata.get("username").and_then(|v| v.as_str()),
-        Some("alice")
-    );
+    assert_eq!(metadata, None, "the account is named by its id alone");
+}
+
+/// A password typed into the username box, or as a wrong password, is in no
+/// failure row. The line logged for a row that can't be written is the row
+/// itself (`dropped_row_json`), so it holds none of it either.
+#[tokio::test]
+async fn a_failed_login_stores_nothing_that_was_typed() {
+    const TYPED: &str = "hunter2-typed-here";
+    let pool = fresh_db().await;
+    seed_account_with_hash(&pool, "alice", "stored-hash-alice").await;
+    let (hasher, _) = RecordingHasher::new("correct-password");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let state = build_state(pool.clone(), hasher, Arc::clone(&audit), None, None);
+
+    // in the username box, as an unknown account and beside a real password
+    for (username, password) in [
+        (TYPED, TYPED),
+        (TYPED, "correct-password"),
+        ("alice", TYPED),
+    ] {
+        let response = call_login(&state, Some("9.9.9.9"), username, password).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    audit.drain_inflight().await;
+    let client = pool.get().await.expect("pool.get");
+    let rows = client
+        .query(
+            "SELECT metadata::text FROM audit_log
+             WHERE event_type = 'login' AND outcome = 'failure'",
+            &[],
+        )
+        .await
+        .expect("audit rows");
+    assert_eq!(rows.len(), 3, "a row for each attempt");
+    for row in &rows {
+        let metadata: Option<String> = row.get(0);
+        assert_eq!(metadata, None);
+    }
+    let holding: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM audit_log WHERE COALESCE(metadata::text, '') LIKE $1",
+            &[&format!("%{TYPED}%")],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(holding, 0);
 }
 
 #[tokio::test]
