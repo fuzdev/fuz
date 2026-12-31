@@ -47,11 +47,26 @@ const FIRST_DIGIT: u8 = FRACTIONAL_INDEX_ALPHABET[0];
 /// from [`ALPHABET_LEN`] so the literal stays downstream of the constant.
 const MID_DIGIT: u8 = FRACTIONAL_INDEX_ALPHABET[ALPHABET_LEN / 2];
 
+/// Greatest digit (`'z'`).
+const LAST_DIGIT: u8 = FRACTIONAL_INDEX_ALPHABET[ALPHABET_LEN - 1];
+
+/// The most digits in a counter of [`step_counter`].
+///
+/// A counter of three digits takes about 230,000 steps before the key grows by a
+/// digit. A wider one adds more digits at once, so it needs more room below
+/// [`FRACTIONAL_INDEX_LENGTH_MAX`].
+const COUNTER_WIDTH_MAX: usize = 3;
+
 /// Soft length cap on positions, mirrored at the wire.
 ///
-/// DOS protection; the algorithm has no inherent length limit. A long-lived list
-/// can reach it, after about 6,000 inserts at one end, or about 400 that narrow
-/// one gap from both sides.
+/// DOS protection; the algorithm has no inherent length limit.
+///
+/// A list can reach it after about 400 inserts that narrow one gap from both
+/// sides. Inserts at one end, or always right after or right before the same
+/// item, hardly lengthen keys: 300,000 of them add about 7 characters at most.
+/// A new key can be a few characters longer than its bounds, so a list that
+/// already has keys near the cap can reach it at once. To shorten a list's keys,
+/// replace them all with `fractional_indices_between(None, None, n)`.
 pub const FRACTIONAL_INDEX_LENGTH_MAX: usize = 200;
 
 /// Failures from the fractional-index generator.
@@ -179,9 +194,69 @@ fn validate_bracket(a: Option<&str>, b: Option<&str>) -> Result<(), FractionalIn
     Ok(())
 }
 
-/// A non-trailing-`'0'` key strictly less than `b`, modifying only positions
-/// `>= start_j`. `Ok(None)` when `b[start_j..]` is all `'0'`s — too tight under
-/// the no-trailing-`'0'` invariant; the caller maps `None` to a context error.
+/// Steps `key` up or down past its end.
+///
+/// What it returns stays on that side of `key` whatever digits are added to it,
+/// and doesn't end in `'0'`.
+///
+/// `key` is read as a run of `'z'`s going up, or of `'0'`s going down, and then a
+/// counter, one digit wider than the run is long, up to [`COUNTER_WIDTH_MAX`].
+/// So going up from `'V'` gives `'W'` … `'y'`, `'z01'` … `'zyz'`, `'zz001'`, and
+/// going down gives `'U'` … `'1'`, `'0zz'` … `'011'`, `'00zzz'`. Digits past the
+/// counter are dropped, or each call's jitter on the TS side would carry into
+/// the next, and missing ones count as `'0'`.
+///
+/// Going down, `key` needs a digit other than `'0'`.
+fn step_counter(key: &str, up: bool) -> Result<String, FractionalIndexError> {
+    let bytes = key.as_bytes();
+    let run_digit = if up { LAST_DIGIT } else { FIRST_DIGIT };
+    let mut i = 0;
+    while bytes.get(i) == Some(&run_digit) {
+        i += 1;
+    }
+    let mut out = key[..i].to_owned();
+    let width = (i + 1).min(COUNTER_WIDTH_MAX);
+    let mut n = 0;
+    for j in i..i + width {
+        n = n * ALPHABET_LEN + digit_index(bytes.get(j).copied().unwrap_or(FIRST_DIGIT))?;
+    }
+    let step = |value: usize| {
+        if up {
+            value + 1
+        } else {
+            value.saturating_sub(1)
+        }
+    };
+    n = step(n);
+    // Skip a counter that ends in '0'. Stripping the '0' would leave a prefix of
+    // the counter, which going down can sort above `key` once jitter is added.
+    if n % ALPHABET_LEN == 0 {
+        n = step(n);
+    }
+    let mut counter = String::with_capacity(width);
+    for _ in 0..width {
+        counter.insert(0, FRACTIONAL_INDEX_ALPHABET[n % ALPHABET_LEN] as char);
+        n /= ALPHABET_LEN;
+    }
+    if !counter.starts_with(run_digit as char) {
+        out.push_str(&counter);
+        return Ok(out);
+    }
+    // Used up: it would read as a longer run, so start that run's counter.
+    let next_width = (width + 1).min(COUNTER_WIDTH_MAX);
+    out.push(run_digit as char);
+    if up {
+        out.push_str(&"0".repeat(next_width - 1));
+        out.push('1');
+    } else {
+        out.push_str(&"z".repeat(next_width));
+    }
+    Ok(out)
+}
+
+/// A key strictly less than `b` that keeps its first `start_j` digits.
+/// `Ok(None)` when `b[start_j..]` is all `'0'`s — too tight under the
+/// no-trailing-`'0'` invariant; the caller maps `None` to a context error.
 fn step_below(b: &str, start_j: usize) -> Result<Option<String>, FractionalIndexError> {
     let bytes = b.as_bytes();
     let mut j = start_j;
@@ -191,43 +266,26 @@ fn step_below(b: &str, start_j: usize) -> Result<Option<String>, FractionalIndex
     if j == bytes.len() {
         return Ok(None);
     }
-    let idx = digit_index(bytes[j])?;
-    if idx > 1 {
-        let mut out = b[..j].to_owned();
-        out.push(FRACTIONAL_INDEX_ALPHABET[idx - 1] as char);
-        return Ok(Some(out));
-    }
-    // idx === 1 — extend with '0' + mid digit.
-    let mut out = b[..j].to_owned();
-    out.push(FIRST_DIGIT as char);
-    out.push(MID_DIGIT as char);
+    let mut out = b[..start_j].to_owned();
+    out.push_str(&step_counter(&b[start_j..], false)?);
     Ok(Some(out))
 }
 
-/// A non-trailing-`'0'` key strictly less than `b`, via single-step decrement of
-/// `b`'s leading non-`'0'` digit. Errors when `b` is all-`'0'` (unbounded
-/// prepend).
+/// A non-trailing-`'0'` key strictly less than `b`. Errors when `b` is all-`'0'`
+/// (unbounded prepend).
 fn smaller_than(b: &str) -> Result<String, FractionalIndexError> {
     step_below(b, 0)?.ok_or_else(|| FractionalIndexError::UnboundedPrepend(b.to_owned()))
 }
 
-/// A non-trailing-`'0'` key strictly greater than `a`.
+/// A non-trailing-`'0'` key strictly greater than `a`, which can be empty.
 ///
-/// Walks `a` left-to-right for the first non-`'z'` to increment, truncating the
-/// tail; if `a` is all `'z'`s, extends with the mid digit.
+/// It isn't the smallest such key: `'V'` gives `'W'`, though `'V1'` also sorts
+/// above it.
 fn larger_than(a: &str) -> Result<String, FractionalIndexError> {
-    let bytes = a.as_bytes();
-    for (i, &ch) in bytes.iter().enumerate() {
-        let idx = digit_index(ch)?;
-        if idx < ALPHABET_LEN - 1 {
-            let mut out = a[..i].to_owned();
-            out.push(FRACTIONAL_INDEX_ALPHABET[idx + 1] as char);
-            return Ok(out);
-        }
+    if a.is_empty() {
+        return Ok((MID_DIGIT as char).to_string());
     }
-    let mut out = a.to_owned();
-    out.push(MID_DIGIT as char);
-    Ok(out)
+    step_counter(a, true)
 }
 
 /// `a` is a strict prefix of `b` (with `i = a.len()`). Returns `step_below(b, i)`
@@ -497,6 +555,88 @@ mod tests {
             matches!(err, FractionalIndexError::GeneratedLengthCap { len } if len > FRACTIONAL_INDEX_LENGTH_MAX),
             "expected GeneratedLengthCap, got {err:?}"
         );
+    }
+
+    #[test]
+    fn a_key_can_land_exactly_at_the_cap() {
+        // A step past `'z'`s adds a counter of three digits.
+        let near = "z".repeat(FRACTIONAL_INDEX_LENGTH_MAX - 3);
+        let key = fractional_index_between(Some(&near), None).unwrap();
+        assert_eq!(key.len(), FRACTIONAL_INDEX_LENGTH_MAX);
+        assert!(key > near);
+
+        let err = fractional_index_between(Some(&format!("{near}z")), None).unwrap_err();
+        assert!(matches!(
+            err,
+            FractionalIndexError::GeneratedLengthCap { len } if len == FRACTIONAL_INDEX_LENGTH_MAX + 1
+        ));
+    }
+
+    #[test]
+    fn growth_at_one_end_keeps_keys_short() {
+        // (bounds, whether the new key replaces the lower one)
+        let ends = [
+            (None, None, true),            // append
+            (None, None, false),           // prepend
+            (Some("a"), Some("b"), false), // right after `a`
+            (Some("a"), Some("b"), true),  // right before `b`
+        ];
+        for (a, b, up) in ends {
+            let mut a = a.map(str::to_owned);
+            let mut b = b.map(str::to_owned);
+            for _ in 0..10_000 {
+                let key = fractional_index_between(a.as_deref(), b.as_deref()).unwrap();
+                assert!(key.len() <= 6, "key {key:?} is too long");
+                assert!(a.as_ref().is_none_or(|a| *a < key), "{a:?} >= {key:?}");
+                assert!(b.as_ref().is_none_or(|b| key < *b), "{key:?} >= {b:?}");
+                if up {
+                    a = Some(key);
+                } else {
+                    b = Some(key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_bracket_of_short_keys_holds() {
+        let mut keys = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..4 {
+            let to = keys.len();
+            for i in from..to {
+                for digit in ["0", "1", "y", "z"] {
+                    keys.push(format!("{}{digit}", keys[i]));
+                }
+            }
+            from = to;
+        }
+        keys.remove(0);
+        keys.sort_unstable();
+        let mut brackets: Vec<(Option<&str>, Option<&str>)> = vec![(None, None)];
+        for (i, a) in keys.iter().enumerate() {
+            brackets.extend([(Some(a.as_str()), None), (None, Some(a.as_str()))]);
+            brackets.extend(
+                keys[i + 1..]
+                    .iter()
+                    .map(|b| (Some(a.as_str()), Some(b.as_str()))),
+            );
+        }
+        for (a, b) in brackets {
+            // the one shape that no key fits: all `'0'`s between `a` and `b`
+            let too_tight = b
+                .and_then(|b| b.strip_prefix(a.unwrap_or_default()))
+                .is_some_and(|rest| rest.bytes().all(|digit| digit == FIRST_DIGIT));
+            match fractional_index_between(a, b) {
+                Ok(key) => {
+                    assert!(!too_tight, "between({a:?}, {b:?}) gave {key:?}");
+                    assert!(a.is_none_or(|a| a < key.as_str()), "{a:?} >= {key:?}");
+                    assert!(b.is_none_or(|b| key.as_str() < b), "{key:?} >= {b:?}");
+                    assert!(!key.ends_with('0'), "between({a:?}, {b:?}) gave {key:?}");
+                }
+                Err(err) => assert!(too_tight, "between({a:?}, {b:?}): {err}"),
+            }
+        }
     }
 
     #[test]
