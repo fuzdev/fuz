@@ -48,7 +48,10 @@
 //!   through the upgraded future, so the server's shutdown waits for the
 //!   refusal frame as it does for a loop's close.
 //! - The per-account connection cap
-//!   ([`fuz_realtime::DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT`], evict-oldest,
+//!   ([`fuz_realtime::DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT`] by default, a
+//!   server's own through
+//!   [`SpineBackendOptions::max_connections_per_account`](crate::server::SpineBackendOptions::max_connections_per_account);
+//!   evict-oldest,
 //!   the superseded socket closed with
 //!   [`fuz_realtime::WS_CLOSE_CONNECTION_LIMIT`]) runs inside
 //!   [`ConnectionRegistry::admit`], the last step of that admission — after
@@ -118,7 +121,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{Extension, OriginalUri, RawQuery, State};
 use axum::http::HeaderMap;
@@ -131,7 +133,7 @@ use fuz_http::{ClientIp, invalid_query_params_response, query_first, read_query_
 use fuz_realtime::{
     ActionPeer, Connection, ConnectionGuard, ConnectionIdentity, ConnectionPeer,
     ConnectionRegistry, ConnectionSender, DEFAULT_MAX_IN_FLIGHT_PEER_REQUESTS_PER_CONNECTION,
-    PendingConnection, PendingPeerRequests, SignalToken, UpgradeRefusal, WsLoopOptions,
+    PendingConnection, PendingPeerRequests, SignalToken, UpgradeRefusal, WsLoopOptions, WsUpgrade,
     connection_channel, refuse_upgrade, run_ws_connection,
 };
 use uuid::Uuid;
@@ -593,7 +595,7 @@ async fn ws_handler(
     OriginalUri(uri): OriginalUri,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    ws: Result<WsUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let WsHandlerState {
         route,
@@ -717,10 +719,7 @@ async fn ws_handler(
     // so a server shutting down waits for this socket's close — a refusal
     // frame included — and not only for a registered loop's.
     let shutdown_hold = route.connection_registry.hold_upgrade();
-    let ws = ws
-        .max_message_size(max_message_bytes)
-        .max_frame_size(max_message_bytes);
-    ws.on_upgrade(move |socket| async move {
+    ws.on_upgrade(max_message_bytes, move |socket| async move {
         let _shutdown_hold = shutdown_hold;
         // Build the outbound channel with the router's queue budget, then
         // admit: register pending → re-check the credential → admit (module

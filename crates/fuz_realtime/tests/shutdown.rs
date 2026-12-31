@@ -30,7 +30,6 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::ws::WebSocketUpgrade;
 use axum::http::header;
 use axum::response::Response;
 use axum::routing::get;
@@ -44,7 +43,7 @@ use fuz_realtime::ws_endpoint::WsDispatchInput;
 use fuz_realtime::{
     CloseReason, ConnectionGuard, ConnectionRegistry, NotAdmitted, PendingPeerRequests,
     RealtimeCloser, SSE_CONNECTED_COMMENT, SseRegistry, SseSubscription, UpgradeRefusal,
-    WS_CLOSE_GOING_AWAY, WS_CLOSE_GOING_AWAY_REASON, WsDispatchFn, refuse_upgrade,
+    WS_CLOSE_GOING_AWAY, WS_CLOSE_GOING_AWAY_REASON, WsDispatchFn, WsUpgrade, refuse_upgrade,
     run_ws_connection,
 };
 use tokio::sync::Notify;
@@ -704,13 +703,13 @@ fn ws_router(
 ) -> axum::Router {
     axum::Router::new().route(
         "/ws",
-        get(move |ws: WebSocketUpgrade| {
+        get(move |ws: WsUpgrade| {
             let registry = Arc::clone(&registry);
             let go = Arc::clone(&go);
             let reached = reached.clone();
             async move {
                 let hold = registry.hold_upgrade();
-                ws.on_upgrade(move |socket| async move {
+                ws.on_upgrade(1 << 20, move |socket| async move {
                     let _hold = hold;
                     if matches!(gate, Gate::BeforeRegister) {
                         reached.send(()).unwrap();

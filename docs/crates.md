@@ -939,7 +939,8 @@ resolve in the consumer's upgrade handler, and per-message dispatch is the
 callback `fuz_actions` supplies.
 
 - `ConnectionRegistry` (WS) and `SseRegistry` (SSE): per-account / per-session
-  caps (evict-oldest), **two-phase registration** (pending → re-check →
+  caps (evict-oldest; a server sets the WS one with
+  `SpineBackendOptions::max_connections_per_account`), **two-phase registration** (pending → re-check →
   admit), and a byte budget per connection, responses included. A send never waits; one that
   doesn't fit closes that connection.
 - **Every WS write has a deadline** and is one arm of its connection's loop, so a
@@ -947,6 +948,12 @@ callback `fuz_actions` supplies.
   while its handlers run on. A pong has that deadline too, and a client with
   `MAX_PENDING_PONGS` unwritten isn't read until they leave; connections close at
   the credential deadline.
+- **The loop runs over `WsSocket`, not axum's `WebSocket`** (`ws_socket`): a
+  message over `WS_FRAGMENT_BYTES` leaves as fragments, each flushed before
+  the next, since the socket's write buffer grows to its largest frame and is
+  never shrunk. A consumer's own upgrade handler extracts `WsUpgrade`, which
+  keeps axum's handshake and refusals. Both size limits and the read buffer
+  are set there, so a handler passes its message cap to `on_upgrade`.
 - `audit_stream_router` (`GET /api/admin/audit/stream`) — the non-RPC gate
   pipeline over SSE.
 - `RealtimeCloser` fans each close to both registries; it's the closer every

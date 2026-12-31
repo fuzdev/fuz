@@ -18,6 +18,9 @@ fuz_http.workspace = true
 fuz_sys.workspace = true
 axum.workspace = true
 tungstenite.workspace = true
+tokio-tungstenite.workspace = true
+hyper.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
 tokio.workspace = true
 tokio-util.workspace = true
 parking_lot.workspace = true

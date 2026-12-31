@@ -30,6 +30,9 @@
 //!   `Arc`); WS captures the registry + connection id into one long-lived
 //!   closure and passes a borrow at each dispatch site, and the borrowed
 //!   `&Value` spares every notify site a `params.clone()`.
+//! - [`ws_socket`] — the upgraded socket the loop runs over ([`WsSocket`]),
+//!   which sends a large message as fragments, and the extractor an upgrade
+//!   handler takes for it ([`WsUpgrade`]).
 //! - [`ws_endpoint`] — the per-socket loop ([`run_ws_connection`]) and a
 //!   refused upgrade's close ([`refuse_upgrade`]); the upgrade handler itself
 //!   is the consumer's (`fuz_actions::register_action_ws`, or its own over
@@ -105,6 +108,7 @@ pub mod credential_deadline;
 pub mod ws_close_codes;
 pub mod ws_endpoint;
 mod ws_signals;
+pub mod ws_socket;
 
 // === SSE endpoint primitive ===
 pub mod sse;
@@ -186,6 +190,7 @@ pub use ws_endpoint::{
     WS_INBOUND_DISPATCH_OVERFLOW_MESSAGE, WS_INBOUND_PROCESS_BYTES_OVERFLOW_MESSAGE,
     WS_WRITE_STALL_TIMEOUT, WsDispatchFn, WsLoopOptions, refuse_upgrade, run_ws_connection,
 };
+pub use ws_socket::{WS_FRAGMENT_BYTES, WS_READ_BUFFER_BYTES, WsSocket, WsUpgrade};
 
 /// Cancellation seam — semantic alias for the realtime vocabulary.
 ///

@@ -4,17 +4,18 @@
 //!
 //! The in-memory tests drive [`run_ws_loop`] with hand-built read
 //! errors; the real-socket test runs [`run_ws_connection`] behind an
-//! axum upgrade with a small cap and a raw tungstenite client, so it
-//! also pins that axum still boxes the same `tungstenite::Error` type
-//! this crate downcasts — a drift between the two tungstenite versions
-//! fails here instead of silently regressing to an abnormal drop.
+//! upgrade with a small cap and a raw tungstenite client, so it
+//! also pins that [`WsSocket`](crate::WsSocket) boxes the
+//! `tungstenite::Error` type this crate downcasts: a drift between
+//! `tungstenite` and `tokio-tungstenite` fails here instead of silently
+//! regressing to an abnormal drop.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::ws::Message;
 use futures::channel::mpsc;
 use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +27,7 @@ use crate::ws_close_codes::{WS_CLOSE_MESSAGE_TOO_BIG, WS_CLOSE_MESSAGE_TOO_BIG_R
 use crate::ws_endpoint::{
     MESSAGE_TOO_BIG_CLOSE_LINGER, WsDispatchFn, run_ws_connection, run_ws_loop,
 };
+use crate::ws_socket::WsUpgrade;
 
 /// A dispatch no test here reaches — every frame the tests send fails
 /// the read before classification.
@@ -133,36 +135,34 @@ pub(super) async fn serve(
     cap: usize,
     account_id: Option<uuid::Uuid>,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-    let handler = move |ws: WebSocketUpgrade| {
+    let handler = move |ws: WsUpgrade| {
         let registry = Arc::clone(&registry);
         async move {
-            ws.max_message_size(cap)
-                .max_frame_size(cap)
-                .on_upgrade(move |socket| async move {
-                    let (notify_tx, notify_rx) = crate::connection_channel(1 << 20);
-                    let conn = registry.add_connection(
-                        notify_tx,
-                        crate::ConnectionIdentity {
-                            account_id,
-                            ..crate::ConnectionIdentity::default()
-                        },
-                        CancellationToken::new(),
-                    );
-                    let _guard = ConnectionGuard::new(Arc::clone(&registry), conn.id);
-                    run_ws_connection(
-                        socket,
-                        registry,
-                        conn,
-                        notify_rx,
-                        Arc::new(PendingPeerRequests::new(8)),
-                        unreachable_dispatch(),
-                        crate::ws_endpoint::WsLoopOptions::new(
-                            Arc::default(),
-                            fuz_http::InboundBytesBudget::new(),
-                        ),
-                    )
-                    .await;
-                })
+            ws.on_upgrade(cap, move |socket| async move {
+                let (notify_tx, notify_rx) = crate::connection_channel(1 << 20);
+                let conn = registry.add_connection(
+                    notify_tx,
+                    crate::ConnectionIdentity {
+                        account_id,
+                        ..crate::ConnectionIdentity::default()
+                    },
+                    CancellationToken::new(),
+                );
+                let _guard = ConnectionGuard::new(Arc::clone(&registry), conn.id);
+                run_ws_connection(
+                    socket,
+                    registry,
+                    conn,
+                    notify_rx,
+                    Arc::new(PendingPeerRequests::new(8)),
+                    unreachable_dispatch(),
+                    crate::ws_endpoint::WsLoopOptions::new(
+                        Arc::default(),
+                        fuz_http::InboundBytesBudget::new(),
+                    ),
+                )
+                .await;
+            })
         }
     };
     let app = axum::Router::new().route("/ws", axum::routing::get(handler));

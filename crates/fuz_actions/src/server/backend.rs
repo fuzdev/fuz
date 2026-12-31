@@ -1,6 +1,7 @@
 //! [`AppBackend`] and [`create_app_backend`] — the composition core every
 //! spine server holds, and the boot sequence that builds it.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -168,6 +169,10 @@ pub struct SpineBackendOptions {
     /// a server whose callers share an address (a classroom behind one NAT)
     /// raises it.
     pub login_ip_rate_limit: RateLimiterOptions,
+    /// How many WebSocket connections one account may hold at once: the next
+    /// one closes the oldest. `None` is no cap. Production:
+    /// [`fuz_realtime::DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT`].
+    pub max_connections_per_account: Option<NonZeroUsize>,
     /// The daemon-token credential state. Production: `None` — the producer
     /// lives in `fuz_testing`, which a production binary cannot link.
     pub daemon_token_state: Option<SharedDaemonTokenState>,
@@ -192,6 +197,9 @@ impl SpineBackendOptions {
             password_hasher,
             rate_limiters: RateLimiterMode::Enforced,
             login_ip_rate_limit: fuz_auth::DEFAULT_LOGIN_IP_RATE_LIMIT,
+            max_connections_per_account: NonZeroUsize::new(
+                fuz_realtime::DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT,
+            ),
             daemon_token_state: None,
             auth_cleanup,
         }
@@ -560,12 +568,13 @@ pub fn build_app_backend_with_pool_size(
     env: &BaseServerEnv,
     spec: &AppBackendSpec,
     options: &SpineBackendOptions,
-    pool_max_size: std::num::NonZeroUsize,
+    pool_max_size: NonZeroUsize,
 ) -> Result<AppBackend, StartupError> {
     let SpineBackendOptions {
         password_hasher,
         rate_limiters,
         login_ip_rate_limit,
+        max_connections_per_account,
         daemon_token_state,
         auth_cleanup,
     } = options;
@@ -639,7 +648,10 @@ pub fn build_app_backend_with_pool_size(
         audit_emitter,
         bootstrap_available: Arc::new(AtomicBool::new(false)),
         daemon_token_state: daemon_token_state.clone(),
-        realtime: Arc::new(ConnectionRegistry::new()),
+        realtime: Arc::new(
+            ConnectionRegistry::new()
+                .with_max_connections_per_account(*max_connections_per_account),
+        ),
         audit_sse,
         allowed_origins: env.allowed_origins.clone(),
         host_gate: spec.browser_gates.host_gate,
@@ -1311,6 +1323,40 @@ mod tests {
                 .login_ip_rate_limiter
                 .is_none()
         );
+    }
+
+    /// The per-account connection cap reaches the registry: the option's
+    /// value, the spine default from [`SpineBackendOptions::production`], and
+    /// no cap for `None`.
+    #[test]
+    fn the_connection_cap_is_the_options() {
+        let env = env();
+        let spec = AppBackendSpec {
+            session_cookie_name: "__Host-spine_test_session",
+            migration_namespaces: &[],
+            expected_schema_json: None,
+            audit_sse: None,
+            browser_gates: BrowserGateSpec::DEFAULT,
+        };
+        let cap_of = |options: SpineBackendOptions| {
+            build_app_backend(&env, &spec, &options)
+                .expect("the core builds without the database")
+                .realtime
+                .max_connections_per_account()
+        };
+        assert_eq!(
+            cap_of(options()),
+            NonZeroUsize::new(fuz_realtime::DEFAULT_MAX_CONNECTIONS_PER_ACCOUNT)
+        );
+        for max_connections_per_account in [NonZeroUsize::new(3), None] {
+            assert_eq!(
+                cap_of(SpineBackendOptions {
+                    max_connections_per_account,
+                    ..options()
+                }),
+                max_connections_per_account
+            );
+        }
     }
 
     /// The login-success limiter is built through the mode at the spine's

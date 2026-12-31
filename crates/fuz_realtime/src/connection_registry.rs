@@ -281,6 +281,12 @@ impl ConnectionRegistry {
         self
     }
 
+    /// The per-account connection cap, `None` when there is none.
+    #[must_use]
+    pub const fn max_connections_per_account(&self) -> Option<NonZeroUsize> {
+        self.max_connections_per_account
+    }
+
     /// The registry's shutdown signal — cancelled once `close_all_connections`
     /// has run. The connection loop bounds its writes by it (module doc,
     /// "Shutdown").

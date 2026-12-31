@@ -167,8 +167,8 @@ pub const WS_CLOSE_GOING_AWAY_REASON: &str = "Server shutting down";
 /// An inbound message exceeded the receiver's size cap — RFC 6455 §7.4.1
 /// "Message Too Big".
 ///
-/// Sent by the WS read loop when a message or frame is over the upgrade's
-/// `max_message_size` / `max_frame_size` (see
+/// Sent by the WS read loop when a message or frame is over the size cap
+/// passed to [`WsUpgrade::on_upgrade`](crate::WsUpgrade::on_upgrade) (see
 /// `fuz_actions::DEFAULT_WS_MAX_MESSAGE_BYTES`), then the connection ends —
 /// there is no per-message error reply. Twin of `fuz_app`'s
 /// `WS_CLOSE_MESSAGE_TOO_BIG`, so a client sees the same close code from

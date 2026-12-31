@@ -32,7 +32,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes};
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -62,6 +62,7 @@ use crate::ws_close_codes::{
     WS_CLOSE_SESSION_REVOKED_REASON,
 };
 use crate::ws_signals::PendingRequestSignals;
+use crate::ws_socket::WsSocket;
 
 /// The `cancel` protocol method's wire name.
 ///
@@ -968,7 +969,7 @@ impl From<NotAdmitted> for UpgradeRefusal {
 /// a refused socket holds its [`ConnectionRegistry::hold_upgrade`], and a
 /// shutdown's drain, for at most that bound and the linger.
 ///
-/// Generic over the sink so it takes the upgraded `WebSocket` directly and a
+/// Generic over the sink so it takes the upgraded [`WsSocket`] directly and a
 /// channel in tests.
 pub async fn refuse_upgrade<S>(mut socket: S, refusal: UpgradeRefusal)
 where
@@ -1007,10 +1008,10 @@ fn sender_dropped_exit(close_reason: &OnceLock<CloseReason>) -> LoopExit {
 /// Classify a failed socket read into the loop's exit.
 ///
 /// An over-cap message surfaces as tungstenite's
-/// `Error::Capacity(CapacityError::MessageTooLong)` — for both the upgrade's
-/// `max_message_size` and its `max_frame_size` — boxed inside the
-/// `axum::Error`, which exposes no accessor for it, so this downcasts the
-/// boxed source. Every other read failure (protocol violation, transport
+/// `Error::Capacity(CapacityError::MessageTooLong)` — for both the socket's
+/// message limit and its frame limit — boxed inside the `axum::Error`
+/// ([`WsSocket`] boxes it as axum's own socket does), which exposes no
+/// accessor for it, so this downcasts the boxed source. Every other read failure (protocol violation, transport
 /// error) ends the connection without a close frame, as before.
 fn classify_read_error(error: axum::Error) -> LoopExit {
     let inner = error.into_inner();
@@ -1297,7 +1298,7 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   frame when a frame did not fit the connection's outbound queue (sender
 ///   dropped by the send that overflowed it), and a
 ///   [`WS_CLOSE_MESSAGE_TOO_BIG`] (1009) close frame when a read fails on
-///   the upgrade's size cap (`max_message_size` / `max_frame_size`) — twin
+///   the upgrade's size cap ([`crate::WsUpgrade::on_upgrade`]'s) — twin
 ///   of `fuz_app`'s `register_action_ws` size check — after which the socket
 ///   is held for a short bounded linger so the frame outruns the reset an
 ///   unread inbound tail provokes. Other read failures end the connection
@@ -1355,7 +1356,7 @@ async fn receive_silence_expired(silence: &mut Option<ReceiveSilence>) {
 ///   silent that long is closed with [`WS_CLOSE_SERVER_HEARTBEAT_TIMEOUT`]
 ///   (4003); every text or binary frame read resets it.
 pub async fn run_ws_connection(
-    socket: WebSocket,
+    socket: WsSocket,
     registry: Arc<ConnectionRegistry>,
     conn: Connection,
     notify_rx: ConnectionReceiver,
@@ -1436,7 +1437,7 @@ where
 /// The [`run_ws_connection`] loop over the socket's split halves.
 ///
 /// Generic over the sink/stream so the unit tests can drive it with
-/// in-memory channels instead of a live upgraded `WebSocket`.
+/// in-memory channels instead of a live upgraded [`WsSocket`].
 #[expect(
     clippy::too_many_arguments,
     reason = "the split socket halves plus the connection's parts, each owned by a different layer: the registry and its entry, the notification receiver and pending peer requests, the dispatch, and the loop options"

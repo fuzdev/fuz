@@ -2,6 +2,7 @@
 
 mod client_notification;
 mod connection_cap;
+mod fragments;
 mod inbound_dispatch;
 mod outbound_bound;
 mod read_error;

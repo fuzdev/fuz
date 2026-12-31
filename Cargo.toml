@@ -55,14 +55,17 @@ getrandom = "0.3"
 # `fuz_http::parse_json_body`. An axum upgrade compares this list with the new
 # release's defaults.
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "matched-path", "original-uri", "query", "tokio", "tower-log", "tracing", "ws"] }
-# Named directly only to classify axum's WS read errors: `axum::Error` boxes the
-# `tungstenite::Error` underneath, and `fuz_realtime` downcasts it to tell an
-# over-cap message (close 1009) from other read failures — axum exposes no
-# accessor for that. The downcast matches only the exact type axum links, so
-# this MUST track axum's tungstenite version (via tokio-tungstenite): when an
-# axum bump moves it, move this in the same change. No default features — the
-# handshake half is axum's concern.
+# The frames, config and error types under `fuz_realtime`'s `WsSocket`: it sends
+# raw frames, and its loop downcasts a read error to tell an over-cap message
+# (close 1009) from other failures. The downcast matches only the type
+# `tokio-tungstenite` below returns, so the two move together. Kept on the
+# version axum links, so the build holds one copy. No default features: the
+# handshake is axum's.
 tungstenite = { version = "0.29", default-features = false }
+# The stream `WsSocket` owns, to send a large message as fragments, which
+# axum's own socket can't. The version axum links (no new package). No default
+# features: the handshake is axum's.
+tokio-tungstenite = { version = "0.29", default-features = false }
 # The connection layer under axum, named directly so `fuz_http`'s
 # `serve_with_shutdown` runs its own accept loop: axum's serve waits on every
 # connection, and a client that stops reading holds its connection, and with
