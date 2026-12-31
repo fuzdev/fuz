@@ -471,7 +471,10 @@ decoding that doesn't fingerprint the backend, and `/ready`.
   doesn't parse as an object. `cargo tree -e features -i serde_json` finds
   the dependency. A workspace on the spine
   names axum's other default features under `default-features = false`, answers
-  JSON with `fuz_http::Json`, and reads a body with `parse_json_body`.
+  JSON with `fuz_http::Json`, and reads a body with `parse_json_body` over an
+  `InboundBody`, the extractor that charges a body to the in-flight budget
+  as it arrives. A handler takes `InboundBody` where it would take `Bytes`,
+  and its state hands over the budget (`FromRef`).
 - **A request no route answers gets one answer, the TS twin's.** Every
   group's routed paths answer a method they don't serve with `405
   {"error":"method_not_allowed"}` and `Allow`, behind the group's gates and

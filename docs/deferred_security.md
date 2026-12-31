@@ -196,10 +196,18 @@ credential-deadline closes — are ./crates.md (§ Spine cross-crate rules and t
 
 ### HTTP connections
 
-- **A request-body deadline** — once the head is in, nothing times the body, so
-  a client declaring a body and never sending it holds a connection and handler,
-  unauthenticated on `/login`, `/signup`, `/bootstrap`. The fix belongs where
-  the body is buffered, not on the socket.
+- **Slow JSON bodies hold the bytes they sent.** The spine's JSON handlers
+  charge a body to the in-flight budget as it arrives and read it under
+  `fuz_http::INBOUND_BODY_READ_TIMEOUT` (`fuz_http::InboundBody`), so a request
+  that stalls holds what it sent until the deadline, unauthenticated on
+  `/rpc`, `/login`, `/password`, `/signup` and `/bootstrap`. Clients that together send the
+  whole budget within a deadline can hold it full, and a request carrying JSON
+  is refused until they time out. A reverse proxy that buffers a body before
+  passing it on closes it, which is what a deployed spine server sits behind;
+  one that listens with nothing in front relies on being loopback-only.
+- **A deadline on a body read outside the JSON handlers.** A consumer's own
+  streamed bodies (uploads, files) have the size cap of their route and
+  whatever deadline the consumer gives them; the spine gives none.
 - **A lingering close after an early response** — a response sent before the
   body was read (a 413) closes with the rest unread, which the kernel turns into
   a reset the client may see instead of the status (nginx's `lingering_close`).

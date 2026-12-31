@@ -46,8 +46,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
-use axum::body::Bytes;
-use axum::extract::{Extension, State};
+use axum::body::{Body, Bytes};
+use axum::extract::{Extension, FromRequest as _, Request, State};
 use axum::http::{
     HeaderMap, StatusCode, header::CONTENT_TYPE, header::ORIGIN, header::RETRY_AFTER,
     header::SET_COOKIE,
@@ -63,7 +63,7 @@ use fuz_auth::{
     RateLimiterOptions, USERNAME_PROVIDED_LENGTH_MAX, login_handler, query_session_enforce_limit,
 };
 use fuz_db::Pool;
-use fuz_http::ClientIp;
+use fuz_http::{ClientIp, InboundBody};
 use fuz_testing::{
     RecordingConnectionCloser, execute_sql, query_scalar, response_text, unreachable_pool,
 };
@@ -179,9 +179,17 @@ async fn call_login(
         State(state.clone()),
         client_ip,
         json_headers(),
-        login_body(username, password),
+        read(state, login_body(username, password)).await,
     )
     .await
+}
+
+/// `bytes` as a body read under `state`'s budget, as a request hands the
+/// handler one.
+async fn read(state: &AccountRouteState, bytes: Bytes) -> InboundBody {
+    InboundBody::from_request(Request::new(Body::from(bytes)), state)
+        .await
+        .expect("the body reads")
 }
 
 /// Seed an `account` row with a chosen `password_hash` (canonical lowercase
@@ -278,6 +286,7 @@ async fn login_rejects_unknown_body_field() {
         }))
         .expect("serialize login body"),
     );
+    let body = read(&state, body).await;
     let response = login_handler(State(state), None, json_headers(), body).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(
@@ -286,13 +295,59 @@ async fn login_rejects_unknown_body_field() {
     );
 }
 
-/// **Scan, then the budget, then the parse.** With the server's in-flight
-/// budget spent, a login body past the token cap is still `invalid_json_body`,
-/// while a valid one is the flat 503 before any lookup or verify; once the
-/// budget frees the same body reaches the handler, and its charge is released
-/// with the response.
+/// With the budget spent, a login of the wrong content type still answers
+/// its 415: the refusal is the handler's to place, after its own checks.
 #[tokio::test]
-async fn login_scans_then_charges_then_parses() {
+async fn a_spent_budget_leaves_the_content_type_refusal_first() {
+    let (hasher, _) = RecordingHasher::new("unused");
+    let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
+    let state = build_state(unreachable_pool(), hasher, audit, None, None);
+    let _hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS)
+        .unwrap();
+    let body = read(&state, login_body("alice", "valid-password-123")).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, "text/plain".parse().unwrap());
+    let response = login_handler(State(state.clone()), None, headers, body).await;
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+/// And a password change with no credential still answers its 401: on that
+/// route the credential is checked ahead of the body.
+#[tokio::test]
+async fn a_spent_budget_leaves_the_password_routes_401_first() {
+    let (hasher, _) = RecordingHasher::new("unused");
+    let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
+    let state = build_state(unreachable_pool(), hasher, audit, None, None);
+    let _hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS)
+        .unwrap();
+    let body = read(
+        &state,
+        Bytes::from_static(br#"{"current_password":"a","new_password":"b"}"#),
+    )
+    .await;
+    let response =
+        fuz_auth::password_handler(State(state.clone()), None, json_headers(), body).await;
+    assert_eq!(
+        response_text(response).await,
+        (
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"authentication_required"}"#.to_owned()
+        )
+    );
+}
+
+/// **The budget, then the scan, then the parse.** With the server's in-flight
+/// budget spent a login body isn't read, so it is the flat 503 whatever it
+/// holds; with room for its text and not its tokens, one past the token cap is
+/// `invalid_json_body` and a valid one the 503, before any lookup or verify.
+/// Once the budget frees the same body reaches the handler, and its charge is
+/// released with the response.
+#[tokio::test]
+async fn login_charges_then_scans_then_parses() {
     let (hasher, verify_hashes) = RecordingHasher::new("unused");
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let state = build_state(unreachable_pool(), hasher, audit, None, None);
@@ -301,11 +356,32 @@ async fn login_scans_then_charges_then_parses() {
         vec!["0"; fuz_http::MAX_JSON_TOKENS].join(",")
     ));
 
+    let unavailable = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        r#"{"error":"service_unavailable"}"#.to_owned(),
+    );
+    let body = login_body("alice", "valid-password-123");
+
+    // spent: neither body is read, so each is the 503 whatever it holds
     let hog = state
         .inbound_budget
         .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS)
         .unwrap();
-    let response = login_handler(State(state.clone()), None, json_headers(), over_cap).await;
+    for bytes in [over_cap.clone(), body.clone()] {
+        let refused = read(&state, bytes).await;
+        let response = login_handler(State(state.clone()), None, json_headers(), refused).await;
+        assert_eq!(response_text(response).await, unavailable);
+    }
+    drop(hog);
+
+    // room for the text and not for its tokens: past the cap is the 400, since
+    // the scan comes ahead of the tokens' charge
+    let hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS - over_cap.len())
+        .unwrap();
+    let held = read(&state, over_cap).await;
+    let response = login_handler(State(state.clone()), None, json_headers(), held).await;
     assert_eq!(
         response_text(response).await,
         (
@@ -313,19 +389,19 @@ async fn login_scans_then_charges_then_parses() {
             r#"{"error":"invalid_json_body"}"#.to_owned()
         )
     );
-    let body = login_body("alice", "valid-password-123");
-    let response = login_handler(State(state.clone()), None, json_headers(), body.clone()).await;
-    assert_eq!(
-        response_text(response).await,
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            r#"{"error":"service_unavailable"}"#.to_owned()
-        )
-    );
+    drop(hog);
+    let hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS - body.len())
+        .unwrap();
+    let held = read(&state, body.clone()).await;
+    let response = login_handler(State(state.clone()), None, json_headers(), held).await;
+    assert_eq!(response_text(response).await, unavailable);
     assert!(verify_hashes.lock().unwrap().is_empty());
 
     drop(hog);
     // past the budget, the handler runs: its lookup hits the dead pool
+    let body = read(&state, body).await;
     let response = login_handler(State(state.clone()), None, json_headers(), body).await;
     assert_ne!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -348,7 +424,7 @@ async fn login_answers_invalid_json_body_for_a_non_object_body() {
             State(state.clone()),
             None,
             json_headers(),
-            Bytes::from(body),
+            read(&state, Bytes::from(body)).await,
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body:?}");
@@ -387,13 +463,8 @@ async fn login_rejects_disallowed_origin() {
 
     let mut headers = json_headers();
     headers.insert(ORIGIN, "http://evil.example".parse().unwrap());
-    let response = login_handler(
-        State(state),
-        None,
-        headers,
-        login_body("alice", "correct-password"),
-    )
-    .await;
+    let body = read(&state, login_body("alice", "correct-password")).await;
+    let response = login_handler(State(state), None, headers, body).await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(
@@ -419,7 +490,7 @@ async fn login_refuses_bodies_a_browser_sends_without_a_preflight() {
             State(state.clone()),
             None,
             headers,
-            login_body("alice", "correct-password"),
+            read(&state, login_body("alice", "correct-password")).await,
         )
         .await;
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);

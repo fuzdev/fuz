@@ -7,8 +7,7 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, FromRef, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
@@ -23,7 +22,7 @@ use crate::route_helpers::{
 use crate::route_response::rate_limit_exceeded;
 use crate::signup::{SignupInput, SignupOptions, signup_handler};
 use crate::timing::{FailFloor, warn_if_fail_floor_disabled};
-use fuz_http::ClientIp;
+use fuz_http::{ClientIp, InboundBody};
 
 /// State for the signup router.
 #[derive(Clone)]
@@ -31,9 +30,15 @@ pub struct SignupRouteState {
     pub options: Arc<SignupOptions>,
     /// The server's in-flight budget on inbound JSON
     /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
-    /// ([`fuz_http::parse_json_body`]) after its token scan and before its
-    /// parse, and held until the response.
+    /// ([`fuz_http::InboundBody`]) as it arrives, and held until the response.
     pub inbound_budget: fuz_http::InboundBytesBudget,
+}
+
+/// The budget an [`InboundBody`] is charged to, for the signup route's handler.
+impl FromRef<SignupRouteState> for fuz_http::InboundBytesBudget {
+    fn from_ref(state: &SignupRouteState) -> Self {
+        state.inbound_budget.clone()
+    }
 }
 
 impl std::fmt::Debug for SignupRouteState {
@@ -71,7 +76,7 @@ async fn signup_route(
     State(state): State<SignupRouteState>,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: InboundBody,
 ) -> Response {
     if let Err(refused) = state.options.gate.check_origin(&headers) {
         return refused;
@@ -80,15 +85,14 @@ async fn signup_route(
         return fuz_http::unsupported_content_type_response();
     }
 
-    // Take the raw body, not an extractor that parses it, so the origin check
+    // Take the body as read, not an extractor that parses it, so the origin check
     // runs before parsing and a refused body answers the twin's `400`
     // (`fuz_http::parse_json_body`) — mirrors `account_login` /
     // `account_password`.
-    let (input, _body_charge): (SignupInput, _) =
-        match fuz_http::parse_json_body(&body, &state.inbound_budget) {
-            Ok(parsed) => parsed,
-            Err(refused) => return refused,
-        };
+    let (input, _body_charge): (SignupInput, _) = match fuz_http::parse_json_body(body) {
+        Ok(parsed) => parsed,
+        Err(refused) => return refused,
+    };
 
     let client_ip_str = ClientIp::from_extension(client_ip.as_ref()).map(str::to_owned);
 

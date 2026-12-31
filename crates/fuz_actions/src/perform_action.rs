@@ -193,11 +193,20 @@ pub struct ActionDispatch {
     /// both transports and the auth spec set.
     pub rate_limits: ActionRateLimits,
     /// The server's in-flight budget on inbound JSON
-    /// ([`fuz_http::InboundBytesBudget`]): the RPC handlers charge a request
-    /// against it after the token scan and before the parse, and the WS loop
+    /// ([`fuz_http::InboundBytesBudget`]): the `POST` handler charges a body
+    /// as it arrives and its tokens once scanned, the `GET` handler its
+    /// `?params=` after their scan, both before the parse, and the WS loop
     /// charges each request it admits. One per server, shared by both
     /// transports.
     pub inbound_budget: fuz_http::InboundBytesBudget,
+}
+
+/// The budget a [`fuz_http::InboundBody`] is charged to, for the RPC `POST`
+/// handler.
+impl axum::extract::FromRef<ActionDispatch> for fuz_http::InboundBytesBudget {
+    fn from_ref(dispatch: &ActionDispatch) -> Self {
+        dispatch.inbound_budget.clone()
+    }
 }
 
 impl ActionDispatch {

@@ -215,7 +215,7 @@ async fn both_rpc_handlers_refuse_a_foreign_origin_first() {
         axum::extract::State(state()),
         None,
         foreign.clone(),
-        axum::body::Bytes::from_static(b"not json"),
+        read_body("not json").await,
     )
     .await;
     assert_eq!(read(post).await, forbidden);
@@ -302,10 +302,20 @@ async fn every_get_response_past_the_origin_check_is_no_store() {
         axum::extract::State(state()),
         None,
         axum::http::HeaderMap::new(),
-        axum::body::Bytes::from_static(b"{}"),
+        read_body("{}").await,
     )
     .await;
     assert_eq!(cache_control(&post), None, "POST is not the GET route");
+}
+
+/// `text` as a body read under a budget with room for it, for a handler called
+/// directly.
+async fn read_body(text: &'static str) -> fuz_http::InboundBody {
+    use axum::extract::FromRequest as _;
+    let request = axum::extract::Request::new(axum::body::Body::from(text));
+    fuz_http::InboundBody::from_request(request, &fuz_http::InboundBytesBudget::new())
+        .await
+        .unwrap()
 }
 
 /// Dispatch one method over `POST /rpc` — the router a consumer mounts — and
@@ -709,14 +719,16 @@ async fn past_the_token_cap_rpc_answers_the_parse_refusal() {
     assert_eq!(rpc_over_http(&state, get(&params(at_cap - 1))).await.0, 401);
 }
 
-/// **Scan, then the budget, then the parse, then credentials.** With the
-/// server's budget spent, a body past the token cap still answers its parse
-/// refusal (the scan is first), while invalid JSON and an anonymous call to an
-/// account method both answer `service_unavailable` at 503 (the charge
-/// precedes the parse and the dispatch); once the budget frees they answer as
-/// usual, and every charge was released with its response.
+/// **The budget, then the scan, then the parse, then credentials.** With the
+/// server's budget spent, a `POST` body isn't held, so one past the token cap,
+/// invalid JSON and an anonymous call to an account method all answer
+/// `service_unavailable` at 503; with room for a body's text and not its
+/// tokens, one past the cap answers its parse refusal (the scan precedes the
+/// tokens' charge). `GET`'s `?params=` are scanned, then charged. Once the
+/// budget frees they answer as usual, and every charge was released with its
+/// response.
 #[tokio::test]
-async fn rpc_scans_then_charges_then_parses_then_resolves_credentials() {
+async fn rpc_charges_then_scans_then_parses_then_resolves_credentials() {
     let state = budget_rpc_state();
     let call = r#"{"jsonrpc":"2.0","id":1,"method":"whoami","params":{}}"#;
     let over_cap = format!(
@@ -738,9 +750,10 @@ async fn rpc_scans_then_charges_then_parses_then_resolves_credentials() {
         .inbound_budget
         .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS)
         .unwrap();
-    let (status, body) = rpc_over_http(&state, post(over_cap.clone())).await;
-    assert_eq!(status, 400);
-    assert!(body.contains("-32700"), "{body}");
+    assert_eq!(
+        rpc_over_http(&state, post(over_cap.clone())).await,
+        unavailable("null")
+    );
     assert_eq!(
         rpc_over_http(&state, post("not json")).await,
         unavailable("null")
@@ -762,6 +775,22 @@ async fn rpc_scans_then_charges_then_parses_then_resolves_credentials() {
     assert_eq!(rpc_over_http(&state, no_params).await.0, 401);
 
     drop(hog);
+    // room for the text alone: the scan refuses it ahead of the tokens' charge
+    let hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS - over_cap.len())
+        .unwrap();
+    let (status, body) = rpc_over_http(&state, post(over_cap.clone())).await;
+    assert_eq!(status, 400);
+    assert!(body.contains("-32700"), "{body}");
+    drop(hog);
+    let hog = state
+        .inbound_budget
+        .try_charge(fuz_http::INBOUND_BYTES_BUDGET_PER_PROCESS - call.len())
+        .unwrap();
+    assert_eq!(rpc_over_http(&state, post(call)).await, unavailable("null"));
+    drop(hog);
+
     assert_eq!(rpc_over_http(&state, post("not json")).await.0, 400);
     assert_eq!(rpc_over_http(&state, post(call)).await.0, 401);
     assert_eq!(rpc_over_http(&state, get("%7B%7D")).await.0, 401);

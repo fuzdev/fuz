@@ -6,8 +6,7 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, FromRef, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
@@ -21,7 +20,7 @@ use crate::route_helpers::{
     account_created_response, password_work_busy_response, set_cookie_header,
 };
 use crate::route_response::rate_limit_exceeded;
-use fuz_http::ClientIp;
+use fuz_http::{ClientIp, InboundBody};
 
 /// State for the bootstrap router.
 #[derive(Clone)]
@@ -29,9 +28,15 @@ pub struct BootstrapRouteState {
     pub options: Arc<BootstrapOptions>,
     /// The server's in-flight budget on inbound JSON
     /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
-    /// ([`fuz_http::parse_json_body`]) after its token scan and before its
-    /// parse, and held until the response.
+    /// ([`fuz_http::InboundBody`]) as it arrives, and held until the response.
     pub inbound_budget: fuz_http::InboundBytesBudget,
+}
+
+/// The budget an [`InboundBody`] is charged to, for the bootstrap route's handler.
+impl FromRef<BootstrapRouteState> for fuz_http::InboundBytesBudget {
+    fn from_ref(state: &BootstrapRouteState) -> Self {
+        state.inbound_budget.clone()
+    }
 }
 
 impl std::fmt::Debug for BootstrapRouteState {
@@ -62,7 +67,7 @@ async fn bootstrap_route(
     State(state): State<BootstrapRouteState>,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: InboundBody,
 ) -> Response {
     if let Err(refused) = state.options.gate.check_origin(&headers) {
         return refused;
@@ -71,14 +76,13 @@ async fn bootstrap_route(
         return fuz_http::unsupported_content_type_response();
     }
 
-    // Take the raw body, not an extractor that parses it, so the origin and
+    // Take the body as read, not an extractor that parses it, so the origin and
     // content-type checks run before parsing, and a refused body answers the
     // twin's `400` — mirrors `signup_routes`.
-    let (input, _body_charge): (BootstrapInput, _) =
-        match fuz_http::parse_json_body(&body, &state.inbound_budget) {
-            Ok(parsed) => parsed,
-            Err(refused) => return refused,
-        };
+    let (input, _body_charge): (BootstrapInput, _) = match fuz_http::parse_json_body(body) {
+        Ok(parsed) => parsed,
+        Err(refused) => return refused,
+    };
     let client_ip_str = ClientIp::from_extension(client_ip.as_ref()).map(str::to_owned);
 
     match bootstrap_handler(&state.options, client_ip_str, input).await {

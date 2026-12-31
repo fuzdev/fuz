@@ -14,7 +14,6 @@
 //! no metadata, and the account's id when the identifier matched one, matching
 //! the TS side.
 
-use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -39,7 +38,7 @@ use crate::route_helpers::{password_work_busy_response, session_cookie_header};
 use crate::route_response::rate_limit_exceeded;
 use crate::session_queries::{CappedSession, create_capped_session};
 use crate::timing::{compute_fail_deadline, wait_for_deadline};
-use fuz_http::ClientIp;
+use fuz_http::{ClientIp, InboundBody};
 
 // -- Tunables -------------------------------------------------------------
 
@@ -94,16 +93,16 @@ struct LoginSuccess {
 
 /// `POST /login` handler.
 ///
-/// Takes the raw `Bytes` body, not an extractor that parses it, so the origin
-/// check runs before body parsing — matching TS middleware order (origin →
-/// input validation) — and so a refused body answers the twin's `400`
+/// Takes the body as read ([`InboundBody`]), not an extractor that parses it,
+/// so the origin check runs before body parsing — matching TS middleware order
+/// (origin → input validation) — and so a refused body answers the twin's `400`
 /// (`fuz_http::parse_json_body`). Mirrors `account_password`'s body-handling
 /// shape.
 pub async fn login_handler(
     State(state): State<AccountRouteState>,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: InboundBody,
 ) -> Response {
     if let Err(refused) = state.gate.check_origin(&headers) {
         return refused;
@@ -112,11 +111,10 @@ pub async fn login_handler(
         return fuz_http::unsupported_content_type_response();
     }
 
-    let (input, _body_charge): (LoginInput, _) =
-        match fuz_http::parse_json_body(&body, &state.inbound_budget) {
-            Ok(parsed) => parsed,
-            Err(refused) => return refused,
-        };
+    let (input, _body_charge): (LoginInput, _) = match fuz_http::parse_json_body(body) {
+        Ok(parsed) => parsed,
+        Err(refused) => return refused,
+    };
 
     let client_ip_str = ClientIp::as_str_or_unresolved(client_ip.as_ref()).to_owned();
     match login_inner(&state, client_ip_str, input).await {

@@ -78,6 +78,7 @@ pub mod query;
 pub mod request_target;
 
 // === JSON request bodies (TS-twin `invalid_json_body` / `invalid_request_body`) ===
+pub mod inbound_body;
 pub mod inbound_budget;
 pub mod json_body;
 pub mod json_scan;
@@ -119,6 +120,7 @@ pub use host::{
     ERROR_FORBIDDEN_HOST, HOST_REFUSAL_WARN_INTERVAL, forbidden_host_response,
     format_host_refusal_warning, is_loopback_host,
 };
+pub use inbound_body::{INBOUND_BODY_READ_TIMEOUT, InboundBody, InboundBodyRefusal};
 pub use inbound_budget::{
     INBOUND_BYTES_BUDGET_PER_CONNECTION_MIN, INBOUND_BYTES_BUDGET_PER_PROCESS, InboundBytesBudget,
     InboundBytesCharge, JSON_TOKEN_HEAP_BYTES, inbound_bytes_budget_per_connection, inbound_charge,

@@ -26,13 +26,16 @@
 //! ## Inbound JSON
 //!
 //! Both handlers bound what they parse before parsing it, and before the
-//! credential walk, so an anonymous request is bounded the same: the token
-//! scan ([`fuz_http::count_json_tokens`]; past the cap, the answer an
-//! unparseable body or `?params=` gets), then a charge against the server's
-//! in-flight budget ([`ActionDispatch::inbound_budget`]; past it,
-//! `service_unavailable` at 503 with [`fuz_http::INBOUND_BUDGET_EXHAUSTED_MESSAGE`],
-//! id null on `POST` and the request's on `GET`), held until the response, then
-//! the parse.
+//! credential walk, so an anonymous request is bounded the same, against the
+//! server's in-flight budget ([`ActionDispatch::inbound_budget`]) and the
+//! token cap ([`fuz_http::count_json_tokens`]). A `POST` body is charged its
+//! bytes as they arrive ([`fuz_http::InboundBody`]), then scanned, then
+//! charged its tokens; `GET`'s `?params=`, already in hand, are scanned, then
+//! charged whole. Past the budget is `service_unavailable` at 503 with
+//! [`fuz_http::INBOUND_BUDGET_EXHAUSTED_MESSAGE`], id null on `POST` and the
+//! request's on `GET`; past the cap, the answer an unparseable body or
+//! `?params=` gets. The charge is held until the response, and the parse
+//! comes last.
 //!
 //! ## The GET transport
 //!
@@ -50,14 +53,13 @@
 //! it. A refusal ahead of the handler (the stack's origin layer, and the
 //! handler's own origin belt, its twin) does not carry it, as on the twin.
 
-use axum::body::Bytes;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use fuz_auth::OriginChecked;
 use fuz_http::{
-    Classified, ClientIp, JsonrpcError, classify, invalid_params, invalid_request,
-    jsonrpc_error_http_response, method_not_found, parse_error,
+    Classified, ClientIp, InboundBody, InboundBodyRefusal, JsonrpcError, classify, invalid_params,
+    invalid_request, jsonrpc_error_http_response, method_not_found, parse_error,
 };
 use fuz_realtime::{SignalToken, http_noop_notify, noop_action_peer};
 use serde_json::Value;
@@ -199,7 +201,7 @@ pub async fn rpc_post_handler(
     State(dispatch): State<ActionDispatch>,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: InboundBody,
 ) -> Response {
     // The gate's origin check — the in-handler half of the belt the stack's
     // `origin_layer` also wears (`fuz_http::compose_stack`).
@@ -213,19 +215,20 @@ pub async fn rpc_post_handler(
         return fuz_http::unsupported_content_type_response();
     }
 
-    // The token scan, then the server's in-flight budget, then the parse —
-    // all ahead of the credential walk, so an anonymous body is bounded too. A
-    // body past the token cap is refused as an unparseable one; one the budget
-    // can't hold now is `service_unavailable` at 503, id null (nothing is
-    // parsed yet). The charge is held until the response.
-    let Some(tokens) = fuz_http::count_json_tokens(&body) else {
-        return jsonrpc_error_http_response(Value::Null, parse_error());
-    };
-    let Some(_charge) = dispatch
-        .inbound_budget
-        .try_charge(fuz_http::inbound_charge(body.len(), tokens))
-    else {
-        return jsonrpc_error_http_response(Value::Null, fuz_http::inbound_budget_exhausted());
+    // The server's in-flight budget, charged the body's bytes as they arrived
+    // (`InboundBody`), then the token scan and the tokens' charge, then
+    // the parse — all ahead of the credential walk, so an anonymous body is
+    // bounded too. A body the budget can't hold now is `service_unavailable`
+    // at 503, id null (nothing is parsed yet); one past the token cap is
+    // refused as an unparseable one. The charge is held until the response.
+    let (body, _charge) = match body.admit() {
+        Ok(admitted) => admitted,
+        Err(InboundBodyRefusal::BudgetExhausted) => {
+            return jsonrpc_error_http_response(Value::Null, fuz_http::inbound_budget_exhausted());
+        }
+        Err(InboundBodyRefusal::TokenCap) => {
+            return jsonrpc_error_http_response(Value::Null, parse_error());
+        }
     };
 
     // decoded as the REST bodies are (`fuz_http::decode_json_text`) — the

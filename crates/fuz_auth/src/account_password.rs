@@ -22,7 +22,6 @@
 //! dropped mid-commit, when the change may have landed — closes the account's
 //! connections first, then answers the 500.
 
-use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -57,7 +56,7 @@ use crate::route_response::{credential_type_required_response, rate_limit_exceed
 use crate::session_queries::{
     query_session_is_live, query_session_live_password_hash, query_session_revoke_all_for_account,
 };
-use fuz_http::ClientIp;
+use fuz_http::{ClientIp, InboundBody};
 
 /// Password change request body.
 ///
@@ -93,7 +92,7 @@ pub async fn password_handler(
     State(state): State<AccountRouteState>,
     client_ip: Option<Extension<ClientIp>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: InboundBody,
 ) -> Response {
     let origin = match state.gate.check_origin(&headers) {
         Ok(origin) => origin,
@@ -116,7 +115,7 @@ async fn password_inner(
     state: &AccountRouteState,
     client_ip: String,
     origin: OriginChecked<'_>,
-    body: Bytes,
+    body: InboundBody,
 ) -> Result<Response, Response> {
     // Reserved, not checked: the attempt counts against the shared login
     // limiters from here until it settles, so a concurrent burst of guesses at
@@ -152,8 +151,7 @@ async fn password_inner(
         ));
     }
 
-    let (input, _body_charge): (PasswordInput, _) =
-        fuz_http::parse_json_body(&body, &state.inbound_budget)?;
+    let (input, _body_charge): (PasswordInput, _) = fuz_http::parse_json_body(body)?;
 
     // The twin's `PasswordChangeInput` bounds both fields — `current_password`
     // as `PasswordProvided` (1..=300), `new_password` as `Password`

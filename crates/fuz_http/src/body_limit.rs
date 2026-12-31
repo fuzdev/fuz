@@ -22,8 +22,9 @@
 //! - **A body with no declared length** (`Transfer-Encoding: chunked`) is
 //!   counted as it is read, so the outcome belongs to whatever reads it. A
 //!   layer beneath that refuses on the headers (the origin check) answers its
-//!   own status; a handler that buffers the body (`Bytes`) answers `413` once
-//!   more than the cap has arrived; a handler that never reads the body
+//!   own status; a handler that buffers the body ([`crate::InboundBody`],
+//!   `Bytes`) answers `413` once more than the cap has arrived, unless the
+//!   in-flight budget ran out first; a handler that never reads the body
 //!   answers its own status, and hyper closes the connection rather than read
 //!   the rest. Nothing past the cap reaches a handler either way.
 //!

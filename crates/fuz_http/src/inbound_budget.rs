@@ -6,8 +6,10 @@
 //! and HTTP request shares one heap. So each HTTP request's JSON and each WS
 //! request is charged [`inbound_charge`] — its text bytes plus
 //! [`JSON_TOKEN_HEAP_BYTES`] per token ([`crate::count_json_tokens`]), an
-//! estimate of the parsed tree — and shed past a budget. HTTP's counts against
-//! the process budget only, a WS request's against both:
+//! estimate of the parsed tree — and shed past a budget. An HTTP body's bytes
+//! are charged as they arrive ([`crate::InboundBody`]) and its tokens once it
+//! is read. HTTP's counts against the process budget only, a WS request's
+//! against both:
 //!
 //! - [`inbound_bytes_budget_per_connection`], a plain counter the WS loop owns,
 //!   charged when a request is admitted and credited when it finishes, is
@@ -125,7 +127,7 @@ impl InboundBytesBudget {
         Arc::clone(&self.permits)
             .try_acquire_many_owned(charge)
             .ok()
-            .map(|permit| InboundBytesCharge { _permit: permit })
+            .map(|permit| InboundBytesCharge { permit })
     }
 
     /// The bytes not charged now.
@@ -145,7 +147,30 @@ impl Default for InboundBytesBudget {
 #[derive(Debug)]
 #[must_use = "the charge is released when dropped"]
 pub struct InboundBytesCharge {
-    _permit: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
+}
+
+impl InboundBytesCharge {
+    /// The bytes this charge holds.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.permit.num_permits()
+    }
+
+    /// Charge `bytes` more against the same budget, or `false` when it can't
+    /// hold them now, the charge unchanged. Never waits.
+    pub(crate) fn try_grow(&mut self, bytes: usize) -> bool {
+        let Ok(more) = u32::try_from(bytes) else {
+            return false;
+        };
+        match Arc::clone(self.permit.semaphore()).try_acquire_many_owned(more) {
+            Ok(more) => {
+                self.permit.merge(more);
+                true
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 #[cfg(test)]

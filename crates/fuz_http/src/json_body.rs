@@ -2,7 +2,7 @@
 //!
 //! `fuz_app`'s route pipeline (`create_input_validation` in
 //! `http/route_spec.ts`) reads a body with `read_json_body` — the body's
-//! bytes (`c.req.arrayBuffer()`) decoded as UTF-8 text, then
+//! bytes, read off the request's stream, decoded as UTF-8 text, then
 //! `parse_json_text` — and answers `400 invalid_json_body` when that throws or
 //! yields anything but an object (`null`, an array, a scalar). Only an object
 //! that fails the input schema is `400 invalid_request_body`. A handler
@@ -43,7 +43,8 @@ use std::borrow::Cow;
 use axum::response::Response;
 use serde::de::DeserializeOwned;
 
-use crate::inbound_budget::{InboundBytesBudget, InboundBytesCharge};
+use crate::inbound_body::{InboundBody, InboundBodyRefusal};
+use crate::inbound_budget::InboundBytesCharge;
 use crate::rest_error::{invalid_json_body_response, invalid_request_body_response};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -65,20 +66,22 @@ pub fn decode_json_text(body: &[u8]) -> Cow<'_, str> {
 }
 
 /// Decode a JSON request body into `T`, refusing as the TS twin does, and
-/// charge it against the server's in-flight `budget`.
+/// hand back its charge against the server's in-flight budget.
 ///
 /// Call after the content-type check, as the twin's pipeline does (`415`
-/// before `400`). The order is the token scan, the charge, then the parse, so
-/// a body the budget can't hold is never parsed. Hold the returned charge
-/// until the response.
+/// before `400`). `body` was charged its bytes as they arrived
+/// ([`InboundBody`]); this adds its tokens' charge, then parses, so a body
+/// whose bytes or tokens the budget can't hold is never parsed. Hold the
+/// returned charge until the response.
 ///
 /// # Errors
 ///
-/// Returns the denial `Response` (`Err`): the flat 400 `invalid_json_body`
-/// when the body holds more than [`crate::MAX_JSON_TOKENS`] tokens, doesn't
-/// parse as JSON (an empty body included), or isn't an object; the 503
-/// [`crate::inbound_budget_exhausted_response`] when `budget` can't hold its
-/// [`crate::inbound_charge`]; the 400 `invalid_request_body` when the object
+/// Returns the denial `Response` (`Err`): the 503
+/// [`crate::inbound_budget_exhausted_response`] when the budget couldn't hold
+/// the body or can't hold its tokens ([`crate::inbound_charge`]); the flat 400
+/// `invalid_json_body` when the body holds more than
+/// [`crate::MAX_JSON_TOKENS`] tokens, doesn't parse as JSON (an empty body
+/// included), or isn't an object; the 400 `invalid_request_body` when the object
 /// holds U+0000 in a string or key ([`crate::scan_json_value`]) or doesn't
 /// deserialize to `T`.
 #[expect(
@@ -86,16 +89,15 @@ pub fn decode_json_text(body: &[u8]) -> Cow<'_, str> {
     reason = "Err is the ready-to-return axum Response — the spine REST handler idiom"
 )]
 pub fn parse_json_body<T: DeserializeOwned>(
-    body: &[u8],
-    budget: &InboundBytesBudget,
+    body: InboundBody,
 ) -> Result<(T, InboundBytesCharge), Response> {
-    // past the token cap, refused as unparseable before a tree is built
-    let tokens = crate::count_json_tokens(body).ok_or_else(invalid_json_body_response)?;
-    let charge = budget
-        .try_charge(crate::inbound_charge(body.len(), tokens))
-        .ok_or_else(crate::inbound_budget_exhausted_response)?;
+    let (body, charge) = body.admit().map_err(|refusal| match refusal {
+        // past the token cap, refused as unparseable before a tree is built
+        InboundBodyRefusal::TokenCap => invalid_json_body_response(),
+        InboundBodyRefusal::BudgetExhausted => crate::inbound_budget_exhausted_response(),
+    })?;
     let value: serde_json::Value =
-        serde_json::from_str(&decode_json_text(body)).map_err(|_| invalid_json_body_response())?;
+        serde_json::from_str(&decode_json_text(&body)).map_err(|_| invalid_json_body_response())?;
     if !value.is_object() {
         return Err(invalid_json_body_response());
     }
@@ -111,6 +113,9 @@ pub fn parse_json_body<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inbound_budget::InboundBytesBudget;
+    use axum::body::Body;
+    use axum::extract::{FromRequest as _, Request};
     use axum::http::StatusCode;
     use serde::Deserialize;
 
@@ -120,9 +125,20 @@ mod tests {
         name: String,
     }
 
+    /// `bytes` as a body read under `budget`.
+    async fn read_under(budget: &InboundBytesBudget, bytes: &[u8]) -> InboundBody {
+        InboundBody::from_request(Request::new(Body::from(bytes.to_vec())), budget)
+            .await
+            .expect("the body reads")
+    }
+
+    /// `bytes` as a body read under a budget with room for it.
+    async fn read(bytes: &[u8]) -> InboundBody {
+        read_under(&InboundBytesBudget::new(), bytes).await
+    }
+
     async fn refusal(body: &[u8]) -> String {
-        let response =
-            parse_json_body::<Input>(body, &InboundBytesBudget::new()).expect_err("refused");
+        let response = parse_json_body::<Input>(read(body).await).expect_err("refused");
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -169,14 +185,16 @@ mod tests {
         );
     }
 
-    /// The scan, then the charge, then the parse: with the budget spent, a
-    /// body past the token cap is still `invalid_json_body`, while an
-    /// unparseable body and a valid one are the 503; the charge is held with
-    /// the input and released when dropped.
+    /// The budget comes first: a body it couldn't hold wasn't read whole, so it
+    /// is the 503 whatever it holds, past the token cap included. A body it held
+    /// is scanned, then charged its tokens, then parsed: past the cap it is
+    /// the 400 with no room for its tokens, and a valid one with no room for
+    /// them is the 503. The charge is held with the input and released when
+    /// dropped.
     #[tokio::test]
-    async fn scans_then_charges_then_parses() {
+    async fn charges_then_scans_then_parses() {
         let budget = InboundBytesBudget::new();
-        let read = |response: Response| async move {
+        let response_of = |response: Response| async move {
             let status = response.status();
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
@@ -187,27 +205,47 @@ mod tests {
             )
         };
         let over_cap = format!("[{}]", vec!["0"; crate::MAX_JSON_TOKENS].join(","));
+        let valid = br#"{"name":"a"}"#;
         let unavailable = (
             StatusCode::SERVICE_UNAVAILABLE,
             r#"{"error":"service_unavailable"}"#.to_owned(),
         );
+        let refused = async |body: &[u8]| {
+            parse_json_body::<Input>(read_under(&budget, body).await).expect_err("refused")
+        };
+        let leaving = |room: usize| {
+            budget
+                .try_charge(crate::INBOUND_BYTES_BUDGET_PER_PROCESS - room)
+                .expect("the budget is full")
+        };
 
-        let hog = budget
-            .try_charge(crate::INBOUND_BYTES_BUDGET_PER_PROCESS)
-            .expect("the budget is full");
-        let refused = |body: &[u8]| parse_json_body::<Input>(body, &budget).expect_err("refused");
+        let hog = leaving(0);
+        for body in [over_cap.as_bytes(), b"not json", valid] {
+            assert_eq!(response_of(refused(body).await).await, unavailable);
+        }
+        drop(hog);
+
+        // room for the text alone
+        let hog = leaving(over_cap.len());
         assert_eq!(
-            read(refused(over_cap.as_bytes())).await,
+            response_of(refused(over_cap.as_bytes()).await).await,
             (StatusCode::BAD_REQUEST, INVALID_JSON.to_owned())
         );
-        assert_eq!(read(refused(b"not json")).await, unavailable);
-        assert_eq!(read(refused(br#"{"name":"a"}"#)).await, unavailable);
-
         drop(hog);
+        let hog = leaving(valid.len());
+        assert_eq!(response_of(refused(valid).await).await, unavailable);
+        assert_eq!(budget.available(), valid.len(), "a refusal holds nothing");
+        drop(hog);
+
         let (input, charge) =
-            parse_json_body::<Input>(br#"{"name":"a"}"#, &budget).expect("parses");
+            parse_json_body::<Input>(read_under(&budget, valid).await).expect("parses");
         assert_eq!(input.name, "a");
-        assert!(budget.available() < crate::INBOUND_BYTES_BUDGET_PER_PROCESS);
+        let tokens = crate::count_json_tokens(valid).expect("under the cap");
+        assert_eq!(charge.bytes(), crate::inbound_charge(valid.len(), tokens));
+        assert_eq!(
+            budget.available(),
+            crate::INBOUND_BYTES_BUDGET_PER_PROCESS - charge.bytes()
+        );
         drop(charge);
         assert_eq!(budget.available(), crate::INBOUND_BYTES_BUDGET_PER_PROCESS);
     }
@@ -251,36 +289,36 @@ mod tests {
             br#"{"name":"\u0000","name":"a"}"#,
         ] {
             assert!(
-                parse_json_body::<Input>(body, &InboundBytesBudget::new()).is_ok(),
+                parse_json_body::<Input>(read(body).await).is_ok(),
                 "{}",
                 body.escape_ascii()
             );
         }
     }
 
-    #[test]
-    fn decodes_as_the_fetch_body_does() {
-        let parse = |body: &[u8]| {
-            parse_json_body::<Input>(body, &InboundBytesBudget::new())
+    #[tokio::test]
+    async fn decodes_as_the_fetch_body_does() {
+        let parse = async |body: &[u8]| {
+            parse_json_body::<Input>(read(body).await)
                 .expect("parses")
                 .0
         };
-        assert_eq!(parse(b" {\"name\":\"a\"}\n").name, "a");
+        assert_eq!(parse(b" {\"name\":\"a\"}\n").await.name, "a");
         // one leading BOM is dropped
-        assert_eq!(parse(b"\xEF\xBB\xBF{\"name\":\"a\"}").name, "a");
+        assert_eq!(parse(b"\xEF\xBB\xBF{\"name\":\"a\"}").await.name, "a");
         // invalid UTF-8 decodes to U+FFFD
-        assert_eq!(parse(b"{\"name\":\"a\xFF\"}").name, "a\u{FFFD}");
+        assert_eq!(parse(b"{\"name\":\"a\xFF\"}").await.name, "a\u{FFFD}");
         // a duplicated key keeps its last value
-        assert_eq!(parse(br#"{"name":"a","name":"b"}"#).name, "b");
+        assert_eq!(parse(br#"{"name":"a","name":"b"}"#).await.name, "b");
     }
 
     /// The three refusals the twin's `parse_json_text` holds to, and the
     /// `float_roundtrip` boundary its `Infinity` matches: a number just past
     /// `f64::MAX` that rounds to it is a number, one that rounds past is not.
-    #[test]
-    fn refuses_what_the_twin_refuses_as_invalid_json() {
-        let refused = |body: &str| {
-            parse_json_body::<serde_json::Value>(body.as_bytes(), &InboundBytesBudget::new())
+    #[tokio::test]
+    async fn refuses_what_the_twin_refuses_as_invalid_json() {
+        let refused = async |body: &str| {
+            parse_json_body::<serde_json::Value>(read(body.as_bytes()).await)
                 .err()
                 .map(|r| r.status())
         };
@@ -293,18 +331,18 @@ mod tests {
             r#"{"x":-1e400}"#,
             r#"{"x":1.7976931348623159e308}"#,
         ] {
-            assert_eq!(refused(body), Some(StatusCode::BAD_REQUEST), "{body}");
+            assert_eq!(refused(body).await, Some(StatusCode::BAD_REQUEST), "{body}");
         }
         let deep = format!("{{\"x\":{}{}}}", "[".repeat(127), "]".repeat(127));
-        assert_eq!(refused(&deep), Some(StatusCode::BAD_REQUEST));
+        assert_eq!(refused(&deep).await, Some(StatusCode::BAD_REQUEST));
         let shallow = format!("{{\"x\":{}{}}}", "[".repeat(126), "]".repeat(126));
-        assert_eq!(refused(&shallow), None);
+        assert_eq!(refused(&shallow).await, None);
         for body in [
             r#"{"x":"\ud83d\ude00"}"#,
             r#"{"x":1e-400}"#,
             r#"{"x":1.797693134862315807e308}"#,
         ] {
-            assert_eq!(refused(body), None, "{body}");
+            assert_eq!(refused(body).await, None, "{body}");
         }
     }
 }

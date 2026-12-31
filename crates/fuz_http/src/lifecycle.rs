@@ -77,9 +77,11 @@
 //! dropped with no response — the unauthenticated way to hold a socket, a
 //! task, and a file descriptor. An idle keep-alive connection is closed after
 //! the same wait, with a clean end of stream, so the constant is also the
-//! server's keep-alive idle time. Nothing is timed while a request is in
+//! server's keep-alive idle time. Nothing here is timed while a request is in
 //! progress — the handler running, the request body arriving, the response
-//! being written — and an upgraded connection is no longer hyper's to time.
+//! being written — and an upgraded connection is no longer hyper's to time. A
+//! JSON body's read has its own deadline, in its extractor
+//! ([`crate::InboundBody`]).
 //!
 //! Two timers make the one deadline. hyper's own (`header_read_timeout`)
 //! starts when its HTTP/1 connection is ready to read a request head and

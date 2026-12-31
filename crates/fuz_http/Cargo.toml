@@ -23,6 +23,7 @@ fuz_db.workspace = true
 axum.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["http1", "server", "service", "tokio"] }
+http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["catch-panic", "limit", "trace"] }
 tokio.workspace = true
@@ -38,7 +39,6 @@ tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"
 # The fresh database each DB test opens and the log capture; a dev-dependency
 # cycle (`fuz_testing` depends on this crate), which Cargo allows for tests.
 fuz_testing.workspace = true
-http-body-util.workspace = true
 futures.workspace = true
 tower = { workspace = true, features = ["util"] }
 

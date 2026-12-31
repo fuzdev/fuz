@@ -42,8 +42,8 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use axum::body::Bytes;
-use axum::extract::State;
+use axum::body::Body;
+use axum::extract::{FromRequest as _, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE, header::COOKIE};
 use axum::response::Response;
 use futures::future::{BoxFuture, FutureExt};
@@ -193,21 +193,30 @@ async fn read_answer(response: Response) -> Answer {
     }
 }
 
+/// `body` read under `state`'s budget, as a request hands the handler one.
+async fn read(state: &AccountRouteState, body: Body) -> fuz_http::InboundBody {
+    fuz_http::InboundBody::from_request(Request::new(body), state)
+        .await
+        .unwrap()
+}
+
 async fn login(state: &AccountRouteState, username: &str, password: &str) -> Answer {
-    let body = Bytes::from(
+    let body = Body::from(
         serde_json::to_vec(&json!({ "username": username, "password": password })).unwrap(),
     );
+    let body = read(state, body).await;
     read_answer(login_handler(State(state.clone()), None, json_headers(None), body).await).await
 }
 
 async fn change_password(state: &AccountRouteState, cookie: &str) -> Answer {
-    let body = Bytes::from(
+    let body = Body::from(
         serde_json::to_vec(&json!({
             "current_password": OLD_PASSWORD,
             "new_password": NEW_PASSWORD,
         }))
         .unwrap(),
     );
+    let body = read(state, body).await;
     read_answer(
         password_handler(State(state.clone()), None, json_headers(Some(cookie)), body).await,
     )
@@ -590,13 +599,14 @@ async fn change_password_with(
     current_password: &str,
     new_password: &str,
 ) -> Answer {
-    let body = Bytes::from(
+    let body = Body::from(
         serde_json::to_vec(&json!({
             "current_password": current_password,
             "new_password": new_password,
         }))
         .unwrap(),
     );
+    let body = read(state, body).await;
     read_answer(
         password_handler(State(state.clone()), None, json_headers(Some(cookie)), body).await,
     )

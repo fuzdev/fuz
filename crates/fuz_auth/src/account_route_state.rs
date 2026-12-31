@@ -57,9 +57,16 @@ pub struct AccountRouteState {
     pub login_fail_jitter_ms: u64,
     /// The server's in-flight budget on inbound JSON
     /// ([`fuz_http::InboundBytesBudget`]), charged for the request body
-    /// ([`fuz_http::parse_json_body`]) after its token scan and before its
-    /// parse, and held until the response.
+    /// ([`fuz_http::InboundBody`]) as it arrives, and held until the response.
     pub inbound_budget: fuz_http::InboundBytesBudget,
+}
+
+/// The budget a [`fuz_http::InboundBody`] is charged to, for the account
+/// routes' handlers.
+impl axum::extract::FromRef<AccountRouteState> for fuz_http::InboundBytesBudget {
+    fn from_ref(state: &AccountRouteState) -> Self {
+        state.inbound_budget.clone()
+    }
 }
 
 impl std::fmt::Debug for AccountRouteState {
