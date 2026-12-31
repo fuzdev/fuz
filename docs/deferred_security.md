@@ -167,7 +167,7 @@ credential-deadline closes — are ./crates.md (§ Spine cross-crate rules and t
   WebSocket closes on its receive timeout; an idle HTTP connection at
   `HEADER_READ_TIMEOUT`).
 - **Throughput floors** — the HTTP write-progress deadline restarts on any byte,
-  and the WebSocket write deadline is per frame, so a client trickling just
+  and the WebSocket write deadline is per message, so a client trickling just
   inside them holds its response or loop indefinitely.
 - **A total outbound budget** — budgets are per connection; an account at its
   cap can hold cap × budget, and nothing bounds the sum.
