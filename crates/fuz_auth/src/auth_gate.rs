@@ -83,8 +83,8 @@ pub const AUTH_MIDDLEWARE_PATH: &str = "/api/*";
 /// raw path too, so `/%61pi/x` is outside the scope on both. Dot segments are
 /// the one difference, and it is the runtime's, not the twin's: Node and Bun
 /// resolve them before its app sees the request, so `/./api/x` is inside the
-/// scope there and outside here, `/api/../health` here and not there — each
-/// spine reads the scope exactly where its own router puts it.
+/// scope there and outside here, `/api/../health` here and not there (a
+/// percent-encoded one Node refuses, and Bun resolves) — each spine reads the scope exactly where its own router puts it.
 ///
 /// It also decides which unrouted path answers the JSON `route_not_found`
 /// (`fuz_actions::server::unmatched_route_response`).

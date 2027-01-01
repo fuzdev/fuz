@@ -979,6 +979,18 @@
 			}
 		},
 		{
+			"name": "routing: dot segments: an encoded `..` segment out of /api × upgrade",
+			"method": "GET",
+			"target": "/api/%2e%2e/health",
+			"as": "none",
+			"upgrade": true,
+			"requires": ["ws"],
+			"expect": { "status": 404, "error": "route_not_found", "allow": [] },
+			"expect_where_dot_segments_resolved": { "status": 200 },
+			"runtime_refusals": ["encoded_dot_segment"],
+			"note": "each runtime as it reads dot segments (`runtime_resolves_dot_segments`)"
+		},
+		{
 			"name": "bare fact: an invalid byte in the hash param",
 			"method": "GET",
 			"target": "/api/facts/%FF",
@@ -3693,6 +3705,7 @@
 			"expect_where_dot_segments_resolved": {
 				"status": 200
 			},
+			"runtime_refusals": ["encoded_dot_segment"],
 			"note": "each runtime as it reads dot segments (`runtime_resolves_dot_segments`)"
 		},
 		{
@@ -3708,6 +3721,7 @@
 			"expect_where_dot_segments_resolved": {
 				"status": 200
 			},
+			"runtime_refusals": ["encoded_dot_segment"],
 			"note": "each runtime as it reads dot segments (`runtime_resolves_dot_segments`)"
 		},
 		{
@@ -3723,6 +3737,7 @@
 			"expect_where_dot_segments_resolved": {
 				"status": 200
 			},
+			"runtime_refusals": ["encoded_dot_segment"],
 			"note": "each runtime as it reads dot segments (`runtime_resolves_dot_segments`)"
 		},
 		{
@@ -3818,6 +3833,7 @@
 				"error": "route_not_found",
 				"allow": []
 			},
+			"runtime_refusals": ["encoded_dot_segment"],
 			"note": "each runtime as it reads dot segments (`runtime_resolves_dot_segments`)"
 		},
 		{
@@ -3836,6 +3852,7 @@
 				"status": 401,
 				"error": "authentication_required"
 			},
+			"runtime_refusals": ["encoded_dot_segment"],
 			"note": "each runtime as it reads dot segments (`runtime_resolves_dot_segments`)"
 		}
 	]
